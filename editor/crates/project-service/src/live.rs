@@ -155,10 +155,10 @@ fn state() -> &'static Mutex<MeshSnapshot> {
             local_host_id: load_or_create_host_id(),
             #[cfg(not(target_arch = "wasm32"))]
             local_host_name: default_host_name(),
-#[cfg(target_arch = "wasm32")]
-local_host_id:Uuid::new_v4().to_string(),
-#[cfg(target_arch = "wasm32")]
-local_host_name:"Browser".into(),
+            #[cfg(target_arch = "wasm32")]
+            local_host_id: Uuid::new_v4().to_string(),
+            #[cfg(target_arch = "wasm32")]
+            local_host_name: "Browser".into(),
             ..MeshSnapshot::default()
         })
     })

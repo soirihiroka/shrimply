@@ -4,7 +4,6 @@ use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_
 use shrimply_i18n::{text, text_args};
 use std::{cell::RefCell, time::Duration};
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn draw_import_preview(
     draw: &TimelineDraw<'_>,
     project: &Project,
@@ -761,13 +760,12 @@ pub fn preview_row_for_track(
 
 pub fn active_virtual_tracks(
     dragged_group: Option<&DraggedGroup>,
-    #[cfg(not(target_arch = "wasm32"))] import_preview: Option<&TimelineImportPreview>,
+    import_preview: Option<&TimelineImportPreview>,
 ) -> Vec<(TrackKind, usize)> {
     let mut tracks = Vec::new();
     if let Some(group) = dragged_group {
         tracks.extend(group.new_tracks.iter().copied());
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if dragged_group.is_none()
         && let Some(preview) = import_preview
     {
@@ -804,7 +802,6 @@ pub fn kind_order(kind: TrackKind) -> usize {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn draw_item_drag_outline(
     painter: &TimelinePainter,
     start: Time,

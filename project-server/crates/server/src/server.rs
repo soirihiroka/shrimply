@@ -38,6 +38,7 @@ use tonic::{
     service::Routes,
     transport::{Server, server::TcpIncoming},
 };
+use tower_http::cors::{AllowHeaders, Any, CorsLayer};
 use uuid::Uuid;
 
 use crate::{
@@ -186,6 +187,7 @@ pub async fn serve(
             authenticate,
         ))
         .into_axum_router()
+        .layer(tonic_web::GrpcWebLayer::new())
         .route_service(
             "/v1",
             tower::service_fn(move |request: http::Request<_>| {
@@ -203,6 +205,18 @@ pub async fn serve(
                     Ok::<_, Infallible>(response.expect("static discovery response headers"))
                 }
             }),
+        )
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([http::Method::GET, http::Method::POST])
+                .allow_headers(AllowHeaders::mirror_request())
+                .expose_headers([
+                    http::HeaderName::from_static("grpc-status"),
+                    http::HeaderName::from_static("grpc-message"),
+                    http::HeaderName::from_static("grpc-status-details-bin"),
+                    http::HeaderName::from_static(REVISION_METADATA),
+                ]),
         );
     let result = Server::builder()
         .accept_http1(true)

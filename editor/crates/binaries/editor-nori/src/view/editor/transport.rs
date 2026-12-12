@@ -43,6 +43,7 @@ impl PlaybackControls {
         true
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn revision(
         &mut self,
         ui: &mut Ui<'_>,
@@ -72,8 +73,14 @@ impl PlaybackControls {
 pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, skin: Skin) {
     let player = player_state::snapshot(&editor.session.player_state);
     if let Some(bounds) = layout.rail {
+        #[cfg(not(target_arch = "wasm32"))]
         let bar = editor.media.toolbar();
+        #[cfg(not(target_arch = "wasm32"))]
         let ocr = editor.media.text_selection_toolbar();
+        #[cfg(target_arch = "wasm32")]
+        let bar = toolbar::Presentation::idle(player.playback_speed);
+        #[cfg(target_arch = "wasm32")]
+        let ocr = toolbar::TextSelection::default();
         let performance = editor.session.performance_inspector_active();
         editor.paint = selected_paint(
             &editor.session.project.borrow(),
@@ -181,7 +188,7 @@ fn rail(
     guides: ReadSignal<bool>,
 ) -> View<Action, Theme, Rail> {
     mount.component(move |_| {
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         move |ui: &mut Ui<'_>, bounds: Rect, props: &Rail| {
             let ocr = props.ocr;
             let metrics = SideRail::GTK;

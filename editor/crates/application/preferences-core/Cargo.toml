@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-compute-client.workspace=true
 serde_json.workspace = true
 shrimply-components-core.workspace = true
 libc.workspace = true
@@ -20,7 +21,7 @@ windows = { workspace = true, features = ["Win32_System_SystemInformation", "Win
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-blender-core = { workspace = true }
 shrimply-recent-projects = { workspace = true }
-shrimply-compute-client = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
+wasm-bindgen-futures="0.4"

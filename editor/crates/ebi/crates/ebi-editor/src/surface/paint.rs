@@ -207,6 +207,15 @@ fn draw_layout(
             portable::GlyphDrawing::Outline(outline) => {
                 canvas.fill(&draw::outline(outline), *color, FillRule::NonZero);
             }
+            #[cfg(target_arch = "wasm32")]
+            portable::GlyphDrawing::Raster(glyph) => {
+                canvas.fill(
+                    &draw::outline(&glyph.fallback_outline()?),
+                    *color,
+                    FillRule::NonZero,
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             portable::GlyphDrawing::Raster(glyph) => {
                 let key = GlyphKey {
                     font: glyph.font.data.id(),

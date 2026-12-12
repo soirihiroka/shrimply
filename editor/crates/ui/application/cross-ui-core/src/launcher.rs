@@ -378,3 +378,8 @@ mod files {
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
+
+#[cfg(target_arch = "wasm32")]
+pub fn about_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}

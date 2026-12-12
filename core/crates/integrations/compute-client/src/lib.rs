@@ -601,31 +601,65 @@ fn decode_server_status(response: reqwest::blocking::Response) -> Result<ServerS
         ));
     }
     let body = response.bytes().map_err(|error| error.to_string())?;
-    status_from_bytes(status_code,&body)
+    status_from_bytes(status_code, &body)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub async fn server_status(server_url:&str)->Result<ServerStatus,String>{
-    let server_url=server_url.trim();
-    if server_url.is_empty(){return Err("Server URL is empty".into());}
-    let response=reqwest::Client::new().get(format!("{}/",server_url.trim_end_matches('/')))
-        .header(ACCEPT,MESSAGE_PACK).timeout(REQUEST_TIMEOUT).send().await.map_err(|e|e.without_url().to_string())?;
-    let status=response.status();
-    let content=response.headers().get(CONTENT_TYPE).and_then(|s|s.to_str().ok()).unwrap_or_default();
-    if !content.starts_with(MESSAGE_PACK){return Err(format!("Server returned {content:?}, expected {MESSAGE_PACK}"));}
-    let body=response.bytes().await.map_err(|e|e.to_string())?;
-    status_from_bytes(status,&body)
+pub async fn server_status(server_url: &str) -> Result<ServerStatus, String> {
+    server_request(server_url, None).await
 }
 
-fn status_from_bytes(status_code:reqwest::StatusCode,body:&[u8])->Result<ServerStatus,String>{
+#[cfg(target_arch = "wasm32")]
+pub async fn set_compute_device(server_url: &str, device: &str) -> Result<ServerStatus, String> {
+    server_request(server_url, Some(device)).await
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn server_request(server_url: &str, device: Option<&str>) -> Result<ServerStatus, String> {
+    let server_url = server_url.trim();
+    if server_url.is_empty() {
+        return Err("Server URL is empty".into());
+    }
+    let base = server_url.trim_end_matches('/');
+    let client = reqwest::Client::new();
+    let response = match device {
+        Some(device) => client
+            .put(format!("{base}/compute/device"))
+            .query(&[("device", device)]),
+        None => client.get(format!("{base}/")),
+    }
+    .header(ACCEPT, MESSAGE_PACK)
+    .timeout(REQUEST_TIMEOUT)
+    .send()
+    .await
+    .map_err(|e| e.without_url().to_string())?;
+    let status = response.status();
+    let content = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|s| s.to_str().ok())
+        .unwrap_or_default();
+    if !content.starts_with(MESSAGE_PACK) {
+        return Err(format!(
+            "Server returned {content:?}, expected {MESSAGE_PACK}"
+        ));
+    }
+    let body = response.bytes().await.map_err(|e| e.to_string())?;
+    status_from_bytes(status, &body)
+}
+
+fn status_from_bytes(
+    status_code: reqwest::StatusCode,
+    body: &[u8],
+) -> Result<ServerStatus, String> {
     if !status_code.is_success() {
         let message = rmp_serde::from_slice::<ErrorEnvelope>(body)
             .map(|error| error.error.message)
             .unwrap_or_else(|_| status_code.to_string());
         return Err(format!("Server returned {status_code}: {message}"));
     }
-    let status: ServerStatus = rmp_serde::from_slice(body)
-        .map_err(|error| format!("Invalid server response: {error}"))?;
+    let status: ServerStatus =
+        rmp_serde::from_slice(body).map_err(|error| format!("Invalid server response: {error}"))?;
     if status.protocol.major != PROTOCOL_MAJOR {
         return Err(format!(
             "Unsupported protocol {}.{}",

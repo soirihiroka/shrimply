@@ -27,11 +27,14 @@ use crate::{InspectorController, InspectorTarget};
 static MODEL_CATALOGS: OnceLock<Mutex<HashMap<String, Vec<TtsModel>>>> = OnceLock::new();
 
 #[cfg(target_arch = "wasm32")]
-struct GeneratedWav{file:project::Asset,duration:Time}
+struct GeneratedWav {
+    file: project::Asset,
+    duration: Time,
+}
 
 pub struct TtsGeneration {
     #[cfg(target_arch = "wasm32")]
-audio:GeneratedWav,
+    audio: GeneratedWav,
     #[cfg(not(target_arch = "wasm32"))]
     audio: GeneratedOpus,
     speed_factor: Fraction,
@@ -88,6 +91,9 @@ pub enum TtsEditorControl {
 pub enum TtsInputEdit {
     Text(String),
     Select(String),
+    #[cfg(target_arch = "wasm32")]
+    Audio(Option<shrimply_project_document::project::Asset>),
+    #[cfg(not(target_arch = "wasm32"))]
     Audio(Option<PathBuf>),
     Toggle(bool),
     Number(Fraction),
@@ -111,8 +117,8 @@ pub fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
     {
         return Ok(models);
     }
-    let status=shrimply_compute_client::server_status(server_url)?;
-    let models=advertised_models(status,shrimply_tts::models(server_url)?)?;
+    let status = shrimply_compute_client::server_status(server_url)?;
+    let models = advertised_models(status, shrimply_tts::models(server_url)?)?;
     catalogs
         .lock()
         .expect("TTS model catalog cache lock is poisoned")
@@ -121,12 +127,15 @@ pub fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub async fn available_models(server_url:&str)->Result<Vec<TtsModel>,String>{
-    let status=shrimply_compute_client::server_status(server_url).await?;
-    advertised_models(status,shrimply_tts::models(server_url).await?)
+pub async fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
+    let status = shrimply_compute_client::server_status(server_url).await?;
+    advertised_models(status, shrimply_tts::models(server_url).await?)
 }
 
-fn advertised_models(status:shrimply_compute_client::ServerStatus,mut models:Vec<TtsModel>)->Result<Vec<TtsModel>,String>{
+fn advertised_models(
+    status: shrimply_compute_client::ServerStatus,
+    mut models: Vec<TtsModel>,
+) -> Result<Vec<TtsModel>, String> {
     let advertised = status
         .capabilities
         .into_iter()
@@ -470,9 +479,13 @@ impl InspectorController {
             shrimply_tts::apply_speed_factor(settings, model, generation.speed_factor);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        {item.file = generation.audio.path().to_path_buf().into();}
-#[cfg(target_arch = "wasm32")]
-{item.file=generation.audio.file;}
+        {
+            item.file = generation.audio.path().to_path_buf().into();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            item.file = generation.audio.file;
+        }
         item.track_id = 0;
         item.time_offset = Time::ZERO;
         item.source_duration = generation.audio.duration;

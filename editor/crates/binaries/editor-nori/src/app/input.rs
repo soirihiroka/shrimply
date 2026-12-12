@@ -228,7 +228,7 @@ impl App {
             self.seek_at(position);
             return;
         }
-        if matches!(self.screen, Screen::Revision(_)) {
+        if self.is_revision() {
             return;
         }
         if let Some(scroll) = &mut self.ui.auto_scroll {
@@ -314,6 +314,7 @@ impl App {
             0,
         );
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref()) {
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(split) = &layout.scopes {
                 let rect = split.trailing;
                 editor.scope.hover(
@@ -748,6 +749,7 @@ impl App {
                 );
                 return;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if !layout.overlay
                 && let Some(split) = &layout.scopes
                 && split.trailing.contains(position)
@@ -1043,6 +1045,7 @@ impl App {
         if let Some(Action::Code(id)) = self.ui.controls.hit(position) {
             return self.code_field(id)?.axes;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Screen::Revision(revision) = &self.screen {
             return vertical(revision.controls.scrollable_at(position));
         }
@@ -1058,6 +1061,7 @@ impl App {
         {
             return vertical(editor.layers.playback.scrollable_at(position));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if !layout.overlay
             && let Some(split) = layout.scopes
             && split.trailing.contains(position)
@@ -1222,12 +1226,15 @@ impl App {
         let Screen::Editor(editor) = &mut self.screen else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
         if !(layout.overlay && layout.inspector.is_some())
             && let Some(split) = &layout.scopes
             && split.trailing.contains(position)
         {
             editor.scope.scroll(-delta.y, split.trailing.height());
-        } else if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
+            return;
+        }
+        if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
             editor
                 .timeline
                 .event(TimelineEvent::Scroll(TimelineScrollEvent {
@@ -1600,7 +1607,7 @@ impl App {
         text: Option<&str>,
         repeat: bool,
     ) {
-        if matches!(self.screen, Screen::Revision(_)) {
+        if self.is_revision() {
             self.revision_key(event_loop, key, repeat);
             return;
         }
@@ -1636,6 +1643,14 @@ impl App {
                 apply.enabled = true;
                 self.ui.controls.focus(Some(Action::Choice(0)));
             }
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if primary
+            && matches!(&key,Key::Character(k) if k.eq_ignore_ascii_case("v"))
+            && (self.text_action().is_some() || self.code_focused())
+        {
+            self.read_clipboard();
             return;
         }
         if self.graph_key(&key) || self.code_key(&key, text) || self.preview_key(&key, true, repeat)
@@ -2057,13 +2072,11 @@ impl App {
                 .filter(|a| *a != Action::Entry)
                 .or_else(|| {
                     self.ui.dialog.as_ref().and_then(|dialog| {
-                        if dialog.location.is_some()
+                        if dialog.has_location()
                             || dialog.input.is_some() && !dialog.choices.is_empty()
                         {
                             Some(Action::Choice(0))
-                        } else if matches!(self.screen, Screen::Loading(_))
-                            && key == Key::Named(NamedKey::Enter)
-                        {
+                        } else if self.is_loading() && key == Key::Named(NamedKey::Enter) {
                             Some(
                                 dialog
                                     .choices
@@ -2188,6 +2201,7 @@ impl App {
         self.activate(action, event_loop);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn drop_path(&mut self, path: PathBuf) {
         if let Some(field) = self
             .ui
@@ -2260,6 +2274,7 @@ impl App {
     }
 
     fn scroll_panel(&mut self, position: Vec2, delta: f32, reveal: bool) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Screen::Revision(revision) = &mut self.screen {
             return revision.controls.scroll_at(position, delta);
         }
@@ -2458,6 +2473,7 @@ impl App {
         player: Player,
     ) -> Option<crate::editor::inspect::Transport<'_>> {
         use crate::editor::inspect::Transport;
+        #[cfg(not(target_arch = "wasm32"))]
         if let Screen::Revision(revision) = &self.screen {
             return Some(Transport {
                 state: &revision.playback.as_ref()?.state,

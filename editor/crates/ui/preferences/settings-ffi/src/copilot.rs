@@ -13,18 +13,15 @@ fn config_directory() -> std::path::PathBuf {
     shrimply_path_core::config_directory().join("copilot")
 }
 
-fn poll_client(client: &mut Client) {
-    client.restore_once(config_directory);
-    client.poll();
-}
-
 pub fn poll() {
-    with_client(poll_client);
+    with_client(|client| {
+        client.restore_once(config_directory);
+        client.poll();
+    });
 }
 
 pub(super) fn state(login: u64) -> Option<Value> {
     with_client(|client| {
-        poll_client(client);
         owns_login(client, login).then(|| {
             json!({
                 "browser":client.browser_url(),
@@ -141,11 +138,17 @@ pub(super) struct Settings {
     installing: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     error: Option<String>,
     account: Account,
+    notice: bool,
 }
 
 impl Settings {
     pub(super) fn pending(&self) -> bool {
-        self.installing.is_some() || with_client(|client| self.account != client.account())
+        self.installing.is_some()
+            || with_client(|client| {
+                self.account != client.account()
+                    || client.browser_url().is_some()
+                    || self.notice != client.message().is_some()
+            })
     }
 
     pub(super) fn install(&mut self) -> Result<(), String> {
@@ -169,21 +172,32 @@ impl Settings {
             self.error = result.err();
         }
         with_client(|client| {
-            poll_client(client);
             self.account = client.account();
-            let missing = self.account == Account::LoggedOut
-                && copilot::executable(&config_directory()).is_none();
+            self.notice = client.message().is_some();
             let row = if self.installing.is_some() {
                 json!({"widget":"loading","label":text("Installing Copilot language server…")})
-            } else if missing && let Some(package) = package() {
-                action_row(
-                    &text("Language Server"),
-                    package.package,
-                    &[
-                        json!({"label":text("Install"),"command":{"action":"desktop_copilot_install"}}),
-                    ],
-                )
+            } else if self.account == Account::LoggedOut
+                && copilot::executable(&config_directory()).is_none()
+            {
+                let label = text("Language Server");
+                match package() {
+                    Some(package) => action_row(
+                        &label,
+                        &format!(
+                            "npm · {} · {}",
+                            package.version,
+                            presentation::format_bytes(package.archive_bytes)
+                        ),
+                        &[
+                            json!({"label":text("Install"),"enabled":true,"command":{"action":"desktop_copilot_install"}}),
+                        ],
+                    ),
+                    None => {
+                        json!({"widget":"text","label":label,"display":text("Install copilot-language-server on your PATH.")})
+                    }
+                }
             } else {
+                self.error = None;
                 account_row(client)
             };
             let mut controls = vec![row];
@@ -194,11 +208,9 @@ impl Settings {
                 "command":{"action":"desktop_copilot_set_inline","value":!enabled}}),
                 );
             }
-            if let Some(error) = if missing {
-                self.error.as_deref()
-            } else {
-                client.error()
-            } {
+            if let Some(error) = self.error.as_deref() {
+                controls.push(action_row(&text("Installation failed"), error, &[]));
+            } else if let Some(error) = client.error() {
                 controls
                     .push(json!({"widget":"text","label":text("GitHub Copilot"),"display":error}));
             }

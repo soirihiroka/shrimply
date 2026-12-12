@@ -1,4 +1,6 @@
+#[cfg(not(target_arch = "wasm32"))]
 mod uniforms;
+#[cfg(not(target_arch = "wasm32"))]
 pub use uniforms::{solid, uniforms};
 
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};

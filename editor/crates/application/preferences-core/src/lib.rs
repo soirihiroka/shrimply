@@ -15,7 +15,6 @@ use std::str::FromStr;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
 mod editor_layout;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
 pub mod shortcuts;
 mod ui;
@@ -541,7 +540,8 @@ pub fn open_with_defaults() -> SharedPreferences {
 
 #[cfg(target_arch = "wasm32")]
 pub fn open_with_defaults() -> SharedPreferences {
-    Rc::new(RefCell::new(PreferencesStore::new_with_conn(None)))
+    thread_local! {static STORE:SharedPreferences=Rc::new(RefCell::new(PreferencesStore::new_with_conn(None)));}
+    STORE.with(Clone::clone)
 }
 
 pub fn snapshot(store: &SharedPreferences) -> PreferencesSnapshot {
@@ -1135,18 +1135,10 @@ pub fn apply_blender_binary(store: &SharedPreferences, path: Option<PathBuf>) {
     shrimply_blender_core::set_binary(snapshot(store).blender_binary);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use shrimply_compute_client::ServerStatus;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn compute_server_status(url: &str) -> Result<ServerStatus, String> {
-    shrimply_compute_client::server_status(url)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn select_compute_device(url: &str, device: &str) -> Result<ServerStatus, String> {
-    shrimply_compute_client::set_compute_device(url, device)
-}
+pub use shrimply_compute_client::{
+    ServerStatus, server_status as compute_server_status,
+    set_compute_device as select_compute_device,
+};
 
 pub fn set_last_stt_model(store: &SharedPreferences, model: &str) {
     let mut state = store.borrow_mut();

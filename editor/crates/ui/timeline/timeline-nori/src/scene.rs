@@ -26,7 +26,7 @@ mod drop_preview;
 mod frame;
 mod input;
 use input::{TouchButtonFeedback, TouchButtonPhase};
-#[cfg(not(target_arch = "wasm32"))]
+mod placement;
 mod track_import;
 pub use input::{Event, PointerButton, PointerState, Requests};
 pub mod pointer;
@@ -131,7 +131,8 @@ pub struct Scene {
     clipboard: Option<TimelineClipboard>,
     stabilization_handler: Option<fn(&project::VideoItem)>,
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_arch = "wasm32")]
+    pub media_info: HashMap<String, Arc<import::MediaInfo>>,
     import_preview: Option<TimelineImportPreview>,
     #[cfg(not(target_arch = "wasm32"))]
     text_drop_preview: Option<crate::external_content::TextPreview>,
@@ -146,6 +147,8 @@ pub struct Scene {
     pub snap_repository: crate::snapping::SnapRepo,
     snapping_cache: crate::snapping::Cache,
     source_events: Arc<shrimply_project_document::source_events::Change>,
+    #[cfg(target_arch = "wasm32")]
+    pub recording_key: Option<TrackKey>,
     pub default_visual_duration: Time,
     pub default_text_font_family: FontFamily,
     pub(crate) project: Rc<RefCell<Project>>,
@@ -174,7 +177,6 @@ pub struct Scene {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) external_owned_files:
         HashMap<crate::import_queue::BatchId, Vec<crate::external_content::OwnedFile>>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_errors: std::collections::VecDeque<String>,
     pending_seek: Option<Time>,
     suspended: bool,
@@ -442,7 +444,8 @@ impl Scene {
             clipboard: None,
             stabilization_handler: None,
             property_clipboard,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(target_arch = "wasm32")]
+            media_info: Default::default(),
             import_preview: None,
             #[cfg(not(target_arch = "wasm32"))]
             text_drop_preview: None,
@@ -457,6 +460,8 @@ impl Scene {
             snap_repository: crate::snapping::SnapRepo::default(),
             snapping_cache: crate::snapping::Cache::default(),
             source_events: shrimply_project_document::source_events::Change::subscribe(),
+            #[cfg(target_arch = "wasm32")]
+            recording_key: None,
             default_visual_duration: snapshot.default_visual_duration,
             default_text_font_family: snapshot.default_text_font_family,
             project,
@@ -482,7 +487,6 @@ impl Scene {
             external_import_events: std::collections::VecDeque::new(),
             #[cfg(not(target_arch = "wasm32"))]
             external_owned_files: HashMap::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             pending_errors: std::collections::VecDeque::new(),
             pending_seek: None,
             suspended: false,

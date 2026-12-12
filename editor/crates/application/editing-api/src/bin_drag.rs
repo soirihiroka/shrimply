@@ -1,4 +1,4 @@
-use std::{collections::HashSet,path::PathBuf};
+use std::{collections::HashSet, path::PathBuf};
 pub const PROJECT_FILE_DRAG_MIME: &str = "application/x-shrimply-project-file";
 
 pub fn bin_drag_payload(path: &str) -> String {
@@ -27,4 +27,3 @@ pub fn dragged_bin_files(payload: &str) -> Option<(PathBuf, Vec<String>)> {
     }
     (!paths.is_empty()).then_some((active, paths))
 }
-

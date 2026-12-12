@@ -405,7 +405,6 @@ pub fn update_text_source_bounds(
         &mut expressions,
     )
     .max(f32::EPSILON);
-    #[cfg(not(target_arch = "wasm32"))]
     let size = shrimply_visual_core::text_layout::layout(
         text,
         &content,
@@ -416,39 +415,6 @@ pub fn update_text_source_bounds(
         evaluation.local_time(),
     )
     .size;
-    #[cfg(target_arch = "wasm32")]
-    let size = {
-        use ika_fonts::{
-            Font,
-            portable::{self, LayoutOptions},
-        };
-        use parley::{FontWeight, LineHeight, StyleProperty};
-        let families: Vec<_> = text
-            .font_families
-            .iter()
-            .map(|family| family.name().to_owned())
-            .collect();
-        let Ok(layout) = portable::layout(
-            &Font::from(families),
-            &content,
-            LayoutOptions {
-                size: font_size,
-                width: None,
-                overflow_wrap: None,
-                max_bytes: usize::MAX,
-            },
-            |builder| {
-                builder.push_default(StyleProperty::FontWeight(FontWeight::new(font_weight)));
-                builder.push_default(StyleProperty::LetterSpacing(tracking));
-                builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
-                    line_height,
-                )));
-            },
-        ) else {
-            return;
-        };
-        Vec2::new(layout.width(), layout.height())
-    };
     source_bounds.insert(
         item.id,
         Rect::from_min_size(Vec2::ZERO, size.max(Vec2::ONE)),

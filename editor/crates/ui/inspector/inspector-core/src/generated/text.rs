@@ -398,7 +398,7 @@ pub fn font_axes(text: &TextItem) -> Vec<crate::font_cache::FontAxis> {
     let Some(family) = text.font_families.first() else {
         return Vec::new();
     };
-    let capabilities=crate::font_cache::capabilities(family);
+    let capabilities = crate::font_cache::capabilities(family);
     capabilities
         .axes
         .into_iter()

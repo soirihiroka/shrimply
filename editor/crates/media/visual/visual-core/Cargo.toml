@@ -4,6 +4,23 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-resource-pipeline.workspace = true
+panko-geometry = { workspace = true }
+panko-core = { workspace = true }
+shrimply-property-model = { workspace = true }
+shrimply-background = { workspace = true }
+panko-media = { workspace = true }
+shrimply-project-evaluation = { workspace = true }
+panko = { workspace = true }
+shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ika.workspace = true
+ika-fonts = { workspace = true, features = ["system"] }
+parley.workspace = true
+shrimply-visual-modifiers.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ika = { workspace = true, features = ["media", "loading", "video"] }
 shrimply-i18n.workspace = true
 ika-fonts = { workspace = true, features = ["native"] }
@@ -11,16 +28,9 @@ ebi-runtime.workspace = true
 ebi-core.workspace = true
 ebi-data = { workspace = true, features = ["native-text", "media"] }
 shrimply-paint-render = { workspace = true }
-panko-geometry = { workspace = true }
-panko-core = { workspace = true }
-shrimply-property-model = { workspace = true }
-shrimply-background = { workspace = true }
 uuid.workspace = true
-panko-media = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["shaders", "webgpu"] }
-shrimply-project-evaluation = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
-panko = { workspace = true }
 shrimply-asset = { workspace = true }
 shrimply-blender-core = { workspace = true }
 shrimply-layered-image-loader = { workspace = true }
@@ -29,7 +39,6 @@ shrimply-mesh-flow-stabilization = { workspace = true }
 cached.workspace = true
 tracing.workspace = true
 pango = { workspace = true, features = ["v1_57"] }
-shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-path-core.workspace = true
 shrimply-compute-client = { workspace = true }
 shrimply-text-3d = { workspace = true, features = ["mesh"] }
@@ -40,7 +49,6 @@ shrimply-transform-3d = { workspace = true }
 shrimply-3dgs-core = { workspace = true }
 serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
-shrimply-resource-pipeline = { workspace = true }
 vtracer.workspace = true
 hashbrown.workspace = true
 num-traits.workspace = true

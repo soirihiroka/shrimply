@@ -1,9 +1,14 @@
+#[cfg(target_arch = "wasm32")]
+pub mod browser;
 pub mod code;
 pub mod expression;
 pub mod inspect;
 pub use inspect::Player;
+#[cfg(not(target_arch = "wasm32"))]
 mod scope;
-use crate::gpu::{Gpu, VideoFrame};
+use crate::gpu::Gpu;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::gpu::VideoFrame;
 use ika::{
     draw::Corners,
     gpu::{canvas::Canvas, scene::ImageSampling},
@@ -14,8 +19,9 @@ use nori_signals::{ReadSignal, Runtime, WriteSignal};
 use panko::{Affine2, Color, Vec2, vec2};
 use shrimply_components_nori::audio_meter::AudioMeter;
 use shrimply_inspector_ffi::{InspectorDocument, MediaBinSelection, media_bin_matches};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::scopes;
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{cell::RefCell, rc::Rc};
 
 use shrimply_components_nori::{Rect, canvas::ika_rect};
 use shrimply_cross_ui_core::editor::EditorSession;
@@ -30,19 +36,24 @@ use shrimply_preview_interaction_nori::{
     captions::CaptionAppearance,
     surface::{self, Clock, Configuration, Surface},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::{playback::PreviewMedia, worker::VideoEvent};
 use shrimply_timeline_nori::{self as timeline, scene::Scene};
 use std::sync::Arc;
 
 pub struct Editor {
+    #[cfg(target_arch = "wasm32")]
+    pub media: browser::Media,
     pub session: EditorSession,
     pub timeline: Scene,
     pub inspector: InspectorController,
     pub view: EditorLayout,
     pub render_prefs: Rc<RefCell<preferences::PreferencesSnapshot>>,
     pub fullscreen: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     pub media: PreviewMedia<VideoFrame>,
     pub surface: Surface,
+    #[cfg(not(target_arch = "wasm32"))]
     pub frame: Option<VideoFrame>,
     pub layers: crate::view::editor::Layers,
     pub panels: layout::Panels,
@@ -51,8 +62,11 @@ pub struct Editor {
     pub paint: Option<Rc<surface::paint_toolbar::Presentation>>,
     pub meter: AudioMeter,
     pub meter_revision: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     pub scope: scopes::Pane,
+    #[cfg(not(target_arch = "wasm32"))]
     scope_surface: nori_ui::Surface,
+    #[cfg(not(target_arch = "wasm32"))]
     scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
     #[cfg(target_os = "macos")]
     waveform: Option<ika::gpu::waveform::Waveform>,
@@ -67,7 +81,9 @@ pub struct Editor {
     pub files: MediaBinSelection,
     pub search: crate::app::TextField,
     pub code: code::Scripts,
+    #[cfg(not(target_arch = "wasm32"))]
     pub inspection: Option<inspect::Inspection>,
+    #[cfg(not(target_arch = "wasm32"))]
     retiring: Vec<PreviewMedia<VideoFrame>>,
     pub inspector_state: crate::app::property::State,
     pub property_edit: Option<crate::app::property::Edit>,
@@ -75,6 +91,7 @@ pub struct Editor {
     pub fullscreen_until: Option<Instant>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn video_sampling(
     media: &PreviewMedia<VideoFrame>,
     frame: Option<&VideoFrame>,
@@ -137,10 +154,12 @@ impl Editor {
             session.selection_state.clone(),
             session.preferences.clone(),
             session.property_clipboard.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
             session.playback_performance.clone(),
         );
+        #[cfg(not(target_arch = "wasm32"))]
         timeline.set_wake(wake.clone());
-        timeline.set_recording_available(true, false);
+        timeline.set_recording_available(true, cfg!(target_arch = "wasm32"));
         let inspector = NoriInspector::configure_inspector(
             InspectorController::new(
                 session.project.clone(),
@@ -149,8 +168,9 @@ impl Editor {
             ),
             session.preferences.clone(),
         )
-        .with_property_clipboard(session.property_clipboard.clone())
-        .with_project_fonts();
+        .with_property_clipboard(session.property_clipboard.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        let inspector = inspector.with_project_fonts();
         inspector.use_in_memory_artwork();
         let document = Rc::new(NoriInspector::inspector_document(&inspector).with_code());
         let (document_revision, invalidate_document) = runtime.create_signal(0u64);
@@ -162,6 +182,7 @@ impl Editor {
             move || invalidate.update(|n| n + 1),
         );
         let surface = Surface::new(&session.selection_state);
+        #[cfg(not(target_arch = "wasm32"))]
         let media = PreviewMedia::new(
             session.project.clone(),
             session.player_state.clone(),
@@ -191,6 +212,8 @@ impl Editor {
             },
         );
         Self {
+            #[cfg(target_arch = "wasm32")]
+            media: Default::default(),
             title: Rc::new(session.title()),
             render_prefs,
             layers: crate::view::editor::Layers::new(
@@ -208,10 +231,13 @@ impl Editor {
             paint: None,
             meter: AudioMeter::default(),
             meter_revision: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             scope_surface: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             scope_audio: None,
             #[cfg(target_os = "macos")]
             waveform: None,
+            #[cfg(not(target_arch = "wasm32"))]
             scope: scopes::Pane::default(),
             scopes_visible: false,
             scope_extent: [0.0; 2],
@@ -223,7 +249,9 @@ impl Editor {
             files: Default::default(),
             search: crate::app::TextField::new(String::new()),
             code: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             inspection: None,
+            #[cfg(not(target_arch = "wasm32"))]
             retiring: Vec::new(),
             inspector_state: Default::default(),
             property_edit: None,
@@ -231,8 +259,10 @@ impl Editor {
             fullscreen_until: None,
             timeline,
             inspector,
+            #[cfg(not(target_arch = "wasm32"))]
             media,
             surface,
+            #[cfg(not(target_arch = "wasm32"))]
             frame: None,
 
             fullscreen: false,
@@ -240,37 +270,57 @@ impl Editor {
     }
 
     pub fn poll(&mut self, bounds: &Layout) -> (bool, Option<String>) {
+        #[cfg(not(target_arch = "wasm32"))]
         self.retiring.retain(|worker| !worker.poll_stopped());
         let update = self.session.poll(true);
+        #[cfg(not(target_arch = "wasm32"))]
         let media = self
             .media
             .poll_with_surface(|apply| apply(&mut self.surface));
+        #[cfg(not(target_arch = "wasm32"))]
         let mut redraw = update.title.is_some() || media.toolbar_changed;
+        #[cfg(target_arch = "wasm32")]
+        let mut redraw = update.title.is_some();
         let state = player_state::snapshot(&self.session.player_state);
         if let Some(title) = update.title {
             self.title = Rc::new(title);
         }
         let now = Instant::now();
-        if self
-            .meter
-            .update(self.session.audio_levels.take_peaks(), now)
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            self.meter_revision += 1;
-            redraw |= bounds.meter.is_some();
+            if self
+                .meter
+                .update(self.session.audio_levels.take_peaks(), now)
+            {
+                self.meter_revision += 1;
+                redraw |= bounds.meter.is_some();
+            }
+            if self
+                .inspection
+                .as_mut()
+                .and_then(|i| i.video.as_mut())
+                .is_some_and(|video| video.poll())
+                || self
+                    .inspector_state
+                    .performance
+                    .as_mut()
+                    .is_some_and(|live| live.poll(now))
+            {
+                self.layers.inspector.invalidate();
+                redraw = true;
+            }
         }
-        if self
-            .inspection
-            .as_mut()
-            .and_then(|i| i.video.as_mut())
-            .is_some_and(|video| video.poll())
-            || self
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self
                 .inspector_state
                 .performance
                 .as_mut()
                 .is_some_and(|live| live.poll(now))
-        {
-            self.layers.inspector.invalidate();
-            redraw = true;
+            {
+                self.layers.inspector.invalidate();
+                redraw = true;
+            }
         }
         if self
             .fullscreen_until
@@ -279,10 +329,14 @@ impl Editor {
             self.fullscreen_until = None;
             redraw = true;
         }
-        redraw |= self.scopes_visible && self.scope.pending();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            redraw |= self.scopes_visible && self.scope.pending();
+        }
         if self.inspector.poll_document_dependencies() {
             self.invalidate_document.update(|n| n + 1);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(event) = media.visual {
             redraw = true;
             match event {
@@ -291,18 +345,36 @@ impl Editor {
                 _ => {}
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let imported = self.inspector.poll_bin_import();
+        #[cfg(target_arch = "wasm32")]
+        let imported: Option<Result<(), String>> = None;
         redraw |= imported.is_some();
+        #[cfg(target_arch = "wasm32")]
+        {
+            redraw |= self.media.pending();
+        }
         redraw |= state.playing;
         redraw |= self.surface.frame_pending();
-        redraw |= self.timeline.poll_external_content();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            redraw |= self.timeline.poll_external_content();
+        }
         // The desktop scene is drawn directly and has no external event consumer.
+        #[cfg(not(target_arch = "wasm32"))]
         drop(self.timeline.drain_external_import_events());
         redraw |= match bounds.tracks {
             Some(bounds) => self.timeline.needs_redraw(bounds.size()),
+            #[cfg(not(target_arch = "wasm32"))]
             None => self.timeline.maintain_recording(),
+            #[cfg(target_arch = "wasm32")]
+            None => false,
         };
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let media_error = media.errors.into_iter().next();
+        #[cfg(target_arch = "wasm32")]
+        let media_error = None;
         (
             redraw,
             update
@@ -310,11 +382,12 @@ impl Editor {
                 .or(update.recording_error)
                 .or(update.version_notice)
                 .or_else(|| imported.and_then(Result::err))
-                .or_else(|| media.errors.into_iter().next())
+                .or(media_error)
                 .or_else(|| self.timeline.take_error()),
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn add_bin_files(&self, paths: Vec<std::path::PathBuf>) -> Result<(), String> {
         self.inspector.clone().for_media_bin().add_bin_files(paths)
     }
@@ -376,6 +449,13 @@ impl Editor {
 
     pub fn cancel_preview(&mut self) {
         let response = self.surface.cancel(&mut self.session.project.borrow_mut());
+        #[cfg(target_arch = "wasm32")]
+        shrimply_preview_render_core::playback::apply_interaction_edit(
+            &self.session.player_state,
+            &response,
+            |apply| apply(&mut self.surface),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
         self.media
             .apply_interaction(&response, |apply| apply(&mut self.surface));
     }
@@ -513,6 +593,13 @@ impl Editor {
             self.surface
                 .dispatch(&mut project, selected.as_ref(), clock, config, event.into())?
         };
+        #[cfg(target_arch = "wasm32")]
+        shrimply_preview_render_core::playback::apply_interaction_edit(
+            &self.session.player_state,
+            &response.response,
+            |apply| apply(&mut self.surface),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
         self.media
             .apply_interaction(&response.response, |apply| apply(&mut self.surface));
         Ok(response)
@@ -520,12 +607,17 @@ impl Editor {
 
     pub fn preview(&mut self) -> ProjectPreview<'_> {
         ProjectPreview {
+            #[cfg(target_arch = "wasm32")]
+            media: &mut self.media,
             project: &self.session.project,
             player_state: &self.session.player_state,
             selection: Some(&self.session.selection_state),
+            #[cfg(not(target_arch = "wasm32"))]
             media: &self.media,
             surface: &mut self.surface,
+            #[cfg(not(target_arch = "wasm32"))]
             frame: self.frame.as_ref(),
+            #[cfg(not(target_arch = "wasm32"))]
             stream: None,
             fullscreen: self.fullscreen,
         }
@@ -538,24 +630,40 @@ impl InspectorHost for NoriInspector {
     const INLINE_PROPERTIES: bool = false;
     const INLINE_SPEECH: bool = true;
     fn format_date(seconds: i64) -> Option<String> {
-        use chrono::{Local, TimeZone};
-        Some(
-            Local
-                .timestamp_opt(seconds, 0)
-                .single()?
-                .format("%x %X")
-                .to_string(),
-        )
+        #[cfg(target_arch = "wasm32")]
+        {
+            Some(
+                js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(seconds as f64 * 1000.))
+                    .to_string()
+                    .into(),
+            )
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use chrono::{Local, TimeZone};
+            Some(
+                Local
+                    .timestamp_opt(seconds, 0)
+                    .single()?
+                    .format("%x %X")
+                    .to_string(),
+            )
+        }
     }
 }
 
 pub struct ProjectPreview<'a> {
+    #[cfg(target_arch = "wasm32")]
+    media: &'a mut browser::Media,
     project: &'a RefCell<shrimply_project_document::project::Project>,
     player_state: &'a player_state::SharedPlayerState,
     selection: Option<&'a timeline::selection_state::SharedSelectionState>,
+    #[cfg(not(target_arch = "wasm32"))]
     media: &'a PreviewMedia<VideoFrame>,
     surface: &'a mut Surface,
+    #[cfg(not(target_arch = "wasm32"))]
     frame: Option<&'a VideoFrame>,
+    #[cfg(not(target_arch = "wasm32"))]
     stream: Option<&'a mut crate::gpu::VideoStream>,
     fullscreen: bool,
 }
@@ -578,6 +686,7 @@ impl ProjectPreview<'_> {
         let project = self.project.borrow();
         let layout = self.surface.layout(&project, config);
         let content_rect = layout.viewport.content_rect;
+        #[cfg(not(target_arch = "wasm32"))]
         let sampling = video_sampling(
             self.media,
             self.frame,
@@ -586,6 +695,7 @@ impl ProjectPreview<'_> {
             scale,
             prefs,
         );
+        #[cfg(not(target_arch = "wasm32"))]
         let image = gpu.video_view(
             self.frame,
             sampling == ImageSampling::Trilinear,
@@ -604,11 +714,29 @@ impl ProjectPreview<'_> {
                 pixel_scale: scale,
             },
         );
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(image) = image {
             canvas.save();
             canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
             canvas.image_view_premultiplied(ika_rect(content_rect), &image, 1.0, sampling);
             canvas.restore();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            canvas.save();
+            canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
+            let result = self.media.draw(
+                &project,
+                player_state::snapshot(self.player_state),
+                canvas,
+                &gpu.renderer,
+                content_rect,
+            );
+            canvas.restore();
+            if let Err(e) = result {
+                canvas.restore();
+                return Err(e);
+            }
         }
         let selected = self
             .selection
@@ -633,3 +761,5 @@ impl ProjectPreview<'_> {
         result
     }
 }
+
+use web_time::Instant;

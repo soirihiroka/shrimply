@@ -98,9 +98,7 @@ pub use repeat::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use sam2::ActiveAnalyses as ActiveSam2Analyses;
-pub use sam2::{
-    ANALYZE_TOOLTIP as SAM2_ANALYZE_TOOLTIP, EDIT_COMMIT as SAM2_EDIT_COMMIT,
-};
+pub use sam2::{ANALYZE_TOOLTIP as SAM2_ANALYZE_TOOLTIP, EDIT_COMMIT as SAM2_EDIT_COMMIT};
 pub use sampling::{
     METHOD_COMMIT as SAMPLING_METHOD_COMMIT, method as sampling_method,
     method_mut as sampling_method_mut,
@@ -302,8 +300,8 @@ pub fn visual_modifier_presentations(
                             bulge_pinch::presentation(value, index, runtime),
                         ))
                     }
-#[cfg(target_arch = "wasm32")]
-RasterModifierEffect::Cache(_)=>None,
+                    #[cfg(target_arch = "wasm32")]
+                    RasterModifierEffect::Cache(_) => None,
                     #[cfg(not(target_arch = "wasm32"))]
                     RasterModifierEffect::Cache(value) => {
                         Some(VisualModifierBodyPresentation::Cache(cache::presentation(
@@ -1652,7 +1650,7 @@ impl InspectorController {
         let position = crate::model::player_snapshot(&self.player_state).position;
         let revision = crate::model::player_snapshot(&self.player_state).revision;
         let mut project = self.project.borrow_mut();
-        let audio=self.sample_audio(&project,position,revision);
+        let audio = self.sample_audio(&project, position, revision);
         let item = project
             .video_item(address)
             .ok_or_else(|| "video item is no longer available".to_string())?;

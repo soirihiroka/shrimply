@@ -2,7 +2,7 @@ use super::*;
 use shrimply_resource_pipeline::{Event, Subscription, TryNext};
 use std::path::PathBuf;
 
-use crate::import_queue::{ProjectFileInspection, timeline_drop_row};
+use crate::import_queue::ProjectFileInspection;
 use shrimply_editing_api::imports::dragged_bin_files;
 
 #[derive(PartialEq)]
@@ -139,20 +139,6 @@ impl Scene {
         self.clear_drop_preview();
         self.text_drop_preview = self.text_preview(text, point);
         self.text_drop_preview.is_some()
-    }
-
-    pub fn external_drop_target(&self, point: Vec2) -> bool {
-        if !self.drop_surface_target(point) {
-            return false;
-        }
-        let rows = items::track_rows(&self.project.borrow());
-        timeline_drop_row(&rows, self.external_drop_y(point)).is_ok()
-    }
-
-    pub(crate) fn drop_surface_target(&self, point: Vec2) -> bool {
-        f64::from(point.x) >= timeline_x(self.view)
-            && self.pointer_in_viewport(point)
-            && self.scrollbar_at(point).is_none()
     }
 
     pub fn update_drop_preview(&mut self, path: PathBuf, point: Vec2) -> bool {
@@ -311,13 +297,6 @@ impl Scene {
         }))
     }
 
-    pub fn clear_drop_preview(&mut self) {
-        self.media_refresh.redraw.set(true);
-        self.drop_preview = None;
-        self.import_preview = None;
-        self.text_drop_preview = None;
-    }
-
     pub(super) fn poll_drop_preview(&mut self) -> bool {
         let Some(drop) = self.drop_preview.as_mut() else {
             return false;
@@ -361,33 +340,14 @@ impl Scene {
             return changed;
         }
 
-        let project = self.project.borrow();
-        let placement = self.external_placement(Some(point));
-        let y = self.external_drop_y(point);
-        let rows = items::track_rows(&project);
-        let target = match timeline_drop_row(&rows, y) {
-            Ok(Some(row)) => items::NewItemTarget::AtY(crate::drawing::row_y(row)),
-            Ok(None) => items::NewItemTarget::Automatic,
-            Err(_) => {
-                self.import_preview = None;
-                return changed;
-            }
-        };
-        self.import_preview = Some(TimelineImportPreview {
+        self.set_import_preview(
+            point,
             source,
             duration,
             visual_kind,
-            preview: import::preview(
-                &project,
-                duration,
-                video_streams,
-                audio_streams,
-                placement.start,
-                target,
-                placement.collision,
-            ),
-            y,
-        });
+            video_streams,
+            audio_streams,
+        );
         changed
     }
 }

@@ -718,8 +718,8 @@ impl InspectorController {
                 self.activate_live_action(target, action)
                     .expect("live action must be handled")?;
             }
-#[cfg(target_arch = "wasm32")]
-_=>return Err("This operation requires native media processing".into()),
+            #[cfg(target_arch = "wasm32")]
+            _ => return Err("This operation requires native media processing".into()),
         }
         Ok(())
     }
@@ -865,8 +865,8 @@ pub fn presentation(
             }
             _ => None,
         },
-#[cfg(target_arch = "wasm32")]
-manim:None,
+        #[cfg(target_arch = "wasm32")]
+        manim: None,
         #[cfg(not(target_arch = "wasm32"))]
         manim: crate::manim_parameters::presentation(item),
         ebi: None,

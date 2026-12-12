@@ -6,10 +6,16 @@ use std::{
 
 #[test]
 fn memo_branches_settle_before_views_and_stop_on_unmount() {
-    let wakes = Rc::new(Cell::new(0));
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let wakes = Arc::new(AtomicUsize::new(0));
     let runtime = Runtime::new({
         let wakes = wakes.clone();
-        move || wakes.set(wakes.get() + 1)
+        move || {
+            wakes.fetch_add(1, Ordering::Relaxed);
+        }
     });
     let mut scope = runtime.scope();
     let (source, set) = runtime.create_signal(0);
@@ -38,7 +44,7 @@ fn memo_branches_settle_before_views_and_stop_on_unmount() {
     });
     set.set(2);
     set.update(|n| n + 1);
-    assert_eq!(wakes.get(), 1);
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
     runtime.flush();
     select.set(false);
     set_other.set(4);
@@ -128,4 +134,138 @@ fn task_moves_results_once_after_the_ui_flush() {
     runtime.flush();
     assert_eq!(task.try_take().unwrap().0, "revision");
     assert!(task.try_take().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn local_future_wakes_once_and_cancels_with_its_scope() {
+    use std::sync::mpsc;
+    use std::task::Poll;
+    let (notify, events) = mpsc::channel();
+    let runtime = Runtime::new(move || notify.send(()).unwrap());
+    let polls = Rc::new(Cell::new(0));
+    let waker = Rc::new(RefCell::new(None));
+    let mut scope = runtime.scope();
+    let resource = Rc::new(());
+    let alive = Rc::downgrade(&resource);
+    let observed = polls.clone();
+    let captured = waker.clone();
+    scope.spawn_local(std::future::poll_fn(move |cx| {
+        let _keep_alive = &resource;
+        observed.set(observed.get() + 1);
+        captured.replace(Some(cx.waker().clone()));
+        Poll::Pending
+    }));
+    assert_eq!(polls.get(), 0);
+    assert_eq!(events.try_iter().count(), 1);
+    runtime.flush();
+    runtime.flush();
+    assert_eq!(polls.get(), 1);
+    let wake = waker.take().unwrap();
+    std::thread::spawn(move || {
+        wake.wake_by_ref();
+        wake.wake();
+    })
+    .join()
+    .unwrap();
+    assert_eq!(events.try_iter().count(), 1);
+    runtime.flush();
+    assert_eq!(polls.get(), 2);
+    drop(scope);
+    assert!(alive.upgrade().is_none());
+    waker.take().unwrap().wake();
+    runtime.flush();
+    assert_eq!(polls.get(), 2);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn async_action_yields_to_the_loop_and_can_be_restarted() {
+    let runtime = Runtime::new(|| {});
+    let action = runtime.action();
+    let (count, set) = runtime.create_signal(0);
+    assert!(action.run(std::future::poll_fn(|cx| {
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })));
+    assert!(!action.run(async { panic!("duplicate activation") }));
+    runtime.flush();
+    assert!(action.pending());
+    action.cancel();
+    assert!(action.run(async move { set.update(|n| n + 1) }));
+    runtime.flush();
+    assert_eq!(count.get(), 1);
+    assert!(!action.pending());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_final_self_wake_does_not_mask_the_next_task() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let runtime = Runtime::new(move || tx.send(()).unwrap());
+    let first = runtime.spawn_local(std::future::poll_fn(|cx| {
+        cx.waker().wake_by_ref();
+        std::task::Poll::Ready(())
+    }));
+    rx.try_recv().unwrap();
+    runtime.flush();
+    rx.try_recv().unwrap();
+    runtime.flush();
+    let next = runtime.spawn_local(async {});
+    rx.try_recv().unwrap();
+    runtime.flush();
+    assert!(first.is_finished() && next.is_finished());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_action_can_replace_itself_without_clearing_the_new_busy_state() {
+    let runtime = Runtime::new(|| {});
+    let action = Rc::new(runtime.action());
+    let weak = Rc::downgrade(&action);
+    action.run(async move {
+        let action = weak.upgrade().unwrap();
+        action.cancel();
+        assert!(action.run(std::future::pending()));
+    });
+    runtime.flush();
+    runtime.flush();
+    assert!(action.pending());
+    action.cancel();
+    runtime.flush();
+    assert!(!action.pending());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn blocking_work_resumes_on_the_ui_thread_with_one_wake_per_turn() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let (notify, events) = mpsc::channel();
+    let runtime = Runtime::new(move || notify.send(()).unwrap());
+    let main = thread::current().id();
+    let (resume, wait) = mpsc::channel();
+    let (value, set) = runtime.create_signal(0);
+    let action = runtime.action();
+    action.run(async move {
+        let result = nori_signals::run_blocking(move || {
+            assert_ne!(thread::current().id(), main);
+            wait.recv_timeout(Duration::from_secs(5)).unwrap()
+        })
+        .await;
+        assert_eq!(thread::current().id(), main);
+        set.set(result);
+    });
+    let flush = || {
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        runtime.flush();
+    };
+    flush();
+    assert!(action.pending());
+    assert_eq!(value.get(), 0);
+    assert!(events.try_recv().is_err());
+    resume.send(42).unwrap();
+    flush();
+    assert_eq!(value.get(), 42);
+    assert!(!action.pending());
 }

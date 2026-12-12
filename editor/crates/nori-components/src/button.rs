@@ -8,6 +8,11 @@ use std::{hash::Hash, rc::Rc};
 const SYMBOL_SIZE: f32 = crate::Icon::SIZE;
 const SYMBOL_GAP: f32 = 6.0;
 
+pub(crate) enum Click {
+    Sync(Rc<dyn Fn()>),
+    Async(Rc<dyn Fn(&nori_signals::AsyncAction)>),
+}
+
 /// The action identifies this control and must be unique among visible targets.
 #[must_use]
 pub struct Button<'a, A> {
@@ -19,7 +24,7 @@ pub struct Button<'a, A> {
     pub(crate) radius: Radius,
     pub(crate) inset: crate::canvas::Vec2,
     pub(crate) on_middle: Option<Rc<dyn Fn(crate::canvas::Vec2) -> bool>>,
-    pub(crate) on_click: Option<Rc<dyn Fn()>>,
+    pub(crate) on_click: Option<Click>,
     pub(crate) role: crate::Role,
     pub(crate) toggle: bool,
     pub(crate) selected: bool,
@@ -81,9 +86,21 @@ impl<'a, A> Button<'a, A> {
         self
     }
     pub fn on_click(mut self, handler: impl Fn() + 'static) -> Self {
-        self.on_click = Some(Rc::new(handler));
+        self.on_click = Some(Click::Sync(Rc::new(handler)));
         self
     }
+    /// Start a UI-local future on pointer, keyboard or accessibility activation.
+    /// The button owns one operation across repaints. While pending it exposes
+    /// progress and ignores repeat activation. Removing it cancels the future.
+    pub fn on_click_async(mut self, handler: impl AsyncFn() + 'static) -> Self {
+        let handler = Rc::new(handler);
+        self.on_click = Some(Click::Async(Rc::new(move |action| {
+            let handler = handler.clone();
+            action.run(async move { handler().await });
+        })));
+        self
+    }
+
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.style.variant = variant;
         self

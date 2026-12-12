@@ -240,6 +240,7 @@ struct OpenSource {
     lane: usize,
     key: String,
     metadata: Metadata,
+    audio: bool,
     prores_depth: u32,
     braw: bool,
     premultiplied: bool,
@@ -294,6 +295,7 @@ impl Source {
                 rotation: integer(&metadata, "rotation")? as i32,
                 duration: Time::from_fraction(duration, 1_000_000),
             },
+            audio: integer(&metadata, "audio").unwrap_or(0) != 0,
             prores_depth: integer(&metadata, "proresDepth").unwrap_or(0),
             braw: integer(&metadata, "braw").unwrap_or(0) != 0,
             premultiplied: integer(&metadata, "premultiplied").unwrap_or(0) != 0,
@@ -302,6 +304,10 @@ impl Source {
 
     pub fn revision(&self) -> &str {
         &self.0.key
+    }
+
+    pub fn has_audio(&self) -> bool {
+        self.0.audio
     }
 
     pub fn metadata(&self) -> Metadata {
@@ -609,7 +615,9 @@ impl BrowserDecoder {
             cancel(&worker, &cursor, false);
             slot.target = None;
         }
+        let advancing = playback && slot.playback_time.is_some_and(|time| time < micros);
         slot.playback_time = playback.then_some(micros);
+        let mut late_frame = false;
         let mut use_prores = self.gpu.as_ref().is_some_and(|g| g.prores.is_some())
             && source.0.prores_depth != 0
             && !slot.prores_rejected;
@@ -640,6 +648,17 @@ impl BrowserDecoder {
                             if speculative && !decoded.covers(micros) {
                                 slot.lookahead = Some(decoded);
                             } else {
+                                // A slow worker can stay a tick behind indefinitely. Present a
+                                // newly arrived forward-playback frame once while catching up.
+                                late_frame = advancing
+                                    && !cache_frame
+                                    && requested_at.is_some_and(|time| {
+                                        time < micros
+                                            && micros - time
+                                                <= (super::LOCAL_FORWARD_DECODE_SECONDS * 1_000_000)
+                                                    as f64
+                                    })
+                                    && decoded.timestamp <= micros;
                                 slot.current = Some(decoded);
                             }
                             Ok(())
@@ -688,12 +707,12 @@ impl BrowserDecoder {
                 .is_some_and(|frame| frame.covers(micros));
         let mut request_time = micros;
         if playback {
-            if exact && slot.lookahead.is_none() && slot.queued.is_none() {
+            if (exact || late_frame) && slot.lookahead.is_none() && slot.queued.is_none() {
                 let current = slot.current.as_ref().expect("current playback frame");
                 // Target the next display sample. Source timestamps and playback
                 // cadence may differ, so decoding only the following source frame can be too late.
                 let next = next.unwrap_or(current.next_timestamp);
-                if next.is_finite() && !current.covers(next) {
+                if next.is_finite() && (exact || next > micros) && !current.covers(next) {
                     request_time = next;
                 }
             }
@@ -789,7 +808,7 @@ impl BrowserDecoder {
         if let Some(error) = &slot.last_error {
             return Err(error.clone());
         }
-        if playback && !exact || mode == Mode::Export && slot.queued.is_some() {
+        if playback && !exact && !late_frame || mode == Mode::Export && slot.queued.is_some() {
             return Ok(None);
         }
         Ok(slot.current.as_ref().map(|frame| frame.frame.clone()))
@@ -817,10 +836,10 @@ impl Drop for BrowserDecoder {
 fn source_micros(time: Time) -> Result<f64, String> {
     let (numerator, denominator) =
         panko_core::fraction_ratio_i128(time.seconds).ok_or("invalid source time")?;
-    Ok((numerator
-        .checked_mul(1_000_000)
-        .ok_or("video time overflow")?
-        / denominator) as f64)
+    // Match FFmpeg's av_rescale_q rounding for packet and frame timestamps.
+    // Truncation repeats the preceding frame at e.g. 2/30 seconds.
+    let micros = (numerator * 1_000_000 + numerator.signum() * (denominator / 2)) / denominator;
+    Ok(micros as f64)
 }
 
 fn cancel(worker: &Connection, cursor: &str, release: bool) {

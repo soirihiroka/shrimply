@@ -24,6 +24,7 @@ shrimply-components-nori = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-preferences-core = { workspace = true }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-visual-core = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-video-recording = { workspace = true, default-features = false }

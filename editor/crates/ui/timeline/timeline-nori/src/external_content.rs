@@ -240,28 +240,6 @@ impl crate::scene::Scene {
         self.update_drop_preview(path.clone(), point)
     }
 
-    pub(crate) fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
-        match point {
-            Some(point) => {
-                let start = crate::math::time_at_x(self.view(), point.x.into());
-                crate::import_queue::Placement {
-                    start: self.snap_repository.snap(start).unwrap_or(start),
-                    target: crate::items::NewItemTarget::AtY(self.external_drop_y(point)),
-                    collision: self.drag_collision_mode,
-                }
-            }
-            None => crate::import_queue::Placement {
-                start: player_state::current_time(&self.player),
-                target: crate::items::NewItemTarget::Automatic,
-                collision: self.drag_collision_mode,
-            },
-        }
-    }
-
-    pub(crate) fn external_drop_y(&self, point: Vec2) -> f64 {
-        f64::from(point.y).max(crate::metrics::RULER_HEIGHT) + self.view().scroll_y
-    }
-
     pub fn paste_context_text(&mut self, text: String) -> Result<(), String> {
         if text == crate::TIMELINE_CLIPBOARD_MARKER {
             return self.paste_context_clipboard();
@@ -523,10 +501,6 @@ impl crate::scene::Scene {
         changed
     }
 
-    pub fn take_error(&mut self) -> Option<String> {
-        self.pending_errors.pop_front()
-    }
-
     pub fn drain_external_import_events(
         &mut self,
     ) -> impl Iterator<Item = ExternalImportEvent> + '_ {
@@ -785,4 +759,11 @@ fn mask_owner(
         return Err("a mask source cannot be its own item".into());
     }
     Ok(owner)
+}
+
+impl crate::scene::Scene {
+    pub fn drop_bin_files(&mut self, payload: String, point: Vec2) -> Result<(), String> {
+        self.perform_external_drop(ExternalDrop::ProjectFile(payload), Some(point))
+            .map(|_| ())
+    }
 }

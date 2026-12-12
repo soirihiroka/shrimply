@@ -51,7 +51,6 @@ pub struct TimelineDraw<'a> {
 
 pub use crate::paint::TrackControlDraw;
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct TimelineImportPreview {
     pub source: crate::project::Asset,

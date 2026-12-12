@@ -14,7 +14,7 @@ surface = [
 ebi-core = { workspace = true, optional = true }
 ebi-lang.workspace = true
 ika = { workspace = true, features = ["layout"] }
-ika-fonts = { workspace = true, features = ["catalog"], optional = true }
+web-time = "1"
 nori = { workspace = true, features = ["widgets"], optional = true }
 panko = { workspace = true, optional = true }
 panko-geometry = { workspace = true, optional = true }
@@ -25,3 +25,8 @@ serde_json.workspace = true
 shrimply-cross-ui-theme = { workspace = true, optional = true }
 shrimply-resource-pipeline = { workspace = true, optional = true }
 unicode-segmentation = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ika-fonts = { workspace = true, features = ["catalog"], optional = true }
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ika-fonts = { workspace = true, features = ["portable"], optional = true }

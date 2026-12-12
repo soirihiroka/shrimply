@@ -47,7 +47,6 @@ pub struct TimelineInput<'a, 'b> {
     pub transition_drag: Option<&'a TransitionDrag>,
     pub clip_transition_drag: Option<&'a ClipTransitionDrag>,
     pub focused_transition: Option<(crate::project::ItemAddress, TransitionSide)>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub import_preview: Option<&'a TimelineImportPreview>,
     #[cfg(not(target_arch = "wasm32"))]
     pub text_drop_preview: Option<&'a external_content::TextPreview>,
@@ -89,7 +88,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         transition_drag,
         clip_transition_drag,
         focused_transition,
-        #[cfg(not(target_arch = "wasm32"))]
         import_preview,
         #[cfg(not(target_arch = "wasm32"))]
         text_drop_preview,
@@ -230,7 +228,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
                 view,
             );
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(preview) = import_preview {
             draw_import_preview(&draw, project, preview, virtual_tracks);
         }

@@ -4,5 +4,5 @@ pub use ebi_editor::{Command, KeyInput, Modifiers, Pointer, byte_at_utf16, utf16
 
 #[cfg(feature = "copilot")]
 pub mod copilot;
-#[cfg(feature = "nori")]
+#[cfg(feature = "nori-field")]
 pub mod nori;

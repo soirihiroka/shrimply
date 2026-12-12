@@ -102,43 +102,45 @@ impl crate::InspectorController {
     }
 
     pub fn poll_document_dependencies(&self) -> bool {
-#[cfg(not(target_arch = "wasm32"))]
-{
-        let fonts_ready = self
-            .project_fonts
-            .borrow()
-            .as_ref()
-            .is_some_and(crate::font_cache::ProjectFontActivation::finished);
-        if fonts_ready {
-            self.project_fonts.take();
-            self.refresh_video();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let fonts_ready = self
+                .project_fonts
+                .borrow()
+                .as_ref()
+                .is_some_and(crate::font_cache::ProjectFontActivation::finished);
+            if fonts_ready {
+                self.project_fonts.take();
+                self.refresh_video();
+            }
+            let pdf = crate::video::pdf::poll_pages();
+            if pdf {
+                self.normalize_pdf_page(&self.target())
+                    .expect("PDF page normalization must succeed");
+            }
+            let mut changed = fonts_ready | pdf;
+            changed |= self.poll_ebi_parameters();
+            changed |= crate::video::blender::poll_metadata();
+            changed |= crate::manim_parameters::poll_scenes();
+            changed |= self.poll_metadata();
+            changed |= self.preview.borrow_mut().poll(&self.target());
+            changed |= self.visual_sources.borrow_mut().poll();
+            changed |= self.voice_models.borrow_mut().poll();
+            changed |= self.camera_models.borrow_mut().poll();
+            changed |= self.poll_camera_analysis();
+            changed |= self.poll_sam2_analysis();
+            changed |= self.poll_tts();
+            changed |= self.poll_video_generation();
+            changed |= self.poll_transparent_fill_analysis();
+            changed |= self.poll_visual_caches();
+            changed |= self.poll_audio_caches();
+            let loading = self.audio_beat_detection_loading(&self.target());
+            self.beat_detection_loading.replace(loading) != loading || changed
         }
-        let pdf = crate::video::pdf::poll_pages();
-        if pdf {
-            self.normalize_pdf_page(&self.target())
-                .expect("PDF page normalization must succeed");
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.poll_tts()
         }
-        let mut changed = fonts_ready | pdf;
-        changed |= self.poll_ebi_parameters();
-        changed |= crate::video::blender::poll_metadata();
-        changed |= crate::manim_parameters::poll_scenes();
-        changed |= self.poll_metadata();
-        changed |= self.preview.borrow_mut().poll(&self.target());
-        changed |= self.visual_sources.borrow_mut().poll();
-        changed |= self.voice_models.borrow_mut().poll();
-        changed |= self.camera_models.borrow_mut().poll();
-        changed |= self.poll_camera_analysis();
-        changed |= self.poll_sam2_analysis();
-        changed |= self.poll_tts();
-        changed |= self.poll_video_generation();
-        changed |= self.poll_transparent_fill_analysis();
-        changed |= self.poll_visual_caches();
-        changed |= self.poll_audio_caches();
-        let loading = self.audio_beat_detection_loading(&self.target());
-        self.beat_detection_loading.replace(loading) != loading || changed
-}
-#[cfg(target_arch = "wasm32")]
-{self.poll_tts()}
     }
 
     pub fn document_snapshot(&self, server_url: &str) -> crate::InspectorSnapshot {
@@ -203,7 +205,7 @@ impl crate::InspectorController {
                 .visual
                 .insert(0, card);
         }
-#[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_arch = "wasm32"))]
         if let InspectorTarget::Item(address) = &snapshot.target
             && let Some(item) = self.project.borrow().video_item(address)
             && let Some(video) = snapshot.video.as_mut()
@@ -347,8 +349,10 @@ impl crate::InspectorController {
                 target: mask,
                 enabled,
             } => self.set_alpha_mask_enabled(target, *mask, *enabled),
-#[cfg(target_arch = "wasm32")]
-BasicInspectorAction::Video(crate::video::VideoCardAction::ReloadAsset{..})=>Err("Reload requires access to the original source".into()),
+            #[cfg(target_arch = "wasm32")]
+            BasicInspectorAction::Video(crate::video::VideoCardAction::ReloadAsset { .. }) => {
+                Err("Reload requires access to the original source".into())
+            }
             #[cfg(not(target_arch = "wasm32"))]
             BasicInspectorAction::Video(crate::video::VideoCardAction::ReloadAsset {
                 asset,

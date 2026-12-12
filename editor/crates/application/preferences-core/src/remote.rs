@@ -252,6 +252,9 @@ fn unavailable(label: &str) -> Value {
 }
 
 impl PreferencesUi {
+    pub fn pending(&self) -> bool {
+        !self.requests.is_empty()
+    }
     pub fn poll_servers(&mut self) -> bool {
         let mut changed = false;
         while let Ok((url, request, status)) = self.receiver.try_recv() {
@@ -397,13 +400,28 @@ impl PreferencesUi {
             .insert(url.clone(), (request, device.is_some()));
         self.device_errors.remove(&url);
         let sender = self.sender.clone();
+        let done = move |url, status: Result<ServerStatus, String>| {
+            let _ = sender.send((
+                url,
+                request,
+                status.map(|status| present_compute_server(&status)),
+            ));
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
             let status = match device {
                 Some(device) => select_compute_device(&url, &device),
                 None => compute_server_status(&url),
-            }
-            .map(|status| present_compute_server(&status));
-            let _ = sender.send((url, request, status));
+            };
+            done(url, status);
+        });
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let status = match device {
+                Some(device) => select_compute_device(&url, &device).await,
+                None => compute_server_status(&url).await,
+            };
+            done(url, status);
         });
     }
 

@@ -201,6 +201,8 @@ impl DisplayList {
 pub(crate) enum Item {
     Geometry(Geometry),
     Image(Geometry, Bitmap, ImageSampling),
+    #[cfg(target_arch = "wasm32")]
+    WebVideo(Geometry, Box<wgpu::ExternalImageSource>, u32),
     Texture(
         Geometry,
         Box<RecordedResource<wgpu::TextureView>>,
@@ -222,6 +224,8 @@ impl Item {
             | Self::AlphaPattern(geometry, _)
             | Self::Tile(geometry, ..)
             | Self::Material(geometry, _) => Some(geometry),
+            #[cfg(target_arch = "wasm32")]
+            Self::WebVideo(geometry, ..) => Some(geometry),
             Self::Layer(..) => None,
         }
     }
@@ -339,6 +343,12 @@ impl DrawCommand for Item {
                     sampling: *sampling,
                     premultiplied: bitmap.premultiplied,
                 }),
+            },
+            #[cfg(target_arch = "wasm32")]
+            Self::WebVideo(geometry, frame, id) => Command::Draw {
+                geometry,
+                projection: None,
+                image: Some(Image::WebVideo { frame, id: *id }),
             },
             Self::Texture(geometry, view, sampling, premultiplied) => Command::Draw {
                 geometry,
@@ -1204,6 +1214,19 @@ impl Canvas {
     }
 
     /// Sample a straight-alpha texture owned by the device used to render this canvas.
+    #[cfg(target_arch = "wasm32")]
+    pub fn web_video(
+        &self,
+        bounds: Rect,
+        frame: &wgpu::ExternalImageSource,
+        id: u32,
+        opacity: f32,
+    ) {
+        self.image_quad(bounds, opacity, |geometry| {
+            Item::WebVideo(geometry, Box::new(frame.clone()), id)
+        });
+    }
+
     pub fn image_view(
         &self,
         bounds: Rect,

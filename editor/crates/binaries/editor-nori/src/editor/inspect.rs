@@ -1,16 +1,18 @@
 //! The inspector and main preview share a playback clock, but render different content.
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::gpu::VideoStream;
 use panko_core::Time;
 use shrimply_inspector_core::{
     InspectorTarget,
     preview::{self, Preview},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::CaptureTarget;
 
 #[cfg(target_os = "macos")]
 use shrimply_preview_render_metal::{spawn_inspection_worker, spawn_snapshot_worker};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 use shrimply_preview_render_vulkan::worker::{spawn_inspection_worker, spawn_snapshot_worker};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -20,11 +22,13 @@ pub enum Player {
     Waveform,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Inspection {
     pub target: InspectorTarget,
     pub video: Option<Video>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Video {
     pub(crate) media: PreviewMedia<VideoFrame>,
     surface: Surface,
@@ -34,6 +38,7 @@ pub struct Video {
     pub error: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Video {
     fn new(session: &EditorSession, capture: CaptureTarget) -> Self {
         let media = PreviewMedia::new(
@@ -113,6 +118,7 @@ impl Video {
 }
 
 impl Editor {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn stop_previews(&mut self) {
         self.inspect(false);
         self.frame = None;
@@ -122,6 +128,7 @@ impl Editor {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn inspect(&mut self, visible: bool) {
         if self.inspection.as_ref().map(|i| &i.target) == visible.then_some(&self.document.target) {
             return;
@@ -241,121 +248,130 @@ impl Transport<'_> {
 
 use shrimply_project_document::project::Project;
 
-pub struct RevisionWindow {
-    pub controls: crate::view::editor::PlaybackControls,
-    pub rail_visible: ReadSignal<bool>,
-    preferences: preferences::SharedPreferences,
-    pub render_prefs: Rc<RefCell<preferences::PreferencesSnapshot>>,
-    pub title: String,
-    pub started: Instant,
-    loading: Option<nori_signals::Task<Result<Project, String>>>,
-    pub playback: Option<Playback>,
-    pub error: Option<String>,
-}
-
-impl RevisionWindow {
-    pub fn new(
-        title: String,
-        task: nori_signals::Task<Result<Project, String>>,
-        editor: &Editor,
-        mount: &nori_ui::Mount,
-    ) -> Self {
-        Self {
-            controls: crate::view::editor::PlaybackControls::new(
-                mount,
-                editor.session.preferences.clone(),
-                editor.guides.clone(),
-            ),
-            rail_visible: editor.rail_visible.clone(),
-            title,
-            started: Instant::now(),
-            preferences: editor.session.preferences.clone(),
-            render_prefs: editor.render_prefs.clone(),
-            loading: Some(task),
-            playback: None,
-            error: None,
-        }
+#[cfg(not(target_arch = "wasm32"))]
+pub use revision::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod revision {
+    use super::*;
+    pub struct RevisionWindow {
+        pub controls: crate::view::editor::PlaybackControls,
+        pub rail_visible: ReadSignal<bool>,
+        preferences: preferences::SharedPreferences,
+        pub render_prefs: Rc<RefCell<preferences::PreferencesSnapshot>>,
+        pub title: String,
+        pub started: Instant,
+        loading: Option<nori_signals::Task<Result<Project, String>>>,
+        pub playback: Option<Playback>,
+        pub error: Option<String>,
     }
-    pub fn poll(&mut self, window: &winit::window::Window) -> bool {
-        if let Some(project) = self.loading.as_ref().and_then(nori_signals::Task::try_take) {
-            self.loading = None;
-            match project.and_then(|project| Playback::new(project, &self.preferences)) {
-                Ok(playback) => {
-                    self.title = format!("{} — {}", playback.project.borrow().name, self.title);
-                    window.set_title(&format!(
-                        "{} — {}",
-                        self.title,
-                        shrimply_i18n::text("Read Only")
-                    ));
-                    self.playback = Some(playback);
-                }
-                Err(message) => self.error = Some(message),
+
+    impl RevisionWindow {
+        pub fn new(
+            title: String,
+            task: nori_signals::Task<Result<Project, String>>,
+            editor: &Editor,
+            mount: &nori_ui::Mount,
+        ) -> Self {
+            Self {
+                controls: crate::view::editor::PlaybackControls::new(
+                    mount,
+                    editor.session.preferences.clone(),
+                    editor.guides.clone(),
+                ),
+                rail_visible: editor.rail_visible.clone(),
+                title,
+                started: Instant::now(),
+                preferences: editor.session.preferences.clone(),
+                render_prefs: editor.render_prefs.clone(),
+                loading: Some(task),
+                playback: None,
+                error: None,
             }
-            return true;
         }
-        let Some(playback) = self.playback.as_mut() else {
-            return false;
-        };
-        player_state::tick(&playback.state);
-        if let Some(error) = playback.audio.take_failure() {
-            player_state::set_playing(&playback.state, false);
-            self.error = Some(error);
-            return true;
-        }
-        playback.video.poll()
-            || playback.video.pending
-            || player_state::snapshot(&playback.state).playing
-    }
-}
-
-pub struct Playback {
-    pub state: player_state::SharedPlayerState,
-    project: Rc<RefCell<Project>>,
-    audio: Rc<shrimply_audio_engine::AudioPlayer>,
-    pub video: Video,
-}
-
-impl Playback {
-    fn new(project: Project, preferences: &preferences::SharedPreferences) -> Result<Self, String> {
-        let state = player_state::new(project.duration(), project.fps);
-        let project = Rc::new(RefCell::new(project));
-        let audio =
-            shrimply_cross_ui_core::editor::connect_audio(&project, &state, Arc::default())?;
-        let media = PreviewMedia::new(
-            project.clone(),
-            state.clone(),
-            None,
-            preferences.clone(),
-            true,
-            spawn_snapshot_worker,
-        );
-        let video = Video::from_media(media, &timeline::selection_state::new());
-        Ok(Self {
-            state,
-            project,
-            audio,
-            video,
-        })
-    }
-
-    pub fn preview(&mut self) -> ProjectPreview<'_> {
-        ProjectPreview {
-            project: &self.project,
-            player_state: &self.state,
-            selection: None,
-            media: &self.video.media,
-            surface: &mut self.video.surface,
-            frame: self.video.frame.as_ref(),
-            stream: Some(&mut self.video.stream),
-            fullscreen: false,
+        pub fn poll(&mut self, window: &winit::window::Window) -> bool {
+            if let Some(project) = self.loading.as_ref().and_then(nori_signals::Task::try_take) {
+                self.loading = None;
+                match project.and_then(|project| Playback::new(project, &self.preferences)) {
+                    Ok(playback) => {
+                        self.title = format!("{} — {}", playback.project.borrow().name, self.title);
+                        window.set_title(&format!(
+                            "{} — {}",
+                            self.title,
+                            shrimply_i18n::text("Read Only")
+                        ));
+                        self.playback = Some(playback);
+                    }
+                    Err(message) => self.error = Some(message),
+                }
+                return true;
+            }
+            let Some(playback) = self.playback.as_mut() else {
+                return false;
+            };
+            player_state::tick(&playback.state);
+            if let Some(error) = playback.audio.take_failure() {
+                player_state::set_playing(&playback.state, false);
+                self.error = Some(error);
+                return true;
+            }
+            playback.video.poll()
+                || playback.video.pending
+                || player_state::snapshot(&playback.state).playing
         }
     }
-}
 
-impl Drop for Playback {
-    fn drop(&mut self) {
-        player_state::set_playing(&self.state, false);
-        self.video.frame = None;
-        self.video.media.stop_and_wait();
+    pub struct Playback {
+        pub state: player_state::SharedPlayerState,
+        project: Rc<RefCell<Project>>,
+        audio: Rc<shrimply_audio_engine::AudioPlayer>,
+        pub video: Video,
+    }
+
+    impl Playback {
+        fn new(
+            project: Project,
+            preferences: &preferences::SharedPreferences,
+        ) -> Result<Self, String> {
+            let state = player_state::new(project.duration(), project.fps);
+            let project = Rc::new(RefCell::new(project));
+            let audio =
+                shrimply_cross_ui_core::editor::connect_audio(&project, &state, Arc::default())?;
+            let media = PreviewMedia::new(
+                project.clone(),
+                state.clone(),
+                None,
+                preferences.clone(),
+                true,
+                spawn_snapshot_worker,
+            );
+            let video = Video::from_media(media, &timeline::selection_state::new());
+            Ok(Self {
+                state,
+                project,
+                audio,
+                video,
+            })
+        }
+
+        pub fn preview(&mut self) -> ProjectPreview<'_> {
+            ProjectPreview {
+                project: &self.project,
+                player_state: &self.state,
+                selection: None,
+                media: &self.video.media,
+                surface: &mut self.video.surface,
+                frame: self.video.frame.as_ref(),
+                stream: Some(&mut self.video.stream),
+                fullscreen: false,
+            }
+        }
+    }
+
+    impl Drop for Playback {
+        fn drop(&mut self) {
+            player_state::set_playing(&self.state, false);
+            self.video.frame = None;
+            self.video.media.stop_and_wait();
+        }
     }
 }

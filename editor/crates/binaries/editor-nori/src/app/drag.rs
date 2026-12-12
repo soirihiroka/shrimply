@@ -3,7 +3,7 @@ use nori_ui::{
     ControlEvent,
     drag::{DragDrop, DropTarget, Operation},
 };
-use shrimply_timeline_nori::external_content::ExternalDrop;
+
 use winit::window::CursorIcon;
 
 impl App {
@@ -58,10 +58,10 @@ impl App {
         if release {
             let transfer = self.ui.drag.release(point, tracks, accepts);
             if let Some(transfer) = transfer {
-                if let Err(error) = editor.timeline.perform_external_drop(
-                    ExternalDrop::ProjectFile(transfer.payload),
-                    Some(transfer.point),
-                ) {
+                if let Err(error) = editor
+                    .timeline
+                    .drop_bin_files(transfer.payload, transfer.point)
+                {
                     self.report(error);
                 }
             } else {

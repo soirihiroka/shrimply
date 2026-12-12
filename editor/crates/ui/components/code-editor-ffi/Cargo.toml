@@ -4,7 +4,8 @@ version.workspace = true
 edition = "2024"
 
 [features]
-nori = ["copilot", "dep:nori-ui"]
+nori = ["copilot", "nori-field"]
+nori-field=["dep:nori-ui"]
 copilot = ["dep:serde_json", "dep:shrimply-components-core", "dep:shrimply-project-evaluation"]
 
 [dependencies]

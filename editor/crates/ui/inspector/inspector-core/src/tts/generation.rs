@@ -27,25 +27,53 @@ impl GenerationTask {
         let worker_cancellation = cancellation.clone();
         let server_url = server_url.to_string();
         let (sender, receiver) = mpsc::channel();
-        let messages=sender.clone();
-        let token=cancellation.clone();
-        let progress=move |message:&str| messages.send(GenerationEvent::Progress(message.to_string())).is_ok() && !token.is_cancelled();
+        let messages = sender.clone();
+        let token = cancellation.clone();
+        let progress = move |message: &str| {
+            messages
+                .send(GenerationEvent::Progress(message.to_string()))
+                .is_ok()
+                && !token.is_cancelled()
+        };
         #[cfg(not(target_arch = "wasm32"))]
-std::thread::spawn(move || {
-            let result=super::generate_in(&directory,&server_url,&worker_cancellation,&model,&settings,progress);
-            let _=sender.send(GenerationEvent::Done(result));
+        std::thread::spawn(move || {
+            let result = super::generate_in(
+                &directory,
+                &server_url,
+                &worker_cancellation,
+                &model,
+                &settings,
+                progress,
+            );
+            let _ = sender.send(GenerationEvent::Done(result));
         });
         #[cfg(target_arch = "wasm32")]
-wasm_bindgen_futures::spawn_local(async move{
-            let result=async{
-                let request=shrimply_tts::speech_request(&model,&settings)?;
-                let speech=shrimply_tts::synthesize_async(&server_url,&worker_cancellation,&request,progress).await?;
-                let audio=hound::WavReader::new(&speech.wav[..]).map_err(|e|e.to_string())?;
-                let duration=shrimply_project_document::project::Time::from_fraction(audio.duration().into(),audio.spec().sample_rate.into());
-                let file=shrimply_project_document::project::Asset::from_bytes(format!("{}-{}.wav",request.filename,uuid::Uuid::new_v4()),speech.wav);
-                Ok(TtsGeneration{audio:super::GeneratedWav{file,duration},speed_factor:speech.speed_factor})
-            }.await;
-            let _=sender.send(GenerationEvent::Done(result));
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = async {
+                let request = shrimply_tts::speech_request(&model, &settings)?;
+                let speech = shrimply_tts::synthesize_async(
+                    &server_url,
+                    &worker_cancellation,
+                    &request,
+                    progress,
+                )
+                .await?;
+                let audio = hound::WavReader::new(&speech.wav[..]).map_err(|e| e.to_string())?;
+                let duration = shrimply_project_document::project::Time::from_fraction(
+                    audio.duration().into(),
+                    audio.spec().sample_rate.into(),
+                );
+                let file = shrimply_project_document::project::Asset::from_bytes(
+                    format!("{}-{}.wav", request.filename, uuid::Uuid::new_v4()),
+                    speech.wav,
+                );
+                Ok(TtsGeneration {
+                    audio: super::GeneratedWav { file, duration },
+                    speed_factor: speech.speed_factor,
+                })
+            }
+            .await;
+            let _ = sender.send(GenerationEvent::Done(result));
         });
         Ok(Self {
             cancellation,

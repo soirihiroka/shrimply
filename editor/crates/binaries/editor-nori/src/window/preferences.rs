@@ -13,6 +13,7 @@ type PortalSettings = std::sync::Arc<std::sync::Mutex<AppearanceSettings>>;
 
 pub struct Preferences {
     pub buttons: WindowButtons,
+    #[cfg(not(target_arch = "wasm32"))]
     pub wallpaper: Option<super::wallpaper::Source>,
     pub cursor_size: f32,
     pub blink: nori_ui::text_entry::CursorBlink,
@@ -28,7 +29,9 @@ pub struct Preferences {
 
 impl Preferences {
     pub fn watch(proxy: &EventLoopProxy<Event>) -> Self {
-        let layout = if cfg!(target_os = "macos") {
+        let layout = if cfg!(target_arch = "wasm32") {
+            ":"
+        } else if cfg!(target_os = "macos") {
             "close,minimize,maximize:"
         } else if cfg!(windows) {
             ":minimize,maximize,close"
@@ -37,6 +40,7 @@ impl Preferences {
         };
         let preferences = Self {
             buttons: WindowButtons::from_layout(layout),
+            #[cfg(not(target_arch = "wasm32"))]
             wallpaper: None,
             cursor_size: 24.,
             blink: Default::default(),

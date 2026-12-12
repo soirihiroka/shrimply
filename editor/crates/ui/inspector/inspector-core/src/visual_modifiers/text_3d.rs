@@ -287,7 +287,7 @@ fn font_axes(value: &Text3dModifier) -> Vec<crate::font_cache::FontAxis> {
     let Some(family) = value.font_families.first() else {
         return Vec::new();
     };
-    let capabilities=crate::font_cache::capabilities(family);
+    let capabilities = crate::font_cache::capabilities(family);
     capabilities
         .axes
         .into_iter()

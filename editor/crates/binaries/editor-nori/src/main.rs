@@ -65,5 +65,25 @@ fn main() {
     std::panic::set_hook(Box::new(|e| {
         web_sys::console::error_1(&e.to_string().into())
     }));
-    app::run().expect("launch Shrimply");
+    wasm_bindgen_futures::spawn_local(async {
+        ika::video::configure_worker("./ika-video-worker.js".into()).expect("Ika video worker");
+        let gpu = gpu::Gpu::for_canvas(canvas())
+            .await
+            .expect("WebGPU is required by Shrimply");
+        let font = shrimply_inspector_core::font_cache::activate_browser_family("Noto Sans").await;
+        font.expect("Load Shrimply interface font");
+        ika::fonts::portable::configure_web_fonts("Noto Sans", "Noto Sans");
+        app::run(gpu).expect("launch Shrimply");
+    });
+}
+#[cfg(target_arch = "wasm32")]
+fn canvas() -> web_sys::HtmlCanvasElement {
+    use wasm_bindgen::JsCast;
+    web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .get_element_by_id("shrimply")
+        .expect("Shrimply canvas")
+        .unchecked_into()
 }

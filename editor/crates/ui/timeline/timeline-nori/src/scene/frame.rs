@@ -107,7 +107,6 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     let project = preview_project.as_ref().unwrap_or(&source_project);
     let virtual_tracks = active_virtual_tracks(
         runtime.dragged_group.as_ref(),
-        #[cfg(not(target_arch = "wasm32"))]
         runtime.import_preview.as_ref(),
     );
     let track_content_height = timeline_track_content_height(project, &virtual_tracks);
@@ -129,8 +128,13 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     #[cfg(not(target_arch = "wasm32"))]
     let (active_video_recording_key, live_video_recording) = runtime.video_recording_draw();
     #[cfg(target_arch = "wasm32")]
-    let (active_video_recording_key, live_video_recording, live_recording) =
-        (None, None, None::<LiveRecordingDraw>);
+    let (active_video_recording_key, live_video_recording, live_recording) = (
+        runtime
+            .recording_key
+            .filter(|key| key.kind == TrackKind::Video),
+        None,
+        None::<LiveRecordingDraw>,
+    );
     let mut track_control_draw = TrackControlDraw {
         animation_active: &mut runtime.track_controls_animating,
         buttons: &mut runtime.track_buttons,
@@ -147,7 +151,9 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             .as_ref()
             .map(|recording| recording.key),
         #[cfg(target_arch = "wasm32")]
-        active_audio_recording_key: None,
+        active_audio_recording_key: runtime
+            .recording_key
+            .filter(|key| key.kind == TrackKind::Audio),
         active_video_recording_key,
     };
     let selected_items = selected_timeline_items(selection_state);
@@ -189,7 +195,6 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             transition_drag: runtime.transition_drag.as_ref(),
             clip_transition_drag: runtime.clip_transition_drag.as_ref(),
             focused_transition: focused_timeline_transition(selection_state, project),
-            #[cfg(not(target_arch = "wasm32"))]
             import_preview: runtime.import_preview.as_ref(),
             #[cfg(not(target_arch = "wasm32"))]
             text_drop_preview: runtime.text_drop_preview.as_ref(),

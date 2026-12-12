@@ -133,7 +133,7 @@ impl PreparedVectorMorph {
                 &self.source
             },
             target_side,
-            opacity: shrimply_render_core::math::lerp(source_opacity, target_opacity, progress),
+            opacity: panko_media::lerp(source_opacity, target_opacity, progress),
         }
     }
 }

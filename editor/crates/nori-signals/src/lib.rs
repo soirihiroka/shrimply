@@ -1,11 +1,38 @@
-//! Batched signals and effects for UI state owned by a native event loop.
+//! Batched signals and effects for UI state owned by the host event loop.
 
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 
-type Completion = Box<dyn FnMut() -> bool>;
+mod future;
+pub use future::{AsyncAction, LocalTask};
+
+#[cfg(target_arch = "wasm32")]
+use std::rc::Rc as Shared;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc as Shared;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(not(target_arch = "wasm32"))]
+type Callback = Box<dyn Fn() + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+type Callback = Box<dyn Fn()>;
+
+// Signal writes and worker notifications share a single event-loop request.
+struct Wakeup {
+    scheduled: AtomicBool,
+    callback: Callback,
+}
+
+impl Wakeup {
+    fn request(&self) {
+        if !self.scheduled.swap(true, Ordering::AcqRel) {
+            (self.callback)();
+        }
+    }
+}
+
 type Work = Box<dyn FnOnce()>;
 type Compute = Box<dyn FnMut() -> Option<Work>>;
 type Subscribers = RefCell<Vec<Weak<EffectNode>>>;
@@ -20,11 +47,11 @@ thread_local! {
 pub struct Runtime(Rc<Scheduler>);
 
 struct Scheduler {
-    schedule_flush: Box<dyn Fn()>,
-    scheduled: Cell<bool>,
+    wakeup: Shared<Wakeup>,
     flush_state: Cell<FlushState>,
     writes: RefCell<Vec<Work>>,
-    completions: RefCell<Vec<Completion>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    futures: future::native::Queue,
     derived: RefCell<Vec<Weak<EffectNode>>>,
     effects: RefCell<Vec<Weak<EffectNode>>>,
 }
@@ -38,13 +65,28 @@ enum FlushState {
 
 impl Runtime {
     /// The callback must arrange a later call to `flush` on the same UI thread.
+    /// Native futures may wake from any thread. Only the wake callback
+    /// crosses threads, never the runtime, signals or futures themselves.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new(schedule_flush: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::with_schedule(Box::new(schedule_flush))
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn new(schedule_flush: impl Fn() + 'static) -> Self {
+        Self::with_schedule(Box::new(schedule_flush))
+    }
+
+    fn with_schedule(callback: Callback) -> Self {
         Self(Rc::new(Scheduler {
-            schedule_flush: Box::new(schedule_flush),
-            scheduled: Cell::new(false),
+            wakeup: Shared::new(Wakeup {
+                callback,
+                scheduled: AtomicBool::new(false),
+            }),
             flush_state: Cell::new(FlushState::Idle),
             writes: RefCell::default(),
-            completions: RefCell::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            futures: Default::default(),
             derived: RefCell::default(),
             effects: RefCell::default(),
         }))
@@ -153,12 +195,9 @@ impl Runtime {
             }
         }
         let _flushing = FlushGuard(&scheduler.flush_state);
-        scheduler.scheduled.set(false);
-        let mut pending = scheduler.completions.take();
-        pending.retain_mut(|poll| !poll());
-        if !pending.is_empty() {
-            scheduler.completions.borrow_mut().extend(pending);
-        }
+        scheduler.wakeup.scheduled.store(false, Ordering::Release);
+        #[cfg(not(target_arch = "wasm32"))]
+        scheduler.futures.poll_ready();
         let mut passes = 0;
         while !scheduler.writes.borrow().is_empty()
             || !scheduler.effects.borrow().is_empty()
@@ -206,8 +245,8 @@ impl Runtime {
 
 impl Scheduler {
     fn schedule(&self) {
-        if self.flush_state.get() == FlushState::Idle && !self.scheduled.replace(true) {
-            (self.schedule_flush)();
+        if self.flush_state.get() == FlushState::Idle {
+            self.wakeup.request();
         }
     }
 }
@@ -481,7 +520,7 @@ pub struct Resource<T> {
     read: ReadSignal<Option<T>>,
     runtime: Runtime,
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
-    owner: std::sync::Arc<()>,
+    operation: Option<future::Operation>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -503,7 +542,7 @@ impl Scope {
 /// A single-consumer worker for results that must move to the UI thread.
 /// Dropping the task discards an outstanding result just like a resource.
 pub struct Task<T> {
-    ready: Resource<()>,
+    _task: LocalTask,
     result: Rc<Cell<Option<T>>>,
 }
 
@@ -511,7 +550,7 @@ pub struct Task<T> {
 impl<T> Task<T> {
     pub fn try_take(&self) -> Option<T> {
         assert_write_phase();
-        self.ready.is_ready().then(|| self.result.take()).flatten()
+        self.result.take()
     }
 }
 
@@ -522,10 +561,14 @@ impl Runtime {
         wake: impl Fn() + Send + Sync + 'static,
         compute: impl FnOnce() -> T + Send + 'static,
     ) -> Task<T> {
+        assert_write_phase();
         let result = Rc::new(Cell::new(None));
         let target = result.clone();
-        let ready = self.resource_with(wake, compute, move |value| target.set(Some(value)));
-        Task { ready, result }
+        let response = worker(compute, wake);
+        Task {
+            _task: self.spawn_local(async move { target.set(Some(response.await)) }),
+            result,
+        }
     }
 
     pub fn resource<T: Send + PartialEq + 'static>(
@@ -548,7 +591,7 @@ impl Runtime {
             read: self.create_signal(None).0,
             runtime: self.clone(),
             wake: std::sync::Arc::new(wake),
-            owner: std::sync::Arc::new(()),
+            operation: None,
         };
         resource.reload_with(compute, settle);
         resource
@@ -577,48 +620,52 @@ impl<T: PartialEq + 'static> Resource<T> {
         compute: impl FnOnce() -> U + Send + 'static,
         settle: impl FnOnce(U) -> T + 'static,
     ) {
-        let mut settle = Some(settle);
-        use std::{panic, sync::mpsc};
         assert_write_phase();
-        self.owner = std::sync::Arc::new(());
-        let owner = std::sync::Arc::downgrade(&self.owner);
-        let current = owner.clone();
-        let signal = Rc::downgrade(&self.read.0);
-        let (sender, receiver) = mpsc::sync_channel(1);
+        self.operation.take();
         let wake = self.wake.clone();
-        rayon::spawn(move || {
-            if current.strong_count() == 0 {
-                return;
-            }
-            let result = panic::catch_unwind(panic::AssertUnwindSafe(compute));
-            if current.strong_count() > 0 && sender.send(result).is_ok() {
-                wake();
-            }
-        });
-        self.runtime
-            .0
-            .completions
-            .borrow_mut()
-            .push(Box::new(move || {
-                if owner.upgrade().is_none() {
-                    return true;
-                }
-                match receiver.try_recv() {
-                    Ok(Ok(value)) => {
-                        if let Some(signal) = signal.upgrade() {
-                            let next = settle.take().expect("pending resource")(value);
-                            if owner.strong_count() > 0 {
-                                signal.commit(Some(next));
-                            }
-                        }
-                        true
-                    }
-                    Ok(Err(error)) => panic::resume_unwind(error),
-                    Err(mpsc::TryRecvError::Empty) => false,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        panic!("Nori worker stopped before sending its result")
-                    }
-                }
-            }));
+        let result = worker(compute, move || wake());
+        let signal = self.read.0.clone();
+        self.operation = Some(
+            self.runtime
+                .operation(async move { settle(result.await) }, move |next| {
+                    signal.commit(Some(next))
+                }),
+        );
+    }
+}
+
+/// Await blocking work from a UI future without moving UI state off-thread.
+/// Dropping the future discards late results. Work already running may finish.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn run_blocking<T: Send + 'static>(compute: impl FnOnce() -> T + Send + 'static) -> T {
+    worker(compute, || {}).await
+}
+
+// Resources start loading at creation, even before the first UI flush.
+#[cfg(not(target_arch = "wasm32"))]
+fn worker<T: Send + 'static>(
+    compute: impl FnOnce() -> T + Send + 'static,
+    wake: impl FnOnce() + Send + 'static,
+) -> impl Future<Output = T> {
+    use std::panic::{self, AssertUnwindSafe};
+    let (sender, receiver) = async_channel::bounded(1);
+    rayon::spawn(move || {
+        if sender.is_closed() {
+            return;
+        }
+        let result = panic::catch_unwind(AssertUnwindSafe(compute));
+        if sender.try_send(result).is_ok() {
+            wake();
+        }
+    });
+    async move {
+        match receiver
+            .recv()
+            .await
+            .expect("Nori worker stopped before sending its result")
+        {
+            Ok(value) => value,
+            Err(error) => panic::resume_unwind(error),
+        }
     }
 }

@@ -2,7 +2,7 @@ use super::{Action, App, Screen, TextField};
 use crate::window::clipboard;
 use nori_ui::text_entry::Movement;
 use panko::Vec2;
-use std::time::Instant;
+use web_time::Instant;
 use winit::keyboard::{Key, NamedKey};
 
 impl App {

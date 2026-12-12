@@ -26,8 +26,8 @@ pub(super) enum OptionField {
 #[derive(Clone)]
 pub(super) struct Request {
     pub name: String,
-    settings: ProjectSettings,
-    tags: Vec<String>,
+    pub(super) settings: ProjectSettings,
+    pub(super) tags: Vec<String>,
 }
 
 pub(crate) struct Draft {
@@ -48,7 +48,10 @@ impl Dialog {
     pub(super) fn create_project() -> Self {
         let mut dialog = Self::new(text("Create Project"), Vec::new());
         dialog.creation = Some(Box::new(Draft {
+            #[cfg(not(target_arch = "wasm32"))]
             servers: launcher::project_servers(),
+            #[cfg(target_arch = "wasm32")]
+            servers: Vec::new(),
             location: 0,
             locked: false,
             settings: ProjectSettings::default(),
@@ -210,11 +213,15 @@ impl App {
             settings: draft.settings,
             tags: edit_tags(&draft.tags, TagEdit::Add(fields[TAG].text())),
         });
+        #[cfg(not(target_arch = "wasm32"))]
         let server = draft
             .location
             .checked_sub(1)
             .map(|index| draft.servers[index].clone());
         self.pop_modal();
+        #[cfg(target_arch = "wasm32")]
+        self.open_path(PathAction::New(request));
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(server) = server {
             self.create_launcher_project(launcher::ProjectLocation::Remote(server), request);
         } else {
@@ -223,6 +230,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn create_launcher_project(
         &self,
         location: launcher::ProjectLocation,

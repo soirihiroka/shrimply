@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 mod preview;
 use super::*;
 use crate::app::property;
@@ -87,13 +88,19 @@ pub(super) fn draw(
                     .revision(),
             )
         });
+    #[cfg(not(target_arch = "wasm32"))]
     let player = editor
         .inspection
         .as_ref()
         .map(|_| player_state::snapshot(&editor.session.player_state));
+    #[cfg(not(target_arch = "wasm32"))]
     let range = player.and_then(|_| editor.playback_range(crate::editor::Player::Inspect));
+    #[cfg(not(target_arch = "wasm32"))]
     let gpu = &mut *ctx.gpu;
+    #[cfg(not(target_arch = "wasm32"))]
     let scale = ctx.scale;
+    #[cfg(target_arch = "wasm32")]
+    let player = None;
     let mut list = List {
         state: &mut editor.inspector_state,
         edit: editor.property_edit.as_mut(),
@@ -201,6 +208,7 @@ pub(super) fn draw(
                     let page = Rect::from_min_max(vec2(bounds.left(), content.top()), bounds.max);
                     ui.with_clip(page, |ui| editor.code.draw(ui, page));
                 } else {
+                    #[cfg(not(target_arch = "wasm32"))]
                     if let (Some(inspection), Some(player)) = (&mut editor.inspection, player) {
                         let full =
                             Rect::from_min_max(vec2(bounds.left(), content.top()), bounds.max);
@@ -224,7 +232,10 @@ pub(super) fn draw(
                     let viewport =
                         Rect::from_min_max(vec2(bounds.left(), content.top()), bounds.max);
                     ctx.state.scroll_top = viewport.top() - bounds.top();
+                    #[cfg(not(target_arch = "wasm32"))]
                     let padding = vec2(inset, if editor.inspection.is_none() { 4. } else { 0. });
+                    #[cfg(target_arch = "wasm32")]
+                    let padding = vec2(inset, 4.);
                     nori_ui::ScrollView::new(viewport)
                         .padding(padding)
                         .show(ui, |ui, content| {

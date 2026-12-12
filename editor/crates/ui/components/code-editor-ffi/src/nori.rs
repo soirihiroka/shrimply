@@ -1,5 +1,7 @@
 //! One interactive Ika surface for script and property-expression editors.
-use crate::{Editor, copilot::Inline};
+use crate::Editor;
+#[cfg(feature = "copilot")]
+use crate::copilot::Inline;
 use nori_ui::{
     Frame, ResolvedTheme, Role, ScrollAxes,
     canvas::{Affine2, Rect},
@@ -9,6 +11,7 @@ use std::hash::Hash;
 
 pub struct CodeField {
     pub editor: Editor,
+    #[cfg(feature = "copilot")]
     pub inline: Option<Inline>,
     pub to_local: Affine2,
     pub caret: Rect,
@@ -17,9 +20,10 @@ pub struct CodeField {
 }
 
 impl CodeField {
-    pub fn new(editor: Editor, inline: Option<Inline>) -> Self {
+    pub fn new(editor: Editor, #[cfg(feature = "copilot")] inline: Option<Inline>) -> Self {
         Self {
             editor,
+            #[cfg(feature = "copilot")]
             inline,
             to_local: Affine2::IDENTITY,
             caret: Rect::default(),
@@ -45,6 +49,7 @@ impl CodeField {
         self.editor.changed()
     }
 
+    #[cfg(feature = "copilot")]
     pub fn poll(&mut self) -> bool {
         self.inline
             .as_mut()
@@ -80,11 +85,14 @@ impl CodeField {
         if let Some(at) = deadline {
             ui.controls.redraw_at(at);
         }
+        #[cfg(feature = "copilot")]
         let ghost = self.inline.as_mut().and_then(|inline| inline.ghost(editor));
         ui.controls.animating |= editor.tick().1;
         let canvas = ui.painter.canvas();
         canvas.save();
         canvas.translate(bounds.min);
+        #[cfg(not(feature = "copilot"))]
+        let ghost = None;
         let result = editor.draw_with_inline(canvas, ghost);
         canvas.restore();
         if let Err(error) = result {

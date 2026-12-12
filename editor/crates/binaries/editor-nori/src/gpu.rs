@@ -1,12 +1,14 @@
 use ika::gpu::{
     canvas::Canvas,
-    scene::{GpuRenderer, SurfacePresenter, set_shared_device},
+    scene::{GpuRenderer, SurfacePresenter},
     wgpu,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use nori_winit::popup::{PopupLayout, PopupSpace, PopupWindow};
 use panko::{Affine2, Color, Vec2};
 use shrimply_components_nori::Rect;
 use winit::event_loop::ActiveEventLoop;
+#[cfg(not(target_arch = "wasm32"))]
 struct Popup {
     window: Arc<PopupWindow>,
     request: (PopupLayout, f32, Vec2),
@@ -21,32 +23,35 @@ use winit::window::Window;
 
 #[cfg(target_os = "macos")]
 pub use shrimply_preview_render_metal::Frame as VideoFrame;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 pub use shrimply_preview_render_vulkan::worker::Frame as VideoFrame;
 
 #[cfg(target_os = "macos")]
 pub type VideoStream = Option<(VideoFrame, wgpu::TextureView)>;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 pub use ika_video_render::preview::VideoStream;
 
 pub struct Gpu {
     instance: wgpu::Instance,
     surface_adapter: wgpu::Adapter,
+    #[cfg(not(target_arch = "wasm32"))]
     popup: Option<Popup>,
     presenter: SurfacePresenter,
     pub renderer: GpuRenderer,
     pub adapter: wgpu::AdapterInfo,
     pub transparent_surface: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     pub backdrop: crate::window::wallpaper::Backdrop,
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
     pub video: Option<ika_video_render::preview::Composition>,
     #[cfg(target_os = "macos")]
     video: VideoStream,
 }
 
 impl Gpu {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(window: Arc<Window>, editing: bool) -> Result<Self, String> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
         if editing {
             let video = ika_video_render::preview::Composition::new()?;
             let context = shrimply_gpu_vulkan::shared_context(video.device_uuid())?;
@@ -75,13 +80,37 @@ impl Gpu {
         } else {
             compatible_adapter(&instance, &surface)?
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
         let adapter = compatible_adapter(&instance, &surface)?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Nori editor"),
             ..Default::default()
         }))
         .map_err(|error| error.to_string())?;
+        Self::with_surface(surface, &instance, &adapter, device, queue)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub async fn for_canvas(canvas: web_sys::HtmlCanvasElement) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+            .map_err(|e| e.to_string())?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Nori editor"),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
         Self::with_surface(surface, &instance, &adapter, device, queue)
     }
 
@@ -101,37 +130,46 @@ impl Gpu {
             .into_iter()
             .find(|mode| alpha_modes.contains(mode))
         };
+        #[cfg(target_arch = "wasm32")]
+        let formats = surface.get_capabilities(adapter).formats;
+        #[cfg(not(target_arch = "wasm32"))]
+        let formats = [
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ];
         let presenter = SurfacePresenter::with_alpha_mode(
             surface,
             adapter,
-            &[
-                wgpu::TextureFormat::Bgra8Unorm,
-                wgpu::TextureFormat::Rgba8Unorm,
-            ],
+            &formats,
             wgpu::PresentMode::Mailbox,
             alpha_mode,
         )?;
-        set_shared_device(device.clone(), queue.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        ika::gpu::scene::set_shared_device(device.clone(), queue.clone());
         Ok(Self {
             instance: instance.clone(),
             surface_adapter: adapter.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
             popup: None,
             renderer: GpuRenderer::new(device, queue, presenter.format()),
             adapter: adapter.get_info(),
             transparent_surface: alpha_mode.is_some(),
+            #[cfg(not(target_arch = "wasm32"))]
             backdrop: Default::default(),
             presenter,
+            #[cfg(not(target_arch = "wasm32"))]
             video: None,
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn video_view(
         &mut self,
         frame: Option<&VideoFrame>,
         mipmaps: bool,
         stream: Option<&mut VideoStream>,
     ) -> Result<Option<wgpu::TextureView>, String> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
         {
             let Some(video) = &mut self.video else {
                 return Ok(None);
@@ -183,15 +221,18 @@ impl Gpu {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn popup_offset(&self, id: winit::window::WindowId) -> Option<Vec2> {
         let popup = self.popup.as_ref()?;
         (popup.window.native()?.id() == id).then_some(popup.window.placement.offset)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn popup_closed(&self) -> bool {
         self.popup.as_ref().is_some_and(|p| p.window.closed())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn popup_frame(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -285,7 +326,10 @@ impl Gpu {
         })
     }
 
-    pub fn presenter_for(&self, window: Arc<Window>) -> Result<SurfacePresenter, String> {
+    pub fn presenter_for(
+        &self,
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+    ) -> Result<SurfacePresenter, String> {
         let surface = self
             .instance
             .create_surface(window)
@@ -309,6 +353,7 @@ impl Gpu {
         let main =
             self.presenter
                 .present_with(&mut self.renderer, canvas, clear, before_present)?;
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(popup) = &mut self.popup {
             if let Some(frame) = popup.frame.take() {
                 if !main && popup.backdrop.is_some() {
@@ -332,6 +377,7 @@ impl Gpu {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn compatible_adapter(
     instance: &wgpu::Instance,
     surface: &wgpu::Surface<'_>,

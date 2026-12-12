@@ -7,8 +7,10 @@ use super::{
     *,
 };
 use serde_json::{Value, json};
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(target_os = "macos"))]
 use shrimply_export_core::vulkan as backend;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_export_core::{
     media::Request,
     project::{self, Project},
@@ -16,14 +18,17 @@ use shrimply_export_core::{
 };
 #[cfg(target_os = "macos")]
 use shrimply_export_metal as backend;
+#[cfg(target_arch = "wasm32")]
+use shrimply_project_document::project::Project;
 
 pub(super) struct Page {
-    project: Project,
-    selected_audio: Option<Project>,
-    values: Value,
-    filename: String,
+    pub(super) project: Project,
+    pub(super) selected_audio: Option<Project>,
+    pub(super) values: Value,
+    pub(super) filename: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Page {
     fn request(&self) -> Result<Request, String> {
         Request::parse(&self.project, &self.values, backend::settings_backend())
@@ -36,11 +41,14 @@ impl Dialog {
         if let Some(id) = change["key"].as_str() {
             page.values[id] = change.get("value").unwrap_or(&change["values"][0]).clone();
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let mut schema = schema_for(
             &page.project,
             backend::settings_backend(),
             Some(&page.values),
         );
+        #[cfg(target_arch = "wasm32")]
+        let mut schema = page.browser_schema();
         self.title = text(&schema, "title").into();
         page.filename = text(&schema, "filename").into();
         page.values = schema["values"].take();
@@ -154,6 +162,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn choose_export(&mut self) -> Result<(), String> {
         let page = self
             .ui
@@ -175,6 +184,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn begin_export(&mut self, destination: PathBuf) -> Result<(), String> {
         let page = self
             .ui

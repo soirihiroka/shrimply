@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct Child {
     id: WindowId,
-    ui: Box<WindowState>,
+    pub(super) ui: Box<WindowState>,
     // A color picker edits its parent's screen. A revision owns its screen.
     screen: Option<Screen>,
 }
@@ -20,10 +20,7 @@ impl WindowState {
 
 impl App {
     pub(super) fn window_closed(&self) -> bool {
-        self.ui.closed
-            || self.ui.presenter.is_some()
-                && !self.ui.is_picker()
-                && !matches!(self.screen, Screen::Revision(_))
+        self.ui.closed || self.ui.presenter.is_some() && !self.ui.is_picker() && !self.is_revision()
     }
 
     pub(super) fn attach_window(
@@ -34,6 +31,7 @@ impl App {
     ) -> Box<WindowState> {
         let redraw = window.surface_handle();
         let host = redraw.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let adapter =
             access::Adapter::with_event_loop_proxy(event_loop, window.native(), self.proxy.clone());
         window.show(transparent);
@@ -42,6 +40,7 @@ impl App {
                 host.request_redraw()
             })),
             window: Some(window),
+            #[cfg(not(target_arch = "wasm32"))]
             access_adapter: Some(adapter),
             frame_reaction: Some(
                 self.reactive
@@ -51,6 +50,7 @@ impl App {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_picker_window(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -66,6 +66,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_revision(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -92,6 +93,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn child_window(
         &self,
         event_loop: &ActiveEventLoop,

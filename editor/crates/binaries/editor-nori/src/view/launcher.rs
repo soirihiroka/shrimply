@@ -65,15 +65,15 @@ pub(super) fn draw(
 }
 
 pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {
-    static LOGO: LazyLock<ika::svg::Svg> = LazyLock::new(|| {
+    thread_local! {static LOGO:ika::svg::Svg={
         ika::svg::Svg::parse(
             ika::icons::svg("dev.shrimply.Shrimply")
                 .expect("bundled Shrimply logo")
                 .as_bytes(),
         )
         .expect("valid Shrimply logo")
-    });
-    LOGO.draw(ui.painter.canvas(), ika_rect(bounds), 1.0)
+    };}
+    LOGO.with(|logo| logo.draw(ui.painter.canvas(), ika_rect(bounds), 1.0))
         .expect("draw Shrimply logo");
 }
 

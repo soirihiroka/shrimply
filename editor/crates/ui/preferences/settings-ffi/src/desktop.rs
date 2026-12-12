@@ -47,10 +47,7 @@ impl Settings {
         if self.nonfree.pending() {
             return true;
         }
-        self.blender.is_some()
-            || self.cli.is_some()
-            || self.copilot_login.is_some()
-            || self.copilot.pending()
+        self.blender.is_some() || self.cli.is_some() || self.copilot.pending()
     }
 
     pub(super) fn decorate(&mut self, store: &SharedPreferences, document: &mut Value) {
@@ -126,6 +123,7 @@ impl Settings {
             );
             groups.insert(0, group);
         }
+        super::copilot::poll();
         if let Some(login) = self.copilot_login {
             if let Some(state) = super::copilot::state(login) {
                 document["copilot_login"] = state;

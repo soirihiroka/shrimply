@@ -248,62 +248,32 @@ pub(super) fn panel_dialog(category: Page, document: &Value) -> Dialog {
         header_action: None,
     };
     let mut choices = panel.choices();
-    let mut groups =
-        groups
-            .iter()
-            .filter_map(|group| {
-                let mut rows = Vec::new();
-                for control in items(&group["controls"]) {
-                    rows.extend(rows_for(control, &mut choices));
-                }
-                if group["id"] == "settings:copilot" {
-                    let login = &document["copilot_login"];
-                    let notice = &login["notice"];
-                    if notice.is_object() {
-                        let mut controls = items(&notice["choices"])
-                            .iter()
-                            .map(|item| action_button(&mut choices, item))
-                            .collect::<Vec<_>>();
-                        controls.push(action_button(
-                            &mut choices,
-                            &json!({
-                                "label":notice["close_label"], "command":notice["command"]
-                            }),
-                        ));
-                        rows.push(Row::Setting {
-                            title: text(notice, "body").into(),
-                            subtitle: String::new(),
-                            controls,
-                        });
-                    } else if let Some(code) = login["code"].as_str() {
-                        let mut actions = vec![json!({
-                            "label":login["copy_label"],"command":{"copy_code":code}
-                        })];
-                        if let Some(url) = login["browserLink"].as_str() {
-                            actions.push(json!({
-                                "label":login["browser_label"],"command":{"browser_link":url}
-                            }));
-                        }
-                        rows.extend(rows_for(&json!({
-                        "widget":"action_row", "label":code, "subtitle":login["instruction"],
-                        "actions":actions
-                    }), &mut choices));
-                    }
-                }
-                let action = &group["header_action"];
-                let header = action.is_object().then(|| {
-                    let index = choices.len();
-                    choices.push(action_choice(action));
-                    (index, text(action, "icon").to_owned())
-                });
-                (!rows.is_empty() || header.is_some()).then(|| Group {
-                    layer: None,
-                    header,
-                    title: text(group, "label").into(),
-                    rows,
-                })
+    let mut groups = groups
+        .iter()
+        .filter_map(|group| {
+            let mut rows = Vec::new();
+            for control in items(&group["controls"]) {
+                rows.extend(rows_for(control, &mut choices));
+            }
+            if group["id"] == "settings:copilot"
+                && let Some(row) = copilot_prompt(&document["copilot_login"])
+            {
+                rows.extend(rows_for(&row, &mut choices));
+            }
+            let action = &group["header_action"];
+            let header = action.is_object().then(|| {
+                let index = choices.len();
+                choices.push(action_choice(action));
+                (index, text(action, "icon").to_owned())
+            });
+            (!rows.is_empty() || header.is_some()).then(|| Group {
+                layer: None,
+                header,
+                title: text(group, "label").into(),
+                rows,
             })
-            .collect::<Vec<_>>();
+        })
+        .collect::<Vec<_>>();
     if show_action {
         panel.header_action = Some(choices.len());
         choices.push(
@@ -343,6 +313,23 @@ pub(super) fn panel_dialog(category: Page, document: &Value) -> Dialog {
     panel.groups = groups;
     dialog.panel = Some(panel);
     dialog
+}
+
+fn copilot_prompt(login: &Value) -> Option<Value> {
+    let notice = &login["notice"];
+    let (title, subtitle, actions) = if notice.is_object() {
+        let mut actions = items(&notice["choices"]).to_vec();
+        actions.push(json!({"label":notice["close_label"],"command":notice["command"]}));
+        (text(notice, "body"), "", actions)
+    } else {
+        let code = login["code"].as_str()?;
+        let mut actions = vec![json!({"label":login["copy_label"],"command":{"copy_code":code}})];
+        if let Some(url) = login["browserLink"].as_str() {
+            actions.push(json!({"label":login["browser_label"],"command":{"browser_link":url}}));
+        }
+        (code, text(login, "instruction"), actions)
+    };
+    Some(json!({"widget":"action_row","label":title,"subtitle":subtitle,"actions":actions}))
 }
 
 pub(in crate::app) fn rows_for(control: &Value, choices: &mut Vec<Choice>) -> Vec<Row> {

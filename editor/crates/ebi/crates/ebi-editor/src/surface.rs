@@ -7,7 +7,7 @@ use nori::{scrollbar::Indicator, slider};
 use panko::Vec2;
 use std::{
     ops::{Deref, DerefMut, Range},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Clone, Copy)]
@@ -693,3 +693,5 @@ impl Editor {
 fn scrollbar_hover(bar: nori::scrollbar::Scrollbar, pointer: Option<Pointer>) -> (bool, bool) {
     slider::hover(bar, pointer.map(|p| Vec2::new(p.x, p.y)))
 }
+
+use web_time::Instant;

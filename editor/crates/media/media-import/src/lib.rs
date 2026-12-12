@@ -255,9 +255,7 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
         "obj" | "glb" => FileKind::Visual(Obj),
         "ply" => FileKind::Visual(Gaussian),
         "vtt" => FileKind::Vtt,
-        extension if ika::image::RASTER_EXTENSIONS.contains(&extension) => {
-            FileKind::Visual(Image)
-        }
+        extension if ika::image::RASTER_EXTENSIONS.contains(&extension) => FileKind::Visual(Image),
         "aac" | "aiff" | "aif" | "alac" | "flac" | "m4a" | "mp3" | "ogg" | "opus" | "wav" => {
             FileKind::Audio
         }

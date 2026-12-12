@@ -57,6 +57,40 @@ callback must schedule a UI-thread flush. Use `Runtime::resource_with` to
 install prepared assets on the UI thread before notifying readers. A reload
 keeps the last result visible until its replacement settles.
 
+Use `Button::on_click_async` when a button owns an operation. The same
+handler runs for pointer, keyboard and accessibility activation. For example,
+a refresh button can publish the response or error to a signal.
+
+```rust
+use nori_ui::{Button, signals::WriteSignal};
+
+fn refresh_button(
+    fetch: impl AsyncFn() -> Result<String, String> + 'static,
+    status: WriteSignal<Result<String, String>>,
+) -> Button<'static, u32> {
+    Button::new("Refresh", 1).on_click_async(async move || {
+        status.set(fetch().await);
+    })
+}
+```
+
+An async button ignores repeats and reports busy until the handler finishes.
+Removing its input target cancels the future, including when scrolling a
+retained layer entirely out of view. Keep longer operations on their owner.
+For example, the editor stores its native chooser task on the window and
+defers closing that window until the platform releases its parent handle.
+
+Use `scope.spawn_local(future)` for work that lasts up to unmount, or retain
+the handle from `runtime.spawn_local(future)` and drop it to cancel. For
+several controls sharing one operation, keep a `runtime.action()`, call
+`run(future)` on activation, and read `pending()` while drawing. Cancellation
+drops the UI future. An external service may continue a request it already
+received. Local futures can hold UI signals across an await. On native
+platforms use `signals::run_blocking(move || load_from_disk(path)).await`
+to return a worker result to the UI. Only the closure and result need to be
+`Send`. On native hosts the wake callback passed to `Runtime::new`
+must be `Send + Sync` and schedule a later UI-thread flush.
+
 Create children once during setup and draw them inside the parent's paint
 callback with `ui.draw(&mut child, bounds)`. When a child reads a signal, a
 change invalidates that child and its enclosing layers. Unchanged siblings

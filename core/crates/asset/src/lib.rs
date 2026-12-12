@@ -26,6 +26,8 @@ pub struct Asset {
     unresolved: bool,
     entry: Arc<OnceLock<Arc<Entry>>>,
     reader: Option<Arc<ReaderSource>>,
+    #[cfg(target_arch = "wasm32")]
+    browser_length: Option<u64>,
     metadata: Option<Arc<MetadataSource>>,
 }
 
@@ -172,6 +174,8 @@ impl Asset {
             unresolved: false,
             entry: Arc::new(OnceLock::new()),
             reader: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_length: None,
             metadata: None,
         }
     }
@@ -179,10 +183,12 @@ impl Asset {
     /// Keep a portable asset reference while binding it to a local/remote resolver.
     /// The resolver must reopen the same immutable content for every reader.
     #[cfg(target_arch = "wasm32")]
-pub fn from_bytes(path:impl Into<PathBuf>,bytes:Vec<u8>)->Self{
-        let mut asset=Self::new(path);
-        let data: Arc<[u8]>=bytes.into();
-        asset.bind_reader(data.len() as u64,move||Ok(Box::new(std::io::Cursor::new(data.clone()))));
+    pub fn from_bytes(path: impl Into<PathBuf>, bytes: Vec<u8>) -> Self {
+        let mut asset = Self::new(path);
+        let data: Arc<[u8]> = bytes.into();
+        asset.bind_reader(data.len() as u64, move || {
+            Ok(Box::new(std::io::Cursor::new(data.clone())))
+        });
         asset
     }
 
@@ -237,6 +243,21 @@ pub fn from_bytes(path:impl Into<PathBuf>,bytes:Vec<u8>)->Self{
         self
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser_file(path: impl Into<PathBuf>, length: u64) -> Self {
+        Self {
+            browser_length: Some(length),
+            ..Self::new(path)
+        }
+    }
+
+    pub fn is_bound(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if self.browser_length.is_some() {
+            return true;
+        }
+        self.has_bound_reader()
+    }
     pub fn has_bound_reader(&self) -> bool {
         self.reader.is_some()
     }
@@ -259,12 +280,15 @@ pub fn from_bytes(path:impl Into<PathBuf>,bytes:Vec<u8>)->Self{
     }
 
     pub fn snapshot(&self) -> Result<AssetSnapshot, String> {
-        if let Some(reader) = &self.reader {
+        let length = self.reader.as_ref().map(|reader| reader.length);
+        #[cfg(target_arch = "wasm32")]
+        let length = length.or(self.browser_length);
+        if let Some(len) = length {
             return Ok(AssetSnapshot {
                 asset: self.clone(),
                 version: Version {
                     revision: 0,
-                    fingerprint: Fingerprint::Immutable { len: reader.length },
+                    fingerprint: Fingerprint::Immutable { len },
                 },
             });
         }
@@ -284,7 +308,7 @@ pub fn from_bytes(path:impl Into<PathBuf>,bytes:Vec<u8>)->Self{
     }
 
     pub fn snapshot_current(&self) -> Result<AssetSnapshot, String> {
-        if self.reader.is_none() {
+        if !self.is_bound() {
             self.entry()?.refresh_from_disk(false)?;
         }
         self.snapshot()
@@ -327,13 +351,17 @@ pub fn from_bytes(path:impl Into<PathBuf>,bytes:Vec<u8>)->Self{
     }
 
     pub fn mark_dirty(&self) -> Result<(), String> {
-        if self.reader.is_none() {
+        if !self.is_bound() {
             self.entry()?.refresh_from_disk(true)?;
         }
         Ok(())
     }
 
     fn entry(&self) -> Result<Arc<Entry>, String> {
+        #[cfg(target_arch = "wasm32")]
+        if self.browser_length.is_some() {
+            return Err("Browser files require asynchronous access".into());
+        }
         if self.unresolved {
             return Err(format!("unresolved project asset {}", self.path.display()));
         }
@@ -463,7 +491,7 @@ impl AssetSnapshot {
     }
 
     pub fn is_current(&self) -> bool {
-        if self.asset.reader.is_some() {
+        if self.asset.is_bound() {
             return true;
         }
         let Ok(entry) = self.asset.entry() else {
@@ -487,7 +515,7 @@ impl AssetSnapshot {
     }
 
     pub fn verify_current(&self) -> Result<(), String> {
-        if self.asset.reader.is_none() {
+        if !self.asset.is_bound() {
             self.asset.entry()?.refresh_from_disk(false)?;
         }
         self.ensure_current()

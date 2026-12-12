@@ -131,14 +131,13 @@ pub(super) fn presentation(
         }
     }
     #[cfg(target_arch = "wasm32")]
-let has_lut=false;
+    let has_lut = false;
     #[cfg(not(target_arch = "wasm32"))]
-let has_lut=matches!(
-            shrimply_visual_core::raster_modifiers::embedded_braw_lut_for_grade(source),
-            Ok(Some(_))
-        );
-if !value.use_embedded_braw_lut || has_lut
-    {
+    let has_lut = matches!(
+        shrimply_visual_core::raster_modifiers::embedded_braw_lut_for_grade(source),
+        Ok(Some(_))
+    );
+    if !value.use_embedded_braw_lut || has_lut {
         section.add(super::modifier_scalar_control(
             format!("{base}/lut_intensity"),
             "LUT intensity",

@@ -59,10 +59,8 @@ impl<T: Clone + Send + 'static> ModelCatalog<T> {
         &mut self,
         server_url: &str,
         cached: Option<Models<T>>,
-#[cfg(not(target_arch = "wasm32"))]
-        load: fn(&str) -> Models<T>,
-#[cfg(target_arch = "wasm32")]
-load: impl AsyncFn(&str)->Models<T>+'static,
+        #[cfg(not(target_arch = "wasm32"))] load: fn(&str) -> Models<T>,
+        #[cfg(target_arch = "wasm32")] load: impl AsyncFn(&str) -> Models<T> + 'static,
     ) -> Option<Models<T>> {
         self.request_with_waker(server_url, cached, load, None)
     }
@@ -71,10 +69,8 @@ load: impl AsyncFn(&str)->Models<T>+'static,
         &mut self,
         server_url: &str,
         cached: Option<Models<T>>,
-#[cfg(not(target_arch = "wasm32"))]
-        load: fn(&str) -> Models<T>,
-#[cfg(target_arch = "wasm32")]
-load: impl AsyncFn(&str)->Models<T>+'static,
+        #[cfg(not(target_arch = "wasm32"))] load: fn(&str) -> Models<T>,
+        #[cfg(target_arch = "wasm32")] load: impl AsyncFn(&str) -> Models<T> + 'static,
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Option<Models<T>> {
         if self
@@ -92,7 +88,7 @@ load: impl AsyncFn(&str)->Models<T>+'static,
                 }
                 let url = server_url.to_string();
                 let sender = self.sender.clone();
-                let done=move |url,result|{
+                let done = move |url, result| {
                     if sender.send((url, result)).is_ok()
                         && let Some(wake) = wake
                     {
@@ -100,9 +96,15 @@ load: impl AsyncFn(&str)->Models<T>+'static,
                     }
                 };
                 #[cfg(not(target_arch = "wasm32"))]
-std::thread::spawn(move || {let result=load(&url);done(url,result);});
+                std::thread::spawn(move || {
+                    let result = load(&url);
+                    done(url, result);
+                });
                 #[cfg(target_arch = "wasm32")]
-wasm_bindgen_futures::spawn_local(async move {let result=load(&url).await;done(url,result);});
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = load(&url).await;
+                    done(url, result);
+                });
                 None
             })
             .clone()

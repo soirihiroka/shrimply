@@ -99,6 +99,7 @@ impl App {
         } else {
             *live = None;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         editor.inspect(tab == Some(CategoryIcon::Preview));
         let visible = tab == Some(CategoryIcon::Code);
         let changed = editor
@@ -265,6 +266,7 @@ impl App {
             use Command::*;
             use Key::{Character, Named};
             let command = match key {
+                #[cfg(not(target_arch = "wasm32"))]
                 Named(NamedKey::Tab)
                     if !shift
                         && draft
@@ -274,6 +276,7 @@ impl App {
                 {
                     return;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 Named(NamedKey::Escape)
                     if draft.inline.as_mut().is_some_and(|inline| inline.dismiss()) =>
                 {
@@ -290,6 +293,7 @@ impl App {
                 Named(NamedKey::Enter) => Newline,
                 Named(NamedKey::Tab) => Tab,
                 Named(NamedKey::Escape) => Dismiss,
+                #[cfg(not(target_arch = "wasm32"))]
                 Named(NamedKey::Space)
                     if primary
                         && shift

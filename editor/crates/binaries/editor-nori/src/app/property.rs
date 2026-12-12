@@ -522,14 +522,21 @@ impl App {
                     self.present_dropdown(action, vec![clear, show]);
                     return Ok(());
                 }
-                let file = file.clone();
-                self.choose_file(
-                    PathAction::SpeechAudio(Rc::new(property)),
-                    nori_sys::FileDialog::new()
-                        .set_title(shrimply_i18n::text(tts::AUDIO_PICKER_TITLE)),
-                    nori_sys::Selection::Open,
-                    file.as_deref(),
-                );
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let file = file.clone();
+                    self.choose_file(
+                        PathAction::SpeechAudio(Rc::new(property)),
+                        nori_sys::FileDialog::new()
+                            .set_title(shrimply_i18n::text(tts::AUDIO_PICKER_TITLE)),
+                        nori_sys::Selection::Open,
+                        file.as_deref(),
+                    );
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.open_path(PathAction::SpeechAudio(Rc::new(property)));
+                }
                 return Ok(());
             }
             return editor.inspector.apply_speech_control(

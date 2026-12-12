@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+web-time="1"
 ika = { workspace = true, features = ["draw", "scene", "icon-draw", "portable-text"] }
 nori = { workspace = true, features = ["surface"] }
 nori-ui.workspace = true

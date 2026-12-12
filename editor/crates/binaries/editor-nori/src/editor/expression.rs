@@ -8,7 +8,7 @@ use nori_ui::{
     canvas::{FontId, Rect},
     text_entry::TextEntry,
 };
-use shrimply_code_editor_ffi::{Editor, copilot::Inline, nori::CodeField};
+use shrimply_code_editor_ffi::{Editor, nori::CodeField};
 use shrimply_inspector_core::{
     InspectorController,
     expression_editor::{self, EDITOR_HEIGHT},
@@ -41,10 +41,15 @@ impl Expression {
             control.layered.expression_source.clone(),
             expression_editor::completion_words(control.kind),
         );
+        #[cfg(not(target_arch = "wasm32"))]
         let inline = expression_editor::property_expression(control.kind).map(Inline::new);
         Self {
             property,
-            field: CodeField::new(editor, inline),
+            field: CodeField::new(
+                editor,
+                #[cfg(not(target_arch = "wasm32"))]
+                inline,
+            ),
             output: TextEntry::new(String::new()).read_only(),
             diagnostic: TextEntry::new(String::new()).read_only(),
         }
@@ -186,3 +191,6 @@ impl Expression {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_code_editor_ffi::copilot::Inline;

@@ -4,7 +4,9 @@ pub(crate) mod editor;
 mod fonts;
 mod form;
 mod launcher;
+#[cfg(not(target_arch = "wasm32"))]
 mod loading;
+#[cfg(not(target_arch = "wasm32"))]
 pub use loading::LoadingImage;
 pub(crate) mod settings;
 
@@ -130,6 +132,7 @@ pub fn draw(
         ui.painter
             .rect_filled(content_bounds, 0., theme.colors.window_bg);
         let header = Rect::from_xywh(0., 0., size.x, theme.header_style().height);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Screen::Revision(revision) = &mut app.screen {
             let mut preview = body(size, theme.header_style().height);
             {
@@ -200,7 +203,10 @@ pub fn draw(
         if let Some(layout) = launcher_layout {
             base.min.x = layout.sidebar.right();
             let sidebar = layout.sidebar;
+            #[cfg(not(target_arch = "wasm32"))]
             let material = gpu.backdrop.draw(window, &canvas, sidebar);
+            #[cfg(target_arch = "wasm32")]
+            let material = false;
             ui.painter.rect_filled(
                 sidebar,
                 0.,
@@ -235,11 +241,13 @@ pub fn draw(
                     .nodes
                     .push(("projects", "list", launcher_layout.projects));
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Screen::Loading(loading) => {
                 loading
                     .image
                     .draw(&mut ui, body, &app.status, &loading.filename);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Screen::Revision(_) => unreachable!("Revisions have an independent presenter"),
             Screen::Editor(editor) => editor::draw(
                 editor,
@@ -271,9 +279,12 @@ pub fn draw(
             app.ui.nodes.push(("window.title", "drag-region", header));
             header_controls.draw(&mut ui, maximized, Action::Window);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let ready = app.overlays.as_ref().expect("active renderer").is_ready()
             && (app.ui.dialog.as_ref().is_none_or(|d| d.panel.is_none())
                 || app.settings_text.as_ref().is_some_and(|r| r.is_ready()));
+        #[cfg(target_arch = "wasm32")]
+        let ready = true;
         if !ready && let Some(dialog) = &mut app.ui.dialog {
             ui.controls.modal();
             ui.draw(
@@ -417,6 +428,7 @@ pub fn draw(
                 if let Some(hint) = search {
                     menu = menu.searchable(hint, Action::DropdownSearch, Action::ClearSearch);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(space) = popup_space {
                     if let Err(error) = menu.show_on(
                         &mut ui,
@@ -467,6 +479,8 @@ pub fn draw(
                 } else {
                     menu.show(&mut ui, content_bounds, state);
                 }
+                #[cfg(target_arch = "wasm32")]
+                menu.show(&mut ui, content_bounds, state);
                 if popup.closed.is_none() {
                     popup_focus = popup
                         .state

@@ -6,7 +6,6 @@ pub const SETTINGS_SIDEBAR_WIDTH: u32 = 200;
 
 const VISUAL_DURATION_UNITS_PER_SECOND: i64 = 10;
 const GPU_MEMORY_UNITS_PER_GIB: i64 = 4;
-#[cfg(not(target_arch = "wasm32"))]
 const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -117,7 +116,6 @@ pub struct ComputeServerPresentation {
     pub features: String,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn present_compute_server(status: &ServerStatus) -> ComputeServerPresentation {
     let version = if status.server.git_short_hash.is_empty() {
         status.server.version.clone()

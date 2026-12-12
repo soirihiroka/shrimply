@@ -3303,7 +3303,9 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tonic",
+ "tonic-web",
  "tower",
+ "tower-http",
  "url",
  "uuid",
  "windows-sys 0.61.2",
@@ -3940,6 +3942,24 @@ dependencies = [
  "syn 2.0.119",
  "tempfile",
  "tonic-build",
+]
+
+[[package]]
+name = "tonic-web"
+version = "0.14.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "323c7492987fadf7b27005a4597c977ffa51907a146621273bda37e231aff406"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "http-body",
+ "pin-project",
+ "tokio-stream",
+ "tonic",
+ "tower-layer",
+ "tower-service",
+ "tracing",
 ]
 
 [[package]]

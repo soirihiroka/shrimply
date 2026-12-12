@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
 impl Scene {
@@ -30,6 +31,7 @@ impl Scene {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn import_track_file(
         &mut self,
         path: PathBuf,
@@ -38,6 +40,7 @@ impl Scene {
         self.import_track_file_at(path, targets, player_state::current_time(&self.player))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn import_track_file_at(
         &mut self,
         path: PathBuf,

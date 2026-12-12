@@ -267,6 +267,7 @@ impl App {
                 if let Some(dialog) = &mut self.ui.dialog {
                     dialog.navigation = nori_ui::NavigationPage::Detail;
                     dialog.property_page(key);
+                    #[cfg(not(target_arch = "wasm32"))]
                     self.poll_history();
                 }
                 return;
@@ -644,28 +645,35 @@ impl App {
         }
         let picker = &document["source_picker"];
         if picker.is_object() {
-            // The XDG portal needs the directory mode before opening.
-            let mixed = picker["mixed"] == true;
-            let mode = if picker["folder"] == true || (mixed && cfg!(target_os = "linux")) {
-                nori_sys::Selection::Folder
-            } else if mixed {
-                #[cfg(target_os = "macos")]
-                {
-                    nori_sys::Selection::FileOrFolder
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    return self.browse_location(picker.clone(), category);
-                }
-            } else {
-                nori_sys::Selection::Open
-            };
-            self.choose_file(
-                PathAction::Settings(picker.clone()),
-                nori_sys::FileDialog::new().set_title(model::text(picker, "title")),
-                mode,
-                None,
-            );
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                // The XDG portal needs the directory mode before opening.
+                let mixed = picker["mixed"] == true;
+                let mode = if picker["folder"] == true || (mixed && cfg!(target_os = "linux")) {
+                    nori_sys::Selection::Folder
+                } else if mixed {
+                    #[cfg(target_os = "macos")]
+                    {
+                        nori_sys::Selection::FileOrFolder
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        return self.browse_location(picker.clone(), category);
+                    }
+                } else {
+                    nori_sys::Selection::Open
+                };
+                self.choose_file(
+                    PathAction::Settings(picker.clone()),
+                    nori_sys::FileDialog::new().set_title(model::text(picker, "title")),
+                    mode,
+                    None,
+                );
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.open_path(PathAction::Settings(picker.clone()));
+            }
             return Ok(());
         }
         let mut dialog = model::dialog(category, &document);
@@ -700,6 +708,7 @@ impl App {
     pub(super) fn poll_settings(&mut self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         shrimply_settings_ffi::copilot::poll();
+        #[cfg(not(target_arch = "wasm32"))]
         if self.poll_history() {
             return true;
         }

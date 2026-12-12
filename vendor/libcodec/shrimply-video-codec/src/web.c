@@ -187,6 +187,9 @@ fail:
     return NULL;
 }
 
+EMSCRIPTEN_KEEPALIVE int ika_video_has_audio(const IkaVideo *v) {
+    return av_find_best_stream(v->format, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0) >= 0;
+}
 EMSCRIPTEN_KEEPALIVE int ika_video_width(const IkaVideo *v) { return v->stream->codecpar->width; }
 EMSCRIPTEN_KEEPALIVE int ika_video_height(const IkaVideo *v) { return v->stream->codecpar->height; }
 EMSCRIPTEN_KEEPALIVE int ika_video_rotation(const IkaVideo *v) { return v->rotation; }

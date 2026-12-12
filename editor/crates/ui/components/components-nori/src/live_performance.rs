@@ -1,6 +1,6 @@
 use nori_ui::{Label, canvas::TextEnvironment, label::WrappedLabel};
 use shrimply_components_core::performance::{self, PerformanceRows};
-use std::time::Instant;
+use web_time::Instant;
 
 /// Mounted only while the inspector is visible. Scrolling reuses the shaped rows.
 pub struct LivePerformance {

@@ -1,6 +1,6 @@
 use super::{Align2, FontId, Rect, Ui, vec2};
 use ika::{gpu::canvas::Bitmap, image::codecs::animation::Animation};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub struct LoadingImage {
     frames: Vec<(u64, Bitmap)>,
@@ -92,3 +92,5 @@ impl LoadingImage {
         );
     }
 }
+
+use web_time::Instant;

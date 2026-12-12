@@ -178,7 +178,6 @@ impl EditorSession {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn rename_project(&self, name: &str) -> Result<(), String> {
         self.project.borrow_mut().rename(name)
     }
@@ -232,9 +231,11 @@ impl EditorSession {
         Ok(None)
     }
 
-    pub fn new(project: Project, #[cfg(not(target_arch = "wasm32"))]
-forced: &[VersionMismatch], #[cfg(target_arch = "wasm32")]
-preferences:preferences::SharedPreferences) -> Result<Self, String> {
+    pub fn new(
+        project: Project,
+        #[cfg(not(target_arch = "wasm32"))] forced: &[VersionMismatch],
+        #[cfg(target_arch = "wasm32")] preferences: preferences::SharedPreferences,
+    ) -> Result<Self, String> {
         #[cfg(not(target_arch = "wasm32"))]
         let playback_performance = shrimply_playback_performance::open(Arc::new(project.clone()));
         let project = Rc::new(RefCell::new(project));
@@ -352,8 +353,8 @@ preferences:preferences::SharedPreferences) -> Result<Self, String> {
             }
             notice
         };
-#[cfg(target_arch = "wasm32")]
-project::poll_autosave();
+        #[cfg(target_arch = "wasm32")]
+        project::poll_autosave();
         project::poll_commit_status();
         if advance_playback {
             player_state::tick(&self.player_state);
@@ -445,12 +446,12 @@ project::poll_autosave();
             title: self.title_dirty.replace(false).then(|| self.title()),
             #[cfg(not(target_arch = "wasm32"))]
             streaming_video,
-#[cfg(target_arch = "wasm32")]
-audio_playback_stopped:None,
-#[cfg(target_arch="wasm32")]
-version_notice:None,
-#[cfg(target_arch="wasm32")]
-streaming_video:false,
+            #[cfg(target_arch = "wasm32")]
+            audio_playback_stopped: None,
+            #[cfg(target_arch = "wasm32")]
+            version_notice: None,
+            #[cfg(target_arch = "wasm32")]
+            streaming_video: false,
         }
     }
 
@@ -555,51 +556,51 @@ mod storage {
             .unwrap_or_else(|| "project copy.shrimp".into());
         current.with_file_name(name)
     }
-
 }
 fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTitle {
-        let text = match status {
-            project::CommitStatus::InProgress(action) => shrimply_i18n::text_args(
-                "%{project} — %{action}",
-                &[
-                    ("project", project_name.to_owned()),
-                    ("action", shrimply_i18n::text(action).into_owned()),
-                ],
-            ),
-            project::CommitStatus::SavePending => shrimply_i18n::text_args(
-                "%{project} — Unsaved",
-                &[("project", project_name.to_owned())],
-            ),
-            project::CommitStatus::Saving => shrimply_i18n::text_args(
-                "%{project} — Saving",
-                &[("project", project_name.to_owned())],
-            ),
-            project::CommitStatus::SaveFailed(_) => shrimply_i18n::text_args(
-                "%{project} — Unsaved — Save failed",
-                &[("project", project_name.to_owned())],
-            ),
-            project::CommitStatus::Idle => project_name.to_string(),
-        };
-        EditorTitle {
-            name: project_name.to_owned(),
-            text,
-            saving: matches!(
-                status,
-                project::CommitStatus::SavePending
-                    | project::CommitStatus::Saving
-                    | project::CommitStatus::InProgress(_)
-            ),
-            save_error: match status {
-                project::CommitStatus::SaveFailed(error) => Some(error.clone()),
-                _ => None,
-            },
-        }
+    let text = match status {
+        project::CommitStatus::InProgress(action) => shrimply_i18n::text_args(
+            "%{project} — %{action}",
+            &[
+                ("project", project_name.to_owned()),
+                ("action", shrimply_i18n::text(action).into_owned()),
+            ],
+        ),
+        project::CommitStatus::SavePending => shrimply_i18n::text_args(
+            "%{project} — Unsaved",
+            &[("project", project_name.to_owned())],
+        ),
+        project::CommitStatus::Saving => shrimply_i18n::text_args(
+            "%{project} — Saving",
+            &[("project", project_name.to_owned())],
+        ),
+        project::CommitStatus::SaveFailed(_) => shrimply_i18n::text_args(
+            "%{project} — Unsaved — Save failed",
+            &[("project", project_name.to_owned())],
+        ),
+        project::CommitStatus::Idle => project_name.to_string(),
+    };
+    EditorTitle {
+        name: project_name.to_owned(),
+        text,
+        saving: matches!(
+            status,
+            project::CommitStatus::SavePending
+                | project::CommitStatus::Saving
+                | project::CommitStatus::InProgress(_)
+        ),
+        save_error: match status {
+            project::CommitStatus::SaveFailed(error) => Some(error.clone()),
+            _ => None,
+        },
     }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use files::*;
 #[cfg(not(target_arch = "wasm32"))]
-mod files {use super::*;
+mod files {
+    use super::*;
     impl Drop for EditorSession {
         fn drop(&mut self) {
             self.audio_player.stop();
@@ -1112,4 +1113,4 @@ impl EditorSession {
         }
         player_state
     }
-    }
+}

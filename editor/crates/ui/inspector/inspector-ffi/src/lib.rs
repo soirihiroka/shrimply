@@ -37,9 +37,10 @@ pub trait InspectorHost {
         controller: InspectorController,
         preferences: shrimply_preferences_core::SharedPreferences,
     ) -> InspectorController {
-        let controller=controller.with_preferences(preferences);
+        let controller = controller.with_preferences(preferences);
         #[cfg(not(target_arch = "wasm32"))]
-let controller=controller.with_analysis_backend(shrimply_inspector_core::InspectorAnalysisBackend::native());
+        let controller = controller
+            .with_analysis_backend(shrimply_inspector_core::InspectorAnalysisBackend::native());
         controller
     }
 
@@ -620,7 +621,9 @@ fn document(
             category.items.push(InspectorListItem::Flat(section));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        {document.preview = Some(controller.inspector_preview(&document.target));}
+        {
+            document.preview = Some(controller.inspector_preview(&document.target));
+        }
     }
     for category in &mut document.categories {
         for item in &mut category.items {

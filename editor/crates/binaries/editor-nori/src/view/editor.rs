@@ -107,6 +107,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
                 ui.theme.colors.window_fg,
             );
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(split) = &layout.scopes {
         if let Err(error) = editor.draw_scope(
             ctx.gpu,

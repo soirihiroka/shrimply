@@ -7,7 +7,7 @@ pub use layer::{Layer, Surface};
 
 use crate::{
     ControlEvent, Dispatch, Pointer,
-    button::Button,
+    button::{Button, Click},
     canvas::{FontId, Rect, Stroke, StrokeKind, TimelinePainter as Painter, Vec2, ika_rect, vec2},
     frame::FrameScratch,
 };
@@ -70,13 +70,26 @@ struct Recording<A> {
 }
 
 #[derive(Default)]
-struct ButtonAnimation {
+struct ButtonRecord {
+    operation: Option<Rc<nori_signals::AsyncAction>>,
     label: String,
     animation: Animation,
     owner: Weak<view::Dirty>,
 }
 
-impl ButtonAnimation {
+impl Drop for ButtonRecord {
+    fn drop(&mut self) {
+        // A clipped layer can return at the same bounds. Rebind its
+        // weak callback instead of replaying a cancelled operation.
+        if self.operation.is_some()
+            && let Some(owner) = self.owner.upgrade()
+        {
+            owner.mark();
+        }
+    }
+}
+
+impl ButtonRecord {
     // A complete click can arrive between two frames. The final pointer
     // state is then unchanged even though a new ripple needs to run.
     fn ripple(&mut self, start: Option<Vec2>) {
@@ -93,7 +106,7 @@ impl ButtonAnimation {
 
 pub struct Controls<A> {
     mount: Option<Mount>,
-    buttons: HashMap<(usize, A), ButtonAnimation>,
+    buttons: HashMap<(usize, A), ButtonRecord>,
     edits: HashMap<(usize, A), (A, Transition)>,
     motions: HashMap<(usize, A), (String, [Transition; 3])>,
     hit_targets: Targets<A>,
@@ -160,9 +173,15 @@ impl<A> Default for Controls<A> {
 }
 
 impl<A: Copy + Eq + Hash> Controls<A> {
-    fn button_animation(&mut self, action: A, label: &str) -> &mut ButtonAnimation {
+    fn button_record(&mut self, button: &Button<'_, A>) -> &mut ButtonRecord {
         let owner = self.owner();
-        let stateful = self.buttons.entry((self.depth, action)).or_default();
+        let label = button.label;
+        let stateful = self.buttons.entry((self.depth, button.action)).or_default();
+        if !stateful.owner.ptr_eq(&owner) {
+            *stateful = ButtonRecord::default();
+        } else if !matches!(button.on_click, Some(Click::Async(_))) {
+            stateful.operation = None;
+        }
         stateful.owner = owner;
         if stateful.label != label {
             stateful.label.clear();
@@ -458,7 +477,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 (size * scale).ceil().max(Vec2::ONE).as_uvec2().to_array(),
             );
             canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-            let mut controls = Controls::default();
+            // Text preflight has no host or input targets.
+            let mut controls = Controls {
+                passive: true,
+                ..Default::default()
+            };
             crate::frame::FrameArena::default().frame(|scratch| {
                 let mut frame = Frame {
                     painter: Painter::themed(&canvas, &theme),
@@ -824,12 +847,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         state: ButtonState,
         opacity: f32,
     ) -> (Rect, Color) {
-        let action = button.action;
         // Dynamic lists may reuse an action slot for different content.
         let progress = button
             .progress
             .filter(|_| self.hit_bounds(bounds).height() > 0.);
-        let stateful = self.controls.button_animation(action, button.label);
+        let stateful = self.controls.button_record(button);
         let mut chrome = IkaButtonPainter {
             opacity,
             continuous: self.theme.continuous_corners(),
@@ -871,8 +893,35 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         (draw.content_bounds, foreground)
     }
 
-    pub(crate) fn paint_button(&mut self, button: Button<'_, A>, bounds: Rect) -> (Rect, Color) {
+    pub(crate) fn paint_button(
+        &mut self,
+        mut button: Button<'_, A>,
+        bounds: Rect,
+    ) -> (Rect, Color) {
         let action = button.action;
+        let operation = if matches!(button.on_click, Some(Click::Async(_))) && self.is_interactive()
+        {
+            let runtime = self
+                .controls
+                .mount()
+                .expect("async button requires a mount")
+                .runtime
+                .clone();
+            let operation = self
+                .controls
+                .button_record(&button)
+                .operation
+                .get_or_insert_with(|| Rc::new(runtime.action()));
+            if operation.pending() {
+                button.disabled = true;
+                button
+                    .progress
+                    .get_or_insert(crate::Progress::Indeterminate);
+            }
+            Some(Rc::downgrade(operation))
+        } else {
+            None
+        };
         let state = self.control_state(
             action,
             bounds,
@@ -883,7 +932,18 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         self.register_control(action, button.label, bounds, state, button.role);
         if let Some(target) = self.last_target(action) {
             target.on_middle = button.on_middle;
-            target.on_activate = button.on_click;
+            target.on_activate = match button.on_click {
+                Some(Click::Sync(handler)) => Some(handler),
+                // Cached hit targets must not retain removed controls.
+                Some(Click::Async(start)) => operation.map(|weak| {
+                    Rc::new(move || {
+                        if let Some(operation) = weak.upgrade() {
+                            start(&operation);
+                        }
+                    }) as Rc<dyn Fn()>
+                }),
+                None => None,
+            };
             target.toggle = button.toggle;
             target.progress = button.progress;
             target.tooltip = button.tooltip.map(Rc::from);

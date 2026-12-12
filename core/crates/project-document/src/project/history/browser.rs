@@ -227,3 +227,9 @@ async fn save_to(destination: Option<FileSystemFileHandle>) -> Result<(), String
     }
     result.map(|_| ())
 }
+
+impl PreparedProject {
+    pub fn document_mut(&mut self) -> &mut Project {
+        self.project.as_mut().expect("prepared project exists")
+    }
+}

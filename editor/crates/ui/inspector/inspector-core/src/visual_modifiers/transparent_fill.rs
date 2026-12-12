@@ -9,8 +9,7 @@ use shrimply_visual_modifiers::{
 use crate::{
     AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlRowRole, InspectorControl,
     InspectorControlAction, InspectorController, InspectorRuntime, InspectorSection,
-    InspectorTarget, NumberSpec,
-    model::AnalysisTransitionKey,
+    InspectorTarget, NumberSpec, model::AnalysisTransitionKey,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,8 +21,7 @@ pub(super) fn presentation(
     value: &TransparentFillModifier,
     index: usize,
     modifier_id: uuid::Uuid,
-    #[cfg(not(target_arch = "wasm32"))]
-    status: Status,
+    #[cfg(not(target_arch = "wasm32"))] status: Status,
     runtime: InspectorRuntime,
 ) -> InspectorSection {
     let base = format!("/modifiers/{index}/effect/effect/config");

@@ -228,6 +228,9 @@ impl EditorPresentation {
 pub enum Change<'a> {
     Value(&'a str),
     Activate,
+    #[cfg(target_arch = "wasm32")]
+    Audio(Option<shrimply_project_document::project::Asset>),
+    #[cfg(not(target_arch = "wasm32"))]
     Audio(Option<PathBuf>),
 }
 

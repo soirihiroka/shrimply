@@ -2,10 +2,7 @@
 
 pub use accesskit::Role;
 use panko_geometry::Vec2;
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Duration};
 
 mod math;
 pub use math::{Slider, SliderDrag};
@@ -471,3 +468,5 @@ pub fn next_focus<A: Copy + Eq>(
         None => Some(first),
     }
 }
+
+use web_time::Instant;

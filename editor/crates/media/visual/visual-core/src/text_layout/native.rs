@@ -1,48 +1,19 @@
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    ops::Range,
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
-
-use ika::draw::{self, Path, Rect};
+use super::*;
+use ika::draw::Rect;
 use ika::gpu::canvas::Bitmap;
+use ika_fonts::native as fonts;
 pub use ika_fonts::native::register_application_font;
-use ika_fonts::native::{self as fonts, FontEpoch};
 use pango::Alignment;
 use panko::{Affine2, Vec2};
-use shrimply_resource_pipeline::cache::Cache;
-
-use shrimply_project_document::project::{
-    Color, FontFamily, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem, VerticalAlign,
-};
-
-static NEXT_LAYOUT: AtomicU64 = AtomicU64::new(1);
-
-pub struct TextLayout {
-    pub(crate) revision: u64,
-    pub path: Path,
-    pub subpaths: Vec<Path>,
-    pub word_subpaths: Vec<Path>,
-    pub mask_units: Vec<TextMaskUnit>,
-    color_glyphs: Option<ColorGlyphLayout>,
-    pub size: panko::Vec2,
+use shrimply_project_document::project::Color;
+use std::{collections::BTreeMap, ops::Range};
+pub(super) fn epoch() -> FontEpoch {
+    fonts::system_font_epoch().expect("load shared native font map")
 }
-
-pub struct TextMaskUnit {
-    pub path: Path,
-}
-
-const MAX_LAYOUT_CACHE_ENTRIES: usize = 1024;
-const MAX_LAYOUT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_COLOR_GLYPH_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_COLOR_GLYPH_CACHE_ENTRIES: usize = 8;
 
-struct ColorGlyphLayout {
+pub(super) struct ColorGlyphLayout {
     layout: pango::Layout,
     direction: TextDirection,
     clips: Vec<Rect>,
@@ -199,86 +170,7 @@ impl ColorGlyphLayout {
     }
 }
 
-thread_local! {
-    static LAYOUTS: RefCell<Cache<Key, TextLayout, Rc<TextLayout>>> = RefCell::new(
-        Cache::new(MAX_LAYOUT_CACHE_BYTES, MAX_LAYOUT_CACHE_ENTRIES));
-}
-
-pub fn layout(
-    text: &TextItem,
-    content: &str,
-    font_size: f32,
-    font_weight: f32,
-    tracking: f32,
-    line_height: f32,
-    time: shrimply_project_document::project::Time,
-) -> Rc<TextLayout> {
-    let mut key = Key {
-        font_epoch: fonts::system_font_epoch().expect("load shared native font map"),
-        text: content.into(),
-        h_align: text.h_align.value_at(time),
-        v_align: text.v_align.value_at(time),
-        direction: text.direction.value_at(time),
-        font_families: text.font_families.clone().into(),
-        font_style: text.font_style.value_at(time),
-        font_variations: normalized_variations(text).into(),
-        font_size: font_size.to_bits(),
-        font_weight: font_weight.round().clamp(1.0, 1000.0) as i32,
-        tracking: tracking.to_bits(),
-        line_height: line_height.to_bits(),
-    };
-    if let Some(layout) = LAYOUTS.with(|layouts| layouts.borrow_mut().get(&key)) {
-        return layout;
-    }
-
-    let layout = Rc::new(build(&key));
-    key.font_epoch = fonts::system_font_epoch().expect("load shared native font map");
-    LAYOUTS.with(|layouts| {
-        let bytes = std::mem::size_of::<TextLayout>()
-            + 2 * std::mem::size_of::<Key>()
-            + std::mem::size_of_val(key.font_variations.as_ref())
-            + key
-                .font_variations
-                .iter()
-                .map(|(axis, _)| axis.capacity())
-                .sum::<usize>()
-            + std::mem::size_of_val(key.font_families.as_ref())
-            + key
-                .font_families
-                .iter()
-                .map(|family| family.name().len())
-                .sum::<usize>()
-            + key.text.len()
-            + path_bytes(&layout.path)
-            + layout.subpaths.iter().map(path_bytes).sum::<usize>()
-            + layout.word_subpaths.iter().map(path_bytes).sum::<usize>()
-            + layout
-                .mask_units
-                .iter()
-                .map(|unit| path_bytes(&unit.path))
-                .sum::<usize>();
-        layouts.borrow_mut().insert(key, Rc::clone(&layout), bytes);
-    });
-    layout
-}
-
-#[derive(Clone, Eq, Hash, PartialEq)]
-struct Key {
-    font_epoch: FontEpoch,
-    text: Arc<str>,
-    h_align: TextHorizontalAlign,
-    v_align: VerticalAlign,
-    direction: TextDirection,
-    font_families: Arc<[FontFamily]>,
-    font_style: TextFontStyle,
-    font_variations: Arc<[(String, u32)]>,
-    font_size: u32,
-    font_weight: i32,
-    tracking: u32,
-    line_height: u32,
-}
-
-fn build(key: &Key) -> TextLayout {
+pub(super) fn build(key: &Key) -> TextLayout {
     let content = key.text.as_ref();
     let direction = key.direction;
     let h_align = key.h_align;
@@ -605,46 +497,4 @@ fn nearest_character(
             distance(&left.rect).total_cmp(&distance(&right.rect))
         })
         .map(|(index, _)| index)
-}
-
-fn path_bytes(path: &Path) -> usize {
-    // An event carries up to two control points and one endpoint.
-    path.iter().count() * (3 * std::mem::size_of::<draw::Point>() + 1)
-}
-
-fn normalized_variations(text: &TextItem) -> Vec<(String, u32)> {
-    let mut variations = text
-        .font_variations
-        .iter()
-        .filter(|variation| {
-            variation.value.is_finite()
-                && variation.axis.len() == 4
-                && variation.axis.bytes().all(|byte| byte.is_ascii_graphic())
-                && variation.axis != "wght"
-                && variation.axis != "ital"
-        })
-        .map(|variation| (variation.axis.clone(), variation.value.to_bits()))
-        .collect::<Vec<_>>();
-    variations.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    variations.dedup_by(|left, right| left.0 == right.0);
-    variations
-}
-
-pub fn anchor(
-    size: panko::Vec2,
-    h_align: TextHorizontalAlign,
-    v_align: VerticalAlign,
-) -> panko::Vec2 {
-    panko::Vec2::new(
-        match h_align {
-            TextHorizontalAlign::Left => 0.0,
-            TextHorizontalAlign::Center | TextHorizontalAlign::Fill => size.x * 0.5,
-            TextHorizontalAlign::Right => size.x,
-        },
-        match v_align {
-            VerticalAlign::Top => 0.0,
-            VerticalAlign::Middle => size.y * 0.5,
-            VerticalAlign::Bottom => size.y,
-        },
-    )
 }

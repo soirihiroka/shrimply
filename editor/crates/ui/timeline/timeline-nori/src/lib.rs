@@ -5,7 +5,6 @@ pub use menu::*;
 pub mod audio_selection;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod caption_speech;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod recording;
@@ -206,7 +205,6 @@ pub mod drop_area;
 pub mod external_content;
 pub mod folded_sequence;
 pub mod geometry;
-#[cfg(not(target_arch = "wasm32"))]
 mod import_placement;
 pub mod items;
 pub mod metrics;
@@ -233,7 +231,6 @@ use project::{CaptionItem, CommentItem};
 use track_controls::*;
 use view::*;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub mod import_queue;
 
 pub mod transitions;

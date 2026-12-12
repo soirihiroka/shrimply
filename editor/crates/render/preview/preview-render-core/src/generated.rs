@@ -158,88 +158,64 @@ impl Scene {
             );
         }
         let masks = shrimply_visual_core::text::take_masks(&mut operations);
-        let (visual, source_offset, morph_scene): (Box<dyn GeneratedVisual>, _, _) = match item
-            .content
-        {
-            VideoItemContent::Shape(_) => {
-                if !masks.is_empty() {
-                    return Err("TextMask requires a text source".into());
-                }
-                let shape = shrimply_visual_core::shape::prepare(
-                    native,
-                    item,
-                    evaluation.clone(),
-                    transition,
-                    &mut self.expressions,
-                );
-                let offset = ComposedTransform2D {
-                    matrix: panko::Mat3::from_translation(-shape.content_offset),
-                };
-                let morph_scene = morph_endpoint.then(|| shape.morph_scene()).flatten();
-                (Box::new(shape), offset, morph_scene)
-            }
-            VideoItemContent::Text(_) => {
-                let text = shrimply_visual_core::text::prepare(
-                    native,
-                    item,
-                    evaluation.clone(),
-                    transition,
-                    &mut self.expressions,
-                );
-                let offset = text.source_offset;
-                let morph_scene = (morph_endpoint && masks.is_empty())
-                    .then(|| text.morph_scene())
-                    .flatten();
-                (
-                    Box::new(shrimply_visual_core::text::MaskedTextFrame { frame: text, masks }),
-                    offset,
-                    morph_scene,
-                )
-            }
-            VideoItemContent::Paint(_) => {
-                if !masks.is_empty() {
-                    return Err("TextMask requires a text source".into());
-                }
-                let paint = shrimply_visual_core::paint::prepare(
-                    native,
-                    item,
-                    evaluation.clone(),
-                    transition,
-                    &mut self.expressions,
-                    self.paint_caches.entry(item.id).or_default().clone(),
-                )?;
-                let morph_scene = morph_endpoint.then(|| paint.morph_scene()).flatten();
-                (
-                    Box::new(paint),
-                    ComposedTransform2D {
-                        matrix: panko::Mat3::IDENTITY,
-                    },
-                    morph_scene,
-                )
-            }
-            VideoItemContent::Svg | VideoItemContent::Image => {
-                if !masks.is_empty() {
-                    return Err("TextMask requires a text source".into());
-                }
-                let svg = svg.ok_or("Vector source was not prepared")?;
-                let root_size = svg.size;
-                let morph_scene = morph_endpoint
-                    .then(|| svg.prepared.morph_scene(root_size, native, &evaluation))
-                    .flatten();
-                (
-                    Box::new(SvgSource {
-                        svg: svg.prepared,
-                        root_size,
+        let (visual, source_offset, morph_scene): (Box<dyn GeneratedVisual>, _, _) =
+            match item.content {
+                VideoItemContent::Shape(_) | VideoItemContent::Text(_) => {
+                    let prepared = shrimply_visual_core::generated::prepare_vector(
+                        native,
+                        item,
+                        evaluation.clone(),
                         transition,
-                    }),
-                    ComposedTransform2D {
-                        matrix: panko::Mat3::IDENTITY,
-                    },
-                    morph_scene,
-                )
-            }
-            _ => return Err("Unsupported generated vector source".into()),
-        };
+                        &mut self.expressions,
+                        masks,
+                        morph_endpoint,
+                    )?;
+                    (prepared.visual, prepared.offset, prepared.morph_scene)
+                }
+                VideoItemContent::Paint(_) => {
+                    if !masks.is_empty() {
+                        return Err("TextMask requires a text source".into());
+                    }
+                    let paint = shrimply_visual_core::paint::prepare(
+                        native,
+                        item,
+                        evaluation.clone(),
+                        transition,
+                        &mut self.expressions,
+                        self.paint_caches.entry(item.id).or_default().clone(),
+                    )?;
+                    let morph_scene = morph_endpoint.then(|| paint.morph_scene()).flatten();
+                    (
+                        Box::new(paint),
+                        ComposedTransform2D {
+                            matrix: panko::Mat3::IDENTITY,
+                        },
+                        morph_scene,
+                    )
+                }
+                VideoItemContent::Svg | VideoItemContent::Image => {
+                    if !masks.is_empty() {
+                        return Err("TextMask requires a text source".into());
+                    }
+                    let svg = svg.ok_or("Vector source was not prepared")?;
+                    let root_size = svg.size;
+                    let morph_scene = morph_endpoint
+                        .then(|| svg.prepared.morph_scene(root_size, native, &evaluation))
+                        .flatten();
+                    (
+                        Box::new(SvgSource {
+                            svg: svg.prepared,
+                            root_size,
+                            transition,
+                        }),
+                        ComposedTransform2D {
+                            matrix: panko::Mat3::IDENTITY,
+                        },
+                        morph_scene,
+                    )
+                }
+                _ => return Err("Unsupported generated vector source".into()),
+            };
         operations.insert(
             0,
             ika::gpu::canvas::Operation::Transform(transform.compose(source_offset).matrix).into(),

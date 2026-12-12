@@ -1,3 +1,32 @@
+use shrimply_preview_interaction_nori::surface::Surface;
+use shrimply_preview_provider_nori::{PreviewRefresh, PreviewResponse};
+/// Apply a preview interaction response to player state and interaction
+/// history without holding the caller's surface borrow across player callbacks.
+pub fn apply_interaction_edit(
+    player_state: &SharedPlayerState,
+    response: &PreviewResponse,
+    mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
+) -> bool {
+    let mut committed = false;
+    with_surface(&mut |surface| committed = surface.take_committed());
+    if response.edit.refresh != PreviewRefresh::NONE {
+        player_state::refresh_project(
+            player_state,
+            player_state::ProjectChange {
+                video: response.edit.refresh.contains(PreviewRefresh::PREVIEW),
+                live_preview: response.edit.is_live(),
+                inspector: response.edit.refresh.contains(PreviewRefresh::INSPECTOR),
+                ..Default::default()
+            },
+        );
+    }
+    if response.edit.commits() {
+        let revision = player_state::snapshot(player_state).revision;
+        with_surface(&mut |surface| surface.project_committed(revision));
+    }
+    committed
+}
+
 pub mod toolbar;
 use panko_core::Time;
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
@@ -59,10 +88,8 @@ mod desktop {
     };
     use shrimply_playback_performance as playback_performance;
     use shrimply_preferences_core as preferences_store;
-    use shrimply_preview_interaction_nori::surface::Surface;
     use shrimply_preview_interaction_nori::{ocr, surface::Clock};
     use shrimply_preview_provider_nori::playback::playback_lagging;
-    use shrimply_preview_provider_nori::{PreviewRefresh, PreviewResponse};
     use shrimply_project_document::project::{
         ItemAddress, Project, commit_edit_checked, scaled_time_delta,
     };
@@ -80,33 +107,6 @@ mod desktop {
 
     pub trait PreviewFrameCapture {
         fn text_capture(&self) -> Option<TextCapture>;
-    }
-
-    /// Apply a preview interaction response to player state and interaction
-    /// history without holding the caller's surface borrow across player callbacks.
-    pub fn apply_interaction_edit(
-        player_state: &SharedPlayerState,
-        response: &PreviewResponse,
-        mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
-    ) -> bool {
-        let mut committed = false;
-        with_surface(&mut |surface| committed = surface.take_committed());
-        if response.edit.refresh != PreviewRefresh::NONE {
-            player_state::refresh_project(
-                player_state,
-                player_state::ProjectChange {
-                    video: response.edit.refresh.contains(PreviewRefresh::PREVIEW),
-                    live_preview: response.edit.is_live(),
-                    inspector: response.edit.refresh.contains(PreviewRefresh::INSPECTOR),
-                    ..Default::default()
-                },
-            );
-        }
-        if response.edit.commits() {
-            let revision = player_state::snapshot(player_state).revision;
-            with_surface(&mut |surface| surface.project_committed(revision));
-        }
-        committed
     }
 
     pub struct PreviewMediaUpdate<F> {

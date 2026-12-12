@@ -35,13 +35,14 @@ impl Binary {
             .timeout(Duration::from_secs(10 * 60))
             .build()?
             .get(url)
-            .send()?
-            .error_for_status()?;
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(reqwest::Error::without_url)?;
         let mut archive = tempfile::tempfile_in(directory)?;
         let (size, digest) =
             fingerprint::copy(response.take(self.archive_bytes + 1), &mut archive)?;
         if size != self.archive_bytes || digest != self.sha256 {
-            return Err(format!("{package} archive checksum mismatch").into());
+            return Err("Archive checksum mismatch".into());
         }
         archive.rewind()?;
         for entry in tar::Archive::new(GzDecoder::new(archive)).entries()? {

@@ -60,6 +60,8 @@ pub enum Outcome {
 /// Builds a native window. Dimensions describe its content in logical pixels.
 #[must_use]
 pub struct WindowBuilder {
+    #[cfg(target_arch = "wasm32")]
+    canvas: Option<web_sys::HtmlCanvasElement>,
     title: String,
     size: LogicalSize<f32>,
     minimum: Option<LogicalSize<f32>>,
@@ -73,6 +75,8 @@ pub struct WindowBuilder {
 impl WindowBuilder {
     pub fn new(title: impl Into<String>) -> Self {
         Self {
+            #[cfg(target_arch = "wasm32")]
+            canvas: None,
             title: title.into(),
             size: LogicalSize::new(800.0, 600.0),
             minimum: None,
@@ -120,6 +124,12 @@ impl WindowBuilder {
         self
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn canvas(mut self, canvas: web_sys::HtmlCanvasElement) -> Self {
+        self.canvas = Some(canvas);
+        self
+    }
+
     pub fn build(self, event_loop: &ActiveEventLoop) -> Result<WindowHost, OsError> {
         #[cfg(target_os = "linux")]
         use winit::platform::wayland::ActiveEventLoopExtWayland;
@@ -161,6 +171,13 @@ impl WindowBuilder {
             {
                 attributes = attributes.with_owner_window(handle.hwnd.get());
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use winit::platform::web::WindowAttributesExtWebSys;
+            attributes = attributes
+                .with_canvas(self.canvas)
+                .with_prevent_default(true);
         }
         let native = Arc::new(event_loop.create_window(attributes)?);
         #[cfg(target_os = "linux")]

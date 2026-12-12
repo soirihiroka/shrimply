@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 /// Notification that a prepared visual source revision is available.
 pub type SourceWake = std::sync::Arc<dyn Fn() + Send + Sync>;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sampling(
     configured: shrimply_render_core::VideoSampleMethod,
     content_accurate: bool,
@@ -38,11 +39,13 @@ pub trait GeneratedVisual {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub enum Source {
     Canvas(Box<dyn GeneratedVisual>),
     Ebi(crate::ebi::RecordedVisual),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct GeneratedFrame {
     pub visual: Source,
     pub operations: Vec<VectorOperation>,
@@ -78,6 +81,7 @@ pub enum CanvasExtent {
 pub type CanvasRecording = (Canvas, Region);
 pub type CanvasCache<T> = ika::gpu::scene::RetainedLayers<CanvasKey, T>;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl GeneratedFrame {
     pub fn canvas_bounds_supported(&self) -> bool {
         matches!(self.visual, Source::Canvas(_))
@@ -152,6 +156,7 @@ impl GeneratedFrame {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn canvas_region(canvas: &Canvas, extent: CanvasExtent) -> Result<Region, String> {
     const TARGET_ALIGNMENT: NonZeroU32 = NonZeroU32::new(64).unwrap();
     if extent == CanvasExtent::Full {
@@ -327,4 +332,55 @@ pub fn render_canvas(
             }
         })
         .unwrap_or_else(|| item.rendered_canvas_size(native))
+}
+
+pub struct PreparedVector {
+    pub visual: Box<dyn GeneratedVisual>,
+    pub offset: panko_geometry::ComposedTransform2D,
+    pub morph_scene: Option<crate::vector_morph::MorphScene>,
+}
+
+pub fn prepare_vector(
+    native: CanvasSize,
+    item: &VideoItem,
+    evaluation: shrimply_project_evaluation::VisualEvaluation,
+    transition: Option<GeneratedTransition>,
+    expressions: &mut TransformExpressionCache,
+    masks: Vec<TextMaskOperation>,
+    morph_endpoint: bool,
+) -> Result<PreparedVector, String> {
+    use panko_geometry::ComposedTransform2D;
+    use shrimply_project_document::project::VideoItemContent;
+    let (visual, offset, morph_scene): (Box<dyn GeneratedVisual>, _, _) = match &item.content {
+        VideoItemContent::Shape(_) => {
+            if !masks.is_empty() {
+                return Err("TextMask requires a text source".into());
+            }
+            let shape = crate::shape::prepare(native, item, evaluation, transition, expressions);
+            let offset = ComposedTransform2D {
+                matrix: panko::Mat3::from_translation(-shape.content_offset),
+            };
+            let morph_scene = morph_endpoint.then(|| shape.morph_scene()).flatten();
+            (Box::new(shape), offset, morph_scene)
+        }
+        VideoItemContent::Text(_) => {
+            let text = crate::text::prepare(native, item, evaluation, transition, expressions);
+            let offset = text.source_offset;
+            let morph_scene = (morph_endpoint && masks.is_empty())
+                .then(|| text.morph_scene())
+                .flatten();
+            (
+                Box::new(crate::text::MaskedTextFrame { frame: text, masks }),
+                offset,
+                morph_scene,
+            )
+        }
+
+        _ => return Err("Expected a shape or text item".into()),
+    };
+    Ok(PreparedVector {
+        visual,
+        offset,
+        morph_scene,
+    })
 }

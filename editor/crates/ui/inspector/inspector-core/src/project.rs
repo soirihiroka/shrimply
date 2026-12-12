@@ -53,8 +53,7 @@ pub fn media_bin(project: &Project) -> InspectorSection {
             }
             _ => false,
         };
-        let available =
-            asset.is_none_or(|asset| asset.has_bound_reader() || asset.path().is_file());
+        let available = asset.is_none_or(|asset| asset.is_bound() || asset.path().is_file());
         let insertable = insertable && available;
         let (icon, origin) = match project.asset_origin(path) {
             AssetOrigin::Recording => (
@@ -119,7 +118,7 @@ pub struct MediaFileProperties {
     pub fields: Vec<(&'static str, String)>,
     pub rename_token: String,
     pub replacement_files: Option<Vec<String>>,
-#[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub sync: Option<MediaFileSync>,
 }
 
@@ -348,8 +347,8 @@ impl crate::InspectorController {
         if let AssetOrigin::Internet { url } = source {
             fields.push(("Source URL", url.clone()));
         }
-#[cfg(target_arch = "wasm32")]
-let replacement_files=None;
+        #[cfg(target_arch = "wasm32")]
+        let replacement_files = None;
         #[cfg(not(target_arch = "wasm32"))]
         let replacement_files = asset
             .filter(|asset| asset.has_bound_reader() || project::session_is_attached())
@@ -685,8 +684,8 @@ impl ProjectPresentation {
 
 pub fn presentation(project: &Project) -> ProjectPresentation {
     let path = project::active_project_path();
-#[cfg(target_arch = "wasm32")]
-let location=ProjectLocation::File(path.clone());
+    #[cfg(target_arch = "wasm32")]
+    let location = ProjectLocation::File(path.clone());
     #[cfg(not(target_arch = "wasm32"))]
     let location = match shrimply_project_service::SharedWorkspace::open(&path) {
         Ok(Some(workspace)) => ProjectLocation::Host(workspace.link().server.clone()),

@@ -944,6 +944,7 @@ dependencies = [
  "shrimply-cross-ui-theme",
  "shrimply-resource-pipeline",
  "unicode-segmentation",
+ "web-time",
 ]
 
 [[package]]

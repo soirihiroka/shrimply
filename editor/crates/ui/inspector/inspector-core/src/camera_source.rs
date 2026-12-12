@@ -48,8 +48,8 @@ pub fn presentation(
     source: &CameraSource,
     models: Option<&TrackingModels>,
 ) -> CameraSourcePresentation {
-#[cfg(target_arch = "wasm32")]
-let running=false;
+    #[cfg(target_arch = "wasm32")]
+    let running = false;
     #[cfg(not(target_arch = "wasm32"))]
     let status = tracking_status(project, address, source);
     #[cfg(not(target_arch = "wasm32"))]
@@ -184,27 +184,26 @@ let running=false;
                 .expect("tracked camera must have analysis status"),
         ),
     };
-#[cfg(not(target_arch = "wasm32"))]
-{
-    section.add(
-        InspectorControl::new(
-            ControlKind::ReadOnly,
-            ANALYSIS_STATUS_PATH,
-            "Analysis status",
-        )
-        .value(status_text)
-        .busy(running),
-    );
-    let can_analyze = available.is_some_and(|models| models.contains(&source.settings.model));
-    section.add(analysis_control(
-        status
-            .as_ref()
-            .expect("tracked camera must have analysis status"),
-        camera_reconstruction::has_matching_cache(selected_item_id(project, address), source),
-        can_analyze,
-    ));
-
-}
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        section.add(
+            InspectorControl::new(
+                ControlKind::ReadOnly,
+                ANALYSIS_STATUS_PATH,
+                "Analysis status",
+            )
+            .value(status_text)
+            .busy(running),
+        );
+        let can_analyze = available.is_some_and(|models| models.contains(&source.settings.model));
+        section.add(analysis_control(
+            status
+                .as_ref()
+                .expect("tracked camera must have analysis status"),
+            camera_reconstruction::has_matching_cache(selected_item_id(project, address), source),
+            can_analyze,
+        ));
+    }
     CameraSourcePresentation {
         custom: false,
         section,

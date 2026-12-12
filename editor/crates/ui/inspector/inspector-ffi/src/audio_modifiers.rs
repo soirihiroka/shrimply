@@ -17,6 +17,9 @@ pub(super) fn item(
     let mut section = InspectorSection::default();
     for control in shrimply_inspector_core::audio_modifier_controls(&modifier.effect) {
         match control {
+            #[cfg(target_arch = "wasm32")]
+            AudioModifierControl::Cache(_) => continue,
+            #[cfg(not(target_arch = "wasm32"))]
             AudioModifierControl::Cache(cache) => {
                 section.controls.extend(
                     shrimply_inspector_core::audio_cache_presentation(&cache, modifier.id)

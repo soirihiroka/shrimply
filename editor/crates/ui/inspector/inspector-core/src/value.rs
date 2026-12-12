@@ -24,8 +24,8 @@ impl InspectorController {
         } else if path == "/stabilization_method"
             && matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
         {
-#[cfg(target_arch = "wasm32")]
-return Err("Video stabilization requires the native renderer".into());
+            #[cfg(target_arch = "wasm32")]
+            return Err("Video stabilization requires the native renderer".into());
             #[cfg(not(target_arch = "wasm32"))]
             self.set_video_stabilization_method(target, text)
         } else {

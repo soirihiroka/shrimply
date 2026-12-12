@@ -417,14 +417,25 @@ impl InspectorController {
         position: Time,
     ) -> shrimply_project_evaluation::FrameAudioAnalysis {
         let revision = crate::model::player_snapshot(&self.player_state).revision;
-        self.sample_audio(&self.project.borrow(),position,revision)
+        self.sample_audio(&self.project.borrow(), position, revision)
     }
 
-    pub(crate) fn sample_audio(&self,project:&Project,position:Time,revision:u64)->shrimply_project_evaluation::FrameAudioAnalysis{
+    pub(crate) fn sample_audio(
+        &self,
+        project: &Project,
+        position: Time,
+        revision: u64,
+    ) -> shrimply_project_evaluation::FrameAudioAnalysis {
         #[cfg(not(target_arch = "wasm32"))]
-{self.audio_sampler.borrow_mut().sample(project,position,revision)}
+        {
+            self.audio_sampler
+                .borrow_mut()
+                .sample(project, position, revision)
+        }
         #[cfg(target_arch = "wasm32")]
-{shrimply_project_evaluation::FrameAudioAnalysis::silent(project.audio_tracks.len())}
+        {
+            shrimply_project_evaluation::FrameAudioAnalysis::silent(project.audio_tracks.len())
+        }
     }
 
     pub fn target(&self) -> InspectorTarget {

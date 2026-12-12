@@ -63,7 +63,7 @@ pub use audio_modifiers::{
     default_audio_modifier_effect, same_audio_modifier_effect,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use audio_modifiers::{voice_change_model_catalog,voice_change_models};
+pub use audio_modifiers::{voice_change_model_catalog, voice_change_models};
 pub use camera_source::CameraSourcePresentation;
 pub use document::BasicInspectorAction;
 pub use info::InspectorMedia;
@@ -91,7 +91,8 @@ pub use video::{
 pub use visual_modifiers::{
     OpacityModifierPresentation, TransformModifierPresentation,
     VisualModifierAlphaMaskPresentation, VisualModifierBodyPresentation, VisualModifierChoice,
-    VisualModifierPresentation, default_visual_modifier_effect,  visual_modifier_catalog, visual_modifier_presentations,
+    VisualModifierPresentation, default_visual_modifier_effect, visual_modifier_catalog,
+    visual_modifier_presentations,
 };
 
 pub mod voice_models;
@@ -99,10 +100,10 @@ pub mod voice_models;
 #[cfg(not(target_arch = "wasm32"))]
 mod trust;
 #[cfg(not(target_arch = "wasm32"))]
-pub use project::MediaFileSync;
-#[cfg(not(target_arch = "wasm32"))]
-pub use audio_cache::{audio_cache_status,audio_cache_presentation};
+pub use audio_cache::{audio_cache_presentation, audio_cache_status};
 #[cfg(not(target_arch = "wasm32"))]
 pub use model::TransparentFillAnalysis;
 #[cfg(not(target_arch = "wasm32"))]
-pub use visual_modifiers::{sam2_analysis_control,visual_cache_status};
+pub use project::MediaFileSync;
+#[cfg(not(target_arch = "wasm32"))]
+pub use visual_modifiers::{sam2_analysis_control, visual_cache_status};

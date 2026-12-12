@@ -1033,3 +1033,109 @@ fn glass_scale_tracks_the_pointer_through_both_thumb_stops() {
         );
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn async_button_survives_repaint_and_releases_pending_work_on_removal() {
+    let runtime = Runtime::new(|| {});
+    let (visible, show) = runtime.create_signal(true);
+    let (value, set) = runtime.create_signal(0);
+    let (tx, rx) = async_channel::unbounded();
+    let starts = Rc::new(Cell::new(0));
+    let mut tree: Tree<u32, Theme> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            let starts = starts.clone();
+            mount.when(
+                move || visible.get(),
+                move |mount| {
+                    let rx = rx.clone();
+                    let set = set.clone();
+                    let starts = starts.clone();
+                    mount.bind(move |_: &()| {
+                        let rx = rx.clone();
+                        let set = set.clone();
+                        let starts = starts.clone();
+                        Button::new("Load", 1).on_click_async(async move || {
+                            starts.set(starts.get() + 1);
+                            set.set(rx.recv().await.unwrap());
+                        })
+                    })
+                },
+            )
+        },
+    );
+    let theme = activate(Style::Adwaita, false);
+    let draw = |tree: &mut Tree<u32, Theme>| {
+        let canvas = Canvas::new([120, 40]);
+        tree.render(&canvas, Rect::from_xywh(0., 0., 120., 40.), theme, &());
+        assert!(canvas.into_tile().is_valid());
+    };
+    draw(&mut tree);
+    let p = Vec2::new(12., 12.);
+    tree.dispatch(ControlEvent::Press(p));
+    assert!(matches!(
+        tree.dispatch(ControlEvent::Release(p)),
+        Dispatch::Handled
+    ));
+    tree.dispatch(ControlEvent::Activate(1));
+    draw(&mut tree);
+    let target = tree.controls().targets().iter().next().unwrap();
+    assert!(target.disabled && target.accessible_node().is_busy());
+    draw(&mut tree);
+    assert_eq!(starts.get(), 1);
+    tx.try_send(42).unwrap();
+    draw(&mut tree);
+    assert_eq!(value.get(), 42);
+    assert!(!tree.controls().targets().iter().next().unwrap().disabled);
+    assert!(matches!(
+        tree.dispatch(ControlEvent::Activate(1)),
+        Dispatch::Handled
+    ));
+    draw(&mut tree);
+    assert_eq!(starts.get(), 2);
+    show.set(false);
+    draw(&mut tree);
+    tx.try_send(77).unwrap();
+    runtime.flush();
+    assert_eq!(value.get(), 42);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cached_async_button_rebinds_after_being_clipped_out() {
+    let runtime = Runtime::new(|| {});
+    let (visible, show) = runtime.create_signal(true);
+    let (submitted, submit) = runtime.create_signal(false);
+    let mut tree: Tree<u32, Theme> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            let mut child = mount.bind(move |_: &()| {
+                let submit = submit.clone();
+                Button::new("Submit", 1).on_click_async(async move || submit.set(true))
+            });
+            mount.component(move |_| {
+                move |ui, rect, _: &()| {
+                    if visible.get() {
+                        ui.draw(&mut child, rect);
+                    }
+                }
+            })
+        },
+    );
+    let theme = activate(Style::Adwaita, false);
+    for visible in [true, false, true] {
+        show.set(visible);
+        tree.render(
+            &Canvas::new([120, 40]),
+            Rect::from_xywh(0., 0., 120., 40.),
+            theme,
+            &(),
+        );
+    }
+    tree.dispatch(ControlEvent::Activate(1));
+    runtime.flush();
+    assert!(submitted.get());
+}

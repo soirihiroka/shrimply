@@ -7,7 +7,7 @@ use std::{cell::Cell, rc::Weak};
 
 #[derive(Clone)]
 pub struct Mount {
-    runtime: Runtime,
+    pub(super) runtime: Runtime,
     redraw: Rc<dyn Fn()>,
 }
 

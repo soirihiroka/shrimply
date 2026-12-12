@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 mod accessibility;
 pub(crate) use shrimply_preview_interaction_nori::surface::paint_toolbar::Action as PaintAction;
 mod code;
@@ -9,11 +10,19 @@ pub(crate) mod fonts;
 mod graph;
 pub(crate) mod property;
 mod windows;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::inspect;
+#[cfg(not(target_arch = "wasm32"))]
 use nori_winit::accessibility as access;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_cross_ui_core::editor::{LoadEvent, ProjectLoader, VersionChoice};
+#[cfg(target_arch = "wasm32")]
+mod browser;
 mod commands;
 mod creation;
 mod input;
 mod launcher_screen;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod location;
 pub(crate) mod picker;
 use shrimply_components_nori::color_picker::{ColorPicker, ColorSelection, PickerAction};
@@ -25,7 +34,7 @@ mod text_input;
 use crate::{
     editor::{Editor, Layout, Player, code::CodeId, expression::ResultText},
     gpu::Gpu,
-    inspect, view,
+    view,
     window::{self, WindowHost},
 };
 use ika::gpu::canvas::Canvas;
@@ -38,22 +47,17 @@ use shrimply_components_nori::{
     theme::{Style, ThemeColors},
 };
 use shrimply_cross_ui_core::{
-    editor::{EditorSession, LoadEvent, ProjectLoader, VersionChoice, project_menu},
+    editor::{EditorSession, project_menu},
     launcher,
 };
 use shrimply_editor_state::{
     player_state,
     preferences::{self, NoriAppearance},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_export_core::job::Job;
 use shrimply_timeline_nori::{ContextMenuAction, TrackAddAction, scene::TrackAddMenuRequest};
-use std::{
-    cell::Cell,
-    path::PathBuf,
-    rc::Rc,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, WindowEvent},
@@ -141,6 +145,7 @@ pub enum Pane {
     Timeline,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Loading {
     loader: ProjectLoader,
     pub filename: String,
@@ -149,20 +154,27 @@ pub struct Loading {
 
 pub enum Screen {
     Launcher(Box<LauncherScreen>),
+    #[cfg(not(target_arch = "wasm32"))]
     Loading(Box<Loading>),
     Editor(Box<Editor>),
+    #[cfg(not(target_arch = "wasm32"))]
     Revision(Box<crate::editor::inspect::RevisionWindow>),
 }
 
 pub enum Event {
+    #[cfg(not(target_arch = "wasm32"))]
     Accessibility(access::Event),
     Wake,
     FlushSignals,
     ReportError(String),
     Catalog(u64, Result<launcher::ProjectCatalog, String>),
+    #[cfg(not(target_arch = "wasm32"))]
     ProjectCreated(Result<PathBuf, String>),
+    #[cfg(not(target_arch = "wasm32"))]
     EditorClosed(Result<launcher::EditorExit, String>),
+    #[cfg(not(target_arch = "wasm32"))]
     FileChosen(WindowId, Option<PathBuf>),
+    #[cfg(not(target_arch = "wasm32"))]
     Inspect(inspect::Request),
     #[cfg(target_os = "linux")]
     WindowPreferences,
@@ -180,6 +192,7 @@ enum Command {
     SetProjectOption(creation::OptionField, usize),
     CreateProject,
     RecoverScript(PathBuf, bool),
+    #[cfg(not(target_arch = "wasm32"))]
     Scope(shrimply_preview_render_core::scopes::Mode),
     PreviewControls,
     Settings(settings::Page),
@@ -192,6 +205,7 @@ enum Command {
     UseServer(String),
     SettingsEditor(String, String, serde_json::Value, settings::Input),
     SettingsChoices(String, serde_json::Value),
+    #[cfg(not(target_arch = "wasm32"))]
     Trust(shrimply_trust_core::Kind),
     VersionForce,
     VersionMatch,
@@ -202,6 +216,7 @@ enum Command {
     Speed,
     CopyLog(PathBuf),
     ShowDump(PathBuf),
+    #[cfg(not(target_arch = "wasm32"))]
     MediaFileSync(
         Rc<shrimply_inspector_core::MediaFileSync>,
         shrimply_inspector_core::MediaSyncAction,
@@ -213,6 +228,8 @@ enum Command {
     PropertyValue(Rc<Property>, Option<String>),
     PropertyOptions(Rc<Property>),
     Graph(usize, Rc<Property>, graph::Menu),
+    #[cfg(target_arch = "wasm32")]
+    Relink(String),
     ShowFolder(PathBuf),
     ClearSpeechAudio(Rc<Property>),
     DeleteTracks,
@@ -229,9 +246,12 @@ enum PathAction {
     Open,
     SaveAs,
     ImportProject,
+    #[cfg(target_arch = "wasm32")]
+    Relink(String),
     ImportBin,
     ImportTrack,
     Export(&'static str),
+    #[cfg(not(target_arch = "wasm32"))]
     MediaSync(Rc<shrimply_inspector_core::MediaFileSync>),
     SpeechAudio(Rc<Property>),
     Settings(serde_json::Value),
@@ -370,6 +390,7 @@ pub struct Dialog {
     pub title: String,
     pub message: String,
     pub input: Option<TextField>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) location: Option<Box<location::Browser>>,
     pub(crate) picker: Option<picker::Session>,
     pub choices: Vec<Choice>,
@@ -417,6 +438,7 @@ impl Dialog {
             export_page: None,
             message: String::new(),
             input: None,
+            #[cfg(not(target_arch = "wasm32"))]
             location: None,
             picker: None,
             choices,
@@ -522,12 +544,16 @@ pub struct Property {
 /// window. Documents, signals and the GPU device belong to the application.
 #[derive(Default)]
 pub(crate) struct WindowState {
-    file_picker: Option<PathAction>,
+    file_picker: Option<(PathAction, nori_signals::LocalTask)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    close_after_picker: bool,
     pub(crate) presenter: Option<ika::gpu::scene::SurfacePresenter>,
     closed: bool,
     seeking: Option<crate::editor::inspect::SeekDrag>,
     step_repeat: Option<(Player, i32, Instant)>,
+    #[cfg(not(target_arch = "wasm32"))]
     access_adapter: Option<access::Adapter>,
+    #[cfg(not(target_arch = "wasm32"))]
     access_tree: access::Tree<accessibility::Key>,
     pub(crate) window: Option<WindowHost>,
     pub controls: Controls<Action>,
@@ -550,6 +576,7 @@ pub(crate) struct WindowState {
     touch_pointer: Option<u64>,
     frame_reaction: Option<Reaction>,
     retry_present: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     last_canvas: Option<Canvas>,
     modifiers: ModifiersState,
     divider: Option<Divider>,
@@ -571,11 +598,15 @@ impl WindowState {
 }
 
 pub struct App {
+    #[cfg(target_arch = "wasm32")]
+    browser: browser::Files,
     pub(crate) ui: Box<WindowState>,
     children: Vec<windows::Child>,
     pub(crate) window_preferences: Option<window::Preferences>,
     gpu: Option<Gpu>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) overlays: Option<nori_signals::Resource<()>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) settings_text: Option<nori_signals::Resource<()>>,
     pub screen: Screen,
     launcher_layout: Cell<Option<(Vec2, bool, f32, view::LauncherLayout)>>,
@@ -590,34 +621,47 @@ pub struct App {
     preferences: preferences::SharedPreferences,
     settings: settings::Settings,
     proxy: EventLoopProxy<Event>,
+    #[cfg(not(target_arch = "wasm32"))]
     path: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
     trust_requests: Option<std::sync::mpsc::Receiver<shrimply_trust_core::Request>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pending_trust: Option<shrimply_trust_core::Request>,
     pub inspector_limit: f32,
     pending_add: Option<TrackAddMenuRequest>,
     pending_delete: Option<shrimply_timeline_nori::scene::TrackDeletion>,
+    #[cfg(not(target_arch = "wasm32"))]
     export: Option<Job<shrimply_export_core::media::Completion>>,
+    #[cfg(target_arch = "wasm32")]
+    export: Option<browser::Export>,
     error: Option<String>,
     exit_status: u8,
+    #[cfg(not(target_arch = "wasm32"))]
     inspector_backend: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     waiters: Vec<automation::Waiter>,
 }
 
-pub fn run() -> Result<u8, String> {
-    let path = launcher::project_path_argument()?;
-    let inspect = std::env::var_os("SHRIMPLY_NORI_INSPECT").is_some();
-    let editing = path.is_some() && (launcher::is_editor_child() || inspect);
-    shrimply_process_reporting::diagnostics::init();
-    shrimply_i18n::init_system_locale();
-    std::thread::spawn(ika::fonts::portable::preload_system_fonts);
-    if editing {
-        shrimply_process_reporting::crash::install();
-        ffmpeg_next::init().map_err(|error| format!("Initialize FFmpeg: {error}"))?;
-    }
+pub fn run(#[cfg(target_arch = "wasm32")] gpu: Gpu) -> Result<u8, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let (path, editing, inspect) = {
+        let path = launcher::project_path_argument()?;
+        let inspect = std::env::var_os("SHRIMPLY_NORI_INSPECT").is_some();
+        let editing = path.is_some() && (launcher::is_editor_child() || inspect);
+        shrimply_process_reporting::diagnostics::init();
+        shrimply_i18n::init_system_locale();
+        std::thread::spawn(ika::fonts::portable::preload_system_fonts);
+        if editing {
+            shrimply_process_reporting::crash::install();
+            ffmpeg_next::init().map_err(|error| format!("Initialize FFmpeg: {error}"))?;
+        }
+        (path, editing, inspect)
+    };
     let event_loop = EventLoop::<Event>::with_user_event()
         .build()
         .map_err(|error| error.to_string())?;
     let proxy = event_loop.create_proxy();
+    #[cfg(not(target_arch = "wasm32"))]
     if inspect {
         inspect::listen(proxy.clone());
     }
@@ -669,9 +713,16 @@ pub fn run() -> Result<u8, String> {
         system_dark: false,
         system_accent: None,
     });
+    let launcher = || {
+        let wake = proxy.clone();
+        Screen::Launcher(Box::new(LauncherScreen::new(&reactive, move || {
+            let _ = wake.send_event(Event::Wake);
+        })))
+    };
     let mut app = App {
         ui: Box::default(),
         children: Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
         screen: if editing {
             let project = path.as_ref().expect("editor project");
             Screen::Loading(Box::new(Loading {
@@ -684,12 +735,14 @@ pub fn run() -> Result<u8, String> {
                 image: Default::default(),
             }))
         } else {
-            let wake = proxy.clone();
-            Screen::Launcher(Box::new(LauncherScreen::new(&reactive, move || {
-                let _ = wake.send_event(Event::Wake);
-            })))
+            launcher()
         },
+        #[cfg(target_arch = "wasm32")]
+        screen: launcher(),
+        #[cfg(target_arch = "wasm32")]
+        browser: Default::default(),
         launcher_layout: Cell::new(None),
+        #[cfg(not(target_arch = "wasm32"))]
         path,
         reactive,
         appearance,
@@ -699,14 +752,21 @@ pub fn run() -> Result<u8, String> {
         settings: settings::Settings::default(),
         proxy,
         window_preferences: None,
+        #[cfg(not(target_arch = "wasm32"))]
         gpu: None,
+        #[cfg(target_arch = "wasm32")]
+        gpu: Some(gpu),
+        #[cfg(not(target_arch = "wasm32"))]
         overlays: None,
+        #[cfg(not(target_arch = "wasm32"))]
         settings_text: None,
         status: String::new(),
         inspector_tab: 0,
         pane_focus: None,
         inspector_scroll: Default::default(),
+        #[cfg(not(target_arch = "wasm32"))]
         trust_requests: editing.then(shrimply_trust_core::interactive_requests),
+        #[cfg(not(target_arch = "wasm32"))]
         pending_trust: None,
         inspector_limit: 0.,
         pending_add: None,
@@ -714,13 +774,24 @@ pub fn run() -> Result<u8, String> {
         export: None,
         error: None,
         exit_status: 0,
+        #[cfg(not(target_arch = "wasm32"))]
         inspector_backend: inspect,
+        #[cfg(not(target_arch = "wasm32"))]
         waiters: Vec::new(),
     };
-    event_loop
-        .run_app(&mut app)
-        .map_err(|error| error.to_string())?;
-    app.error.map_or(Ok(app.exit_status), Err)
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::EventLoopExtWebSys;
+        event_loop.spawn_app(app);
+        Ok(0)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        event_loop
+            .run_app(&mut app)
+            .map_err(|error| error.to_string())?;
+        app.error.map_or(Ok(app.exit_status), Err)
+    }
 }
 
 impl App {
@@ -811,15 +882,50 @@ impl App {
         ))
     }
 
+    fn is_loading(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            matches!(self.screen, Screen::Loading(_))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+    fn is_revision(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            matches!(self.screen, Screen::Revision(_))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+    fn enter_editor(&mut self, session: EditorSession) {
+        let proxy = self.proxy.clone();
+        let wake = Arc::new(move || {
+            let _ = proxy.send_event(Event::Wake);
+        });
+        self.status.clear();
+        self.ui.dialog = None;
+        self.screen = Screen::Editor(Box::new(Editor::new(
+            session,
+            wake,
+            &self.reactive,
+            self.window_host().surface_handle(),
+        )));
+    }
     fn report(&mut self, error: impl Into<String>) {
         let error = error.into();
         tracing::error!(%error, "Nori editor");
+        #[cfg(not(target_arch = "wasm32"))]
         if self.pending_trust.is_some() {
             self.status = error;
-        } else {
-            self.ui
-                .push_modal(Dialog::new("Shrimply", Vec::new()).message(error));
+            return;
         }
+        self.ui
+            .push_modal(Dialog::new("Shrimply", Vec::new()).message(error));
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
@@ -832,7 +938,9 @@ impl App {
             return;
         }
         if let Some(dialog) = &mut self.ui.dialog {
+            #[cfg(not(target_arch = "wasm32"))]
             dialog.sync_picker();
+            #[cfg(not(target_arch = "wasm32"))]
             dialog.poll_location();
         }
         let size = self.window().inner_size();
@@ -856,6 +964,7 @@ impl App {
             let pane = (matches!(self.screen, Screen::Launcher(_))
                 && self.appearance().style == Style::LiquidGlass)
                 .then(|| self.launcher_layout(self.logical_size()).sidebar);
+            #[cfg(not(target_arch = "wasm32"))]
             gpu.backdrop.update(
                 self.window_host(),
                 &self.reactive,
@@ -922,6 +1031,7 @@ impl App {
             self.window().request_redraw();
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
         self.update_accessibility(scale);
         let recording_time = frame_start.elapsed();
         let native = self.window_host().surface_handle();
@@ -943,6 +1053,7 @@ impl App {
         if let Err(error) = presented {
             self.error = Some(error);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.inspector_backend {
             self.ui.last_canvas = Some(canvas);
         }
@@ -970,10 +1081,24 @@ impl App {
                 winit::window::CursorIcon::Default
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
         self.poll_waiters(true);
     }
 
     fn close(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        // Native chooser backends may export the raw parent handle on a
+        // worker. Keep the window and its task alive through the response.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ui.file_picker.is_some()
+            || self.ui.presenter.is_none()
+                && self
+                    .children
+                    .iter()
+                    .any(|child| child.ui.file_picker.is_some())
+        {
+            self.ui.close_after_picker = true;
+            return Ok(());
+        }
         if self.ui.presenter.is_some() {
             self.ui.dialog = None;
             self.ui.closed = true;
@@ -997,13 +1122,19 @@ impl App {
                 );
                 return Ok(());
             }
+            #[cfg(not(target_arch = "wasm32"))]
             editor.session.close()?;
+            #[cfg(target_arch = "wasm32")]
+            self.close_project();
         }
+        #[cfg(not(target_arch = "wasm32"))]
         event_loop.exit();
         Ok(())
     }
 
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_arch = "wasm32")]
+        self.poll_files();
         let mut redraw = self.advance_scroll();
         redraw |= self.repeat_step() || self.ui.controls.animating || self.ui.retry_present;
         if let Screen::Launcher(launcher) = &mut self.screen
@@ -1012,6 +1143,7 @@ impl App {
             self.cancel_pressed_project();
             redraw = true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Screen::Loading(loading) = &mut self.screen
             && let Some(event) = loading.loader.poll()
         {
@@ -1028,7 +1160,9 @@ impl App {
                 editor.layers.inspector.invalidate();
                 redraw = true;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             let mut updated = false;
+            #[cfg(not(target_arch = "wasm32"))]
             for expr in editor
                 .inspector_state
                 .graphs
@@ -1038,11 +1172,23 @@ impl App {
             {
                 updated |= expr.field.poll();
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if updated {
                 invalidate_code(editor, self.ui.dialog.as_ref());
                 redraw = true;
             }
             let (changed, error) = editor.poll(layout);
+            #[cfg(target_arch = "wasm32")]
+            if self.export.is_none() {
+                let state = player_state::snapshot(&editor.session.player_state);
+                if let Err(e) = editor
+                    .media
+                    .audio(&editor.session.project.borrow(), state, None)
+                {
+                    self.status = e;
+                    player_state::set_playing(&editor.session.player_state, false);
+                }
+            }
             redraw |= changed;
             if let Some(error) = error {
                 tracing::warn!(%error, "Nori session");
@@ -1055,6 +1201,7 @@ impl App {
         redraw |= self.poll_settings();
         redraw |= self.poll_fonts();
         redraw |= self.poll_form();
+        #[cfg(not(target_arch = "wasm32"))]
         if self.ui.dialog.is_none()
             && let Some(request) = self
                 .trust_requests
@@ -1065,10 +1212,12 @@ impl App {
             self.pending_trust = Some(request);
             redraw = true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(error) = shrimply_trust_core::poll_edits().into_iter().next() {
             self.status = error;
             redraw = true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         self.poll_waiters(false);
         let now = Instant::now();
         let mut deadline = self.ui.deadline();
@@ -1087,6 +1236,7 @@ impl App {
         redraw |= deadline.is_some_and(|at| now >= at);
         let mut child_deadline = None;
         let mut child_active = false;
+        #[cfg(not(target_arch = "wasm32"))]
         for index in 0..self.children.len() {
             self.in_child(index, |app| {
                 let next = app.ui.deadline();
@@ -1132,6 +1282,7 @@ impl App {
 }
 
 impl ApplicationHandler<Event> for App {
+    #[cfg(not(target_arch = "wasm32"))]
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.children.clear();
         if let Screen::Editor(editor) = &mut self.screen {
@@ -1144,7 +1295,10 @@ impl ApplicationHandler<Event> for App {
         if self.ui.window.is_some() {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let editing = matches!(self.screen, Screen::Loading(_));
+        #[cfg(target_arch = "wasm32")]
+        let editing = false;
         let window = match window::create(event_loop, editing) {
             Ok(window) => window,
             Err(error) => {
@@ -1159,6 +1313,7 @@ impl ApplicationHandler<Event> for App {
             self.system_dark()
                 .unwrap_or(window.native().theme() == Some(Theme::Dark)),
         );
+        #[cfg(not(target_arch = "wasm32"))]
         match Gpu::new(surface, editing) {
             Ok(gpu) => {
                 let wake = window.surface_handle();
@@ -1176,35 +1331,52 @@ impl ApplicationHandler<Event> for App {
             }
         }
 
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.ui = self.attach_window(event_loop, window, false);
+            self.install_drops();
+        }
         self.reactive.flush();
-        let wake = self.window_host().surface_handle();
-        let size = self.logical_size();
-        let scale = self.window().scale_factor() as f32;
-        let appearance = self.appearance();
-        let theme = appearance.theme();
-        let document = preferences::remote::appearance_document(&self.preferences);
-        self.settings_text = Some(self.reactive.resource_with(
-            move || wake.request_redraw(),
-            move || {
-                let mut dialog =
-                    settings::model::dialog(preferences::PreferencePage::Appearance, &document);
-                nori_ui::Frame::prepare_text(theme, size, scale, |ui, bounds| {
-                    view::settings::draw(&mut dialog, ui, bounds, Default::default(), appearance);
-                })
-            },
-            nori_ui::canvas::PreparedText::install,
-        ));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let wake = self.window_host().surface_handle();
+            let size = self.logical_size();
+            let scale = self.window().scale_factor() as f32;
+            let appearance = self.appearance();
+            let theme = appearance.theme();
+            let document = preferences::remote::appearance_document(&self.preferences);
+            self.settings_text = Some(self.reactive.resource_with(
+                move || wake.request_redraw(),
+                move || {
+                    let mut dialog =
+                        settings::model::dialog(preferences::PreferencePage::Appearance, &document);
+                    nori_ui::Frame::prepare_text(theme, size, scale, |ui, bounds| {
+                        view::settings::draw(
+                            &mut dialog,
+                            ui,
+                            bounds,
+                            Default::default(),
+                            appearance,
+                        );
+                    })
+                },
+                nori_ui::canvas::PreparedText::install,
+            ));
+        }
         match &mut self.screen {
+            #[cfg(not(target_arch = "wasm32"))]
             Screen::Loading(loading) => {
                 let event = loading.loader.begin();
                 self.load_event(event, event_loop);
             }
             Screen::Launcher(launcher) => {
                 self.ui.controls.focus(Some(Action::Search));
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Ok(catalog) = launcher::local_catalog() {
                     launcher.set_catalog(catalog);
                 }
                 self.refresh_catalog();
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(path) = self.path.take() {
                     match launcher::launch_editor(&path) {
                         Ok(process) => self.watch_child(process),
@@ -1219,13 +1391,16 @@ impl ApplicationHandler<Event> for App {
                     self.activate(action, event_loop);
                 }
             }
-            Screen::Editor(_) | Screen::Revision(_) => unreachable!(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Screen::Revision(_) => unreachable!(),
+            Screen::Editor(_) => unreachable!(),
         }
         self.window().request_redraw();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.gpu.is_some() && self.error.is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
             if self.gpu.as_ref().is_some_and(Gpu::popup_closed) && self.close_dropdown() {
                 self.ui.dropdown = None;
                 self.window().request_redraw();
@@ -1243,6 +1418,7 @@ impl ApplicationHandler<Event> for App {
                 self.reactive.flush();
                 return;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Event::Accessibility(event) => {
                 if let Some(index) = self.child_index(event.window_id) {
                     self.in_child(index, |app| {
@@ -1259,6 +1435,7 @@ impl ApplicationHandler<Event> for App {
             }
             Event::ReportError(error) => self.report(error),
             Event::Catalog(load, result) => self.finish_catalog(load, result),
+            #[cfg(not(target_arch = "wasm32"))]
             Event::ProjectCreated(result) => {
                 self.refresh_catalog();
                 match result.and_then(|path| launcher::launch_editor(&path)) {
@@ -1266,6 +1443,7 @@ impl ApplicationHandler<Event> for App {
                     Err(error) => self.report(error),
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Event::EditorClosed(result) => {
                 match result {
                     Ok(launcher::EditorExit::Stopped { message, dump }) => {
@@ -1288,14 +1466,21 @@ impl ApplicationHandler<Event> for App {
                 }
                 self.refresh_catalog();
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Event::FileChosen(id, path) => {
                 if let Some(index) = self.child_index(id) {
                     self.in_child(index, |app| app.file_chosen(path, event_loop));
+                    if std::mem::take(&mut self.ui.close_after_picker)
+                        && let Err(error) = self.close(event_loop)
+                    {
+                        self.report(error);
+                    }
                 } else if id == self.window().id() {
                     self.file_chosen(path, event_loop);
                 }
                 return;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Event::Inspect(request) => {
                 if let Some(index) = self.children.len().checked_sub(1) {
                     self.in_child(index, |app| app.inspect(event_loop, request));
@@ -1350,6 +1535,7 @@ impl ApplicationHandler<Event> for App {
             self.in_child(index, |app| app.dispatch_window_event(event_loop, event));
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let event = if self.window().id() != id {
             let Some(offset) = self.gpu.as_ref().and_then(|gpu| gpu.popup_offset(id)) else {
                 return;
@@ -1381,7 +1567,11 @@ impl ApplicationHandler<Event> for App {
 
 impl App {
     fn dispatch_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
-        if self.ui.file_picker.is_some()
+        #[cfg(not(target_arch = "wasm32"))]
+        let busy = self.ui.file_picker.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let busy = self.browser.busy;
+        if busy
             && matches!(
                 event,
                 WindowEvent::MouseInput { .. }
@@ -1395,6 +1585,7 @@ impl App {
             return;
         }
         self.window_host().process_event(&event);
+        #[cfg(not(target_arch = "wasm32"))]
         if let (Some(adapter), Some(window)) = (&mut self.ui.access_adapter, &self.ui.window) {
             adapter.process_event(window.native(), &event);
         }
@@ -1454,6 +1645,7 @@ impl App {
                         .slider_modifiers(position, self.ui.modifiers.shift_key());
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::DroppedFile(path) if self.ui.presenter.is_none() => self.drop_path(path),
             WindowEvent::Focused(false) => {
                 self.cancel_input();
@@ -1478,6 +1670,7 @@ impl App {
 }
 
 impl App {
+    #[cfg(not(target_arch = "wasm32"))]
     fn load_event(&mut self, event: LoadEvent, event_loop: &ActiveEventLoop) {
         let choice = |label, command| Choice::new(label, command);
         let dialog = match event {
@@ -1550,18 +1743,7 @@ impl App {
                         return;
                     }
                 };
-                let proxy = self.proxy.clone();
-                let wake = Arc::new(move || {
-                    let _ = proxy.send_event(Event::Wake);
-                });
-                self.status.clear();
-                self.ui.dialog = None;
-                self.screen = Screen::Editor(Box::new(Editor::new(
-                    session,
-                    wake,
-                    &self.reactive,
-                    self.window_host().surface_handle(),
-                )));
+                self.enter_editor(session);
                 return;
             }
             LoadEvent::Canceled => {
@@ -1582,8 +1764,10 @@ impl App {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod automation;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn trust_dialog(review: &shrimply_trust_core::Review) -> Dialog {
     use shrimply_trust_core::Kind;
     Dialog::new(
@@ -1598,4 +1782,19 @@ fn trust_dialog(review: &shrimply_trust_core::Review) -> Dialog {
         shrimply_trust_core::EXPLANATION,
         review.details()
     ))
+}
+
+use web_time::Instant;
+
+impl Dialog {
+    fn has_location(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.location.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
 }

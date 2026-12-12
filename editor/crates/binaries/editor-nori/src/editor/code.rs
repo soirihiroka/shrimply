@@ -1,8 +1,8 @@
 //! Keep undo, selection and scroll with the script when the inspector changes tabs.
 use crate::{app::Action, view::Ui};
 use nori_ui::Button;
+use shrimply_code_editor_ffi::Editor;
 use shrimply_code_editor_ffi::nori::CodeField;
-use shrimply_code_editor_ffi::{Editor, copilot::Inline};
 use shrimply_components_nori::Rect;
 use shrimply_inspector_core::{
     InspectorController, InspectorTarget, video::ebi_inspection::Source,
@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
     rc::{Rc, Weak},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const AUTOSAVE: Duration = Duration::from_millis(750);
@@ -65,6 +65,7 @@ impl Scripts {
             })
         {
             draft.view.focus(false);
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(inline) = &mut draft.view.inline {
                 inline.close();
             }
@@ -98,7 +99,11 @@ impl Scripts {
                     source: source.clone(),
                     external_revision: revision,
                     original: text.clone(),
-                    view: CodeField::new(Editor::script(text.to_string()), Some(Inline::script())),
+                    view: CodeField::new(
+                        Editor::script(text.to_string()),
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Some(Inline::script()),
+                    ),
                     save_at: None,
                     error: None,
                 })
@@ -213,7 +218,10 @@ impl Draft {
     }
 
     pub fn poll(&mut self, controller: &InspectorController) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
         let mut changed = self.view.poll();
+        #[cfg(target_arch = "wasm32")]
+        let mut changed = false;
         if self.save_at.is_some_and(|at| Instant::now() >= at)
             && self.view.editor.composition_utf16().is_none()
         {
@@ -223,3 +231,8 @@ impl Draft {
         changed
     }
 }
+
+use web_time::Instant;
+
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_code_editor_ffi::copilot::Inline;

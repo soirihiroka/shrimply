@@ -19,7 +19,6 @@ impl Scene {
     pub(super) fn track_viewport(&self) -> TrackViewport {
         let virtual_tracks = drawing::active_virtual_tracks(
             self.dragged_group.as_ref(),
-            #[cfg(not(target_arch = "wasm32"))]
             self.import_preview.as_ref(),
         );
         self.viewport_for(

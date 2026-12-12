@@ -8,6 +8,7 @@ from pathlib import Path
 
 import env
 from fastapi import Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from gradio import Server
 
@@ -78,6 +79,13 @@ def create_app() -> Server:
         redoc_url=None,
         openapi_url=None,
         lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Content-Type", "Shrimply-Job-ID"],
     )
 
     @app.get("/")

@@ -1957,6 +1957,7 @@ dependencies = [
  "shrimply-cross-ui-theme",
  "shrimply-resource-pipeline",
  "unicode-segmentation",
+ "web-time",
 ]
 
 [[package]]
@@ -5322,20 +5323,22 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "panko-geometry",
+ "web-time",
 ]
 
 [[package]]
 name = "nori-signals"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "rayon",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
 name = "nori-sys"
 version = "0.1.0"
 dependencies = [
- "pollster",
  "raw-window-handle",
  "rfd",
 ]
@@ -5367,6 +5370,7 @@ dependencies = [
  "panko-geometry",
  "wayland-client",
  "wayland-protocols",
+ "web-sys",
  "web-time",
  "winit",
  "x11rb",
@@ -8641,6 +8645,7 @@ dependencies = [
  "shrimply-components-core",
  "shrimply-cross-ui-theme",
  "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]
@@ -8997,6 +9002,7 @@ dependencies = [
  "gio",
  "ika",
  "ika-video-render",
+ "js-sys",
  "nori",
  "nori-signals",
  "nori-sys",
@@ -9036,6 +9042,8 @@ dependencies = [
  "shrimply-preview-render-vulkan",
  "shrimply-process-reporting",
  "shrimply-project-document",
+ "shrimply-project-evaluation",
+ "shrimply-project-service",
  "shrimply-project-types",
  "shrimply-property-transfer",
  "shrimply-settings-ffi",
@@ -9044,6 +9052,8 @@ dependencies = [
  "shrimply-timeline-nori",
  "shrimply-trust-core",
  "shrimply-tts",
+ "shrimply-visual-core",
+ "shrimply-visual-modifiers",
  "tracing",
  "url",
  "uuid",
@@ -9843,6 +9853,7 @@ dependencies = [
  "shrimply-recent-projects",
  "sqlite-wasm-rs",
  "tracing",
+ "wasm-bindgen-futures",
  "windows 0.101.0",
 ]
 
@@ -10417,6 +10428,7 @@ dependencies = [
  "shrimply-trust-core",
  "tempfile",
  "uuid",
+ "wasm-bindgen-futures",
  "zip",
 ]
 
@@ -10775,6 +10787,7 @@ dependencies = [
  "panko-core",
  "panko-geometry",
  "panko-media",
+ "parley",
  "png",
  "rusqlite",
  "serde",

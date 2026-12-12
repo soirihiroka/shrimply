@@ -1,4 +1,5 @@
 mod about;
+#[cfg(not(target_arch = "wasm32"))]
 mod location;
 use super::*;
 use crate::app::{Appearance, Dialog};
@@ -14,6 +15,17 @@ pub(super) fn draw(
     nodes: &mut Nodes,
     appearance: Appearance,
 ) {
+    #[cfg(target_arch = "wasm32")]
+    if dialog.picker.is_some() {
+        Modal::new(vec2(960., 480.))
+            .opening_elapsed(dialog.opened_at.elapsed())
+            .exit_elapsed(dialog.closed_at.map(|c| c.elapsed()))
+            .show(ui, body, pointer, |ui, panel| {
+                dialog.modal_bounds = Some(ui.surface_bounds(panel));
+                draw_picker(dialog, ui, panel)
+            });
+        return;
+    }
     if let Some(view) = &mut dialog.expression {
         let index = view.index;
         if let Screen::Editor(editor) = screen {
@@ -47,6 +59,7 @@ pub(super) fn draw(
         about::draw(dialog, page, ui, body, pointer);
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if dialog.location.is_some() {
         location::draw(dialog, ui, body, pointer);
         return;
@@ -199,7 +212,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
         vec2(panel.left() + 26., header.center().y),
         Vec2::splat(34.),
     );
-    if session.sample.is_some() {
+    if session.sampling() {
         ui.draw(nori_ui::Spinner(dialog.opened_at.elapsed()), start);
     } else {
         ui.draw(
@@ -294,7 +307,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
         Button::new("Confirm color", Action::Choice(0))
             .style(ButtonStyle::PRIMARY)
             .radius(Radius::Full)
-            .disabled(!session.valid || session.sample.is_some())
+            .disabled(!session.valid || session.sampling())
             .child(Icon::new("object-select-symbolic")),
         Rect::from_center_size(vec2(right - 17., bottom), Vec2::splat(34.)),
     );

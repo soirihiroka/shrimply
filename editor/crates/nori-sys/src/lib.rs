@@ -12,26 +12,20 @@ pub enum Selection {
     Save,
 }
 
-pub fn choose_file(
+pub async fn choose_file(
     dialog: FileDialog,
-    parent: Arc<impl HasWindowHandle + HasDisplayHandle + Send + Sync + 'static>,
+    parent: Arc<impl HasWindowHandle + HasDisplayHandle + 'static>,
     selection: Selection,
-    finish: impl FnOnce(Option<PathBuf>) + Send + 'static,
-) {
+) -> Option<PathBuf> {
     let dialog = dialog.set_parent(&*parent);
-    let task: std::pin::Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> =
-        match selection {
-            #[cfg(target_os = "macos")]
-            Selection::FileOrFolder => Box::pin(dialog.pick_file_or_folder()),
-            Selection::Open => Box::pin(dialog.pick_file()),
-            Selection::Folder => Box::pin(dialog.pick_folder()),
-            Selection::Save => Box::pin(dialog.save_file()),
-        };
-    std::thread::spawn(move || {
-        let result = pollster::block_on(task);
-        finish(result.map(|file| file.path().to_owned()));
-        drop(parent);
-    });
+    let file = match selection {
+        #[cfg(target_os = "macos")]
+        Selection::FileOrFolder => dialog.pick_file_or_folder().await,
+        Selection::Open => dialog.pick_file().await,
+        Selection::Folder => dialog.pick_folder().await,
+        Selection::Save => dialog.save_file().await,
+    };
+    file.map(|file| file.path().to_owned())
 }
 
 /// Directory model for hosts without a native mixed file and folder picker.

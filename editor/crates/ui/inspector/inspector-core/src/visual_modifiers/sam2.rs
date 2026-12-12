@@ -133,37 +133,37 @@ pub(super) fn presentation(
         remove.prefix_icon = "user-trash-symbolic".to_string();
         section.add(remove);
     }
-#[cfg(not(target_arch = "wasm32"))]
-{
-    let can_analyze = !value.points.is_empty() || value.box_prompt.is_some();
-    let prompt_signature = value.prompt_signature();
-    let analysis = sam2_analysis_control(
-        &sam2_analysis::AnalysisTarget {
-            address: address.clone(),
-            modifier_id,
-        },
-        value.analysis_generation,
-        prompt_signature,
-        can_analyze,
-    );
-    section.add(super::modifier_analysis_control(
-        format!("{base}/analyze"),
-        analysis,
-        InspectorControlAction::ToggleSam2Analysis {
-            modifier_id,
-            generation: value.analysis_generation,
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let can_analyze = !value.points.is_empty() || value.box_prompt.is_some();
+        let prompt_signature = value.prompt_signature();
+        let analysis = sam2_analysis_control(
+            &sam2_analysis::AnalysisTarget {
+                address: address.clone(),
+                modifier_id,
+            },
+            value.analysis_generation,
             prompt_signature,
             can_analyze,
-        },
-    ));
-    section.add(super::modifier_boolean_control(
-        format!("{base}/invert"),
-        "Invert",
-        value.invert,
-        EDIT_COMMIT,
-    ));
-    section.set_target(modifier_id);
-}
+        );
+        section.add(super::modifier_analysis_control(
+            format!("{base}/analyze"),
+            analysis,
+            InspectorControlAction::ToggleSam2Analysis {
+                modifier_id,
+                generation: value.analysis_generation,
+                prompt_signature,
+                can_analyze,
+            },
+        ));
+        section.add(super::modifier_boolean_control(
+            format!("{base}/invert"),
+            "Invert",
+            value.invert,
+            EDIT_COMMIT,
+        ));
+        section.set_target(modifier_id);
+    }
     section
 }
 

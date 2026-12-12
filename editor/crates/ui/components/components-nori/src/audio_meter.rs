@@ -1,4 +1,5 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use panko::Color;
 use shrimply_cross_ui_theme as theme;

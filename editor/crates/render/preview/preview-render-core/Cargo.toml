@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-preview-interaction-nori = { workspace = true }
 shrimply-preferences-core.workspace = true
 serde.workspace = true
 shrimply-editor-state.workspace = true
@@ -35,7 +36,6 @@ panko-media = { workspace = true }
 shrimply-background = { workspace = true }
 uuid.workspace = true
 tracing.workspace = true
-shrimply-preview-interaction-nori = { workspace = true }
 shrimply-visual-core = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 panko-geometry = { workspace = true }

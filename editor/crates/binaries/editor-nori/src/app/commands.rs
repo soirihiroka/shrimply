@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_export_core::job::{Outcome, Update};
 use shrimply_inspector_core::{InspectorTarget, MediaSyncAction};
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
@@ -62,6 +63,7 @@ impl About {
 impl App {
     pub(super) fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         let result = self.activate_checked(action, event_loop).and_then(|()| {
+            #[cfg(not(target_arch = "wasm32"))]
             if self.ui.presenter.is_none() && self.ui.is_picker() {
                 self.open_picker_window(event_loop)?;
             }
@@ -134,6 +136,7 @@ impl App {
                     .path
                     .clone();
                 let properties = editor.inspector.media_file_properties(&path)?;
+                #[cfg(not(target_arch = "wasm32"))]
                 let choices = properties.sync.map_or_else(Vec::new, |sync| {
                     let sync = Rc::new(sync);
                     sync.actions()
@@ -146,6 +149,18 @@ impl App {
                         })
                         .collect()
                 });
+                #[cfg(target_arch = "wasm32")]
+                let choices = if editor
+                    .session
+                    .project
+                    .borrow()
+                    .asset_files
+                    .contains_key(&path)
+                {
+                    vec![Choice::new("Relink…", Command::Relink(path.clone()))]
+                } else {
+                    Vec::new()
+                };
                 let details = properties
                     .fields
                     .into_iter()
@@ -179,7 +194,10 @@ impl App {
                 if let Screen::Launcher(launcher) = &self.screen
                     && let Some(entry) = launcher.model.project(index)
                 {
+                    #[cfg(not(target_arch = "wasm32"))]
                     self.watch_child(launcher::launch_listed_project(entry)?);
+                    #[cfg(target_arch = "wasm32")]
+                    self.open_listed(&entry.clone())?;
                 }
             }
             Action::Source(index) => {
@@ -275,6 +293,7 @@ impl App {
                     self.inspector_scroll.reset();
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Action::Scopes => {
                 let editor = self.active_editor()?;
                 editor.scopes_visible = !editor.scopes_visible;
@@ -287,6 +306,8 @@ impl App {
                         .then_some(&editor.session.selection_state),
                 );
             }
+            #[cfg(target_arch = "wasm32")]
+            Action::Scopes => return Err("Video scopes require the desktop renderer".into()),
             Action::TextSelection => {
                 let prefs = &self.active_editor()?.session.preferences;
                 preferences::set_preview_ocr_enabled(
@@ -325,6 +346,7 @@ impl App {
                 }
             }
             Action::Choice(index) => {
+                #[cfg(not(target_arch = "wasm32"))]
                 if self
                     .ui
                     .dialog
@@ -381,6 +403,7 @@ impl App {
                     self.ui.push_modal(next);
                     return Ok(());
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if let ChoiceAction::Run(Command::History(revision)) = choice.action {
                     self.ui.dialog = Some(dialog);
                     return self.history_command(event_loop, revision);
@@ -452,7 +475,7 @@ impl App {
                     }
                 };
                 let picked = if let Some(session) = &dialog.picker {
-                    if !session.valid || session.sample.is_some() {
+                    if !session.valid || session.sampling() {
                         self.ui.dialog = Some(dialog);
                         return Ok(());
                     }
@@ -694,6 +717,7 @@ impl App {
         if self.close_dropdown() {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(location) = self.ui.dialog.as_ref().and_then(|d| d.location.as_ref()) {
             let cancel = location.request["cancel"].clone();
             if let Err(error) = self.apply_settings_path(cancel, None) {
@@ -721,14 +745,18 @@ impl App {
                 return;
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if matches!(self.screen, Screen::Loading(_)) {
             if self.exit_status == 0 {
                 self.exit_status = launcher::EDITOR_OPEN_CANCELED_EXIT_CODE;
             }
             event_loop.exit();
-        } else {
+            return;
+        }
+        {
             let closing = self.ui.dialog.take();
             self.animate_closed_dialog(closing);
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(request) = self.pending_trust.take() {
                 let _ = request
                     .response
@@ -756,6 +784,7 @@ impl App {
         self.ui.exiting_dialog = closing;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_path(&mut self, action: PathAction) {
         let suggested = match action {
             PathAction::New(ref request) => {
@@ -787,6 +816,7 @@ impl App {
         self.choose_file(action, dialog, mode, save.then_some(suggested.as_path()));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn choose_file(
         &mut self,
         action: PathAction,
@@ -805,29 +835,33 @@ impl App {
                 dialog = dialog.set_file_name(name.to_string_lossy());
             }
         }
-        self.ui.file_picker = Some(action);
         let proxy = self.proxy.clone();
+        let parent = self.window_host().surface_handle();
         let id = self.window().id();
-        nori_sys::choose_file(
-            dialog,
-            self.window_host().surface_handle(),
-            mode,
-            move |path| {
-                let _ = proxy.send_event(Event::FileChosen(id, path));
-            },
-        );
+        let task = self.reactive.spawn_local(async move {
+            let path = nori_sys::choose_file(dialog, parent, mode).await;
+            let _ = proxy.send_event(Event::FileChosen(id, path));
+        });
+        self.ui.file_picker = Some((action, task));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn file_chosen(&mut self, path: Option<PathBuf>, event_loop: &ActiveEventLoop) {
-        let Some(action) = self.ui.file_picker.take() else {
+        let Some((action, _)) = self.ui.file_picker.take() else {
             return;
         };
-        if let Err(error) = self.complete_picker(action, path, event_loop) {
+        let result = if std::mem::take(&mut self.ui.close_after_picker) {
+            self.close(event_loop)
+        } else {
+            self.complete_picker(action, path, event_loop)
+        };
+        if let Err(error) = result {
             self.report(error);
         }
         self.window().request_redraw();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn complete_picker(
         &mut self,
         action: PathAction,
@@ -910,9 +944,19 @@ impl App {
             return Ok(());
         };
         match action {
+            #[cfg(not(target_arch = "wasm32"))]
             Project::NewProject | Project::OpenProject => launcher::launch_project_dialog(action)?,
+            #[cfg(target_arch = "wasm32")]
+            Project::NewProject => self.ui.push_modal(Dialog::create_project()),
+            #[cfg(target_arch = "wasm32")]
+            Project::OpenProject => self.open_path(PathAction::Open),
+            #[cfg(target_arch = "wasm32")]
+            Project::Save => {
+                self.file_task(shrimply_project_document::project::save(), |_, ()| Ok(()))
+            }
             Project::SaveAs => self.open_path(PathAction::SaveAs),
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
+            #[cfg(not(target_arch = "wasm32"))]
             Project::RestartService => {
                 let path = shrimply_project_document::project::active_project_path();
                 let proxy = self.proxy.clone();
@@ -934,9 +978,11 @@ impl App {
         input: Option<&str>,
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Command::ReplaceFile(action, path) = command {
             return self.path_action(action, path, event_loop);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Screen::Loading(loading) = &mut self.screen {
             let loader = &mut loading.loader;
             let event = match command {
@@ -959,6 +1005,7 @@ impl App {
                 shrimply_preview_render_core::playback::toolbar::ContextAction::ShowPreviewControls
                     .activate(&self.active_editor()?.session.preferences);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Command::Scope(mode) => self.active_editor()?.scope.select(mode),
             Command::RecoverScript(path, discard) => {
                 self.active_editor()?.code.recover(&path, discard)?;
@@ -984,6 +1031,7 @@ impl App {
                 )?;
             }
             Command::Project(action) => self.project_action_checked(action, event_loop)?,
+            #[cfg(not(target_arch = "wasm32"))]
             Command::Trust(kind) => {
                 let request = self
                     .pending_trust
@@ -999,6 +1047,8 @@ impl App {
             | Command::About(_) => {
                 unreachable!("in-place panel action")
             }
+            #[cfg(target_arch = "wasm32")]
+            Command::Relink(path) => self.open_path(PathAction::Relink(path)),
             Command::ShowFolder(path) => self.show_media_folder(&path),
             Command::ClearSpeechAudio(property) => {
                 self.active_editor()?.inspector.apply_speech_control(
@@ -1048,6 +1098,7 @@ impl App {
                 let timeline = &mut self.active_editor()?.timeline;
                 timeline.apply_clip_speed(&timeline.clip_speed_adjustment()?, percentage)?;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Command::MediaFileSync(sync, action) => match action {
                 MediaSyncAction::Enable
                 | MediaSyncAction::ChangeLocation
@@ -1095,7 +1146,11 @@ impl App {
                 );
             }
             Command::ConfirmDeleteProject(entry) => {
+                #[cfg(target_arch = "wasm32")]
+                self.delete_project(entry)?;
+                #[cfg(not(target_arch = "wasm32"))]
                 launcher::delete_project(&entry)?;
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Screen::Launcher(launcher) = &mut self.screen {
                     launcher.set_catalog(launcher::local_catalog()?);
                 }
@@ -1163,6 +1218,9 @@ impl App {
                 .active_editor()?
                 .timeline
                 .delete_context_folded_track()?,
+            #[cfg(target_arch = "wasm32")]
+            Command::CancelExport => self.cancel_export(),
+            #[cfg(not(target_arch = "wasm32"))]
             Command::CancelExport => {
                 if let Some(job) = &self.export {
                     job.cancel();
@@ -1173,6 +1231,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn path_action(
         &mut self,
         action: PathAction,
@@ -1308,6 +1367,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn show_media_folder(&self, path: &Path) {
         let path = path.to_owned();
         let proxy = self.proxy.clone();
@@ -1326,6 +1386,12 @@ impl App {
         if requests.pause_playback {
             player_state::set_playing(&editor.session.player_state, false);
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(request) = requests.audio_record.or(requests.video_record) {
+            self.record(request, requests.video_record.is_some());
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(request) = requests.audio_record
             && let Err(error) = editor
                 .timeline
@@ -1383,6 +1449,7 @@ impl App {
         self.ui.dropdown.is_some()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn poll_export(&mut self) -> bool {
         let Some(update) = self.export.as_mut().and_then(Job::poll) else {
             return false;
@@ -1458,6 +1525,7 @@ fn context_supported(action: ContextMenuAction) -> bool {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
     system_opener()
         .arg(target)
@@ -1466,6 +1534,7 @@ pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn system_opener() -> std::process::Command {
     std::process::Command::new(if cfg!(target_os = "macos") {
         "open"
@@ -1476,6 +1545,7 @@ fn system_opener() -> std::process::Command {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn show_media_folder(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = {
@@ -1497,4 +1567,17 @@ fn show_media_folder(path: &Path) -> Result<(), String> {
         command
     };
     command.spawn().map(drop).map_err(|e| e.to_string())
+}
+#[cfg(target_arch = "wasm32")]
+
+pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
+    let url = url::Url::parse(&target.as_ref().to_string_lossy()).map_err(|e| e.to_string())?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return Err("Only web links can be opened".into());
+    }
+    web_sys::window()
+        .unwrap()
+        .open_with_url_and_target_and_features(url.as_str(), "_blank", "noopener")
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(())
 }

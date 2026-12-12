@@ -25,6 +25,8 @@ shrimply-resource-pipeline.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "sync", "time"] }
 tokio-util = { workspace = true, features = ["io", "rt"] }
 tonic.workspace = true
+tonic-web = "0.14"
+tower-http = {version = "0.6", features=["cors"]}
 tower.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }

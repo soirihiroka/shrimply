@@ -605,7 +605,7 @@ fn draw_page(
     if remeasure {
         // Natural sheet height depends on wrapping at the allocated content width.
         if form {
-            ui.controls.redraw_at(std::time::Instant::now());
+            ui.controls.redraw_at(web_time::Instant::now());
         }
         let row_width = area_for(viewport).width();
         for entry in body.iter_mut().flat_map(|g| &mut g.rows) {

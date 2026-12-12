@@ -5,6 +5,7 @@ pub(crate) struct Session {
     pub picker: ColorPicker,
     pub reset: bool,
     pub focus_saturation: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     pub sample: Option<nori_signals::Resource<Result<[f64; 3], String>>>,
     pub valid: bool,
 }
@@ -24,6 +25,7 @@ impl Dialog {
             picker,
             reset,
             focus_saturation: false,
+            #[cfg(not(target_arch = "wasm32"))]
             sample: None,
             valid: true,
         });
@@ -66,6 +68,7 @@ impl Dialog {
             self.message = "Enter a valid color".into();
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn sync_picker(&mut self) {
         let Some(session) = &mut self.picker else {
             return;
@@ -82,6 +85,7 @@ impl Dialog {
     }
 }
 impl App {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn sample_screen(&mut self) {
         let wake = self.window_host().surface_handle();
         if let Some(session) = self.ui.dialog.as_mut().and_then(|d| d.picker.as_mut())
@@ -114,5 +118,18 @@ impl App {
         }
         dialog.preview_color(|p| p.drag(axis, position));
         true
+    }
+}
+
+impl Session {
+    pub(crate) fn sampling(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.sample.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 }

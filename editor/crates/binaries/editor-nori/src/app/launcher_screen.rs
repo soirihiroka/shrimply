@@ -3,7 +3,7 @@ use nori::virtual_list::VirtualList;
 use nori_signals::{ReadSignal, Runtime, WriteSignal};
 use nori_ui::{ControlEvent, Layer, Mount, canvas::Rect};
 use shrimply_components_nori::theme::Style;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
@@ -161,7 +161,14 @@ impl App {
         launcher.refreshing = true;
         launcher.set_refresh_indicator.set(true);
         let load = launcher.model.begin_project_load();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let catalog = self.browser.catalog();
+            self.finish_catalog(load, Ok(catalog));
+            return;
+        }
         let proxy = self.proxy.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
             let _ = proxy.send_event(Event::Catalog(load, launcher::load_projects()));
         });
@@ -190,6 +197,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn watch_child(&self, editor: launcher::EditorProcess) {
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
@@ -198,3 +206,5 @@ impl App {
         });
     }
 }
+
+use web_time::Instant;

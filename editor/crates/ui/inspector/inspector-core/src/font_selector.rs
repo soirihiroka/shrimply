@@ -99,7 +99,7 @@ impl Browser {
             let _ = sender.send(Message::Catalog(font_cache::available_families()));
         });
         #[cfg(target_arch = "wasm32")]
-wasm_bindgen_futures::spawn_local(async move {
+        wasm_bindgen_futures::spawn_local(async move {
             let _ = sender.send(Message::Catalog(font_cache::browser_catalog().await));
         });
         true
@@ -230,9 +230,11 @@ wasm_bindgen_futures::spawn_local(async move {
             )));
         });
         #[cfg(target_arch = "wasm32")]
-wasm_bindgen_futures::spawn_local(async move {
-            let result=font_cache::activate_browser_family(&family.name).await.map(|()|family);
-            let _=sender.send(Message::Activation(result));
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = font_cache::activate_browser_family(&family.name)
+                .await
+                .map(|()| family);
+            let _ = sender.send(Message::Activation(result));
         });
         Ok(())
     }
@@ -372,7 +374,7 @@ wasm_bindgen_futures::spawn_local(async move {
             let current_generation = Arc::clone(&self.current_generation);
             let lookup = self.lookup.clone();
             #[cfg(not(target_arch = "wasm32"))]
-        thread::spawn(move || {
+            thread::spawn(move || {
                 let result = (current_generation.load(Ordering::Acquire) == generation)
                     .then(|| match format {
                         PreviewFormat::Typeface => font_cache::prepare_cached_preview(&family),

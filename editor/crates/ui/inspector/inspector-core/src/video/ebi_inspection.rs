@@ -1,9 +1,9 @@
-use shrimply_asset::Asset;
-use shrimply_project_document::project::{ItemAddress, VideoItemContent, text_digest};
 use ebi_lang::{
     self, Prepared,
     core::{Element, Geometry, plan},
 };
+use shrimply_asset::Asset;
+use shrimply_project_document::project::{ItemAddress, VideoItemContent, text_digest};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,

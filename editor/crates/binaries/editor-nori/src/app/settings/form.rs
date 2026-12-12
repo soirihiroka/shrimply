@@ -141,26 +141,34 @@ impl App {
             form.probe = None;
             return true;
         }
-        let pending = form.pending;
-        let discovering = form.discovery["pending"] == true;
-        if !pending && !discovering {
-            return false;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let pending = form.pending;
+            let discovering = form.discovery["pending"] == true;
+            if !pending && !discovering {
+                return false;
+            }
+            let store = self.settings_store();
+            let Some(mut snapshot) =
+                self.settings
+                    .bridge
+                    .poll_server_form(&store, pending, discovering)
+            else {
+                return false;
+            };
+            if discovering && let Some(form) = self.ui.dialog.as_mut().and_then(|d| d.form.as_mut())
+            {
+                form.discovery = snapshot["project_server_discovery"].take();
+            }
+            if pending {
+                self.finish_form(snapshot);
+            }
+            true
         }
-        let store = self.settings_store();
-        let Some(mut snapshot) =
-            self.settings
-                .bridge
-                .poll_server_form(&store, pending, discovering)
-        else {
-            return false;
-        };
-        if discovering && let Some(form) = self.ui.dialog.as_mut().and_then(|d| d.form.as_mut()) {
-            form.discovery = snapshot["project_server_discovery"].take();
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
         }
-        if pending {
-            self.finish_form(snapshot);
-        }
-        true
     }
     pub(in crate::app) fn nearby_menu(&mut self) {
         let Some(form) = self.ui.dialog.as_ref().and_then(|d| d.form.as_ref()) else {

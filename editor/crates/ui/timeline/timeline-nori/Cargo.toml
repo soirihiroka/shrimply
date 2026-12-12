@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-media-import.workspace = true
 nori = { workspace = true, features = ["surface"] }
 nori-ui.workspace = true
 shrimply-asset.workspace = true
@@ -38,10 +39,12 @@ shrimply-timeline-snap = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ika = { workspace = true, features = ["media"] }
 shrimply-video-recording.workspace = true
-shrimply-media-import.workspace = true
 shrimply-compute-client = { workspace = true }
 shrimply-editor-state = { workspace = true }
 shrimply-editing-api = { workspace = true, features = ["local"] }
 shrimply-project-service.workspace = true
 shrimply-transcription = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+shrimply-editing-api.workspace = true
