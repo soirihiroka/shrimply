@@ -1,5 +1,7 @@
 # AV1 frame parallelism, SIMD and upload costs
 
+For the newer software WebCodecs and WebGPU comparison, see [4K60](4K60.md). The measurements below use dav1d compiled to WASM or native code.
+
 Local Linux measurements on December 12, 2026 UTC. See the [implementation and constraints](README.md) and [first comparison](MULTI.md).
 
 **The final 720-frame browser run reached 102.1 fps versus 71.6 fps for software, a 43% gain.** Both hybrid passes exceeded 60 fps. Median cold seek time fell 31%, though even the faster path still took 8.8 seconds to reach frame 719 from the start. Native 1080p performance was close at 364 versus 357 fps.

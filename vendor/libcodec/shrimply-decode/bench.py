@@ -31,6 +31,8 @@ MODES = [
     "gpu_dc",
     "scatter",
     "optimized",
+    "browser",
+    "browser_grain",
 ]
 PAIRS = {
     5: ("ffmpeg", "compact"),
@@ -39,6 +41,8 @@ PAIRS = {
     9: ("simd", "gpu_dc"),
     10: ("gpu_dc", "scatter"),
     11: ("original", "optimized"),
+    12: ("chromium", "chromium_wgpu"),
+    13: ("chromium", "chromium_gpu_grain"),
 }
 SIZES = {"1080": (1920, 1080), "2160": (3840, 2160), "small": (320, 180)}
 
@@ -175,6 +179,9 @@ def browser(name, params):
             "--window-position=-2000,-2000",
             "--no-first-run",
             "--disable-background-networking",
+            "--disable-accelerated-video-decode",
+            "--disable-renderer-backgrounding",
+            "--disable-background-timer-throttling",
             "--enable-unsafe-webgpu",
             "--enable-logging=stderr",
             "--enable-features=Vulkan",
@@ -251,7 +258,19 @@ def main():
         args.modes = range(5) if args.codec == "h264" else [5]
     if (args.no_grain or args.av1_delay or args.av1_stock) and args.codec != "av1":
         parser.error("--no-grain, --av1-delay and --av1-stock apply to AV1")
-    if args.codec != "h264" and (args.cavlc or set(args.modes) - {0, 4, 5, 7}):
+    if set(args.modes) & {12, 13}:
+        if (
+            args.codec != "av1"
+            or args.runtime != "wasm"
+            or args.av1_delay
+            or args.av1_stock
+        ):
+            parser.error(
+                "Browser mode requires --codec av1 --runtime wasm without dav1d overrides"
+            )
+        # Chromium controls its own thread count. Only validation uses six.
+        args.threads = [6]
+    elif args.codec != "h264" and (args.cavlc or set(args.modes) - {0, 4, 5, 7}):
         parser.error(
             "Only software, compact, paired and cached modes apply to other codecs"
         )
@@ -294,7 +313,13 @@ def main():
                 if args.runtime not in ["both", runtime]:
                     continue
                 for threads, mode in itertools.product(args.threads, args.modes):
-                    print(h, runtime, threads, MODES[mode], flush=True)
+                    print(
+                        h,
+                        runtime,
+                        "auto" if mode in (12, 13) else threads,
+                        MODES[mode],
+                        flush=True,
+                    )
                     params = [
                         w,
                         h,
@@ -339,7 +364,15 @@ def main():
                                     else decoder
                                 )
                             )
-                        writer.writerow([h, runtime, threads, decoder, *row])
+                        writer.writerow(
+                            [
+                                h,
+                                runtime,
+                                0 if mode in (12, 13) else threads,
+                                decoder,
+                                *row,
+                            ]
+                        )
                         if row[0] == "grain":
                             print(f"{row[1]} GPU grain frames", flush=True)
                             if not args.fixture and int(row[1]) != (

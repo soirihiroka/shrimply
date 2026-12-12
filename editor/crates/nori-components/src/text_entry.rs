@@ -272,6 +272,18 @@ impl TextEntry {
 
     /// Logical placement for the platform candidate window, after shaping
     /// and horizontal scrolling, in the same coordinate system as draw().
+    /// Initialize the hit geometry of an end-aligned inline label on
+    /// pointer down, before the first editable frame has been painted.
+    pub fn mount_inline_end(&mut self, bounds: Rect) {
+        let content = crate::TextField::content_bounds(bounds);
+        self.offset = (self.layout(self.text()).size.x + 1. - content.width()).min(0.);
+        self.geometry = Some(EntryGeometry {
+            bounds,
+            content,
+            transform: panko::Affine2::IDENTITY,
+        });
+    }
+
     pub fn geometry(&self) -> Option<EntryGeometry> {
         self.geometry
     }

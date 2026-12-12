@@ -1,0 +1,62 @@
+//! Shrimply preference overrides and legacy custom canvas colors.
+pub use nori_theme::{ResolvedTheme as Theme, Style};
+use panko::{Color, parse_css_color, perceptual::contrast};
+use shrimply_cross_ui_theme as shared;
+use std::sync::LazyLock;
+
+pub fn activate(style: Style, dark: bool) -> Theme {
+    activate_with(style, dark, ThemeColors::environment())
+}
+
+pub fn activate_with(style: Style, dark: bool, options: ThemeColors) -> Theme {
+    let mut tokens = style.tokens(dark, options.material_seed);
+    let override_color = options.primary.map(|color| {
+        let primary = Color::from(color);
+        let white =
+            contrast(primary.to_array(), Color::WHITE.to_array()).expect("opaque RGB contrast");
+        let black =
+            contrast(primary.to_array(), Color::BLACK.to_array()).expect("opaque RGB contrast");
+        let foreground = if white >= black {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+        (primary, foreground)
+    });
+    if let Some(palette) = &mut tokens.palette
+        && let Some((primary, foreground)) = override_color
+    {
+        palette.accent_bg = primary;
+        palette.accent_fg = foreground;
+    }
+    shared::set_dark(dark);
+    shared::set_platform_palette(tokens.palette);
+    shared::set_accent(override_color);
+    nori::button::set_appearance(tokens.button);
+    Theme::from_tokens(style, tokens, shared::current())
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct ThemeColors {
+    pub primary: Option<Color<u8>>,
+    pub material_seed: Option<Color<u8>>,
+}
+
+impl ThemeColors {
+    pub fn environment() -> Self {
+        static ENV: LazyLock<ThemeColors> = LazyLock::new(|| ThemeColors {
+            primary: environment_color("SHRIMPLY_NORI_PRIMARY"),
+            material_seed: environment_color("SHRIMPLY_NORI_MATERIAL_SEED"),
+        });
+        *ENV
+    }
+}
+
+fn environment_color(name: &str) -> Option<Color<u8>> {
+    let value = std::env::var(name).ok()?;
+    let color = parse_css_color(&value).filter(|color| color.a == 255);
+    if color.is_none() {
+        eprintln!("Ignoring {name}: expected an opaque CSS color");
+    }
+    color
+}

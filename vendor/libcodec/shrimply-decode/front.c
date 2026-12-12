@@ -51,7 +51,7 @@ static int payload_start(int total, int first)
 
 API int front_capacity(const Front *f)
 {
-    if (f->mode && f->kind)
+    if ((f->mode && f->kind) || f->kind == AV1)
         return 16 + f->width*f->height*3/2 + f->records*4;
     return f->mode ? payload_start(f->total, f->total)*4 : f->width*f->height*3/2;
 }

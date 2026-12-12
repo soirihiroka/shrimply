@@ -46,7 +46,7 @@ impl SettingsEntry for ShortcutEntry<'_> {
 }
 
 impl ShortcutSettings {
-    pub fn new(platform: Platform) -> Self {
+    pub const fn new(platform: Platform) -> Self {
         Self { platform }
     }
 

@@ -1,6 +1,6 @@
 # H.264, HEVC, VP8, VP9 and AV1 compute decoding experiments
 
-This standalone workspace benchmarks software decoding and hybrid Rust/wgpu decoding on Linux Vulkan and Chromium WebGPU. It uses no WebCodecs or fixed-function video decoder. The editor continues using its existing decoder.
+This standalone workspace benchmarks software decoding and hybrid Rust/wgpu decoding on Linux Vulkan and Chromium WebGPU. All modes avoid fixed-function video decoding. Two opt-in AV1 modes use software WebCodecs. The editor continues using its existing decoder.
 
 | Package | Responsibility |
 | --- | --- |
@@ -14,6 +14,10 @@ This standalone workspace benchmarks software decoding and hybrid Rust/wgpu deco
 The codec crates depend only on the core. The runner links them together. Its Makefile builds against the FFmpeg checkout under `external/ffmpeg`. The hooks run in build-only copies of three FFmpeg source files. The generator checks the insertion points and stops if they change. The previous H.264 directory links here and output stays in `target/h264` for compatibility.
 
 ## AV1
+
+For the [4K60 browser experiment](4K60.md), use `--codec av1 --runtime wasm --modes 13`. Chromium software handles reconstruction and Rust schedules WebGPU film grain and delivery. Mode 12 leaves grain in Chromium and measures upload alone. Each mode pairs against Chromium software decoding the original stream to CPU frames. Both include a separate paced test with per-frame GPU completion times. Chromium manages its own threads, shown as zero in the CSV. The FFmpeg validator uses six threads.
+
+### Portable AV1 modes
 
 Use `--codec av1` for the paired run or add `--modes 7` for resident frames and forward seeking. The AV1 fixtures use libaom realtime encoding, profile 0, 8-bit 4:2:0, one visible picture per IVF packet, no hidden frames and repeated sequence headers at keyframes. The parser expects sized OBUs. The source is re-encoded with libaom’s first film grain test vector. The control flag `--no-grain` disables that vector.
 

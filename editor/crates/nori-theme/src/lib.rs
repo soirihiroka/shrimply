@@ -324,7 +324,36 @@ impl EntryStyle {
     }
 }
 
+/// Appearance of a group of rows. A separator joins rows into a card.
+/// Without one, each row has its own shape, clipped by the outer card.
+#[derive(Clone, Copy, PartialEq)]
+pub struct RowGroupStyle {
+    pub fill: Color,
+    pub outer: f32,
+    pub inner: f32,
+    pub gap: f32,
+    pub separator: Option<Color>,
+    pub card_shadow: bool,
+}
+
+impl RowGroupStyle {
+    pub fn from_palette(palette: Palette) -> Self {
+        Self {
+            fill: palette.list_surface,
+            outer: palette.list_radius,
+            inner: 0.,
+            gap: 0.,
+            separator: Some(palette.border),
+            card_shadow: false,
+        }
+    }
+}
+
 pub trait Theme {
+    fn row_group_style(&self) -> RowGroupStyle {
+        RowGroupStyle::from_palette(self.palette())
+    }
+
     fn palette(&self) -> Palette;
 
     fn entry_style(&self, _search: bool) -> EntryStyle {
@@ -407,6 +436,10 @@ pub trait Theme {
 }
 
 impl<T: Theme + ?Sized> Theme for &T {
+    fn row_group_style(&self) -> RowGroupStyle {
+        (**self).row_group_style()
+    }
+
     fn entry_style(&self, search: bool) -> EntryStyle {
         (**self).entry_style(search)
     }

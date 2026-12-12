@@ -95,10 +95,6 @@ impl Panes {
                 Color::<f32>::BLACK.alpha_multiply(0.25 * self.reveal),
             );
         }
-        let mut fill = self.split.leading;
-        if !self.overlay {
-            fill.max.x = self.split.trailing.left();
-        }
-        ui.painter.rect_filled(fill, 0., background);
+        ui.painter.rect_filled(self.split.leading, 0., background);
     }
 }

@@ -11,6 +11,7 @@ pub struct TextField<'a> {
     placeholder: &'a str,
     focused: bool,
     autofocus: bool,
+    search: bool,
     start_icon: Option<&'a str>,
     font: FontId,
     alignment: f32,
@@ -28,6 +29,7 @@ impl<'a> TextField<'a> {
             focused: false,
             autofocus: false,
             start_icon: None,
+            search: false,
             inline: false,
             background: None,
             foreground: None,
@@ -77,6 +79,12 @@ impl<'a> TextField<'a> {
         self
     }
 
+    pub fn search(mut self) -> Self {
+        self.search = true;
+        self.start_icon = Some("system-search-symbolic");
+        self
+    }
+
     /// A search entry keeps the clear affordance out of the editable text
     /// area. Its own target supports keyboard and assistive activation.
     pub fn show_search<A: Copy + Eq + std::hash::Hash, T: Theme>(
@@ -89,7 +97,7 @@ impl<'a> TextField<'a> {
     ) {
         const CLEAR_SIZE: f32 = 22.;
         let show_clear = !self.entry.text().is_empty() && bounds.width() >= 3. * CLEAR_SIZE;
-        self.start_icon = Some("system-search-symbolic");
+        self = self.search();
         if show_clear {
             self.trailing = CLEAR_SIZE;
         }
@@ -117,6 +125,7 @@ impl<'a> TextField<'a> {
         label: &str,
         role: crate::Role,
     ) {
+        self.search = matches!(role, crate::Role::SearchInput);
         let mount = self.autofocus && self.entry.geometry.is_none();
         if mount {
             frame.controls.request_focus(action);
@@ -153,10 +162,7 @@ impl<'a> TextField<'a> {
         if self.entry.is_read_only() {
             bounds
         } else {
-            self.slots(
-                bounds,
-                theme.entry_style(self.start_icon.is_some()).icon_gap,
-            )[1]
+            self.slots(bounds, theme.entry_style(self.search).icon_gap)[1]
         }
     }
 
@@ -183,7 +189,7 @@ impl<'a> TextField<'a> {
 impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let palette = frame.theme.palette();
-        let style = frame.theme.entry_style(self.start_icon.is_some());
+        let style = frame.theme.entry_style(self.search);
         let (text, cursor_alpha) = if self.entry.is_read_only() {
             (bounds, 0.)
         } else {

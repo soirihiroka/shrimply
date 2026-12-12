@@ -12,6 +12,7 @@ pub use bench::run;
 use web_time::Instant;
 
 const BATCH: usize = 8;
+const CHECKPOINT_BUDGET: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Seek {
@@ -28,6 +29,8 @@ struct Decoder<'a> {
     gpu: Option<Gpu>,
     #[cfg(target_arch = "wasm32")]
     overlap: bool,
+    #[cfg(target_arch = "wasm32")]
+    video: Option<gpu::video::Video>,
     #[cfg(not(target_arch = "wasm32"))]
     arenas: Option<[front::Slot; 2]>,
 }
@@ -38,6 +41,11 @@ impl Decoder<'_> {
         if let (Some(gpu), Some(arenas)) = (&mut self.gpu, &mut self.arenas) {
             arenas[0].decode(&mut self.front, upcoming[0], reset);
             return gpu.submit_slot(&mut arenas[0]);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(video) = &mut self.video {
+            video.next(upcoming).await;
+            return video.upload(self.gpu.as_mut().unwrap()).await;
         }
         let size = self.front.decode(upcoming, reset);
         let len = size.unsigned_abs() as usize;
@@ -62,6 +70,12 @@ impl Decoder<'_> {
     }
 
     async fn output_digest(&mut self, len: usize) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(video) = &mut self.video
+            && video.software
+        {
+            video.upload(self.gpu.as_mut().unwrap()).await;
+        }
         match &self.gpu {
             Some(gpu) => gpu.read(|bytes| digest(bytes)).await,
             None => digest(self.front.pixels(len)),
@@ -76,6 +90,12 @@ impl Decoder<'_> {
         }
         #[cfg(target_arch = "wasm32")]
         let mut pending = None;
+        #[cfg(target_arch = "wasm32")]
+        if let Some(video) = &mut self.video {
+            return video
+                .range(self.gpu.as_mut().unwrap(), packets, false)
+                .await;
+        }
         // In cached playback keep dependent pictures on the CPU. The last
         // frame runs the GPU filter without a reference round trip. Upload
         // selected CPU outputs directly into their permanent cache slots.
@@ -144,6 +164,13 @@ impl Decoder<'_> {
     async fn seek(&mut self, packets: &[Packet], target: usize, policy: Seek) -> (usize, u128) {
         let start = Instant::now();
         let key = packets[target].key;
+        #[cfg(target_arch = "wasm32")]
+        if let Some(video) = &mut self.video {
+            video
+                .range(self.gpu.as_mut().unwrap(), &packets[key..=target], true)
+                .await;
+            return (target + 1 - key, start.elapsed().as_micros());
+        }
         if self.codec != Codec::H264 && self.gpu.is_some() {
             // Output anchors are exact hits only. For forward playback keep
             // the real FFmpeg reference lists, probabilities and parser live.

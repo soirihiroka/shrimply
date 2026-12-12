@@ -11,6 +11,100 @@ try {
     const {default: open} = await import("./front.js");
     const module = await open();
     globalThis.ff = {
+        // Rust bounds lookahead, schedules frames and owns the staging buffers.
+        video(width, height, count) {
+            const padded = Math.ceil(height / 16) * 16;
+            const size = width * padded;
+            const layout = [
+                {offset: 0, stride: width},
+                {offset: size, stride: width / 2},
+                {offset: size * 5 / 4, stride: width / 2},
+            ];
+            const split = count ? module._split_open(width, height, count) : 0;
+            const v = {width, height, padded, size, layout, split, chunks: new Map(), frames: []};
+            const wake = () => { v.wake?.(); v.wake = null; };
+            const error = e => { v.error = e; wake(); };
+            v.decoder = new VideoDecoder({
+                output(frame) { v.frames.push(frame); wake(); },
+                error
+            });
+            v.decoder.configure({codec: "av01.0.13M.08", codedWidth: width,
+                codedHeight: height, hardwareAcceleration: "prefer-software"});
+            return v;
+        },
+        chunk(v, offset, data, key, index) {
+            const encode = data => new EncodedVideoChunk({
+                type: key ? "key" : "delta", timestamp: Math.round(index * 1e6 / 60), data
+            });
+            const original = encode(data);
+            let clean;
+            if (v.split) {
+                const ptr = ff.upload(data);
+                const len = module._split_packet(v.split, index, ptr, data.length);
+                module._free(ptr);
+                if (len) {
+                    const start = module._split_data(v.split);
+                    clean = encode(module.HEAPU8.slice(start, start + len));
+                }
+            }
+            v.chunks.set(offset, {original, clean, index});
+        },
+        submit(v, offset, last, software) {
+            const {original, clean} = v.chunks.get(offset);
+            v.software = software;
+            v.decoder.decode(software ? original : clean ?? original);
+            if (last) v.flush = v.decoder.flush().then(() => {
+                v.drained = true;
+                v.wake?.();
+            }, e => { v.error = e; v.wake?.(); });
+        },
+        async receive(v, offset, last) {
+            v.frame?.close();
+            if (!v.frames.length && !v.error && !v.drained)
+                await new Promise(resolve => v.wake = resolve);
+            if (v.error) throw v.error;
+            const f = v.frame = v.frames.shift();
+            const entry = v.chunks.get(offset);
+            v.grain = !v.software && entry.clean ? entry.index : -1;
+            if (!f || f.timestamp !== entry.original.timestamp ||
+                f.format !== "I420" || f.displayWidth !== v.width || f.displayHeight !== v.height)
+                throw Error("Missing, reordered or unsupported AV1 frame");
+            if (last) {
+                await v.flush;
+                v.drained = false;
+                if (v.frames.length) throw Error("Unexpected AV1 output");
+            }
+        },
+        async stage(v, buffer) {
+            const mapped = buffer.getMappedRange();
+            const grain = v.grain >= 0;
+            if (grain) {
+                new Uint32Array(mapped, 0, 4).set([v.width, v.padded, v.height, 0]);
+                const table = new Uint8Array(mapped, 16 + v.size * 3 / 2);
+                const ptr = module._split_grain(v.split, v.grain);
+                table.set(module.HEAPU8.subarray(ptr, ptr + table.length));
+            }
+            const pixels = new Uint8Array(mapped, grain ? 16 : 0, v.size * 3 / 2);
+            // copyTo writes visible rows only. A slot can change between
+            // raw YUV and header-prefixed YUV on successive uses.
+            if (v.height !== v.padded) {
+                for (const [i, {offset, stride}] of v.layout.entries()) {
+                    const end = v.layout[i + 1]?.offset ?? pixels.length;
+                    pixels.fill(0, offset + stride * (i ? v.height / 2 : v.height), end);
+                }
+            }
+            await v.frame.copyTo(pixels, {layout: v.layout});
+            v.frame.close();
+            v.frame = null;
+            return grain;
+        },
+        pause(ms) { return new Promise(resolve => setTimeout(resolve, ms)); },
+        dispose(v) {
+            if (v.split) module._split_close(v.split);
+            v.frame?.close();
+            for (const frame of v.frames) frame.close();
+            if (v.decoder.state !== "closed") v.decoder.close();
+        },
         upload(bytes) {
             const ptr = module._malloc(bytes.length);
             module.HEAPU8.set(bytes, ptr);

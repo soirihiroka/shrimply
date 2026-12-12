@@ -64,13 +64,7 @@ pub(super) fn draw(
     );
 }
 
-fn sidebar(
-    ui: &mut Ui<'_>,
-    layout: Layout,
-    source_scroll: &mut VirtualList,
-    sources: &[SourceRow],
-) {
-    let colors = ui.theme.colors;
+pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {
     static LOGO: LazyLock<ika::svg::Svg> = LazyLock::new(|| {
         ika::svg::Svg::parse(
             ika::icons::svg("dev.shrimply.Shrimply")
@@ -79,8 +73,18 @@ fn sidebar(
         )
         .expect("valid Shrimply logo")
     });
-    LOGO.draw(ui.painter.canvas(), ika_rect(layout.logo), 1.0)
+    LOGO.draw(ui.painter.canvas(), ika_rect(bounds), 1.0)
         .expect("draw Shrimply logo");
+}
+
+fn sidebar(
+    ui: &mut Ui<'_>,
+    layout: Layout,
+    source_scroll: &mut VirtualList,
+    sources: &[SourceRow],
+) {
+    let colors = ui.theme.colors;
+    logo(ui, layout.logo);
     if !layout.compact {
         static VERSION: LazyLock<String> = LazyLock::new(launcher::version);
         ui.draw(

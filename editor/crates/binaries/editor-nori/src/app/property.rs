@@ -441,7 +441,7 @@ impl App {
         {
             self.activate(action, event_loop);
         } else {
-            self.begin_number_edit(action);
+            self.begin_number_edit(action, false);
         }
     }
 

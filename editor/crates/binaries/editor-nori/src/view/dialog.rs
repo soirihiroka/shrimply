@@ -1,3 +1,4 @@
+mod about;
 use super::*;
 use crate::app::{Appearance, Dialog};
 use nori_ui::Pointer;
@@ -51,6 +52,10 @@ pub(super) fn draw(
                     }
                 });
         }
+        return;
+    }
+    if let Some(page) = dialog.about {
+        about::draw(dialog, page, ui, body, pointer);
         return;
     }
     if dialog.panel.is_some() {

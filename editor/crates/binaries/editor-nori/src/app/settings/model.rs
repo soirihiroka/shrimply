@@ -46,6 +46,9 @@ impl Panel {
     }
 
     pub fn title(&self) -> &'static str {
+        if matches!(self.category, Page::Shortcuts(_)) {
+            return "Shortcuts";
+        }
         if self.properties.as_ref().is_some_and(|p| p.is_project()) {
             "Project"
         } else if self.properties.is_some() {
@@ -56,6 +59,9 @@ impl Panel {
     }
 
     pub fn search_label(&self) -> &'static str {
+        if matches!(self.category, Page::Shortcuts(_)) {
+            return "Search shortcuts";
+        }
         if self.properties.as_ref().is_some_and(|p| p.is_project()) {
             "Search Project Settings"
         } else if self.properties.is_some() {
@@ -158,24 +164,14 @@ pub fn items(value: &Value) -> &[Value] {
 }
 
 pub fn dialog(category: PreferencePage, document: &Value) -> Dialog {
+    panel_dialog(Page::Category(category), document)
+}
+
+pub(super) fn panel_dialog(category: Page, document: &Value) -> Dialog {
     let config = &document["server_config"];
     let server_config = config.is_object();
-    let page = items(&document["controls"])
-        .iter()
-        .find(|page| text(page, "id").strip_prefix("preferences:") == Some(category.id()));
-    let groups = if server_config {
-        items(&config["controls"])
-    } else {
-        page.map_or(&[][..], |page| items(&page["controls"]))
-    };
-    let title = if server_config {
-        text(config, "title")
-    } else {
-        category.title()
-    };
-    let mut panel = Panel {
-        category: Page::Category(category),
-        pages: PreferencePage::ALL
+    let pages: Vec<_> = match category {
+        Page::Category(_) => PreferencePage::ALL
             .into_iter()
             .map(|page| Category {
                 page: Page::Category(page),
@@ -185,6 +181,54 @@ pub fn dialog(category: PreferencePage, document: &Value) -> Dialog {
                 color: page.color().into(),
             })
             .collect(),
+        Page::Shortcuts(_) => {
+            use shrimply_editor_state::preferences::shortcuts::Scope;
+            items(&document["controls"])
+                .iter()
+                .map(|page| {
+                    let key = text(page, "id")
+                        .strip_prefix("shortcuts:")
+                        .expect("shortcut page id");
+                    let key = std::iter::once("all")
+                        .chain(Scope::ALL.map(Scope::id))
+                        .find(|&id| id == key)
+                        .expect("shortcut scope");
+                    Category {
+                        page: Page::Shortcuts(key),
+                        id: text(page, "id").into(),
+                        label: text(page, "label").into(),
+                        icon: match text(page, "icon") {
+                            "keys-symbolic" => "input-keyboard-symbolic",
+                            name => name,
+                        }
+                        .into(),
+                        color: text(page, "color").into(),
+                    }
+                })
+                .collect()
+        }
+        _ => unreachable!("category document"),
+    };
+    let current = pages
+        .iter()
+        .find(|p| p.page == category)
+        .expect("selected category");
+    let page = items(&document["controls"])
+        .iter()
+        .find(|p| text(p, "id") == current.id);
+    let groups = if server_config {
+        items(&config["controls"])
+    } else {
+        page.map_or(&[][..], |p| items(&p["controls"]))
+    };
+    let title = if server_config {
+        text(config, "title").to_owned()
+    } else {
+        current.label.clone()
+    };
+    let mut panel = Panel {
+        category,
+        pages,
         fields: Vec::new(),
         properties: None,
         groups: Vec::new(),
@@ -212,7 +256,17 @@ pub fn dialog(category: PreferencePage, document: &Value) -> Dialog {
             })
         })
         .collect::<Vec<_>>();
-    if category == PreferencePage::Appearance && !server_config {
+    if let Some(group) = groups.first_mut()
+        && let action = &document["header_action"]
+        && action.is_object()
+    {
+        group.header = Some((choices.len(), String::new()));
+        choices.push(
+            Choice::new(text(action, "label"), Command::SettingsForm(action.clone()))
+                .enabled(action["enabled"] != false),
+        );
+    }
+    if category == Page::Category(PreferencePage::Appearance) && !server_config {
         groups.push(Group {
             layer: None,
             header: None,
@@ -425,6 +479,12 @@ fn rows_for(control: &Value, choices: &mut Vec<Choice>) -> Vec<Row> {
             );
             vec![RowControl::Font { choice, google }]
         }
+        "editor" if control["editor"]["shortcut"] == true => vec![push_button(
+            choices,
+            setting(display, Command::SettingsForm(control["editor"].clone())),
+            "",
+            None,
+        )],
         "editor" | "button" => vec![action_button(choices, control)],
         "action_row" => items(&control["actions"])
             .iter()

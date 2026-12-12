@@ -51,7 +51,9 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
     let panel = dialog.panel.as_mut().expect("settings modal");
     let properties = matches!(panel.category, crate::app::settings::Page::Properties(_));
     let search_label = panel.search_label();
-    let placeholder = if properties {
+    let placeholder = if matches!(panel.category, crate::app::settings::Page::Shortcuts(_)) {
+        search_label
+    } else if properties {
         "Search properties"
     } else {
         "Search settings"
@@ -227,7 +229,7 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
                 let mut empty = crate::app::TextField::new(String::new());
                 ui.draw(
                     nori_ui::TextField::new(&mut empty)
-                        .start_icon("system-search-symbolic")
+                        .search()
                         .placeholder(placeholder),
                     field,
                 );
@@ -1035,7 +1037,9 @@ fn draw_row(
         [RowControl::Button { choice, .. } | RowControl::Toggle { choice, .. }] => {
             let option = &choices[*choice];
             let action = Action::Choice(*choice);
-            ui.row_feedback(action, &option.label, slot, !option.enabled);
+            if matches!(controls[0], RowControl::Toggle { .. }) {
+                ui.row_feedback(action, &option.label, slot, !option.enabled);
+            }
             ui.with_activation_area(action, slot, draw);
         }
         _ => draw(ui),

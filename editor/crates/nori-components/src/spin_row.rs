@@ -2,7 +2,7 @@
 use crate::{
     Button, ButtonStyle, Component, EditableLabel, Frame, Icon, Label, Theme,
     button::Radius,
-    canvas::{Rect, Stroke, StrokeKind, vec2},
+    canvas::{Rect, vec2},
     layout::{Item, row},
     text_entry::TextEntry,
 };
@@ -31,12 +31,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A
             ],
         );
         if self.draft.is_some() {
-            ui.painter.rect_stroke(
-                bounds,
-                0.,
-                Stroke::new(2., ui.theme.entry_style(false).focus),
-                StrokeKind::Inside,
-            );
+            ui.row_outline(bounds, 2., ui.theme.entry_style(false).focus);
         }
         ui.draw(Label::new(self.title).subtitle(self.subtitle), label);
         ui.draw(

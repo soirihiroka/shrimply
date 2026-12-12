@@ -155,6 +155,7 @@ pub enum Event {
 
 #[derive(Clone)]
 enum Command {
+    About(About),
     Project(project_menu::Action),
     CreateEbi,
     RecoverScript(PathBuf, bool),
@@ -232,6 +233,13 @@ enum AppearanceSelection {
 }
 
 impl Choice {
+    pub(crate) fn about_target(&self) -> About {
+        let ChoiceAction::Run(Command::About(target)) = self.action else {
+            unreachable!("About row")
+        };
+        target
+    }
+
     fn new(label: impl Into<String>, command: Command) -> Self {
         Self {
             label: label.into(),
@@ -302,7 +310,18 @@ fn invalidate_code(editor: &Editor, dialog: Option<&Dialog>) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum About {
+    Overview,
+    Details,
+    Credits,
+    Legal,
+    Version,
+    Link(&'static str),
+}
+
 pub struct Dialog {
+    pub(crate) about: Option<About>,
     pub title: String,
     pub message: String,
     pub input: Option<TextField>,
@@ -335,7 +354,7 @@ pub struct Dialog {
     pub(crate) search_scroll: nori::virtual_list::VirtualList,
     scroll_remainder: f32,
     pub(crate) search_region: Option<(nori_ui::canvas::Rect, f32)>,
-    settings_return: Option<preferences::PreferencePage>,
+    settings_return: Option<settings::Page>,
     cancel: bool,
 }
 
@@ -343,6 +362,7 @@ impl Dialog {
     fn new(title: impl Into<String>, choices: Vec<Choice>) -> Self {
         Self {
             title: title.into(),
+            about: None,
             message: String::new(),
             input: None,
             picker: None,
@@ -380,7 +400,7 @@ impl Dialog {
     }
 
     fn return_to(mut self, page: preferences::PreferencePage) -> Self {
-        self.settings_return = Some(page);
+        self.settings_return = Some(settings::Page::Category(page));
         self
     }
 
@@ -1209,7 +1229,11 @@ impl ApplicationHandler<Event> for App {
         _: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
-        if self.ui.pointer_lock.is_some()
+        if self
+            .ui
+            .pointer_lock
+            .as_ref()
+            .is_some_and(nori_winit::PointerLock::uses_raw_motion)
             && let winit::event::DeviceEvent::MouseMotion { delta: (dx, dy) } = event
         {
             self.relative_motion(
@@ -1273,9 +1297,17 @@ impl App {
                 }
                 return;
             }
-            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }
-                if self.ui.pointer_lock.is_some() =>
-            {
+            WindowEvent::CursorLeft { .. } if self.ui.pointer_lock.is_some() => return,
+            WindowEvent::CursorMoved { position, .. } if self.ui.pointer_lock.is_some() => {
+                if let Some(delta) = self
+                    .ui
+                    .pointer_lock
+                    .as_mut()
+                    .and_then(|lock| lock.cursor_moved(position))
+                {
+                    self.relative_motion(delta);
+                    self.window().request_redraw();
+                }
                 return;
             }
             WindowEvent::CursorMoved { position, .. } => {

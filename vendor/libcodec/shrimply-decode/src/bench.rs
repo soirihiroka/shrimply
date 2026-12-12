@@ -1,11 +1,19 @@
 //! Deterministic frame validation, paired timing and random access traces.
+use super::CHECKPOINT_BUDGET;
 use super::{Codec, Decoder, FRAME_NUM_PERIOD, Front, Gpu, Seek};
 use std::fmt::Write;
 use web_time::Instant;
-const CHECKPOINT_BUDGET: usize = 128 * 1024 * 1024;
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
+    #[cfg(target_arch = "wasm32")]
+    std::panic::set_hook(Box::new(|info| {
+        #[wasm_bindgen::prelude::wasm_bindgen(js_namespace = console)]
+        extern "C" {
+            fn error(message: &str);
+        }
+        error(&info.to_string());
+    }));
     let [width, height, mode, threads, rounds, seeks, codec] =
         <[u32; 7]>::try_from(&args[..7]).unwrap();
     let delay = args.get(7).copied().unwrap_or(0);
@@ -18,7 +26,13 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
     let codec = [Codec::H264, Codec::Hevc, Codec::Vp8, Codec::Vp9, Codec::Av1][codec as usize];
     let filter = codec != Codec::H264;
     assert!(codec == Codec::Av1 || (delay == 0 && stock == 0));
-    assert!(!filter || matches!(mode, 0 | 4 | 5 | 7));
+    let split = mode == 13;
+    let browser = split || mode == 12;
+    assert!(
+        !browser
+            || (cfg!(target_arch = "wasm32") && codec == Codec::Av1 && stock == 0 && delay == 0)
+    );
+    assert!(!filter || browser || matches!(mode, 0 | 4 | 5 | 7));
     // In the paired benchmark alternate order within a single session to
     // limit drift from changing CPU clocks, GPU load and browser warm-up.
     let cached = mode == 7;
@@ -29,7 +43,7 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
     } else {
         avc::kernels(mode, height)
     };
-    let paired = mode == 5 || pipeline || control.is_some();
+    let paired = browser || mode == 5 || pipeline || control.is_some();
     #[cfg(target_arch = "wasm32")]
     let overlap = matches!(mode, 4..=7 | 11);
     let mode = if paired || cached { 4 } else { mode };
@@ -85,7 +99,7 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
             stock,
         )
     };
-    let front = open(mode);
+    let front = open(if browser { 0 } else { mode });
     let capacity = front.capacity;
     let mut decoder = Decoder {
         parser_key: 0,
@@ -96,6 +110,8 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
         arenas: None,
         #[cfg(target_arch = "wasm32")]
         overlap: false,
+        #[cfg(target_arch = "wasm32")]
+        video: None,
         gpu: if mode != 0 {
             Some(Gpu::new(width, height, mode, capacity, codec, program).await)
         } else {
@@ -106,8 +122,23 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
     if pipeline {
         decoder.arenas = Some(decoder.gpu.as_ref().unwrap().arenas());
     }
+    #[cfg(target_arch = "wasm32")]
+    let setup = Instant::now();
+    #[cfg(target_arch = "wasm32")]
+    if browser {
+        decoder.video = Some(super::gpu::video::Video::new(
+            decoder.gpu.as_ref().unwrap(),
+            &stream,
+            &packets,
+            width,
+            visible,
+            split,
+        ));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let setup_us = setup.elapsed().as_micros();
     let mut log = String::new();
-    let mut reference = open(0);
+    let mut reference = (!browser).then(|| open(0));
     decoder.front.configure(filter && mode == 0, kernel);
     let mut upload = 0u64;
     let mut grain_frames = 0;
@@ -116,39 +147,34 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
     // Untimed validation doubles as warm-up. Include the padded rows since
     // motion vectors may sample them even when they aren't displayed.
     for i in 0..packets.len() {
-        reference.decode(&packets[i..], i == 0);
+        reference
+            .as_mut()
+            .unwrap_or(&mut decoder.front)
+            .decode(&packets[i..], i == 0);
         let submitted = decoder.decode(&packets[i..], i == 0, false).await;
         upload += submitted as u64;
         if codec == Codec::Av1 && submitted > len {
             grain_frames += 1;
         }
-        let expected = reference.pixels(len);
-        let check = |pixels: &[u8]| {
-            if pixels != expected {
-                let pos = pixels
-                    .iter()
-                    .zip(expected)
-                    .position(|(a, b)| a != b)
-                    .unwrap();
-                return Err(format!(
-                    "MISMATCH frame {i} byte {pos} actual {} expected {} total {}",
-                    pixels[pos],
-                    expected[pos],
-                    pixels.iter().zip(expected).filter(|(a, b)| a != b).count()
-                ));
-            }
-            Ok(digest(pixels))
-        };
         let result = if let Some(gpu) = &decoder.gpu {
+            let expected = reference.as_mut().map(|r| r.pixels(len));
             gpu.read(|bytes| {
                 if codec.needs_feedback() {
                     decoder.front.feedback(bytes);
                 }
-                check(bytes)
+                check(
+                    i,
+                    bytes,
+                    expected.unwrap_or_else(|| decoder.front.pixels(len)),
+                )
             })
             .await
         } else {
-            check(decoder.front.pixels(len))
+            check(
+                i,
+                decoder.front.pixels(len),
+                reference.as_mut().unwrap().pixels(len),
+            )
         };
         match result {
             Ok(hash) => hashes.push(hash),
@@ -156,28 +182,36 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
         }
         signature = signature.rotate_left(7) ^ hashes[i];
     }
-    let reference_workers = reference.configure(true, 0);
+    let reference_workers = reference
+        .as_mut()
+        .unwrap_or(&mut decoder.front)
+        .configure(true, 0);
     assert_eq!(reference_workers, threads);
     // dav1d fixes film grain application at open, so retain its separate
     // software context. The other codec hooks switch inside one session.
-    let mut grain_reference = (codec == Codec::Av1 && paired).then_some(reference);
+    let mut grain_reference = reference.filter(|_| codec == Codec::Av1 && paired);
     let workers = decoder.front.configure(mode == 0, kernel);
     if workers != threads {
         return format!("Expected {threads} threads, measured {workers}");
     }
+    let workers = if browser { 0 } else { workers };
     writeln!(
         log,
         "verified,{},{workers},{upload},{signature}",
         packets.len()
     )
     .unwrap();
-    if codec == Codec::Av1 && mode != 0 {
+    #[cfg(target_arch = "wasm32")]
+    if browser {
+        writeln!(log, "setup,{},0,{setup_us},0", packets.len()).unwrap();
+    }
+    if codec == Codec::Av1 && mode != 0 && (!browser || split) {
         writeln!(log, "grain,{grain_frames},0,0,0").unwrap();
     }
     let mut seed = 0x87654321u32;
     if paired {
         let mut base_upload = 0u64;
-        let mut base_workers = reference_workers;
+        let mut base_workers = if browser { 0 } else { reference_workers };
         if let Some(base) = control {
             decoder.front.configure(false, base);
             for (i, &expected) in hashes.iter().enumerate() {
@@ -213,7 +247,15 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
             if software && let Some(other) = &mut grain_reference {
                 std::mem::swap(&mut decoder.front, other);
             }
-            let saved = if software { decoder.gpu.take() } else { None };
+            #[cfg(target_arch = "wasm32")]
+            if let Some(video) = &mut decoder.video {
+                video.software = software;
+            }
+            let saved = if software && !browser {
+                decoder.gpu.take()
+            } else {
+                None
+            };
             let active = if baseline {
                 control.unwrap_or(0)
             } else {
@@ -319,12 +361,22 @@ pub async fn run(bytes: Vec<u8>, args: Vec<u32>) -> String {
                     }
                 }
             }
-            if software {
+            if software && !browser {
                 if let Some(other) = &mut grain_reference {
                     std::mem::swap(&mut decoder.front, other);
                 }
                 decoder.gpu = saved;
             }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(video) = &mut decoder.video {
+        video.software = false;
+        video
+            .paced(decoder.gpu.as_mut().unwrap(), &packets, &mut log)
+            .await;
+        if decoder.output_digest(len).await != *hashes.last().unwrap() {
+            return "MISMATCH end of paced playback".into();
         }
     }
     log
@@ -335,4 +387,17 @@ pub(super) fn digest(value: &[u8]) -> u64 {
     let mut state = DefaultHasher::new();
     state.write(value);
     state.finish()
+}
+
+fn check(i: usize, pixels: &[u8], expected: &[u8]) -> Result<u64, String> {
+    if let Some(pos) = pixels.iter().zip(expected).position(|(a, b)| a != b) {
+        return Err(format!(
+            "MISMATCH frame {i} byte {pos} actual {} expected {} total {}",
+            pixels[pos],
+            expected[pos],
+            pixels.iter().zip(expected).filter(|(a, b)| a != b).count()
+        ));
+    }
+    assert_eq!(pixels.len(), expected.len());
+    Ok(digest(pixels))
 }

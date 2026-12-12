@@ -13,6 +13,7 @@ pub struct ResolvedTheme {
     pub bordered_surfaces: bool,
     pub tonal_buttons: bool,
     button_appearance: ButtonAppearance,
+    entry_focus: Color,
 }
 
 impl ResolvedTheme {
@@ -27,6 +28,18 @@ impl ResolvedTheme {
 
     pub fn from_tokens(style: Style, tokens: Tokens, colors: Colors) -> Self {
         let shell = tokens.surfaces;
+        // libadwaita --standalone-color-oklab is constant for a theme snapshot.
+        let entry_focus = if style == Style::Adwaita {
+            let accent = Color::from_srgba(colors.accent_bg.to_array()).to_oklab();
+            let lightness = if colors.dark {
+                accent.l.max(0.85)
+            } else {
+                accent.l.min(0.5)
+            };
+            Color::from_oklaba(lightness, accent.a, accent.b, 0.5).into()
+        } else {
+            colors.accent_bg.alpha_multiply(0.5)
+        };
         Self {
             style,
             colors,
@@ -37,6 +50,7 @@ impl ResolvedTheme {
             bordered_surfaces: shell.bordered_surfaces,
             tonal_buttons: shell.tonal_buttons,
             button_appearance: tokens.button,
+            entry_focus,
         }
     }
 
@@ -71,19 +85,46 @@ impl crate::Theme for ResolvedTheme {
         ))
     }
 
+    fn row_group_style(&self) -> crate::RowGroupStyle {
+        let palette = self.palette();
+        // SettingsLib MarginItemDecoration uses space_extrasmall1 (2dp).
+        // Row heights are chosen by the caller.
+        if self.style == Style::MaterialExpressive {
+            return crate::RowGroupStyle {
+                fill: palette.list_surface,
+                outer: 20.,
+                inner: 4.,
+                gap: 2.,
+                separator: None,
+                card_shadow: false,
+            };
+        }
+        let mac = self.style == Style::LiquidGlass;
+        crate::RowGroupStyle {
+            fill: if mac {
+                palette.background
+            } else {
+                palette.list_surface
+            },
+            outer: if mac {
+                palette.list_radius
+            } else {
+                palette.corner_radius
+            },
+            inner: 0.,
+            // Adwaita boxed rows allocate a 1px bottom border except on the last row.
+            gap: if self.style == Style::Adwaita { 1. } else { 0. },
+            separator: Some(self.colors.card_shade),
+            card_shadow: self.style == Style::Adwaita,
+        }
+    }
+
     fn entry_style(&self, search: bool) -> crate::EntryStyle {
         use crate::{EntryStyle, Shape};
         let mut entry = EntryStyle::from_palette(self.palette());
+        entry.focus = self.entry_focus;
         match self.style {
             Style::Adwaita => {
-                // libadwaita _entries.scss, _drawing.scss and --standalone-color-oklab.
-                let accent = self.colors.accent_bg.to_oklab();
-                let lightness = if self.colors.dark {
-                    accent.l.max(0.85)
-                } else {
-                    accent.l.min(0.5)
-                };
-                entry.focus = Color::from_oklaba(lightness, accent.a, accent.b, 0.5);
                 entry.shape = Shape::Rounded(self.button_appearance.radius);
                 entry.background = self.colors.window_fg.alpha_multiply(0.10);
                 entry.placeholder = self.colors.window_fg.alpha_multiply(0.55);

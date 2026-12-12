@@ -458,19 +458,29 @@ impl Editor {
         Ok(())
     }
 
+    pub fn preview_selection(&self) -> Option<String> {
+        self.surface
+            .recognized_text(Self::preview_clock(&self.session.player_state))?
+            .text()
+    }
+
+    fn preview_clock(player: &player_state::SharedPlayerState) -> Clock {
+        let state = player_state::snapshot(player);
+        Clock {
+            revision: state.revision,
+            position: state.position,
+            moving: state.playing || state.scrubbing,
+        }
+    }
+
     fn preview_config(
         player: &player_state::SharedPlayerState,
         fullscreen: bool,
         size: Vec2,
         prefs: &preferences::PreferencesSnapshot,
     ) -> (Clock, Configuration) {
-        let state = player_state::snapshot(player);
         (
-            Clock {
-                revision: state.revision,
-                position: state.position,
-                moving: state.playing || state.scrubbing,
-            },
+            Self::preview_clock(player),
             Configuration {
                 size,
                 padding: prefs.preview_padding_px,

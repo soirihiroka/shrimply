@@ -67,11 +67,23 @@ pub enum Panel {
     Scopes,
 }
 
+fn scope_size(axis: Axis, bounds: Rect, requested: f32) -> f32 {
+    layout::scopes_extent_with_divider(
+        axis.available(bounds),
+        axis == Axis::Vertical,
+        requested,
+        0.,
+    )
+}
+
 impl Layout {
     pub fn handle(&self, panel: Panel) -> Option<&Split> {
         match panel {
             Panel::Inspector => self.inspector.as_ref()?.handle(),
-            Panel::Timeline => self.timeline.as_ref(),
+            Panel::Timeline => self
+                .timeline
+                .as_ref()
+                .filter(|_| self.body.height() > TIMELINE_MIN + PREVIEW_MIN),
             Panel::Scopes => self.scopes.as_ref(),
         }
     }
@@ -81,21 +93,26 @@ impl Layout {
             .into_iter()
             .find_map(|panel| {
                 let split = self.handle(panel)?;
-                (split.hit_bounds().contains(point)
-                    && !(self.overlay
-                        && panel == Panel::Scopes
-                        && self.inspector.as_ref()?.split.leading.contains(point)))
-                .then_some((panel, split))
+                (split.hit_bounds().contains(point) && !(self.overlay && panel == Panel::Scopes))
+                    .then_some((panel, split))
             })
     }
 
-    pub fn position(&self, axis: Axis, leading: f32) -> f32 {
-        match axis {
-            Axis::Horizontal => Axis::Horizontal
+    pub fn position(&self, panel: Panel, split: &Split, leading: f32) -> f32 {
+        match panel {
+            Panel::Scopes => {
+                let bounds = split.bounds();
+                scope_size(
+                    split.axis,
+                    bounds,
+                    (split.axis.available(bounds) - leading).max(1.),
+                )
+            }
+            Panel::Inspector => Axis::Horizontal
                 .split(self.top, leading, [INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH])
                 .leading
                 .width(),
-            Axis::Vertical => {
+            Panel::Timeline => {
                 let leading = Axis::Vertical
                     .split(self.body, leading, [PREVIEW_MIN, TIMELINE_MIN])
                     .leading
@@ -141,11 +158,7 @@ impl Editor {
             let expanded = (view.timeline_fraction * available)
                 .max(TIMELINE_MIN)
                 .min((available - PREVIEW_MIN).max(0.0));
-            Axis::Vertical.split(
-                body,
-                available - (expanded * panels.timeline.value() as f32).round(),
-                [0.0; 2],
-            )
+            Axis::Vertical.reveal_trailing(body, expanded, panels.timeline.value() as f32)
         });
         let top = timeline.as_ref().map_or(body, |split| split.leading);
         let inspector = (!self.fullscreen && panels.inspector.value() > 0.).then(|| {
@@ -163,22 +176,14 @@ impl Editor {
             Rect::from_min_max(viewer.min, vec2(viewer.right(), transport.top()))
         };
         let scopes = (!self.fullscreen && panels.scopes.value() > 0.0).then(|| {
-            let stacked = layout::scopes_stacked(host.width());
+            let stacked = layout::scopes_stacked_with_divider(host.width(), 0.);
             let axis = if stacked {
                 Axis::Vertical
             } else {
                 Axis::Horizontal
             };
-            let extent = layout::scopes_extent(
-                axis.coordinate(host.size()),
-                stacked,
-                self.scope_extent[usize::from(stacked)],
-            );
-            axis.split(
-                host,
-                axis.available(host) - (extent * panels.scopes.value() as f32).round(),
-                [0.0; 2],
-            )
+            let extent = scope_size(axis, host, self.scope_extent[usize::from(stacked)]);
+            axis.reveal_trailing(host, extent, panels.scopes.value() as f32)
         });
         let host = scopes.as_ref().map_or(host, |split| split.leading);
         let rail = (!self.fullscreen && self.rail_visible.get()).then(|| rail_bounds(host));

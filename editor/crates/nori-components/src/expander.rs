@@ -1,7 +1,7 @@
 //! An adaptive disclosure card. Header controls remain independently focusable
 //! and the body loses input as soon as it begins to collapse.
 use crate::{
-    Button, ButtonStyle, Frame, Label, ResolvedTheme, RowGroup, Theme,
+    Button, ButtonStyle, Frame, Label, RowGroup, Theme,
     canvas::{FontId, Rect, vec2},
 };
 use std::hash::Hash;
@@ -47,14 +47,14 @@ impl Expander {
         (width - 2. * Self::INSET).max(0.)
     }
 
-    pub fn show<A: Copy + Eq + Hash>(
+    pub fn show<A: Copy + Eq + Hash, T: Theme>(
         self,
-        ui: &mut Frame<'_, A, ResolvedTheme>,
+        ui: &mut Frame<'_, A, T>,
         bounds: Rect,
         disclosure: Button<'_, A>,
         expanded: bool,
-        suffix: impl FnOnce(&mut Frame<'_, A, ResolvedTheme>, Rect),
-        body: impl FnOnce(&mut Frame<'_, A, ResolvedTheme>, Rect),
+        suffix: impl FnOnce(&mut Frame<'_, A, T>, Rect),
+        body: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
         let group = RowGroup::new(&ui.theme);
         group.card(ui, bounds, true, |ui, _| {

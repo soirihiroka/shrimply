@@ -14,6 +14,56 @@ use std::path::Path;
 
 const EXPORT_PROGRESS_TITLE: &str = "Exporting video";
 
+impl About {
+    fn dialog(self) -> Dialog {
+        use shrimply_components_core::about;
+        let link = |(label, url)| Choice::new(label, Command::About(Self::Link(url)));
+        let back = || Choice::new("Back", Command::About(Self::Overview));
+        let (title, choices) = match self {
+            Self::Overview => (
+                "About Shrimply",
+                vec![
+                    Choice::new(launcher::about_version(), Command::About(Self::Version)),
+                    Choice::new("Details", Command::About(Self::Details)),
+                    link(about::REPORT_ISSUE),
+                    Choice::new("Credits", Command::About(Self::Credits)),
+                    Choice::new("Legal", Command::About(Self::Legal)),
+                ],
+            ),
+            Self::Details => (
+                "Details",
+                std::iter::once(back())
+                    .chain(
+                        about::LINKS
+                            .iter()
+                            .copied()
+                            .filter(|&item| item != about::REPORT_ISSUE)
+                            .map(link),
+                    )
+                    .collect(),
+            ),
+            Self::Legal => ("Legal", vec![back(), link(about::LICENSE)]),
+            Self::Credits => ("Credits", vec![back()]),
+            _ => unreachable!("About navigation target"),
+        };
+        let mut dialog = Dialog::new(title, choices);
+        dialog.about = Some(self);
+        // The dialog description is also exposed by the AccessKit root.
+        dialog.message = match self {
+            Self::Overview => about::DEVELOPER.to_owned(),
+            Self::Credits => about::CREDIT_SECTIONS
+                .iter()
+                .map(|(title, entries)| format!("{title}\n{}", entries.join("\n")))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            Self::Details => about::DESCRIPTION.into(),
+            Self::Legal => "GNU General Public License version 3".into(),
+            _ => unreachable!("About navigation target"),
+        };
+        dialog
+    }
+}
+
 impl App {
     pub(super) fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         let result = self.activate_checked(action, event_loop).and_then(|()| {
@@ -268,7 +318,7 @@ impl App {
                 }
             }
             Action::Choice(index) => {
-                if self.begin_number_edit(action) {
+                if self.begin_number_edit(action, false) {
                     return Ok(());
                 }
                 let mut dialog = self.ui.dialog.take().ok_or("No active dialog")?;
@@ -288,6 +338,16 @@ impl App {
                     self.show_settings(page);
                     return Ok(());
                 }
+                if let Some(page @ settings::Page::Shortcuts(_)) =
+                    dialog.panel.as_ref().map(|p| p.category)
+                    && let ChoiceAction::Run(Command::SettingsForm(model)) = &choice.action
+                {
+                    let next = settings::shortcut_prompt(page, model);
+                    self.settings.offset = dialog.settings_scroll;
+                    self.ui.modal_parents.push(dialog);
+                    self.ui.dialog = Some(next);
+                    return Ok(());
+                }
                 if let ChoiceAction::Run(Command::History(revision)) = choice.action {
                     self.ui.dialog = Some(dialog);
                     return self.history_command(event_loop, revision);
@@ -296,6 +356,24 @@ impl App {
                     let op = op.clone();
                     self.ui.dialog = Some(dialog);
                     return self.project_setting(op);
+                }
+                if let ChoiceAction::Run(Command::About(target)) = choice.action {
+                    let result = match target {
+                        About::Version => crate::window::clipboard::copy(launcher::about_version()),
+                        About::Link(url) => system_opener()
+                            .arg(url)
+                            .spawn()
+                            .map(drop)
+                            .map_err(|e| e.to_string()),
+                        page => {
+                            let opened = dialog.opened_at;
+                            dialog = page.dialog();
+                            dialog.opened_at = opened;
+                            Ok(())
+                        }
+                    };
+                    self.ui.dialog = Some(dialog);
+                    return result;
                 }
                 if let ChoiceAction::Run(Command::ShowFolder(path)) = &choice.action {
                     self.show_media_folder(path);
@@ -370,7 +448,9 @@ impl App {
                         }
                     })
                 {
-                    if input.is_some() {
+                    if input.is_some()
+                        || matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
+                    {
                         dialog.message = error;
                         dialog.input = input;
                         self.ui.dialog = Some(dialog);
@@ -612,7 +692,7 @@ impl App {
         self.ui.exiting_dialog = closing;
     }
 
-    fn open_path(&mut self, action: PathAction) {
+    pub(super) fn open_path(&mut self, action: PathAction) {
         let current = project::active_project_path();
         let suggested = match action {
             PathAction::New => std::env::current_dir()
@@ -669,34 +749,8 @@ impl App {
             Project::NewProject | Project::OpenProject => launcher::launch_project_dialog(action)?,
             Project::SaveAs => self.open_path(PathAction::SaveAs),
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
-            Project::Shortcuts => {
-                let keymap = shrimply_editor_state::preferences::shortcuts::keymap(
-                    &self.active_editor()?.session.preferences,
-                );
-                use shrimply_editor_state::preferences::shortcuts::{Command, Platform};
-                let platform = if cfg!(target_os = "macos") {
-                    Platform::AppKit
-                } else {
-                    Platform::Nori
-                };
-                let keys = Command::ALL
-                    .iter()
-                    .filter_map(|&command| {
-                        let keys = keymap
-                            .bindings(command, platform)
-                            .map(|key| key.label(platform))
-                            .collect::<Vec<_>>();
-                        (!keys.is_empty())
-                            .then(|| format!("{}  {}", command.label(), keys.join(", ")))
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.ui.dialog = Some(Dialog::new("Keyboard shortcuts", Vec::new()).message(keys));
-            }
-            Project::About => {
-                self.ui.dialog =
-                    Some(Dialog::new("Shrimply", Vec::new()).message(launcher::version()))
-            }
+            Project::Shortcuts => self.show_settings(settings::Page::Shortcuts("all")),
+            Project::About => self.ui.dialog = Some(About::Overview.dialog()),
             Project::Close => self.close(event_loop)?,
             _ => return Err(format!("{} is unavailable in this window", action.label())),
         }
@@ -756,6 +810,7 @@ impl App {
             Command::History(_)
             | Command::ProjectSetting(_)
             | Command::PropertyOptions(_)
+            | Command::About(_)
             | Command::ShowFolder(_) => {
                 unreachable!("in-place panel action")
             }
@@ -1225,10 +1280,20 @@ fn required_path(input: Option<&str>) -> Result<PathBuf, String> {
         .ok_or("Enter a file path".into())
 }
 
+fn system_opener() -> std::process::Command {
+    std::process::Command::new(if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    })
+}
+
 fn show_media_folder(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = {
-        let mut command = std::process::Command::new("open");
+        let mut command = system_opener();
         if !path.is_dir() {
             command.arg("-R");
         }
@@ -1241,11 +1306,7 @@ fn show_media_folder(path: &Path) -> Result<(), String> {
         let Action::Open(folder) = prepare(path, None)? else {
             return Ok(());
         };
-        let mut command = std::process::Command::new(if cfg!(windows) {
-            "explorer.exe"
-        } else {
-            "xdg-open"
-        });
+        let mut command = system_opener();
         command.arg(folder);
         command
     };

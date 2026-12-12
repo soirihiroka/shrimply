@@ -1,6 +1,6 @@
 use super::*;
 use nori_ui::{ControlEvent, Dispatch, ScrollAxes};
-use shrimply_editor_state::preferences::shortcuts::{self, Chord, Command, Focus, Platform};
+use shrimply_editor_state::preferences::shortcuts::{self, Chord, Command, Focus};
 use shrimply_preview_interaction_nori::surface::Event as PreviewInput;
 use shrimply_preview_interaction_nori::surface::{
     Cursor as PreviewCursor, Key as PreviewKey, KeyState, KeyboardEvent,
@@ -153,9 +153,9 @@ impl App {
             return;
         }
         if let Some(mut lock) = self.ui.pointer_lock.take()
-            && let Some(tracks) = self.layout().and_then(|l| l.tracks)
             && let Screen::Editor(editor) = &mut self.screen
             && let Some(point) = editor.timeline.end_relative_pointer()
+            && let Some(tracks) = self.layout().and_then(|l| l.tracks)
         {
             let position = tracks.min + point;
             lock.restore_at(position);
@@ -284,18 +284,8 @@ impl App {
             && let Some(drag) = &self.ui.divider
         {
             if let Some(split) = layout.handle(drag.panel).filter(|s| s.axis == drag.axis) {
-                let bounds = split.bounds();
-                let leading = drag.drag.position(bounds, position);
-                *drag.value(editor) = if drag.panel == crate::editor::Panel::Scopes {
-                    let total = drag.axis.coordinate(bounds.size());
-                    shrimply_components_core::layout::scopes_extent(
-                        total,
-                        drag.axis == Axis::Vertical,
-                        (drag.axis.available(bounds) - leading).max(1.),
-                    )
-                } else {
-                    layout.position(drag.axis, leading)
-                };
+                let leading = drag.drag.position(split.bounds(), position);
+                *drag.value(editor) = layout.position(drag.panel, split, leading);
             }
             return;
         }
@@ -706,7 +696,8 @@ impl App {
                     return;
                 }
             }
-            if let Some(split) = &layout.scopes
+            if !layout.overlay
+                && let Some(split) = &layout.scopes
                 && split.trailing.contains(position)
                 && let Screen::Editor(editor) = &mut self.screen
             {
@@ -744,6 +735,9 @@ impl App {
                 && self.text_hit(position).is_none()
             {
                 self.finish_number_edit(0);
+            }
+            if press && let Some(action @ Action::Choice(_)) = self.ui.controls.hit(position) {
+                self.begin_number_edit(action, true);
             }
             if press && self.text_press(position) {
                 return;
@@ -899,13 +893,16 @@ impl App {
             _ => None,
         };
         if let Some(captured) = self.ui.timeline_capture {
-            if let Some(tracks) = layout.tracks
-                && !press
+            if !press
                 && timeline_button.is_some_and(|button| {
                     std::mem::discriminant(&button) == std::mem::discriminant(&captured)
                 })
             {
                 self.ui.timeline_capture = None;
+                let Some(tracks) = layout.tracks else {
+                    editor.timeline.event(TimelineEvent::Cancel);
+                    return Dispatch::Handled;
+                };
                 editor.timeline.event(TimelineEvent::Release {
                     point: position - tracks.min,
                     button: captured,
@@ -1135,7 +1132,11 @@ impl App {
                 dialog.search_scroll.scroll(-delta.y, maximum, false);
                 return;
             }
-            if dialog.panel.is_some() || dialog.picker.is_some() || dialog.fonts.is_some() {
+            if dialog.panel.is_some()
+                || dialog.picker.is_some()
+                || dialog.fonts.is_some()
+                || dialog.about.is_some()
+            {
                 let inverse = dialog.settings_bar_transform.inverse();
                 if dialog
                     .settings_bar
@@ -1559,6 +1560,33 @@ impl App {
             self.revision_key(event_loop, key, repeat);
             return;
         }
+        let primary = self.primary();
+        let pane_cycle = key == Key::Named(NamedKey::F6)
+            && !self
+                .ui
+                .modifiers
+                .intersects(ModifiersState::ALT | ModifiersState::SUPER | ModifiersState::CONTROL);
+        if let Some(dialog) = &mut self.ui.dialog
+            && matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
+            && let Some(apply) = dialog.choices.first_mut()
+            && let ChoiceAction::Run(super::Command::SettingsApply(request)) = &mut apply.action
+            && request["action"] == "shortcut_set"
+            && !matches!(
+                key,
+                Key::Named(NamedKey::Tab | NamedKey::Escape | NamedKey::Enter)
+            )
+        {
+            if pane_cycle {
+                dialog.message = "F6 moves focus between panes.".into();
+                apply.enabled = false;
+            } else if !repeat && let Some(chord) = shortcut(&key, self.ui.modifiers, primary) {
+                dialog.message = chord.label(settings::PLATFORM);
+                request["chord"] = chord.to_string().into();
+                apply.enabled = true;
+                self.ui.controls.focus(Some(Action::Choice(0)));
+            }
+            return;
+        }
         if self.graph_key(&key) || self.code_key(&key, text) || self.preview_key(&key, true, repeat)
         {
             return;
@@ -1592,7 +1620,7 @@ impl App {
                     } else {
                         -1
                     });
-                    self.begin_number_edit(action);
+                    self.begin_number_edit(action, false);
                     return;
                 }
                 Key::Named(NamedKey::Tab) => self.finish_number_edit(0),
@@ -1772,6 +1800,16 @@ impl App {
             }
         }
         if key == Key::Named(NamedKey::Escape) {
+            if self
+                .ui
+                .dialog
+                .as_ref()
+                .and_then(|d| d.about)
+                .is_some_and(|page| page != About::Overview)
+            {
+                self.activate(Action::Choice(0), event_loop);
+                return;
+            }
             if self.ui.dialog.is_some() {
                 self.dismiss(event_loop);
             } else if self.search_focused() {
@@ -1808,7 +1846,7 @@ impl App {
             }
         }
         if self.ui.dialog.is_none()
-            && key == Key::Named(NamedKey::F6)
+            && pane_cycle
             && let Some(layout) = self.layout()
         {
             let panes = [
@@ -1873,7 +1911,7 @@ impl App {
                 );
                 dialog.reveal_focus(next);
                 if let Some(action) = next {
-                    self.begin_number_edit(action);
+                    self.begin_number_edit(action, false);
                 }
                 return;
             }
@@ -1956,7 +1994,6 @@ impl App {
             self.activate_control(action, event_loop);
             return;
         }
-        let primary = self.primary();
         if self.ui.dialog.is_some() {
             if self.accepts_text() {
                 self.edit_text(&key, text);
@@ -1983,14 +2020,12 @@ impl App {
         let Some(chord) = shortcut(&key, self.ui.modifiers, primary) else {
             return;
         };
-        let platform = if cfg!(target_os = "macos") {
-            Platform::AppKit
-        } else {
-            Platform::Nori
-        };
-        let Some(command) =
-            shortcuts::resolve_in_focus(&editor.session.preferences, focus, platform, chord)
-        else {
+        let Some(command) = shortcuts::resolve_in_focus(
+            &editor.session.preferences,
+            focus,
+            settings::PLATFORM,
+            chord,
+        ) else {
             return;
         };
         let action = match command {
@@ -2051,7 +2086,18 @@ impl App {
                 self.timeline_result(result);
                 return;
             }
-            _ => return,
+            Command::Import => {
+                self.open_path(PathAction::ImportBin);
+                return;
+            }
+            Command::CopyPreviewText => {
+                if let Some(text) = editor.preview_selection()
+                    && let Err(error) = crate::window::clipboard::copy(&text)
+                {
+                    self.report(error);
+                }
+                return;
+            }
         };
         self.activate(action, event_loop);
     }
@@ -2252,7 +2298,15 @@ fn shortcut(key: &Key, modifiers: ModifiersState, primary: bool) -> Option<Chord
         Key::Named(NamedKey::ArrowRight) => shortcuts::RIGHT,
         Key::Named(NamedKey::Backspace) => '\u{8}',
         Key::Named(NamedKey::Delete) => '\u{7f}',
-        Key::Named(NamedKey::F11) => char::from_u32(u32::from(shortcuts::F1) + 10)?,
+        Key::Named(NamedKey::ArrowUp) => shortcuts::UP,
+        Key::Named(NamedKey::ArrowDown) => shortcuts::DOWN,
+        Key::Named(NamedKey::PageDown) => shortcuts::PAGE_DOWN,
+        Key::Named(NamedKey::PageUp) => shortcuts::PAGE_UP,
+        Key::Named(NamedKey::Home) => shortcuts::HOME,
+        Key::Named(NamedKey::End) => shortcuts::END,
+        Key::Named(k) if (NamedKey::F1..=NamedKey::F24).contains(k) => {
+            char::from_u32(u32::from(shortcuts::F1) + (*k as u32 - NamedKey::F1 as u32))?
+        }
         _ => return None,
     };
     Chord::new(

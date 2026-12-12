@@ -4,7 +4,45 @@ mod properties;
 pub(crate) use properties::ProjectSetting;
 
 use super::*;
-use preferences::PreferencePage;
+use preferences::{PreferencePage, shortcuts::Platform};
+use shrimply_settings_ffi::shortcuts::ShortcutSettings;
+
+pub(super) const PLATFORM: Platform = if cfg!(target_os = "macos") {
+    Platform::AppKit
+} else {
+    Platform::Nori
+};
+const SHORTCUTS: ShortcutSettings = ShortcutSettings::new(PLATFORM);
+
+pub(super) fn shortcut_prompt(page: Page, model: &Value) -> Dialog {
+    let mut dialog = if model["shortcut"] == true {
+        let mut apply = Choice::new(
+            model::text(model, "confirm_label"),
+            Command::SettingsApply(model["command"].clone()),
+        )
+        .enabled(false);
+        apply.primary = true;
+        Dialog::new(
+            model::text(model, "title"),
+            vec![
+                apply,
+                model::action_choice(&model["clear"]),
+                model::action_choice(&model["reset"]),
+            ],
+        )
+        .message(model::text(model, "instruction"))
+    } else {
+        Dialog::new(
+            model::text(model, "title"),
+            App::settings_choice_items(&model["choices"]),
+        )
+        .message(model::text(model, "body"))
+    };
+    dialog.settings_return = Some(page);
+    dialog.cancel = true;
+    dialog
+}
+
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
@@ -80,6 +118,7 @@ impl Choice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Category(PreferencePage),
+    Shortcuts(&'static str),
     Properties(&'static str),
     Theme,
     ColorScheme,
@@ -98,7 +137,7 @@ impl Page {
             Self::Category(PreferencePage::Trust) => "trust",
             Self::Category(PreferencePage::Integrations) => "integrations",
             Self::Category(PreferencePage::Servers) => "servers",
-            Self::Properties(key) => key,
+            Self::Properties(key) | Self::Shortcuts(key) => key,
             Self::Theme => "window-style",
             Self::ColorScheme => "color-scheme",
             Self::Search => "search-settings",
@@ -186,6 +225,10 @@ impl App {
     pub(super) fn show_settings(&mut self, page: Page) {
         let store = self.settings_store();
         let mut dialog = match page {
+            Page::Shortcuts(_) => {
+                self.settings.offset = 0.;
+                model::panel_dialog(page, &SHORTCUTS.snapshot(&store))
+            }
             Page::Properties(key) => {
                 if let Some(dialog) = &mut self.ui.dialog {
                     dialog.property_page(key);
@@ -254,7 +297,7 @@ impl App {
         self.ui.dialog = Some(dialog);
     }
 
-    pub(super) fn begin_number_edit(&mut self, action: Action) -> bool {
+    pub(super) fn begin_number_edit(&mut self, action: Action, pointer: bool) -> bool {
         let Action::Choice(index) = action else {
             return false;
         };
@@ -267,9 +310,35 @@ impl App {
         let Some(value) = choice.number_text() else {
             return false;
         };
-        self.ui.controls.focus(Some(action));
+        let bounds = if pointer {
+            if dialog.number_edit.is_some()
+                || !matches!(
+                    choice.action,
+                    ChoiceAction::Run(Command::SettingsEditor(..))
+                )
+            {
+                return false;
+            }
+            let Some(target) = self
+                .ui
+                .controls
+                .targets()
+                .iter()
+                .find(|t| t.action == action)
+            else {
+                return false;
+            };
+            Some(target.bounds)
+        } else {
+            None
+        };
         let mut field = TextField::new(value.to_string());
-        field.select_all();
+        if let Some(bounds) = bounds {
+            field.mount_inline_end(bounds);
+        } else {
+            field.select_all();
+        }
+        self.ui.controls.focus(Some(action));
         dialog.number_edit = Some((index, field));
         true
     }
@@ -370,6 +439,15 @@ impl App {
         let query = query.to_owned();
         let document = if let Some(properties) = dialog.properties() {
             shrimply_settings_ffi::category_search(properties.navigation.clone(), &query)
+        } else if dialog
+            .panel
+            .as_ref()
+            .is_some_and(|p| matches!(p.category, Page::Shortcuts(_)))
+        {
+            shrimply_settings_ffi::category_search(
+                SHORTCUTS.snapshot(&self.settings_store()),
+                &query,
+            )
         } else {
             let store = self.settings_store();
             let Ok(document) = self
@@ -439,6 +517,19 @@ impl App {
 
     pub(super) fn settings_apply(&mut self, request: Value) -> Result<(), String> {
         let store = self.settings_store();
+        if let Some(page @ Page::Shortcuts(_)) = self
+            .ui
+            .modal_parents
+            .last()
+            .and_then(|d| d.panel.as_ref())
+            .map(|p| p.category)
+        {
+            SHORTCUTS.apply(&store, &request)?;
+            let mut dialog = model::panel_dialog(page, &SHORTCUTS.snapshot(&store));
+            self.restore_settings_panel(&mut dialog);
+            self.ui.dialog = Some(dialog);
+            return Ok(());
+        }
         let document = self.settings.bridge.apply(&store, &request)?;
         if self.ui.presenter.is_some() {
             if let Some(page) = self.settings.page {
@@ -478,11 +569,12 @@ impl App {
             return true;
         }
         if self.ui.pointer.pressed
-            || !self
-                .ui
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| dialog.panel.is_some() && dialog.properties().is_none())
+            || !self.ui.dialog.as_ref().is_some_and(|dialog| {
+                dialog
+                    .panel
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.category, Page::Category(_)))
+            })
         {
             return false;
         }
@@ -603,20 +695,21 @@ impl App {
         }
         if let Some(category) = dialog.settings_return {
             let closing = self.ui.dialog.take();
-            if self
-                .ui
-                .modal_parents
-                .last()
-                .is_some_and(|parent| parent.panel.is_none())
-            {
+            if self.ui.modal_parents.last().is_some_and(|parent| {
+                parent.panel.is_none() || matches!(category, Page::Shortcuts(_))
+            }) {
                 self.ui.dialog = self.ui.modal_parents.pop();
             } else {
-                self.show_settings(Page::Category(category));
+                self.show_settings(category);
             }
             self.animate_closed_dialog(closing);
             return Ok(true);
         }
-        if dialog.panel.is_some() && dialog.properties().is_none() {
+        if dialog
+            .panel
+            .as_ref()
+            .is_some_and(|p| matches!(p.category, Page::Category(_)))
+        {
             let store = self.settings_store();
             if dialog
                 .panel

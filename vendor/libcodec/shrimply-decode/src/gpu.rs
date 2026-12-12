@@ -9,6 +9,9 @@ pub enum Upload<'a> {
     Av1(&'a super::Front<'a>),
 }
 
+#[cfg(target_arch = "wasm32")]
+pub mod video;
+
 struct Stage {
     pipeline: ComputePipeline,
     groups: [BindGroup; 2],
@@ -240,6 +243,15 @@ impl Gpu {
         if self.sparse {
             encoder.copy_buffer_to_buffer(&self.frames[1 - self.index], 0, dst, 0, dst.size());
         }
+        self.compute(&mut encoder, count);
+        if readback {
+            encoder.copy_buffer_to_buffer(dst, 0, &self.staging, 0, dst.size());
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    fn compute(&self, encoder: &mut wgpu::CommandEncoder, count: u32) {
+        let dst = &self.frames[self.index];
         if self.filter || count > 0 {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             let groups = if self.filter {
@@ -260,10 +272,6 @@ impl Gpu {
                 }
             }
         }
-        if readback {
-            encoder.copy_buffer_to_buffer(dst, 0, &self.staging, 0, dst.size());
-        }
-        self.queue.submit([encoder.finish()]);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

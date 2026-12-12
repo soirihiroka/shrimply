@@ -217,10 +217,47 @@ pub struct WindowHost {
 pub struct PointerLock {
     window: Arc<Window>,
     restore: LogicalPosition<f32>,
+    confined: Option<ConfinedMotion>,
     inset: f32,
 }
 
+// An X11 grab can report each raw XI2 event twice, and absolute
+// devices report coordinates as raw values. Use the grabbed window's
+// accelerated coordinates and recenter only near the edge.
+struct ConfinedMotion {
+    previous: Vec2,
+    min: Vec2,
+    max: Vec2,
+    warp: Option<Vec2>,
+}
+
 impl PointerLock {
+    pub fn uses_raw_motion(&self) -> bool {
+        self.confined.is_none()
+    }
+
+    pub fn cursor_moved(&mut self, position: PhysicalPosition<f64>) -> Option<Vec2> {
+        let motion = self.confined.as_mut()?;
+        let point = Vec2::new(position.x as f32, position.y as f32);
+        let previous = std::mem::replace(&mut motion.previous, point);
+        if motion.warp == Some(point) {
+            motion.warp = None;
+            return None;
+        }
+        if motion.warp.is_none() && (point - motion.min).min(motion.max - point).min_element() <= 2.
+        {
+            let center = ((motion.min + motion.max) * 0.5).round();
+            if self
+                .window
+                .set_cursor_position(PhysicalPosition::new(center.x, center.y))
+                .is_ok()
+            {
+                motion.warp = Some(center);
+            }
+        }
+        Some((point - previous) / self.window.scale_factor() as f32)
+    }
+
     pub fn restore_at(&mut self, point: Vec2) {
         self.restore = LogicalPosition::new(point.x + self.inset, point.y + self.inset);
     }
@@ -237,14 +274,33 @@ impl Drop for PointerLock {
 
 impl WindowHost {
     pub fn lock_pointer(&self, point: Vec2) -> Option<PointerLock> {
-        // X11 supports confinement and raw XI2 motion, but not Locked.
-        self.native
-            .set_cursor_grab(CursorGrabMode::Locked)
-            .or_else(|_| self.native.set_cursor_grab(CursorGrabMode::Confined))
-            .ok()?;
-        self.native.set_cursor_visible(false);
         let inset = self.inset();
+        let confined = if self.native.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+            None
+        } else {
+            let mut min = Vec2::ZERO;
+            let size = self.native.inner_size();
+            let mut max = Vec2::new(size.width as f32, size.height as f32);
+            if let Some(monitor) = self.native.current_monitor()
+                && let Ok(origin) = self.native.inner_position()
+            {
+                let start = monitor.position();
+                let extent = monitor.size();
+                let offset = Vec2::new((start.x - origin.x) as f32, (start.y - origin.y) as f32);
+                min = min.max(offset);
+                max = max.min(offset + Vec2::new(extent.width as f32, extent.height as f32));
+            }
+            self.native.set_cursor_grab(CursorGrabMode::Confined).ok()?;
+            Some(ConfinedMotion {
+                previous: (point + Vec2::splat(inset)) * self.native.scale_factor() as f32,
+                min,
+                max,
+                warp: None,
+            })
+        };
+        self.native.set_cursor_visible(false);
         Some(PointerLock {
+            confined,
             window: self.native.clone(),
             inset,
             restore: LogicalPosition::new(point.x + inset, point.y + inset),

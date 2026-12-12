@@ -13,3 +13,8 @@ $(OUT)/%/dav1d/src/libdav1d.a: $(DAV1D)/meson.build
 # Link ahead of libdav1d.a to select the 8-bit WebAssembly DSP functions.
 $(OUT)/threaded-fast/simd.o: av1/simd.c $(OUT)/threaded-fast/dav1d/src/libdav1d.a
 	emcc -O3 -DNDEBUG -DBITDEPTH=8 -msimd128 -pthread -I$(@D)/dav1d -I$(@D)/dav1d/include -I$(DAV1D) -I$(DAV1D)/include -c $< -o $@
+
+AV1_SPLIT := $(addprefix $(OUT)/threaded-fast/,split.o cbs.o cbs_av1.o)
+$(AV1_SPLIT) &: av1/split.c $(addprefix $(FF)/libavcodec/,av1dec.c cbs.c cbs_av1.c cbs_av1_syntax_template.c) $(OUT)/threaded-fast/config.h
+	cd $(OUT)/threaded-fast && emcc -O3 -msimd128 -pthread -fPIC $(INCLUDES) -DCBS_AV1=1 -DHAVE_AV_CONFIG_H -DBUILDING_avcodec -c $(CURDIR)/av1/split.c $(FF)/libavcodec/cbs.c $(FF)/libavcodec/cbs_av1.c
+$(WEB)/front.js: $(AV1_SPLIT)

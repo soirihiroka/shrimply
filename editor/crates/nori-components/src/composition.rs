@@ -71,6 +71,7 @@ pub struct Controls<A> {
     focus_stack: Vec<Option<A>>,
     input: Dispatcher<A>,
     clip: Option<Rect>,
+    rounded_clip: Option<(Rect, f32)>,
     scroll_viewport: Option<Rect>,
     modal_transform: Affine2,
     depth: usize,
@@ -101,6 +102,7 @@ impl<A> Default for Controls<A> {
             focus_stack: Vec::new(),
             input: Dispatcher::default(),
             clip: None,
+            rounded_clip: None,
             scroll_viewport: None,
             modal_transform: Affine2::IDENTITY,
             depth: 0,
@@ -435,12 +437,58 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     pub fn with_rounded_clip(&mut self, bounds: Rect, radius: f32, draw: impl FnOnce(&mut Self)) {
         let canvas = self.painter.canvas();
         let previous = self.controls.clip;
+        let previous_round = self.controls.rounded_clip;
+        if radius > 0. {
+            self.controls.rounded_clip = Some((bounds, radius));
+        }
         self.controls.clip = Some(self.content_bounds(bounds));
         canvas.save();
         canvas.clip_rect(ika_rect(bounds), self.painter.corners(bounds, radius));
         draw(self);
         canvas.restore();
         self.controls.clip = previous;
+        self.controls.rounded_clip = previous_round;
+    }
+
+    /// Continue the card outline through the first and last rows. Clip
+    /// each half independently so interior edges stay square.
+    pub fn row_outline(&self, bounds: Rect, width: f32, color: Color) {
+        let (top, bottom) = self.controls.rounded_clip.map_or((0., 0.), |(card, r)| {
+            (
+                if bounds.top() == card.top() { r } else { 0. },
+                if bounds.bottom() == card.bottom() {
+                    r
+                } else {
+                    0.
+                },
+            )
+        });
+        let canvas = self.painter.canvas();
+        let draw = |radius| {
+            canvas.border(
+                ika_rect(bounds),
+                self.painter.corners(bounds, radius),
+                width,
+                color,
+            )
+        };
+        if top == bottom {
+            draw(top);
+            return;
+        }
+        let middle = bounds.center().y.round();
+        for (y, end, radius) in [
+            (bounds.top(), middle, top),
+            (middle, bounds.bottom(), bottom),
+        ] {
+            canvas.save();
+            canvas.clip_rect(
+                ika_rect(Rect::from_xywh(bounds.left(), y, bounds.width(), end - y)),
+                ika::draw::Corners::Round(0.),
+            );
+            draw(radius);
+            canvas.restore();
+        }
     }
 
     /// Local intersection with the current input clip, before surface transforms.
@@ -721,7 +769,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         );
         let (draw, foreground) = chrome.visual.expect("button theme must set its geometry");
         let corners = chrome.corners();
-        let canvas = chrome.canvas;
+        let canvas = self.painter.canvas();
         self.controls.animating |= draw.animating;
         if let Some(progress) = progress {
             let fraction = match progress {

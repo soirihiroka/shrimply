@@ -38,6 +38,22 @@ def summarize(path):
                     else "",
                 ]
             )
+        deadlines = []
+        if data["ready"]:
+            (start,) = data["preroll"]
+            ready = data["ready"]
+            assert len(ready) == int(verified["frames"])
+            slack = [
+                (int(r["target_or_digest"]) - int(r["us_or_upload_bytes"])) / 1000
+                for r in ready
+            ]
+            deadlines = [
+                start["frames"],
+                int(start["us_or_upload_bytes"]) / 1000,
+                len(slack),
+                sum(t < 0 for t in slack),
+                min(slack),
+            ]
         if plays and seeks:
             yield [
                 path.stem,
@@ -64,6 +80,10 @@ def summarize(path):
                 round(statistics.median(cold), 4) if cold else "",
                 int(data["cold_tail"][0]["us_or_upload_bytes"]) / 1000 if cache else "",
                 *gesture,
+                *(deadlines or [""] * 5),
+                int(data["setup"][0]["us_or_upload_bytes"]) / 1000
+                if data["setup"]
+                else "",
             ]
 
 
@@ -96,6 +116,12 @@ if __name__ == "__main__":
             "checkpoint_only_ms",
             "scrub_frames",
             "scrub_ms",
+            "preroll_frames",
+            "preroll_ms",
+            "paced_frames",
+            "late_frames",
+            "minimum_slack_ms",
+            "browser_setup_ms",
         ]
     )
     for arg in sys.argv[1:]:
