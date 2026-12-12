@@ -13,9 +13,10 @@ use nori_ui::{
 use panko::Vec2;
 use shrimply_components_nori::theme::Style;
 
-const SIDE_WIDTH: f32 = 210.0;
-const COMPACT_WIDTH: f32 = 52.0;
-const NAV_ROW: f32 = 36.0;
+// CategoryDialog's AdwNavigationSplitView and its max-width breakpoint.
+const SIDEBAR_MIN: f32 = 210.;
+const SIDEBAR_MAX: f32 = 244.;
+const COLLAPSE_WIDTH: f32 = 550.;
 const NAV_GAP: f32 = 2.0;
 const ROW: f32 = 52.;
 
@@ -131,15 +132,92 @@ pub(crate) fn draw(
                 let sheet = nori_ui::Sheet::with_response(ui, bounds, bounds, false, response);
                 nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
                 draw_page(dialog, ui, sheet.content, appearance);
-            } else if let Some(content) = navigation(dialog, ui, bounds) {
-                draw_page(dialog, ui, content, appearance);
+            } else {
+                dialog.modal_bounds = Some(ui.surface_bounds(bounds));
+                dialog.search_region = None;
+                let mut slide = std::mem::take(&mut dialog.slide);
+                let mut page = dialog.navigation;
+                nori_ui::SplitView::new(SIDEBAR_MIN, COLLAPSE_WIDTH - SIDEBAR_MIN)
+                    .width((bounds.width() * 0.25).min(SIDEBAR_MAX))
+                    .navigate(ui, bounds, &mut page, &mut slide, |ui, sidebar, detail| {
+                        navigation(dialog, ui, bounds, sidebar, detail, appearance);
+                    });
+                dialog.slide = slide;
+                dialog.navigation = page;
+                match page {
+                    nori_ui::NavigationPage::Sidebar => {
+                        dialog.scrollbar = Default::default();
+                        dialog.focus_order.clear();
+                    }
+                    nori_ui::NavigationPage::Detail => dialog.search_region = None,
+                    nori_ui::NavigationPage::Both => {}
+                }
             }
         });
 }
 
-// In the compact layout, search results temporarily occupy the content pane.
-fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect> {
-    let panel = dialog.panel.as_mut().expect("settings modal");
+fn navigation(
+    dialog: &mut Dialog,
+    ui: &mut Ui<'_>,
+    bounds: Rect,
+    sidebar: Option<Rect>,
+    detail: Option<Rect>,
+    appearance: Appearance,
+) {
+    let theme = ui.theme;
+    let panel = dialog.panel.as_ref().expect("settings modal");
+    if let Some(area) = sidebar {
+        let color = ui.colors().sidebar;
+        let background = if theme.style == Style::LiquidGlass {
+            color.alpha_multiply(if theme.colors.dark { 0.82 } else { 0.68 })
+        } else if theme.glass_style().is_some() {
+            color.alpha_multiply(0.16)
+        } else {
+            color
+        };
+        ui.painter.rect_filled(area, 0., background);
+    }
+    let response = panel.header_action.filter(|_| detail.is_some()).map_or(
+        nori_ui::SheetResponse::Close(Action::Dismiss),
+        |index| {
+            let choice = &dialog.choices[index];
+            nori_ui::SheetResponse::Secondary {
+                dismiss: Action::Dismiss,
+                action: Button::new(&choice.label, Action::Choice(index)).disabled(!choice.enabled),
+            }
+        },
+    );
+    let hide_title = sidebar.is_some() && theme.sheet_style().sidebar_search.is_some();
+    let mut sheet =
+        nori_ui::Sheet::with_response(ui, bounds, detail.unwrap_or(bounds), hide_title, response);
+    if let Some(mut nav) = sidebar {
+        if detail.is_none() {
+            nav.max.y = sheet.content.bottom();
+        }
+        draw_sidebar(dialog, ui, nav, sheet.content.top(), detail.is_none());
+    }
+    if detail.is_some() {
+        if sidebar.is_none() {
+            sheet.back_button(ui, Action::SettingsBack);
+        }
+        let background = if theme.style == Style::LiquidGlass {
+            theme.colors.view_bg
+        } else {
+            theme.colors.window_bg
+        };
+        nori_ui::Sheet::title(ui, sheet.header, &dialog.title, background);
+        draw_page(dialog, ui, sheet.content, appearance);
+    }
+}
+
+fn draw_sidebar(
+    dialog: &mut Dialog,
+    ui: &mut Ui<'_>,
+    mut navigation: Rect,
+    content_top: f32,
+    compact: bool,
+) {
+    let panel = dialog.panel.as_ref().expect("settings modal");
     let properties = matches!(panel.category, crate::app::settings::Page::Properties(_));
     let search_label = panel.search_label();
     let placeholder = if matches!(panel.category, crate::app::settings::Page::Shortcuts(_)) {
@@ -149,7 +227,6 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
     } else {
         "Search settings"
     };
-    let title_for_page = dialog.title.as_str();
     let input = &mut dialog.input;
     let results = &dialog.search_results;
     let search_query = &dialog.search_query;
@@ -157,83 +234,23 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
     let search_region = &mut dialog.search_region;
     let search_reveal = &mut dialog.search_reveal;
     let liquid_glass = ui.theme.style == Style::LiquidGlass;
-    dialog.modal_bounds = Some(ui.surface_bounds(bounds));
     let theme = ui.theme;
     let sheet_style = theme.sheet_style();
     let grouped = sheet_style.grouped_sidebar;
-    let panes = nori_ui::SplitView::new(SIDE_WIDTH, 302.)
-        .width(if grouped {
-            (bounds.width() / 3.).min(340.)
-        } else if liquid_glass {
-            (bounds.width() * 0.30).min(270.)
-        } else {
-            (bounds.width() * 0.25).min(244.)
-        })
-        .rail(COMPACT_WIDTH)
-        .resolve(bounds);
-    let glass = theme.glass_style().is_some();
-    let sidebar = ui.colors().sidebar;
-    panes.paint(
-        ui,
-        if liquid_glass {
-            sidebar.alpha_multiply(if theme.colors.dark { 0.82 } else { 0.68 })
-        } else if glass {
-            sidebar.alpha_multiply(0.16)
-        } else {
-            sidebar
-        },
-    );
-    let page_bg = if liquid_glass {
-        theme.colors.view_bg
-    } else {
-        theme.colors.window_bg
-    };
-    let sidebar_search = sheet_style.sidebar_search.filter(|_| !panes.compact);
+    let sidebar_search = sheet_style.sidebar_search;
     let search_in_sidebar = sidebar_search.is_some();
     if !search_in_sidebar && !dialog.search_expanded && search_query.is_empty() {
         *input = None;
     }
-    let response =
-        panel
-            .header_action
-            .map_or(nori_ui::SheetResponse::Close(Action::Dismiss), |index| {
-                let choice = &dialog.choices[index];
-                nori_ui::SheetResponse::Secondary {
-                    dismiss: Action::Dismiss,
-                    action: Button::new(&choice.label, Action::Choice(index))
-                        .disabled(!choice.enabled),
-                }
-            });
-    let sheet = nori_ui::Sheet::with_response(
-        ui,
-        bounds,
-        panes.split.trailing,
-        search_in_sidebar,
-        response,
-    );
-    let content = sheet.content;
-    let mut nav_title = panes.split.leading;
-    nav_title.max.y = content.top();
-    let mut navigation = panes.split.leading;
-    if !search_in_sidebar {
-        navigation.min.y = content.top();
+    let gutter = (sheet_style.header_height - sheet_style.search_button_size) * 0.5;
+    let mut header = navigation;
+    header.max.y = content_top;
+    if !search_in_sidebar || compact {
+        navigation.min.y = content_top;
     }
-    let gutter = (nav_title.height() - sheet_style.search_button_size) * 0.5;
-    let clearance = sheet_style
-        .header_height
-        .min(nav_title.width() * if panes.compact { 1.0 } else { 0.5 });
-    let [search, settings_title, _] = row(
-        nav_title,
-        0.0,
-        [
-            Item::fixed(vec2(clearance, nav_title.height())),
-            Item::stretch(vec2(0.0, nav_title.height())),
-            Item::fixed(vec2(
-                if panes.compact { 0.0 } else { clearance },
-                nav_title.height(),
-            )),
-        ],
-    );
+    let clearance = header.height().min(header.width() * 0.5);
+    let settings_title = header.outset(vec2(-clearance, 0.));
+    let search = Rect::from_min_size(header.min, Vec2::splat(clearance));
     let search_action = Action::Choice(panel.pages.len());
     if !search_in_sidebar {
         ui.draw(
@@ -244,25 +261,18 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
             Rect::from_center_size(search.center(), Vec2::splat(sheet_style.search_button_size)),
         );
     }
-    if !panes.compact && !search_in_sidebar {
+    if compact || !search_in_sidebar {
         nori_ui::Sheet::title(ui, settings_title, panel.title(), theme.colors.sidebar_bg);
     }
-    nori_ui::Sheet::title(ui, sheet.header, title_for_page, page_bg);
-    let mut nav = if search_in_sidebar {
-        let inset = if grouped { 12. } else { 10. };
-        Rect::from_min_max(
-            navigation.min + vec2(inset, 12.),
-            navigation.max - vec2(inset, 4.),
-        )
+    let area = if search_in_sidebar {
+        let inset = if grouped {
+            PAGE_SIDE_PADDING
+        } else {
+            sheet_style.footer.inset * 0.5
+        };
+        navigation.outset(Vec2::splat(-inset))
     } else {
         navigation.outset(vec2(-gutter, 0.0))
-    };
-    *search_region = None;
-    let mut show_categories = true;
-    let area = if panes.compact {
-        content.outset(vec2(-PAGE_SIDE_PADDING, -4.))
-    } else {
-        nav
     };
     let show_field = |ui: &mut Ui<'_>, entry: &mut crate::app::TextField, field: Rect| {
         let component = nori_ui::TextField::new(entry);
@@ -288,36 +298,38 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
         show_field(ui, entry, field);
         rest
     } else {
-        search_reveal.show(ui, area, 34., input.is_some(), |ui, field| {
-            if let Some(entry) = input {
-                show_field(ui, entry, field);
-            } else {
-                let mut empty = crate::app::TextField::new(String::new());
-                ui.draw(
-                    nori_ui::TextField::new(&mut empty)
-                        .search()
-                        .placeholder(placeholder),
-                    field,
-                );
-            }
-        })
+        search_reveal.show(
+            ui,
+            area,
+            sheet_style.search_button_size,
+            input.is_some(),
+            |ui, field| {
+                if let Some(entry) = input {
+                    show_field(ui, entry, field);
+                } else {
+                    let mut empty = crate::app::TextField::new(String::new());
+                    ui.draw(
+                        nori_ui::TextField::new(&mut empty)
+                            .search()
+                            .placeholder(placeholder),
+                        field,
+                    );
+                }
+            },
+        )
     };
     let mut rest = rest;
     if !search_in_sidebar {
-        rest.min.y += gutter * (1. + (rest.min.y - area.min.y) / 34.);
+        rest.min.y += gutter * (1. + (rest.min.y - area.min.y) / sheet_style.search_button_size);
     }
-    if !panes.compact {
-        nav = rest;
-    }
-    if input.is_some() && (!search_query.is_empty() || panes.compact) {
-        show_categories = false;
+    if !search_query.is_empty() {
         let max = nori::virtual_list::VirtualList::max_offset(
             results.len(),
             ROW + NAV_GAP,
             rest.height(),
         );
         *search_region = Some((ui.surface_bounds(rest), max));
-        if !search_query.is_empty() && results.is_empty() {
+        if results.is_empty() {
             ui.draw(Label::new("No results found"), rest);
         }
         ui.with_clip(rest, |ui| {
@@ -344,20 +356,14 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
                 );
             }
         });
-        if panes.compact {
-            dialog.scrollbar = Default::default();
-            return None;
-        }
+        return;
     }
-    if !show_categories {
-        return Some(content);
-    }
+    let nav = rest;
     let height = if grouped {
         sheet_style.row_height
-    } else if liquid_glass {
-        32.
     } else {
-        NAV_ROW
+        // The GTK category label has eight pixels of vertical padding on each side.
+        FontId::body().line_height().max(ICON_SIZE) + 16.
     };
     let group = nori_ui::RowGroup::new(&theme);
     let count = panel.pages.len();
@@ -377,7 +383,7 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
     ui.with_clip(nav, |ui| {
         let draw = |ui: &mut Ui<'_>, index: usize, slot: Rect| {
             let page = &panel.pages[index];
-            let selected = page.page == panel.category;
+            let selected = !compact && page.page == panel.category;
             let mut button = Button::new(&page.label, Action::Choice(index))
                 .radius(Radius::Fixed(if grouped {
                     0.
@@ -405,22 +411,14 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
                 } else {
                     bounds
                 };
-                let (symbol, label) = if panes.compact {
-                    (
-                        Rect::from_center_size(bounds.center(), Vec2::splat(icon_size)),
-                        None,
-                    )
-                } else {
-                    let [symbol, label] = row(
-                        bounds,
-                        if liquid_glass { 6. } else { 8. },
-                        [
-                            Item::square(icon_size),
-                            Item::stretch(vec2(0.0, bounds.height())),
-                        ],
-                    );
-                    (symbol, Some(label))
-                };
+                let [symbol, label] = row(
+                    bounds,
+                    if liquid_glass { 6. } else { PAGE_SIDE_PADDING },
+                    [
+                        Item::square(icon_size),
+                        Item::stretch(vec2(0.0, bounds.height())),
+                    ],
+                );
                 let icon = Icon::new(&page.icon);
                 let icon = match (grouped, liquid_glass, panko::parse_css_color(&page.color)) {
                     (true, _, Some(base)) => {
@@ -439,9 +437,7 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
                     _ => icon,
                 };
                 icon.paint(painter, symbol, color);
-                if let Some(label) = label {
-                    painter.system_text_ellipsized(label, &page.label, FontId::body(), color);
-                }
+                painter.system_text_ellipsized(label, &page.label, FontId::body(), color);
             });
         };
         if grouped {
@@ -460,8 +456,6 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
             }
         }
     });
-
-    Some(content)
 }
 
 fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Appearance) {

@@ -23,7 +23,41 @@ pub struct Panes {
     reveal: f32,
 }
 
+/// Retain the current page across breakpoint changes. A new narrow view
+/// starts with its index. Resizing an open detail keeps that detail visible.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum NavigationPage {
+    #[default]
+    Sidebar,
+    Detail,
+    Both,
+}
+
 impl SplitView {
+    /// Show both panes when they fit, otherwise slide between full-width pages.
+    pub fn navigate<A: Copy + Eq + Hash, T: Theme>(
+        self,
+        ui: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        page: &mut NavigationPage,
+        slide: &mut crate::NavigationSlide,
+        mut draw: impl FnMut(&mut Frame<'_, A, T>, Option<Rect>, Option<Rect>),
+    ) {
+        if bounds.width() > self.minimum + self.content_minimum {
+            *page = NavigationPage::Both;
+            let split = self.resolve(bounds).split;
+            draw(ui, Some(split.leading), Some(split.trailing));
+            return;
+        }
+        if *page == NavigationPage::Both {
+            *page = NavigationPage::Detail;
+            slide.settle(true);
+        }
+        slide.show(ui, bounds, *page == NavigationPage::Detail, |ui, detail| {
+            draw(ui, (!detail).then_some(bounds), detail.then_some(bounds));
+        });
+    }
+
     pub const fn new(minimum: f32, content_minimum: f32) -> Self {
         Self {
             minimum,

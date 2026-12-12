@@ -156,6 +156,12 @@ impl App {
             }
             Action::Export => self.open_export(false)?,
             Action::Dismiss => self.dismiss(event_loop),
+            Action::SettingsBack => {
+                if let Some(dialog) = &mut self.ui.dialog {
+                    dialog.navigation = nori_ui::NavigationPage::Sidebar;
+                    self.ui.controls.focus(None);
+                }
+            }
             Action::SettingsSearchResult(index) => self.select_settings_search_result(index),
             Action::DropdownOption(index) => match self.choose_dropdown(index) {
                 Some(ChoiceAction::Callback(callback)) => callback(),
@@ -345,8 +351,7 @@ impl App {
                     }
                 }
                 if let ChoiceAction::Run(Command::Settings(page)) = choice.action
-                    && (page.is_dropdown()
-                        || matches!(page, settings::Page::Search | settings::Page::Properties(_)))
+                    && dialog.panel.is_some()
                 {
                     self.ui.dialog = Some(dialog);
                     self.show_settings(page);
@@ -484,7 +489,7 @@ impl App {
                     if next.title == dialog.title
                         || (next.panel.is_some() && dialog.panel.is_some())
                     {
-                        next.opened_at = dialog.opened_at;
+                        next.inherit_navigation(&mut dialog);
                     } else if next.settings_return.is_some()
                         && (dialog.panel.is_some() || dialog.settings_return.is_some())
                     {

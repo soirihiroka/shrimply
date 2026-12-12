@@ -80,26 +80,19 @@ pub(super) fn draw(
 }
 
 fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
-    let sheet = nori_ui::Sheet::with_response(
+    let mut sheet = nori_ui::Sheet::with_response(
         ui,
         panel,
         panel,
         page == About::Overview,
         nori_ui::SheetResponse::About(Action::Dismiss),
     );
-    let mut header = sheet.header;
     let fg = ui.theme.colors.window_fg;
     let main = page == About::Overview;
     dialog.focus_order.clear();
     if !main {
-        ui.draw(
-            Button::new("Back", Action::Choice(0)).child(Icon::new("go-previous-symbolic")),
-            Rect::from_center_size(sheet.leading.center(), Vec2::splat(34.)),
-        );
-        let clearance = sheet.leading.right() - panel.left();
-        header.min.x = header.left().max(sheet.leading.right());
-        header.max.x = header.right().min(panel.right() - clearance);
-        nori_ui::Sheet::title(ui, header, &dialog.title, ui.colors().background);
+        sheet.back_button(ui, Action::Choice(0));
+        nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
     }
     for action in [Action::Choice(0), Action::Dismiss] {
         dialog.focus_order.push(FocusTarget {

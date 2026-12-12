@@ -140,8 +140,9 @@ impl crate::Theme for ResolvedTheme {
                 entry.shape = Shape::Rounded(self.button_appearance.radius);
                 entry.background = self.colors.window_fg.alpha_multiply(0.10);
                 entry.placeholder = self.colors.window_fg.alpha_multiply(0.55);
-                // AdwEntryRow uses .dimmed for both empty title and raised subtitle.
-                entry.focused_label = entry.placeholder;
+                // AdwEntryRow uses a dimmed subtitle. Use libadwaita’s
+                // high-contrast dim opacity for the small focused caption.
+                entry.focused_label = self.colors.window_fg.alpha_multiply(0.90);
                 entry.icon_gap = 6.;
             }
             Style::LiquidGlass if search => {

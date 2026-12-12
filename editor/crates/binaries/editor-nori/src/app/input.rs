@@ -1713,6 +1713,19 @@ impl App {
         if let Some(dialog) = &mut self.ui.dialog
             && let Some(panel) = &dialog.panel
         {
+            let find = !panel.pages.is_empty()
+                && primary
+                && matches!(&key, Key::Character(key) if key.eq_ignore_ascii_case("f"));
+            if dialog.navigation == nori_ui::NavigationPage::Detail {
+                if find {
+                    dialog.navigation = nori_ui::NavigationPage::Sidebar;
+                } else if matches!(key, Key::Named(NamedKey::Escape | NamedKey::BrowserBack))
+                    || self.ui.modifiers.alt_key() && key == Key::Named(NamedKey::ArrowLeft)
+                {
+                    self.activate(Action::SettingsBack, event_loop);
+                    return;
+                }
+            }
             if let Key::Named(
                 direction @ (NamedKey::ArrowLeft
                 | NamedKey::ArrowUp
@@ -1741,9 +1754,6 @@ impl App {
                 return;
             }
             let searching = dialog.input.is_some();
-            let find = !panel.pages.is_empty()
-                && self.primary()
-                && matches!(&key, Key::Character(key) if key.eq_ignore_ascii_case("f"));
             if find && searching {
                 self.ui.controls.focus(Some(Action::Entry));
                 if let Some(field) = self.input_field() {
@@ -1755,6 +1765,9 @@ impl App {
                 || searching && key == Key::Named(NamedKey::Escape) && self.settings_search_active()
             {
                 self.toggle_settings_search();
+                if find {
+                    self.ui.controls.focus(Some(Action::Entry));
+                }
                 return;
             }
             if searching

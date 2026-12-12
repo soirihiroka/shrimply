@@ -230,6 +230,20 @@ impl Sheet {
         }
     }
 
+    pub fn back_button<A: Copy + Eq + Hash, T: Theme>(
+        &mut self,
+        ui: &mut Frame<'_, A, T>,
+        action: A,
+    ) {
+        ui.draw(
+            Button::new("Back", action).child(Icon::new("go-previous-symbolic")),
+            Rect::from_center_size(self.leading.center(), Vec2::splat(34.)),
+        );
+        let clearance = self.leading.right() - self.content.left();
+        self.header.min.x = self.header.left().max(self.leading.right());
+        self.header.max.x = self.header.right().min(self.content.right() - clearance);
+    }
+
     pub fn title<A: Copy + Eq + Hash, T: Theme>(
         ui: &Frame<'_, A, T>,
         bounds: Rect,
@@ -265,6 +279,10 @@ impl Sheet {
 pub struct NavigationSlide(nori::animation::Transition);
 
 impl NavigationSlide {
+    pub(crate) fn settle(&mut self, detail: bool) {
+        self.0 = nori::animation::Transition::new(f64::from(detail as u8));
+    }
+
     pub fn show<A: Copy + Eq + Hash, T: Theme>(
         &mut self,
         ui: &mut Frame<'_, A, T>,

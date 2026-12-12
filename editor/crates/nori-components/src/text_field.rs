@@ -178,7 +178,7 @@ impl<'a> TextField<'a> {
         } else if focus > 0. {
             frame.row_focus(bounds, entry, focus);
         }
-        let mut title = Self::content_bounds(area);
+        let mut title = self.slots(area, entry)[1];
         let center = title.center().y;
         let y = center + (title.top() + 13.5 - center) * raised;
         title.min.y = y - 10.;

@@ -456,6 +456,7 @@ impl App {
                     format!("dialog.{index}")
                 }
             }
+            Action::SettingsBack => "dialog.back".into(),
             Action::Dismiss => "dialog.dismiss".into(),
             Action::DropdownSearch => "dropdown.search".into(),
             Action::DropdownOption(index) => self

@@ -217,6 +217,13 @@ pub(super) struct Settings {
 }
 
 impl Dialog {
+    pub(super) fn inherit_navigation(&mut self, previous: &mut Self) {
+        self.opened_at = previous.opened_at;
+        self.navigation = previous.navigation;
+        self.slide = std::mem::take(&mut previous.slide);
+        self.search_scroll = std::mem::take(&mut previous.search_scroll);
+    }
+
     fn set_results(&mut self, query: String, document: &Value) {
         let panel = self.panel.as_ref().expect("open category panel");
         self.search_scroll.reset();
@@ -256,6 +263,7 @@ impl App {
             }
             Page::Properties(key) => {
                 if let Some(dialog) = &mut self.ui.dialog {
+                    dialog.navigation = nori_ui::NavigationPage::Detail;
                     dialog.property_page(key);
                     self.poll_history();
                 }
@@ -318,6 +326,14 @@ impl App {
             }
         };
         if dialog.panel.is_some() {
+            if let Some(previous) = self.ui.dialog.as_mut().filter(|d| d.panel.is_some()) {
+                if previous.panel.as_ref().is_some_and(|p| p.category == page) {
+                    self.settings.offset = previous.scroll.offset;
+                }
+                dialog.inherit_navigation(previous);
+                dialog.navigation = nori_ui::NavigationPage::Detail;
+                self.ui.controls.focus(None);
+            }
             self.restore_settings_panel(&mut dialog);
         }
         self.ui.dialog = Some(dialog);
@@ -652,8 +668,8 @@ impl App {
                 })
             })
         }) {
-            let parent = &self.ui.modal_parents[index];
-            dialog.opened_at = parent.opened_at;
+            let parent = &mut self.ui.modal_parents[index];
+            dialog.inherit_navigation(parent);
             dialog.scroll.offset = parent.scroll.offset;
             self.ui.modal_parents.truncate(index);
         }
@@ -687,7 +703,7 @@ impl App {
         let document = self.settings.bridge.snapshot(&store);
         let mut dialog = model::dialog(page, &document);
         dialog.scroll.offset = previous.scroll.offset;
-        dialog.opened_at = previous.opened_at;
+        dialog.inherit_navigation(self.ui.dialog.as_mut().expect("open settings panel"));
         self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
         self.ui.dialog = Some(dialog);
         true

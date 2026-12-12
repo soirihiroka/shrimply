@@ -128,6 +128,7 @@ pub enum Action {
     Choice(usize),
     DropdownOption(usize),
     DropdownSearch,
+    SettingsBack,
     SettingsSearchResult(usize),
     Dismiss,
 }
@@ -356,6 +357,7 @@ pub(crate) enum About {
 pub struct Dialog {
     pub(crate) about: Option<About>,
     pub(crate) previous_page: Option<Box<Dialog>>,
+    pub(crate) navigation: nori_ui::NavigationPage,
     pub(crate) slide: nori_ui::NavigationSlide,
     export_page: Option<Box<export::Page>>,
     pub title: String,
@@ -393,6 +395,7 @@ impl Dialog {
             title: title.into(),
             about: None,
             previous_page: None,
+            navigation: Default::default(),
             slide: Default::default(),
             export_page: None,
             message: String::new(),

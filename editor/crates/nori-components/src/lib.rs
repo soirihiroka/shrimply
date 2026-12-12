@@ -34,7 +34,7 @@ pub mod spinner;
 pub use spin_row::SpinRow;
 pub mod split_view;
 pub use spinner::Spinner;
-pub use split_view::{Panes, SplitView};
+pub use split_view::{NavigationPage, Panes, SplitView};
 pub mod scroll_effect;
 pub mod scrollbar;
 pub mod text_entry;

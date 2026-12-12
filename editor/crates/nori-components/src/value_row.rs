@@ -89,6 +89,7 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
             value.min.x = (value.left() + prefix_width).min(value.right());
         }
         ui.painter
+            .with_clip_rect(value)
             .system_text_ellipsized(value, self.value, font, ink);
         ui.draw_child(self.trailing, trailing, ink);
     }
