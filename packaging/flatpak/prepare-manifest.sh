@@ -43,7 +43,15 @@ mv -- "$ffmpeg_tar" "$output_dir/$ffmpeg_name"
 # Escape YAML single-quoted paths, then sed replacement characters.
 source_archive="$(printf '%s' "$source_archive" | sed -e "s/'/''/g" -e 's/[\\&|]/\\&/g')"
 source_root="$(printf '%s' "$source_root" | sed -e "s/'/''/g" -e 's/[\\&|]/\\&/g')"
+app_id="${FLATPAK_APP_ID:-dev.shrimply.Shrimply}"
+command="${FLATPAK_COMMAND:-shrimply}"
 sed \
+    -e "s|^app-id: .*|app-id: $app_id|" \
+    -e "s|^command: .*|command: $command|" \
+    -e "s|^  - name: shrimply-gtk$|  - name: shrimply-${FLATPAK_VARIANT:-gtk}|" \
+    -e "s|@SHRIMPLY_APP_ID@|$app_id|g" \
+    -e "s|@SHRIMPLY_COMMAND@|$command|g" \
+    -e "s|@SHRIMPLY_PACKAGE@|${FLATPAK_PACKAGE:-shrimply-launcher-gtk}|g" \
     -e "s|@SHRIMPLY_SOURCE@|$source_archive|g" \
     -e "s|@SHRIMPLY_GIT_HASH@|$3|g" \
     -e "s|@SHRIMPLY_SOURCE_TIME@|$source_time|g" \
@@ -55,7 +63,7 @@ sed \
     -e "s|path: packaging/\(.*\)|path: '$source_root/packaging/\1'|" \
     -e "s|@SHRIMPLY_FFMPEG@|$ffmpeg_name|g" \
     "$template" > "$temporary"
-if grep -Eq '@SHRIMPLY_(SOURCE|GIT_HASH|SOURCE_TIME|SOURCE_MTIME|MANIM_REVISION|FFMPEG|CARGO_OFFLINE|CARGO_VERBOSE|DEV_BUILD)@' "$temporary"; then
+if grep -Eq '@SHRIMPLY_[A-Z_]+@' "$temporary"; then
     echo "Flatpak manifest contains unresolved source metadata" >&2
     exit 1
 fi

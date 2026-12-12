@@ -11,12 +11,20 @@
 
 ## Install
 
+You can install both editors side by side. For Nori, run
+
+```console
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-nori.flatpakref
+```
+
+For GTK, run
+
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
 ```
 
 The [release archives](https://github.com/soirihiroka/shrimply/releases)
-also include `shrimply-gtk-x86_64.flatpak` for manual installation.
+also include `shrimply-nori-x86_64.flatpak` and `shrimply-gtk-x86_64.flatpak` for manual installation.
 
 ## GPU selection
 

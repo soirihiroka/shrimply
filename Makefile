@@ -90,7 +90,11 @@ MIMEDIR ?= $(DATADIR)/mime
 MIME_ICONDIR ?= $(DATADIR)/icons/hicolor/scalable/mimetypes
 PROJECT_MIME := assets/dev.shrimply.Shrimply-mime.xml
 PROJECT_ICON := assets/icons/dev.shrimply.Shrimply-project.svg
-DESKTOP_FILE := assets/dev.shrimply.Shrimply.desktop
+APP_ID := dev.shrimply.Shrimply
+DESKTOP_FILE := assets/$(APP_ID).desktop
+ifneq ($(PREFIX),/app)
+DESKTOP_PATHS = -e 's|^Exec=.*|Exec="$(BINDIR)/$(BIN_NAME)" %f|' -e 's|^TryExec=.*|TryExec=$(BINDIR)/$(BIN_NAME)|'
+endif
 APP_ICON := assets/icons/dev.shrimply.Shrimply.svg
 APPKIT_ICON_SOURCE := packaging/macos/Shrimply.icon
 APPKIT_ICON_DIR := $(CARGO_TARGET_DIR)/macos-icon
@@ -403,11 +407,17 @@ deps-fedora:
 	$(DNF) install $(FEDORA_PACKAGES)
 
 ifeq ($(HOST_OS),Linux)
+.PHONY: flatpak-fetch
+flatpak-fetch:
+	python3 packaging/winit.py
+	$(CARGO) fetch --locked --target "$(WORKER_PLATFORM)"
+	$(MAKE) -C vendor/nonfree-codec fetch
+
 install: release
 	sh packaging/linux/install-manim-worker.sh "$(DESTDIR)$(PREFIX)"
-	$(INSTALL) -Dm644 $(APP_ICON) "$(DESTDIR)$(ICONDIR)/dev.shrimply.Shrimply.svg"
-	$(INSTALL) -Dm644 $(PROJECT_ICON) "$(DESTDIR)$(MIME_ICONDIR)/dev.shrimply.Shrimply-project.svg"
-	$(INSTALL) -Dm644 $(PROJECT_MIME) "$(DESTDIR)$(MIMEDIR)/packages/dev.shrimply.Shrimply-mime.xml"
+	$(INSTALL) -Dm644 $(APP_ICON) "$(DESTDIR)$(ICONDIR)/$(APP_ID).svg"
+	$(INSTALL) -Dm644 $(PROJECT_ICON) "$(DESTDIR)$(MIME_ICONDIR)/$(APP_ID)-project.svg"
+	sed 's|dev\.shrimply\.Shrimply-project|$(APP_ID)-project|' $(PROJECT_MIME) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(MIMEDIR)/packages/$(APP_ID)-mime.xml"
 	$(INSTALL) -Dm755 $(CARGO_TARGET_DIR)/release/$(BIN_NAME) "$(DESTDIR)$(BINDIR)/$(BIN_NAME)"
 	@test "$$(readlink "$(DESTDIR)$(BINDIR)/ebi" 2>/dev/null)" = "$(BIN_NAME)" || ln -sT "$(BIN_NAME)" "$(DESTDIR)$(BINDIR)/ebi"
 ifneq ($(FFMPEG_PREFIX),$(abspath $(DESTDIR)$(PREFIX)))
@@ -423,7 +433,7 @@ endif
 	$(INSTALL) -Dm644 core/crates/panko/src/perceptual/material-LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Material-Color-Utilities.txt"
 	$(INSTALL) -Dm644 core/crates/panko/crates/panko-media/LICENSE-FunDSP "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/FunDSP.txt"
 	$(INSTALL) -m644 $(ICON_LICENSES) "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/"
-	sed -e 's|^Exec=.*|Exec="$(BINDIR)/$(BIN_NAME)" %f|' -e 's|^TryExec=.*|TryExec=$(BINDIR)/$(BIN_NAME)|' $(DESKTOP_FILE) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/dev.shrimply.Shrimply.desktop"
+	sed $(DESKTOP_PATHS) -e 's|^Icon=.*|Icon=$(APP_ID)|' $(DESKTOP_FILE) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/$(APP_ID).desktop"
 	@if test -z "$(DESTDIR)"; then \
 		update-mime-database "$(MIMEDIR)"; \
 		command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" >/dev/null || true; \
@@ -445,10 +455,10 @@ uninstall:
 	rm -f "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Material-Color-Utilities.txt"
 	rm -f "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/FunDSP.txt"
 	rm -f $(foreach license,$(notdir $(ICON_LICENSES)),"$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/$(license)")
-	rm -f "$(DESTDIR)$(APPLICATIONSDIR)/dev.shrimply.Shrimply.desktop"
+	rm -f "$(DESTDIR)$(APPLICATIONSDIR)/$(APP_ID).desktop"
 	rm -rf "$(DESTDIR)$(MANIM_WORKER_RESOURCE_DIR)" "$(DESTDIR)$(MANIM_SOURCE_RESOURCE_DIR)" "$(DESTDIR)$(PREFIX)/lib/shrimply/ffmpeg"
-	rm -f "$(DESTDIR)$(MIMEDIR)/packages/dev.shrimply.Shrimply-mime.xml" \
-		"$(DESTDIR)$(MIME_ICONDIR)/dev.shrimply.Shrimply-project.svg" "$(DESTDIR)$(ICONDIR)/dev.shrimply.Shrimply.svg"
+	rm -f "$(DESTDIR)$(MIMEDIR)/packages/$(APP_ID)-mime.xml" \
+		"$(DESTDIR)$(MIME_ICONDIR)/$(APP_ID)-project.svg" "$(DESTDIR)$(ICONDIR)/$(APP_ID).svg"
 	@if test -z "$(DESTDIR)"; then \
 		if test -d "$(MIMEDIR)"; then update-mime-database "$(MIMEDIR)"; fi; \
 		if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database "$(APPLICATIONSDIR)"; fi; \

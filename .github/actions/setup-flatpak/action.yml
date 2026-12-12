@@ -28,40 +28,16 @@ runs:
           echo "FLATPAK_SDK=${sdk:?}//${branch:?}"
           echo "FLATPAK_LLVM_SDK=org.freedesktop.Sdk.Extension.llvm22//26.08"
           echo "FLATPAK_USER_DIR=${RUNNER_TEMP}/shrimply-flatpak-user"
-          echo "FLATPAK_BUILD_DIR=target/flatpak-gtk/build"
+          echo "FLATPAK_BUILD_DIR=target/flatpak/build"
           echo "FLATPAK_BUILDER_OPTIONS=--user --ccache --disable-rofiles-fuse --force-clean"
-          echo "FLATPAK_STATE_DIR=target/flatpak-gtk/state"
+          echo "FLATPAK_STATE_DIR=target/flatpak/state"
         } >> "${GITHUB_ENV}"
 
     - name: Install host build dependencies
       shell: bash
       run: |
-        # Chrome is preinstalled on the runner but is not a build dependency.
-        for source in /etc/apt/sources.list.d/*; do
-          if grep -q 'dl.google.com/linux/chrome' "${source}"; then
-            sudo mv "${source}" "${source}.disabled"
-          fi
-        done
-        sudo apt-get update
-        install_host_dependencies=(sudo apt-get install --yes --no-install-recommends
-          ca-certificates
-          clang
-          curl
-          flatpak
-          flatpak-builder
-          g++
-          git
-          gnupg
-          ostree
-          libclang-dev
-          librsvg2-common
-          make
-          pkg-config
-          zstd
-        )
-        "${install_host_dependencies[@]}" || "${install_host_dependencies[@]}"
-
-        sudo apt-get clean
+        bash packaging/flatpak/install-tools.sh ca-certificates clang curl flatpak-builder \
+          g++ git gnupg ostree libclang-dev librsvg2-common make pkg-config zstd
 
         sudo install -d -o "${USER}" -g "$(id -gn)" "${RUSTUP_HOME}" "${CARGO_HOME}"
         sudo install -d /usr/local/libclang-deps
@@ -221,7 +197,7 @@ runs:
       uses: ./.github/actions/release-cache
       with:
         mode: restore
-        scope: flatpak-dep
+        scope: flatpak-dep${{ env.CACHE_SUFFIX }}
         root: ${{ env.FLATPAK_STATE_DIR }}
         key: ${{ steps.cache-keys.outputs.native }}
 
@@ -247,8 +223,7 @@ runs:
           export CARGO_NET_OFFLINE=true
         fi
         target="$(rustc -vV | sed -n 's/^host: //p')"
-        cargo fetch --locked --target "$target"
-        make -C vendor/nonfree-codec fetch WORKER_PLATFORM="$target"
+        make flatpak-fetch WORKER_PLATFORM="$target"
 
     - name: Save Cargo sources in the draft release
       if: steps.sources.outputs.cache-hit != 'true'
@@ -268,7 +243,7 @@ runs:
       uses: ./.github/actions/release-cache
       with:
         mode: restore
-        scope: flatpak-cargo-target
+        scope: flatpak-cargo-target${{ env.CACHE_SUFFIX }}
         root: ${{ env.FLATPAK_STATE_DIR }}
         key: ${{ steps.cache-keys.outputs.target }}
         restore-prefix: ${{ steps.cache-keys.outputs.target-prefix }}
@@ -294,7 +269,7 @@ runs:
         hashed_archive="$RUNNER_TEMP/shrimply-source-${source_hash}.tar"
         mv "$source_archive" "$hashed_archive"
 
-        manifest="$RUNNER_TEMP/dev.shrimply.Shrimply.yml"
+        manifest="$RUNNER_TEMP/$FLATPAK_APP_ID.yml"
         bash packaging/flatpak/prepare-manifest.sh "$manifest" "$hashed_archive" "$GITHUB_SHA"
         echo "FLATPAK_MANIFEST=$manifest" >> "$GITHUB_ENV"
 
@@ -307,14 +282,14 @@ runs:
         test "$REQUIRE_CACHE" != true
         read -ra builder_options <<< "$FLATPAK_BUILDER_OPTIONS"
         flatpak-builder "${builder_options[@]}" --state-dir="$FLATPAK_STATE_DIR" \
-          --stop-at=shrimply-gtk "$FLATPAK_BUILD_DIR" "$FLATPAK_MANIFEST"
+          --stop-at="shrimply-$FLATPAK_VARIANT" "$FLATPAK_BUILD_DIR" "$FLATPAK_MANIFEST"
 
     - name: Save Flatpak dependencies in the draft release
       if: steps.native.outputs.cache-hit != 'true'
       uses: ./.github/actions/release-cache
       with:
         mode: save
-        scope: flatpak-dep
+        scope: flatpak-dep${{ env.CACHE_SUFFIX }}
         root: ${{ env.FLATPAK_STATE_DIR }}
         paths: |
           cache

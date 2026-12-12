@@ -11,6 +11,7 @@ on:
       - ".github/actions/release-cache/**"
       - ".github/scripts/**"
       - "packaging/flatpak/**"
+      - "packaging/winit.py"
       - "packaging/linux/**"
       - "dev.shrimply.Shrimply.yml"
       - ".cargo/**"
@@ -60,22 +61,37 @@ defaults:
 
 env:
   TZ: UTC
-  FLATPAK_BUNDLE: dist/shrimply-gtk-x86_64.flatpak
-  FLATPAK_REPO_DIR: target/flatpak-gtk/repo
+  FLATPAK_REPO_DIR: target/flatpak/repo
   FLATPAK_PAGES_DIR: target/flatpak-pages
   FLATPAK_PAGES_URL: https://soirihiroka.github.io/shrimply
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: gtk
+            app: dev.shrimply.Shrimply
+            command: shrimply
+            package: shrimply-launcher-gtk
+          - variant: nori
+            app: dev.shrimply.Shrimply.Nori
+            command: shrimply-nori
+            package: shrimply-editor-nori
+    name: Build ${{ matrix.variant }} Flatpak
+    env:
+      FLATPAK_VARIANT: ${{ matrix.variant }}
+      FLATPAK_APP_ID: ${{ matrix.app }}
+      FLATPAK_COMMAND: ${{ matrix.command }}
+      FLATPAK_PACKAGE: ${{ matrix.package }}
+      CACHE_SUFFIX: ${{ matrix.variant == 'nori' && '-nori' || '' }}
     concurrency:
-      group: flatpak-build-${{ (inputs.cache-verification == 'seed' || inputs.cache-verification == 'require') && 'verify' || github.ref }}
+      group: flatpak-build-${{ matrix.variant }}-${{ (inputs.cache-verification == 'seed' || inputs.cache-verification == 'require') && 'verify' || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
-      commit: ${{ steps.release.outputs.commit }}
 
     steps:
       - uses: actions/checkout@v7
@@ -90,7 +106,7 @@ jobs:
 
       - name: Build Flatpak
         run: |
-          mkdir -p "$FLATPAK_REPO_DIR" "$(dirname "$FLATPAK_BUNDLE")"
+          mkdir -p "$FLATPAK_REPO_DIR"
           git config --global --add safe.directory '*'
           read -ra builder_options <<< "$FLATPAK_BUILDER_OPTIONS"
           flatpak-builder "${builder_options[@]}" --state-dir="$FLATPAK_STATE_DIR" \
@@ -99,25 +115,24 @@ jobs:
 
       - name: Verify exported launcher
         run: |
-          desktop=share/applications/dev.shrimply.Shrimply.desktop
-          app=dev.shrimply.Shrimply
-          test -x "$FLATPAK_BUILD_DIR/files/bin/shrimply"
-          grep -Fx 'Exec=shrimply %f' "$FLATPAK_BUILD_DIR/export/$desktop"
+          desktop="share/applications/$FLATPAK_APP_ID.desktop"
+          test -x "$FLATPAK_BUILD_DIR/files/bin/$FLATPAK_COMMAND"
+          grep -Fx "Exec=$FLATPAK_COMMAND %f" "$FLATPAK_BUILD_DIR/export/$desktop"
           if grep -Fq 'Binary not found for Exec line' "$RUNNER_TEMP/flatpak-build.log"; then
             exit 1
           fi
           flatpak remote-add --user --no-gpg-verify shrimply-ci "$GITHUB_WORKSPACE/$FLATPAK_REPO_DIR"
-          flatpak install --user --assumeyes --noninteractive --no-deps --no-related shrimply-ci "$app"
-          grep -Eq '^Exec=.*flatpak run .*--command=shrimply .*dev[.]shrimply[.]Shrimply' \
+          flatpak install --user --assumeyes --noninteractive --no-deps --no-related shrimply-ci "$FLATPAK_APP_ID"
+          grep -Eq "^Exec=.*flatpak run .*--command=$FLATPAK_COMMAND .*${FLATPAK_APP_ID//./[.]} " \
             "$FLATPAK_USER_DIR/exports/$desktop"
-          flatpak run --user --command=shrimply "$app" --version |
+          flatpak run --user "$FLATPAK_APP_ID" --version |
             grep -Ex "shrimply dev-.+-\\(${GITHUB_SHA:0:7}\\)"
-          flatpak run --user --command=/app/bin/ffmpeg "$app" -hide_banner -encoders |
+          flatpak run --user --command=/app/bin/ffmpeg "$FLATPAK_APP_ID" -hide_banner -encoders |
             awk '$2 == "libvpx" { vp8 = 1 } $2 == "libvpx-vp9" { vp9 = 1 } END { exit !(vp8 && vp9) }'
 
       - name: Verify packaged codec workers
         run: |
-          flatpak run --user --command=sh dev.shrimply.Shrimply -ec '
+          flatpak run --user --command=sh "$FLATPAK_APP_ID" -ec '
             test -x "$SHRIMPLY_RED_WORKER"
             test -x "$SHRIMPLY_BRAW_WORKER"
             reject_codec() {
@@ -135,7 +150,7 @@ jobs:
           worker="$FLATPAK_BUILD_DIR/files/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python"
           test ! -e "$worker/.venv"
           test ! -e "$FLATPAK_BUILD_DIR/files/share/shrimply/external/manim"
-          flatpak run --user --command=sh dev.shrimply.Shrimply -ec '
+          flatpak run --user --command=sh "$FLATPAK_APP_ID" -ec '
             worker=/app/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python
             cd "$worker"
             scratch=$(mktemp -d)
@@ -159,7 +174,7 @@ jobs:
           echo "Cargo reused $fresh compiled units and compiled $compiled"
           test "$fresh" -ge 50
           test "$fresh" -gt "$compiled"
-          if grep -E 'Downloading crates|Updating crates.io index|Building module ' "$log" | grep -v 'Building module shrimply-gtk'; then
+          if grep -E 'Downloading crates|Updating crates.io index|Building module ' "$log" | grep -v "Building module shrimply-$FLATPAK_VARIANT"; then
             exit 1
           fi
 
@@ -168,46 +183,58 @@ jobs:
         uses: ./.github/actions/release-cache
         with:
           mode: save
-          scope: flatpak-cargo-target
+          scope: flatpak-cargo-target${{ env.CACHE_SUFFIX }}
           root: ${{ env.FLATPAK_STATE_DIR }}
           paths: ccache/cargo-target
           key: ${{ steps.setup.outputs.target-key }}
 
-      - name: Prepare signed repository and bundle
+      - name: Export verified build
         if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
+        run: flatpak build-bundle "$FLATPAK_REPO_DIR" "$FLATPAK_VARIANT.flatpak" "$FLATPAK_APP_ID"
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
+        with:
+          name: unsigned-${{ matrix.variant }}
+          path: ${{ matrix.variant }}.flatpak
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: build
+    if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commits: ${{ steps.release.outputs.commits }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: unsigned-*
+          merge-multiple: true
+          path: unsigned
+      - name: Install repository tools
+        run: bash packaging/flatpak/install-tools.sh ostree gnupg
+      - name: Sign and verify both Flatpaks
+        id: release
         env:
           FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
-        run: bash packaging/flatpak/prepare-repository.sh
-
-      - name: Prepare release identity
-        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
-        id: release
         run: |
-          commit="$(ostree --repo="${FLATPAK_REPO_DIR}" rev-parse app/dev.shrimply.Shrimply/x86_64/master)"
-          {
-            echo "tag=flatpak-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-            echo "commit=${commit}"
-          } >> "${GITHUB_OUTPUT}"
-
-      - name: Verify Flatpak bundle
-        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
-        run: |
-          verify_repo="${RUNNER_TEMP}/flatpak-verify"
-          ostree init --repo="${verify_repo}" --mode=archive-z2
-          flatpak build-import-bundle "${verify_repo}" "${FLATPAK_BUNDLE}"
-          test "$(ostree --repo="${verify_repo}" rev-parse app/dev.shrimply.Shrimply/x86_64/master)" = "${{ steps.release.outputs.commit }}"
+          bash packaging/flatpak/prepare-repository.sh
+          echo "tag=flatpak-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
 
       - name: Upload release assets
-        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.release.outputs.tag }}
-          path: ${{ env.FLATPAK_BUNDLE }}
+          path: dist/*.flatpak
           if-no-files-found: error
           retention-days: 7
 
       - name: Upload Pages repository
-        if: inputs.cache-verification != 'seed' && inputs.cache-verification != 'require'
         uses: actions/upload-pages-artifact@v4
         with:
           name: pages-${{ steps.release.outputs.tag }}
@@ -215,8 +242,8 @@ jobs:
           retention-days: 7
 
   publish:
-    if: github.ref == 'refs/heads/main' && needs.build.outputs.tag != ''
-    needs: build
+    if: github.ref == 'refs/heads/main'
+    needs: package
     concurrency:
       group: flatpak-prerelease-${{ github.ref }}
       queue: max
@@ -232,7 +259,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      EXPECTED_COMMIT: ${{ needs.build.outputs.commit }}
+      EXPECTED_COMMITS: ${{ needs.package.outputs.commits }}
 
     steps:
       - uses: actions/checkout@v7
@@ -254,7 +281,7 @@ jobs:
         if: steps.revision.outputs.current == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.build.outputs.tag }}
+          name: ${{ needs.package.outputs.tag }}
           path: dist
 
       - name: Configure Pages
@@ -266,34 +293,29 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
         with:
-          artifact_name: pages-${{ needs.build.outputs.tag }}
+          artifact_name: pages-${{ needs.package.outputs.tag }}
 
       - name: Verify published remote
         if: steps.revision.outputs.current == 'true'
         run: |
-          for source in /etc/apt/sources.list.d/*; do
-            if grep -q 'dl.google.com/linux/chrome' "${source}"; then
-              sudo mv "${source}" "${source}.disabled"
-            fi
-          done
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends flatpak
+          bash packaging/flatpak/install-tools.sh
           export FLATPAK_USER_DIR="${RUNNER_TEMP}/flatpak-user"
+          for filename in shrimply-{dev,prerelease}.{flatpakref,flatpakrepo} shrimply-nori.flatpakref; do
+            curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 \
+              "${FLATPAK_PAGES_URL}/$filename" --output "$RUNNER_TEMP/$filename"
+          done
           for extension in flatpakref flatpakrepo; do
-            for channel in dev prerelease; do
-              filename="shrimply-${channel}.${extension}"
-              curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 \
-                "${FLATPAK_PAGES_URL}/${filename}" --output "${RUNNER_TEMP}/${filename}"
-            done
             cmp "${RUNNER_TEMP}/shrimply-dev.${extension}" "${RUNNER_TEMP}/shrimply-prerelease.${extension}"
           done
+          grep -Fx 'Name=dev.shrimply.Shrimply.Nori' "$RUNNER_TEMP/shrimply-nori.flatpakref"
           descriptor="${RUNNER_TEMP}/shrimply-dev.flatpakrepo"
           flatpak remote-add --user shrimply-prerelease "${descriptor}"
-          actual_commit="$(flatpak remote-info --user --show-commit shrimply-prerelease dev.shrimply.Shrimply/x86_64/master)"
-          test "${actual_commit}" = "${EXPECTED_COMMIT}"
+          for entry in $EXPECTED_COMMITS; do
+            actual=$(flatpak remote-info --user --show-commit shrimply-prerelease "${entry%=*}")
+            test "$actual" = "${entry#*=}"
+          done
 
       - name: Publish Dev release
         if: steps.revision.outputs.current == 'true'
         run: |
-          bash .github/scripts/publish-prerelease.sh \
-            "${FLATPAK_BUNDLE}"
+          bash .github/scripts/publish-prerelease.sh dist/*.flatpak
