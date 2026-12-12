@@ -345,13 +345,14 @@ pub(super) fn controls(
     } else {
         Vec2::splat(-GAP)
     });
+    let y = row.bottom() - BUTTON;
+    let square = |x, y| Rect::from_xywh(x, y, BUTTON, BUTTON);
+    let start = row.left() + 3.0 * (BUTTON + GAP);
     let radius = if overlay {
         nori_ui::button::Radius::Full
     } else {
         nori_ui::button::Radius::Style
     };
-    let y = row.bottom() - BUTTON;
-    let square = |x, y| Rect::from_xywh(x, y, BUTTON, BUTTON);
     let play = if player.playing {
         ("Pause", toolbar::PAUSE_ICON)
     } else {
@@ -376,12 +377,11 @@ pub(super) fn controls(
         ui.draw(
             Button::new(&shrimply_i18n::text(label), action)
                 .radius(radius)
-                .style(ButtonStyle::TEXT)
+                .style(ButtonStyle::ACTION)
                 .child(Icon::new(name)),
             square(row.left() + i as f32 * (BUTTON + GAP), y),
         );
     }
-    let start = row.left() + 3.0 * (BUTTON + GAP);
     let end = if fullscreen.is_some() {
         row.right() - BUTTON - GAP
     } else {
@@ -437,12 +437,12 @@ pub(super) fn controls(
     };
     let end_button = if inspect {
         Button::new("Info", Action::InspectInfo)
-            .style(ButtonStyle::TEXT)
+            .style(ButtonStyle::ACTION)
             .child(Icon::new("info-outline-symbolic"))
     } else {
         Button::new("Fullscreen preview", Action::Fullscreen)
             .radius(radius)
-            .style(ButtonStyle::TEXT)
+            .style(ButtonStyle::ACTION)
             .child(Icon::new(if fullscreen {
                 toolbar::RESTORE_ICON
             } else {

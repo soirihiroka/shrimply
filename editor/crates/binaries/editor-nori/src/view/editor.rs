@@ -223,6 +223,10 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, skin: Ski
             ui.painter
                 .rect_filled(bounds, 0.0, ui.theme.colors.window_bg);
             let square = |x| Rect::from_xywh(x, bounds.center().y - BUTTON * 0.5, BUTTON, BUTTON);
+            let radius = ui.action_group(Rect::from_min_max(
+                square(start).min,
+                square(start + 80.).max,
+            ));
             for (i, (action, name, label)) in [
                 (
                     Action::Inspector,
@@ -242,6 +246,7 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, skin: Ski
                 ui.draw(
                     Button::new(&shrimply_i18n::text(label), action)
                         .style(ButtonStyle::TEXT)
+                        .radius(radius)
                         .selected(toggles[i])
                         .child(Icon::new(name)),
                     square(start + i as f32 * 40.0),
@@ -283,7 +288,7 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, skin: Ski
             ] {
                 ui.draw(
                     Button::new(&shrimply_i18n::text(label), action)
-                        .style(ButtonStyle::TEXT)
+                        .style(ButtonStyle::ACTION)
                         .child(Icon::new(name)),
                     square(x),
                 );

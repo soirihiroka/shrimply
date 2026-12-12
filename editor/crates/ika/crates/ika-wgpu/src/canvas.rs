@@ -85,6 +85,16 @@ impl PreparedFill {
         })
     }
 
+    /// Flatten at the mask's raster scale. Using the final display scale
+    /// here loses curvature before the coverage samples are generated.
+    pub fn for_coverage(path: &Path, rule: FillRule, scale: f32) -> Result<Self, String> {
+        Self::new(
+            path,
+            rule,
+            scale * TileSampling::CachedMask4x.scale() as f32,
+        )
+    }
+
     /// Record a small fill for antialiased composition on the destination GPU.
     pub fn coverage_tile(&self, scale: f32) -> Option<(Rect, VectorTile)> {
         const SUBPIXELS: u32 = TileSampling::CachedMask4x.scale();
@@ -1048,6 +1058,13 @@ impl Canvas {
         self.offset_shadow(bounds, radius, Vec2::ZERO, spread, blur, color);
     }
 
+    /// Logical padding for a CSS shadow, including the three-sigma blur tail.
+    pub fn shadow_padding(offset: Vec2, spread: f32, blur: f32) -> f32 {
+        (offset.abs().max_element() + spread + 1.5 * blur.max(0.))
+            .ceil()
+            .max(1.)
+    }
+
     /// Offset the shadow without moving its interior cutout.
     pub fn offset_shadow(
         &self,
@@ -1062,9 +1079,7 @@ impl Canvas {
             return;
         }
         let sigma = blur.max(0.) * 0.5;
-        let pad = (offset.abs().max_element() + spread + 3. * sigma)
-            .ceil()
-            .max(1.);
+        let pad = Self::shadow_padding(offset, spread, blur);
         self.material(
             bounds.inflate(pad, pad),
             Corners::Round(0.),

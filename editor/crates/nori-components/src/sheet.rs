@@ -7,8 +7,16 @@ use ika_fonts::typography::HeadingLevel;
 use nori_theme::DismissPlacement;
 use std::hash::Hash;
 
+pub enum SheetResponse<'a, A> {
+    Close,
+    Done,
+    About,
+    Confirm(Button<'a, A>),
+}
+
 pub struct Sheet {
     pub header: Rect,
+    pub leading: Rect,
     pub content: Rect,
 }
 
@@ -22,7 +30,14 @@ impl Sheet {
         hide_title: bool,
         dismiss: A,
     ) -> Self {
-        Self::with_response(ui, bounds, detail, hide_title, dismiss, None)
+        Self::with_response(
+            ui,
+            bounds,
+            detail,
+            hide_title,
+            dismiss,
+            SheetResponse::Close,
+        )
     }
 
     pub fn with_response<A: Copy + Eq + Hash, T: Theme>(
@@ -31,9 +46,12 @@ impl Sheet {
         detail: Rect,
         hide_title: bool,
         dismiss: A,
-        response: Option<&str>,
+        response: SheetResponse<'_, A>,
     ) -> Self {
-        let style = ui.theme.sheet_style();
+        let style = match response {
+            SheetResponse::About => ui.theme.about_style(),
+            _ => ui.theme.sheet_style(),
+        };
         if style.detail_opacity > 0. {
             ui.painter.rect_filled(
                 detail,
@@ -45,14 +63,43 @@ impl Sheet {
         ui.window_handle(Rect::from_min_size(bounds.min, vec2(bounds.width(), h)));
         let mut header = Rect::from_min_size(detail.min, vec2(detail.width(), h));
         let mut content = detail;
-        match style.dismiss {
+        let mut leading = Rect::from_min_size(header.min, Vec2::splat(h));
+        let placement = if matches!(response, SheetResponse::Confirm(_)) {
+            DismissPlacement::Footer
+        } else {
+            style.dismiss
+        };
+        match placement {
+            DismissPlacement::LeadingClose => {
+                let chrome = ui.theme.header_style();
+                let close = Rect::from_center_size(
+                    vec2(
+                        header.left() + chrome.inset + chrome.button_size.x / 2.,
+                        header.center().y,
+                    ),
+                    chrome.button_size,
+                );
+                let hovered = ui.pointer.position.is_some_and(|p| close.contains(p));
+                crate::window_header::traffic_button(
+                    ui,
+                    "Close",
+                    dismiss,
+                    crate::Caption::Close,
+                    close,
+                    hovered,
+                    false,
+                );
+                leading = leading.translated(vec2(close.right() - detail.left(), 0.));
+                header.min.x = close.right();
+                header.max.x -= close.right() - detail.left();
+            }
             DismissPlacement::Header {
                 size,
                 radius,
                 style,
             } => {
-                let clearance = if let Some(label) = response {
-                    let button = Button::new(label, dismiss).style(crate::ButtonStyle::PRIMARY);
+                let clearance = if matches!(response, SheetResponse::Done) {
+                    let button = Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY);
                     let width = button.preferred_width().min(detail.width());
                     let inset = (h - 34.).max(0.) / 2.;
                     ui.draw(
@@ -79,15 +126,20 @@ impl Sheet {
                     );
                     h
                 };
-                header = header.outset(vec2(-clearance.min(header.width() / 2.), 0.));
+                if ui.theme.sheet_style().grouped_sidebar {
+                    header.min.x += 12.;
+                    header.max.x = (header.right() - clearance).max(header.left());
+                } else {
+                    header = header.outset(vec2(-clearance.min(header.width() / 2.), 0.));
+                }
             }
-            DismissPlacement::Footer {
-                height,
-                inset,
-                size,
-                radius,
-                style,
-            } => {
+            DismissPlacement::Footer => {
+                let nori_theme::SheetFooter {
+                    height,
+                    inset,
+                    size,
+                    radius,
+                } = style.footer;
                 if hide_title {
                     header.max.y = header.top();
                 }
@@ -99,20 +151,38 @@ impl Sheet {
                     0.,
                     ui.colors().foreground.alpha_multiply(0.07),
                 );
-                let button = Rect::from_center_size(
-                    vec2(footer.right() - inset - size.x / 2., footer.center().y),
-                    size,
-                );
-                ui.draw(
-                    Button::new(response.unwrap_or("Done"), dismiss)
-                        .style(style)
-                        .radius(radius),
-                    button,
-                );
+                let available = (footer.width() - 2. * inset).max(0.);
+                let confirm = matches!(response, SheetResponse::Confirm(_));
+                let gap = 8_f32.min(available);
+                let max_width = if confirm {
+                    (available - gap) / 2.
+                } else {
+                    available
+                };
+                let mut right = footer.right() - inset;
+                let mut place = |button: Button<'_, A>| {
+                    let width = button.preferred_width().max(size.x).min(max_width);
+                    right -= width;
+                    ui.draw(
+                        button.radius(radius),
+                        Rect::from_xywh(right, footer.center().y - size.y / 2., width, size.y),
+                    );
+                    right -= gap;
+                };
+                if let SheetResponse::Confirm(primary) = response {
+                    place(primary.style(crate::ButtonStyle::PRIMARY));
+                    place(Button::new("Cancel", dismiss).style(crate::ButtonStyle::SURFACE));
+                } else {
+                    place(Button::new("Done", dismiss).style(crate::ButtonStyle::PRIMARY));
+                }
             }
         }
         content.min.y = header.bottom();
-        Self { header, content }
+        Self {
+            header,
+            content,
+            leading,
+        }
     }
 
     pub fn title<A: Copy + Eq + Hash, T: Theme>(
@@ -129,9 +199,14 @@ impl Sheet {
         } else {
             ui.painter.on_text_background(background)
         };
-        let font = FontId::heading(HeadingLevel::H6);
+        let leading = ui.theme.sheet_style().grouped_sidebar;
+        let font = FontId::heading(if leading {
+            HeadingLevel::H5
+        } else {
+            HeadingLevel::H6
+        });
         let color = ui.colors().foreground;
-        if font.width(title) > bounds.width() {
+        if leading || font.width(title) > bounds.width() {
             painter.system_text_ellipsized(bounds, title, font, color);
         } else {
             painter.text(bounds.center(), Align2::CENTER_CENTER, title, font, color);

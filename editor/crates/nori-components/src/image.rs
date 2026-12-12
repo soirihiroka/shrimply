@@ -12,6 +12,7 @@ pub struct Icon<'a> {
     size: f32,
     color: Option<Color>,
     tile: Option<Color<u8>>,
+    circle: Option<Color>,
 }
 
 impl<'a> Icon<'a> {
@@ -22,10 +23,16 @@ impl<'a> Icon<'a> {
             size: Self::SIZE,
             color: None,
             tile: None,
+            circle: None,
         }
     }
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
+        self
+    }
+    /// Center the glyph on a circular background filling its allocated slot.
+    pub fn circle(mut self, background: Color) -> Self {
+        self.circle = Some(background);
         self
     }
     /// AppKit-style continuous tile. Metrics scale from the 20pt sidebar icon.
@@ -45,6 +52,13 @@ impl<'a> Icon<'a> {
         let side = self.size.min(bounds.size().min_element());
         if side <= 0. {
             return;
+        }
+        if let Some(background) = self.circle {
+            painter.circle_filled(
+                bounds.center(),
+                bounds.size().min_element() * 0.5,
+                background,
+            );
         }
         let mut rect = Rect::from_center_size(bounds.center(), Vec2::splat(side));
         if let Some(base) = self.tile {

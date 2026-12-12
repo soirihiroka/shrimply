@@ -40,3 +40,30 @@ pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: crate::canvas::
     let origin = crate::canvas::vec2(anchor.center().x - size.x / 2., y);
     Rect::from_min_size(origin.min(viewport.max - size).max(viewport.min), size)
 }
+
+/// A tap toggles the current value. After horizontal motion exceeds tap
+/// slop, the pointer selects the destination end of the switch instead.
+pub(crate) struct SwitchDrag {
+    origin: f32,
+    track: Rect,
+    dragging: bool,
+}
+
+impl SwitchDrag {
+    pub fn new(origin: f32, track: Rect) -> Self {
+        Self {
+            origin,
+            track,
+            dragging: false,
+        }
+    }
+
+    pub fn update(&mut self, x: f32) -> Option<f32> {
+        const TAP_SLOP: f32 = 3.;
+        self.dragging |= (x - self.origin).abs() >= TAP_SLOP;
+        self.dragging.then(|| {
+            let travel = (self.track.width() - self.track.height()).max(1.);
+            (0.5 + (x - self.track.center().x) / travel).clamp(0., 1.)
+        })
+    }
+}

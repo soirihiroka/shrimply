@@ -9,11 +9,26 @@ pub(crate) struct Search {
 
 type Page = (nori_ui::DropdownItems<Choice>, nori_ui::DropdownState);
 
+#[derive(Clone, Copy)]
+pub(crate) enum Anchor {
+    Control(Action),
+    Context(Vec2, Option<Action>),
+    Bounds(Rect),
+}
+
+impl Anchor {
+    pub(crate) fn owner(self) -> Option<Action> {
+        match self {
+            Self::Control(action) => Some(action),
+            Self::Context(_, owner) => owner,
+            Self::Bounds(_) => None,
+        }
+    }
+}
+
 pub(crate) struct Popup {
     pub search: Option<Search>,
-    pub(crate) anchor: Action,
-    pub(crate) point: Option<Vec2>,
-    pub(super) scale_scroll: f32,
+    pub(crate) anchor: Anchor,
     pub(crate) choices: nori_ui::DropdownItems<Choice>,
     pub(crate) pages: Pages,
     pub(crate) selected: Option<usize>,
@@ -76,7 +91,8 @@ impl Popup {
         }
     }
     pub(super) fn back(&mut self) -> bool {
-        if let Some((choices, state)) = self.pages.parents.pop() {
+        if let Some((choices, mut state)) = self.pages.parents.pop() {
+            state.inherit_surface(&self.state);
             self.pages.leaving = Some((
                 std::mem::replace(&mut self.choices, choices),
                 std::mem::replace(&mut self.state, state),
@@ -117,25 +133,56 @@ impl App {
             state.section_before(choices.len());
             choices.extend(section.into_iter().map(|item| menu_entry(item, undo, redo)));
         }
-        use shrimply_editor_state::preferences::shortcuts;
+        self.command_menu(Anchor::Control(anchor), choices, state);
+    }
+
+    pub(super) fn command_menu(
+        &mut self,
+        anchor: Anchor,
+        choices: Vec<Choice>,
+        mut state: nori_ui::DropdownState,
+    ) {
+        use ContextMenuAction as Item;
+        use shrimply_editor_state::preferences::shortcuts::{self, Command as Shortcut};
+        if choices.is_empty() {
+            return;
+        }
         let keymap = shortcuts::keymap(&self.settings_store());
         for (index, item) in choices.iter().enumerate() {
-            if let ChoiceAction::Run(Command::Project(action)) = item.action
-                && let Some(command) = shortcuts::Command::from_id(action.id())
+            let shortcut = match item.action {
+                ChoiceAction::Run(Command::Project(action)) => Shortcut::from_id(action.id()),
+                ChoiceAction::Run(Command::Timeline(action)) => match action {
+                    Item::Copy => Some(Shortcut::Copy),
+                    Item::Cut => Some(Shortcut::Cut),
+                    Item::Paste => Some(Shortcut::Paste),
+                    Item::ReplaceProperties => Some(Shortcut::ReplaceProperties),
+                    Item::SplitAll => Some(Shortcut::Split),
+                    Item::Group => Some(Shortcut::Group),
+                    Item::Ungroup => Some(Shortcut::Ungroup),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(command) = shortcut
                 && let Some(chord) = keymap.bindings(command, settings::PLATFORM).next()
             {
                 state.accelerator(index, chord.label(settings::PLATFORM));
             }
         }
-        // Command menus retain their sections, mnemonics and submenus.
         self.open_dropdown(anchor, choices, None);
-        let popup = self.ui.dropdown.as_mut().expect("project options");
+        let popup = self.ui.dropdown.as_mut().unwrap();
         popup.state = state;
         popup.mark_submenus();
     }
 
+    pub(super) fn context_menu(&mut self, owner: Action, point: Vec2, choices: Vec<Choice>) {
+        if !choices.is_empty() {
+            self.open_dropdown(Anchor::Context(point, Some(owner)), choices, None);
+        }
+    }
+
     pub(super) fn present_scale(&mut self, anchor: Action) {
-        self.open_dropdown(anchor, Vec::new(), None);
+        self.open_dropdown(Anchor::Control(anchor), Vec::new(), None);
     }
 
     pub(super) fn present_dropdown(&mut self, anchor: Action, choices: Vec<Choice>) {
@@ -145,11 +192,11 @@ impl App {
                     hint: shrimply_i18n::text("Search").into_owned(),
                     results: None,
                 });
-            self.open_dropdown(anchor, choices, search);
+            self.open_dropdown(Anchor::Control(anchor), choices, search);
         }
     }
 
-    fn open_dropdown(&mut self, anchor: Action, choices: Vec<Choice>, search: Option<Search>) {
+    fn open_dropdown(&mut self, anchor: Anchor, choices: Vec<Choice>, search: Option<Search>) {
         let appearance = self.appearance();
         let selected = choices
             .iter()
@@ -157,8 +204,6 @@ impl App {
         self.ui.dropdown = Some(Popup {
             search,
             anchor,
-            point: None,
-            scale_scroll: 0.,
             choices: choices.into(),
             pages: Pages::default(),
             selected,
@@ -175,7 +220,7 @@ impl App {
         results: impl Fn(&str) -> Vec<Choice> + 'static,
     ) {
         self.open_dropdown(
-            anchor,
+            Anchor::Control(anchor),
             results(""),
             Some(Search {
                 hint,
@@ -193,8 +238,8 @@ impl App {
         else {
             return false;
         };
-        self.ui.restore_dropdown_focus = Some(popup.anchor);
-        if popup.anchor == Action::Paint(PaintAction::Size) {
+        self.ui.restore_dropdown_focus = popup.anchor.owner();
+        if popup.anchor.owner() == Some(Action::Paint(PaintAction::Size)) {
             self.ui.dropdown = None;
         } else {
             popup.closed = Some(Instant::now());
@@ -219,9 +264,11 @@ impl App {
                 popup.state.highlight(index);
                 popup.pages.switched = Some(Instant::now());
                 popup.pages.leaving = None;
+                let mut child = nori_ui::DropdownState::default();
+                child.inherit_surface(&popup.state);
                 popup.pages.parents.push((
                     std::mem::replace(&mut popup.choices, children.into()),
-                    std::mem::take(&mut popup.state),
+                    std::mem::replace(&mut popup.state, child),
                 ));
                 popup.state.back_row();
                 popup.state.section_before(1);

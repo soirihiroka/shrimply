@@ -389,7 +389,7 @@ fn document(
                     &item.section,
                     Some((
                         item,
-                        Expander::new(bounds.width(), width).accented(active == Some(key.as_str())),
+                        Expander::new(bounds.width(), width).selected(active == Some(key.as_str())),
                     )),
                     open,
                     progress,

@@ -405,10 +405,7 @@ impl App {
         }
         if let Some((x, y, items)) = popup {
             let at = row.plot.min + Vec2::new(x as f32, y as f32);
-            self.present_dropdown(Action::Graph(i), items);
-            if let Some(menu) = &mut self.ui.dropdown {
-                menu.point = Some(at);
-            }
+            self.context_menu(Action::Graph(i), at, items);
         }
         if let Some(text) = confirmation {
             self.status = text;

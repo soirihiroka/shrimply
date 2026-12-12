@@ -99,7 +99,7 @@ pub fn draw(
     let editing = matches!(app.screen, Screen::Editor(_));
     let launcher_layout =
         matches!(app.screen, Screen::Launcher(_)).then(|| app.launcher_layout(size));
-    let maximized = app.maximized();
+    let maximized = app.maximized() || window.native().fullscreen().is_some();
     let buttons = app
         .window_preferences
         .as_ref()
@@ -332,13 +332,18 @@ pub fn draw(
         }
 
         if let Some(popup) = &mut app.ui.dropdown {
-            let anchor = ui
-                .controls
-                .targets()
-                .iter()
-                .find(|target| target.action == popup.anchor)
-                .map(|target| target.bounds);
-            if popup.anchor == Action::Paint(crate::app::PaintAction::Size) {
+            use crate::app::MenuAnchor;
+            let anchor = match popup.anchor {
+                MenuAnchor::Control(action) => ui
+                    .controls
+                    .targets()
+                    .iter()
+                    .find(|target| target.action == action)
+                    .map(|target| target.bounds),
+                MenuAnchor::Context(point, _) => Some(Rect::from_center_size(point, Vec2::ONE)),
+                MenuAnchor::Bounds(bounds) => Some(bounds),
+            };
+            if popup.anchor.owner() == Some(Action::Paint(crate::app::PaintAction::Size)) {
                 if let Some(anchor) = anchor
                     && let Screen::Editor(editor) = &app.screen
                     && let Some(model) = &editor.paint
@@ -346,7 +351,7 @@ pub fn draw(
                     let size = &model.size;
                     let panel = nori_ui::scale::vertical_popover(anchor, content_bounds);
                     ui.controls.modal();
-                    ui.popover_surface(panel, false);
+                    ui.popover_surface(panel, None);
                     popup.state.bounds = Some(panel);
                     ui.draw(
                         nori_ui::scale::Scale {
@@ -366,13 +371,12 @@ pub fn draw(
                     closed.elapsed() < nori_ui::Theme::dropdown_style(&theme).exit.duration
                 })
             {
-                let (trigger, arrow) = if let Some(point) = popup.point {
-                    let anchor = Rect::from_center_size(point, Vec2::ONE);
-                    (anchor, anchor)
-                } else {
-                    ui.controls
-                        .dropdown_anchor(popup.anchor)
-                        .unwrap_or((anchor, anchor))
+                let (trigger, arrow) = match popup.anchor {
+                    MenuAnchor::Control(action) => ui
+                        .controls
+                        .dropdown_anchor(action)
+                        .unwrap_or((anchor, anchor)),
+                    _ => (anchor, anchor),
                 };
                 let selected = popup.selected;
                 let opened = popup.opened.elapsed();
@@ -402,6 +406,9 @@ pub fn draw(
                         .arrow_anchor(arrow)
                         .opening_elapsed(opened)
                         .exit_elapsed(exit);
+                if matches!(popup.anchor, MenuAnchor::Context(..)) {
+                    menu = menu.context_menu();
+                }
                 let previous;
                 if let Some(((items, old), elapsed, forward)) = transition {
                     previous = options(items, appearance);
@@ -411,27 +418,49 @@ pub fn draw(
                     menu = menu.searchable(hint, Action::DropdownSearch, Action::ClearSearch);
                 }
                 if let Some(space) = popup_space {
-                    if let Err(error) =
-                        menu.show_on(&mut ui, space.available, state, |panel, anchor, arrow| {
-                            if (!space.wayland() || panel.max.y + 16. <= size.y)
-                                && panel.min.x >= 0.
-                                && panel.min.y >= 0.
-                                && panel.max.x <= size.x
-                                && panel.max.y <= size.y
+                    if let Err(error) = menu.show_on(
+                        &mut ui,
+                        space.available,
+                        state,
+                        |panel, anchor, arrow, shrink| {
+                            let mut margin = arrow.map_or(0., |a| a.height());
+                            if space.composited {
+                                for &(y, spread, blur, _) in style.shadows {
+                                    margin = margin.max(Canvas::shadow_padding(
+                                        vec2(0., y),
+                                        spread,
+                                        blur,
+                                    ));
+                                }
+                            }
+                            // A shadow alone does not need a separate surface.
+                            let outer = arrow.map_or(panel, |tip| {
+                                Rect::from_min_max(panel.min.min(tip.min), panel.max.max(tip.max))
+                            });
+                            if outer.min.min_element() >= 0.
+                                && (size - outer.max).min_element() >= 0.
                             {
                                 return Ok(None);
                             }
-                            gpu.popup_frame(
-                                event_loop,
-                                space,
+                            let layout = nori_winit::popup::PopupLayout {
                                 panel,
                                 anchor,
                                 arrow,
-                                nori_ui::Theme::dropdown_style(&theme),
+                                radius: style.radius,
+                                fixed_top: search.is_some(),
+                                margin: margin.ceil() as i32,
+                            };
+                            gpu.popup_frame(
+                                event_loop,
+                                space,
+                                layout,
+                                shrink,
+                                style.surface,
+                                theme.glass_style().map(|_| (content_bounds, inset)),
                             )
                             .map(Some)
-                        })
-                    {
+                        },
+                    ) {
                         tracing::warn!(%error,"Native menu unavailable");
                         menu.show(&mut ui, content_bounds, state);
                     }

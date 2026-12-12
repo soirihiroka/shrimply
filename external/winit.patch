@@ -456,3 +456,16 @@
          }
      }
  
+--- a/src/platform_impl/linux/x11/event_processor.rs
++++ b/src/platform_impl/linux/x11/event_processor.rs
+@@ -1079,7 +1079,6 @@
+-            // Suppress emulated scroll wheel clicks, since we handle the real motion events for
+-            // those. In practice, even clicky scroll wheels appear to be reported by
+-            // evdev (and XInput2 in turn) as axis motion, so we don't otherwise
+-            // special-case these button presses.
++            // Legacy wheel buttons report both edges for each notch.
++            // XInput2 axis motion and emulated events are handled separately.
++            4..=7 if state == ElementState::Released => return,
+             4..=7 => WindowEvent::MouseWheel {
+                 device_id,
+                 delta: match event.detail {

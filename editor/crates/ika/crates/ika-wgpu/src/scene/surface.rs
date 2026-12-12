@@ -7,6 +7,7 @@ pub struct SurfacePresenter {
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
     configured: bool,
+    snapshot: Option<(wgpu::Origin3d, wgpu::TextureView)>,
 }
 
 impl SurfacePresenter {
@@ -36,6 +37,7 @@ impl SurfacePresenter {
             .find(|format| capabilities.formats.contains(format))
             .ok_or("Native surface does not support a compatible Ika pixel format")?;
         configuration.format = format;
+        configuration.usage |= capabilities.usages & wgpu::TextureUsages::COPY_SRC;
         if capabilities.present_modes.contains(&present_mode) {
             configuration.present_mode = present_mode;
         }
@@ -49,11 +51,63 @@ impl SurfacePresenter {
             surface,
             configuration,
             configured: false,
+            snapshot: None,
         })
     }
 
     pub fn format(&self) -> wgpu::TextureFormat {
         self.configuration.format
+    }
+
+    /// Request a GPU-only crop of the next presented frame for another
+    /// surface on this device. The caller can reuse the view across frames.
+    pub fn snapshot_region(
+        &mut self,
+        device: &wgpu::Device,
+        origin: [u32; 2],
+        size: [u32; 2],
+        cached: Option<&wgpu::TextureView>,
+    ) -> Option<wgpu::TextureView> {
+        if !self
+            .configuration
+            .usage
+            .contains(wgpu::TextureUsages::COPY_SRC)
+            || size.contains(&0)
+        {
+            return None;
+        }
+        let extent = wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        };
+        let view = cached
+            .filter(|v| v.texture().size() == extent && v.texture().format() == self.format())
+            .cloned()
+            .unwrap_or_else(|| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("Ika surface crop"),
+                        size: extent,
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: self.format(),
+                        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    })
+                    .create_view(&Default::default())
+            });
+        self.snapshot = Some((
+            wgpu::Origin3d {
+                x: origin[0],
+                y: origin[1],
+                z: 0,
+            },
+            view.clone(),
+        ));
+        Some(view)
     }
 
     pub fn invalidate(&mut self) {
@@ -78,6 +132,7 @@ impl SurfacePresenter {
         clear: Color,
         before_present: impl FnOnce(),
     ) -> Result<bool, String> {
+        let snapshot = self.snapshot.take();
         let [width, height] = size;
         if width == 0 || height == 0 {
             return Ok(false);
@@ -110,6 +165,21 @@ impl SurfacePresenter {
         };
         let target = surface_texture.texture.create_view(&Default::default());
         Canvas::render_composite(size, canvases, renderer, &target, clear)?;
+        if let Some((origin, view)) = snapshot {
+            let extent = view.texture().size();
+            if extent.width > width.saturating_sub(origin.x)
+                || extent.height > height.saturating_sub(origin.y)
+            {
+                return Err("Ika surface crop exceeds target bounds".into());
+            }
+            let mut encoder = renderer
+                .device()
+                .create_command_encoder(&Default::default());
+            let mut source = surface_texture.texture.as_image_copy();
+            source.origin = origin;
+            encoder.copy_texture_to_texture(source, view.texture().as_image_copy(), extent);
+            renderer.queue().submit([encoder.finish()]);
+        }
         before_present();
         renderer.queue().present(surface_texture);
         Ok(true)

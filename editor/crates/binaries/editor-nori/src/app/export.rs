@@ -2,7 +2,7 @@
 use super::{
     settings::{
         self,
-        model::{Group, Row, items, rows_for, text},
+        model::{Group, items, rows_for, text},
     },
     *,
 };
@@ -68,12 +68,6 @@ impl Dialog {
                 rows,
             });
         }
-        groups.push(Group {
-            layer: None,
-            header: None,
-            title: String::new(),
-            rows: vec![Row::Footer(self.choices.len())],
-        });
         self.choices.push(Choice {
             primary: true,
             ..Choice::new(text(&schema, "submit_label"), Command::ChooseExport).selector("export")

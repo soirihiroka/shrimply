@@ -72,14 +72,21 @@ pub struct Placement {
     pub offset: Vec2,
 }
 
-impl PopupSpace {
-    pub fn wayland(&self) -> bool {
-        self.parent.is_some()
-    }
+#[derive(Clone, Copy, PartialEq)]
+pub struct PopupLayout {
+    pub panel: Rect,
+    pub anchor: Rect,
+    pub arrow: Option<Rect>,
+    /// Keep a search field stationary as its filtered list shrinks.
+    pub fixed_top: bool,
+    pub radius: f32,
+    pub margin: i32,
+}
 
-    fn place(&self, panel: Rect) -> Placement {
+impl PopupSpace {
+    fn place(&self, panel: Rect, margin: i32) -> Placement {
         let rect = if self.composited {
-            panel.outset(Vec2::splat(MARGIN as f32))
+            panel.outset(Vec2::splat(margin as f32))
         } else {
             panel
         };
@@ -96,17 +103,21 @@ impl PopupSpace {
     pub fn create(
         &self,
         event_loop: &ActiveEventLoop,
-        panel: Rect,
-        anchor: Rect,
-        arrow: Option<Rect>,
-        radius: f32,
+        layout: PopupLayout,
     ) -> Result<Arc<PopupWindow>, String> {
+        let PopupLayout {
+            panel,
+            anchor,
+            arrow,
+            margin,
+            ..
+        } = layout;
         #[cfg(target_os = "linux")]
         if let Some(parent) = &self.parent {
             let (popup, actual) =
-                crate::wayland::Popup::create(parent.clone(), panel, anchor, MARGIN)?;
-            let mut placement = self.place(actual);
-            placement.offset = (actual.min - Vec2::splat(MARGIN as f32)) * self.scale;
+                crate::wayland::Popup::create(parent.clone(), panel, anchor, margin)?;
+            let mut placement = self.place(actual, margin);
+            placement.offset = (actual.min - Vec2::splat(margin as f32)) * self.scale;
             return Ok(Arc::new(PopupWindow {
                 kind: Kind::Wayland(Box::new(popup)),
                 placement,
@@ -114,7 +125,7 @@ impl PopupSpace {
             }));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (anchor, radius);
+        let _ = anchor;
         let outer = if !self.composited
             && let Some(tip) = arrow
         {
@@ -122,7 +133,7 @@ impl PopupSpace {
         } else {
             panel
         };
-        let placement = self.place(outer);
+        let placement = self.place(outer, margin);
         let attributes = Window::default_attributes()
             .with_decorations(false)
             .with_resizable(false)
@@ -141,30 +152,26 @@ impl PopupSpace {
         let window = event_loop
             .create_window(attributes)
             .map_err(|e| e.to_string())?;
-        #[cfg(target_os = "linux")]
-        if !self.composited {
-            let local = |r: Rect| {
-                Rect::from_min_max(
-                    r.min * self.scale - placement.offset,
-                    r.max * self.scale - placement.offset,
-                )
-            };
-            crate::x11::shape_popup(&window, local(panel), arrow.map(local), radius * self.scale)?;
-        }
         Ok(Arc::new(PopupWindow {
-            kind: Kind::Window(Box::new(window)),
+            kind: Kind::Window(
+                Box::new(window),
+                #[cfg(target_os = "linux")]
+                Box::new(x11rb::connect(None).map_err(|e| e.to_string())?.0),
+            ),
             placement,
             panel,
         }))
     }
 }
 
-const MARGIN: i32 = 16;
 use winit::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 enum Kind {
-    Window(Box<Window>),
+    Window(
+        Box<Window>,
+        #[cfg(target_os = "linux")] Box<x11rb::rust_connection::RustConnection>,
+    ),
     #[cfg(target_os = "linux")]
     Wayland(Box<crate::wayland::Popup>),
 }
@@ -174,16 +181,56 @@ pub struct PopupWindow {
     pub panel: Rect,
 }
 impl PopupWindow {
+    /// Update the interactive area in place while pages slide inside a stable surface.
+    #[cfg(target_os = "linux")]
+    pub fn shape(
+        &self,
+        space: &PopupSpace,
+        layout: PopupLayout,
+        shrink: f32,
+        initial: bool,
+    ) -> Result<(), String> {
+        let mut panel = self.panel;
+        if layout.fixed_top || panel.center().y >= layout.anchor.center().y {
+            panel.max.y -= shrink;
+        } else {
+            panel.min.y += shrink;
+        }
+        match &self.kind {
+            Kind::Wayland(popup) => {
+                popup.input_region(panel, self.panel, layout.margin);
+                Ok(())
+            }
+            Kind::Window(window, connection) => {
+                let local = |r: Rect| {
+                    Rect::from_min_max(
+                        r.min * space.scale - self.placement.offset,
+                        r.max * space.scale - self.placement.offset,
+                    )
+                };
+                crate::x11::shape_popup(
+                    connection,
+                    window,
+                    local(panel),
+                    layout.arrow.map(local),
+                    layout.radius * space.scale,
+                    space.composited,
+                    initial,
+                )
+            }
+        }
+    }
+
     pub fn native(&self) -> Option<&Window> {
         match &self.kind {
-            Kind::Window(w) => Some(w),
+            Kind::Window(w, ..) => Some(w),
             #[cfg(target_os = "linux")]
             Kind::Wayland(_) => None,
         }
     }
     pub fn closed(&self) -> bool {
         match &self.kind {
-            Kind::Window(_) => false,
+            Kind::Window(..) => false,
             #[cfg(target_os = "linux")]
             Kind::Wayland(w) => w.closed(),
         }
@@ -192,7 +239,7 @@ impl PopupWindow {
 impl HasWindowHandle for PopupWindow {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
         match &self.kind {
-            Kind::Window(w) => w.window_handle(),
+            Kind::Window(w, ..) => w.window_handle(),
             #[cfg(target_os = "linux")]
             Kind::Wayland(w) => w.window_handle(),
         }
@@ -201,7 +248,7 @@ impl HasWindowHandle for PopupWindow {
 impl HasDisplayHandle for PopupWindow {
     fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
         match &self.kind {
-            Kind::Window(w) => w.display_handle(),
+            Kind::Window(w, ..) => w.display_handle(),
             #[cfg(target_os = "linux")]
             Kind::Wayland(w) => w.parent.display_handle(),
         }

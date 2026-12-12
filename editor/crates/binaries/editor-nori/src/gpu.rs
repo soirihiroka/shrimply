@@ -3,16 +3,18 @@ use ika::gpu::{
     scene::{GpuRenderer, SurfacePresenter, set_shared_device},
     wgpu,
 };
-use nori_winit::popup::{PopupSpace, PopupWindow};
+use nori_winit::popup::{PopupLayout, PopupSpace, PopupWindow};
 use panko::{Affine2, Color, Vec2};
 use shrimply_components_nori::Rect;
 use winit::event_loop::ActiveEventLoop;
 struct Popup {
     window: Arc<PopupWindow>,
-    request: (Rect, Rect, f32, Vec2, Option<Rect>, f32),
+    request: (PopupLayout, f32, Vec2),
+    shrink: Option<f32>,
     presenter: SurfacePresenter,
     frame: Option<Canvas>,
     clear: Color,
+    backdrop: Option<wgpu::TextureView>,
 }
 use std::sync::Arc;
 use winit::window::Window;
@@ -194,22 +196,15 @@ impl Gpu {
         &mut self,
         event_loop: &ActiveEventLoop,
         space: PopupSpace,
-        panel: Rect,
-        anchor: Rect,
-        arrow: Option<Rect>,
-        style: nori_ui::theme::DropdownStyle,
-    ) -> Result<(&Canvas, Rect), String> {
-        let request = (
-            panel,
-            anchor,
-            space.scale,
-            space.available.min,
-            arrow,
-            style.radius,
-        );
+        layout: PopupLayout,
+        shrink: f32,
+        surface_color: Color,
+        parent: Option<(Rect, f32)>,
+    ) -> Result<nori_ui::dropdown::DropdownSurface<'_>, String> {
+        let request = (layout, space.scale, space.available.min);
         if self.popup.as_ref().is_none_or(|p| p.request != request) {
             self.popup = None;
-            let window = space.create(event_loop, panel, anchor, arrow, style.radius)?;
+            let window = space.create(event_loop, layout)?;
             let surface = self
                 .instance
                 .create_surface(window.clone())
@@ -224,23 +219,34 @@ impl Gpu {
                 wgpu::PresentMode::Fifo,
                 alpha,
             )?;
-            if let Some(native) = window.native() {
-                native.set_visible(true);
-            }
             self.popup = Some(Popup {
                 window,
                 presenter,
                 request,
+                shrink: None,
                 frame: None,
                 clear: Color::TRANSPARENT,
+                backdrop: None,
             });
         }
         let popup = self.popup.as_mut().unwrap();
+        if popup.shrink != Some(shrink) {
+            #[cfg(target_os = "linux")]
+            popup
+                .window
+                .shape(&space, layout, shrink, popup.shrink.is_none())?;
+            if popup.shrink.is_none()
+                && let Some(native) = popup.window.native()
+            {
+                native.set_visible(true);
+            }
+            popup.shrink = Some(shrink);
+        }
         let placement = popup.window.placement;
         popup.clear = if space.composited {
             Color::TRANSPARENT
         } else {
-            style.surface
+            surface_color
         };
         let canvas = popup
             .frame
@@ -250,7 +256,29 @@ impl Gpu {
             0.,
             -placement.offset,
         ));
-        Ok((canvas, popup.window.panel))
+        let panel = popup.window.panel;
+        let backdrop = parent.and_then(|(content, inset)| {
+            let scale = space.scale;
+            let start = ((panel.min.max(content.min) + Vec2::splat(inset)) * scale).floor();
+            let end = ((panel.max.min(content.max) + Vec2::splat(inset)) * scale).ceil();
+            if (end - start).min_element() <= 0. {
+                return None;
+            }
+            popup.backdrop = self.presenter.snapshot_region(
+                self.renderer.device(),
+                [start.x as u32, start.y as u32],
+                [(end.x - start.x) as u32, (end.y - start.y) as u32],
+                popup.backdrop.as_ref(),
+            );
+            let bounds =
+                Rect::from_min_size(start / scale - Vec2::splat(inset), (end - start) / scale);
+            Some((popup.backdrop.as_ref()?, bounds))
+        });
+        Ok(nori_ui::dropdown::DropdownSurface {
+            canvas,
+            panel,
+            backdrop,
+        })
     }
 
     pub fn presenter_for(&self, window: Arc<Window>) -> Result<SurfacePresenter, String> {

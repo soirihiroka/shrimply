@@ -424,6 +424,15 @@ impl App {
         }
     }
 
+    pub(super) fn settings_search_active(&self) -> bool {
+        self.ui.dialog.as_ref().is_some_and(|dialog| {
+            dialog.input.is_some()
+                && (dialog.search_expanded
+                    || !dialog.search_query.is_empty()
+                    || self.accepts_text())
+        })
+    }
+
     pub(super) fn toggle_settings_search(&mut self) {
         if let Some(dialog) = self.ui.dialog.as_mut().filter(|dialog| {
             dialog
@@ -586,7 +595,16 @@ impl App {
         }
         let picker = &document["source_picker"];
         if picker.is_object() {
-            let mode = if picker["folder"] == true {
+            let mode = if picker["mixed"] == true {
+                #[cfg(target_os = "macos")]
+                {
+                    nori_sys::Selection::FileOrFolder
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return self.browse_location(picker.clone(), category);
+                }
+            } else if picker["folder"] == true {
                 nori_sys::Selection::Folder
             } else {
                 nori_sys::Selection::Open
@@ -638,12 +656,7 @@ impl App {
         let store = self.settings_store();
         let previous = self.ui.dialog.as_ref().expect("open settings panel");
         let page = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        if previous.number_edit.is_some()
-            || previous.input.is_some()
-                && (!self.appearance().style.sheet_style().sidebar_search
-                    || !previous.search_query.is_empty()
-                    || self.accepts_text())
-        {
+        if previous.number_edit.is_some() || self.settings_search_active() {
             return false;
         }
         if !(self.settings.bridge.has_pending_changes()

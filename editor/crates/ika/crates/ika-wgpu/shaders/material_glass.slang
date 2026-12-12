@@ -2,13 +2,19 @@ import material_noise;
 import scene_geometry;
 #include "surface_parameters.slang"
 
-float lens_bend(float inset, float half_extent) {
+float lens_bend(float inset, float half_extent, bool capsule) {
     // A fourth-power bevel gives the lens a flat center and a steep rim.
     // Apply Snell's law to the slope as the ray enters glass (IOR 1.5).
     let x = 1.0 - clamp(inset / max(0.6 * half_extent, 1e-5), 0.0, 1.0);
     let x2 = x * x;
     let height = sqrt(sqrt(max(1.0 - x2 * x2, 1e-6)));
-    let incoming = normalize(float2(height * height * height, x2 * x));
+    // The slider thumb is cylindrical along its axis with spherical end caps.
+    // Distance from the capsule medial axis gives the incident sine.
+    // A spherical segment with height r/2 and base radius r has sphere
+    // radius 5r/4. A full hemisphere would fold the image back at the rim.
+    let radial = 0.8 * saturate(1.0 - inset / max(half_extent, 1e-5));
+    let incoming = capsule ? float2(sqrt(max(0.0, 1.0 - radial * radial)), radial)
+                           : normalize(float2(height * height * height, x2 * x));
     let refracted_sine = incoming.y / 1.5;
     let refracted = float2(sqrt(1.0 - refracted_sine * refracted_sine), refracted_sine);
     let tangent = (incoming.y * refracted.x - incoming.x * refracted.y) / dot(incoming, refracted);
@@ -21,12 +27,22 @@ float4 material(SurfaceInput input) {
     let blur = clamp(options.x, 0.0, 128.0);
     let refraction = clamp(options.y, 0.0, 128.0);
     let edge = box_edge(input.local, input.bounds, options.z, options.w > 0.5);
-    let derivative = float2(ddx(edge), ddy(edge));
+    let size = input.bounds.zw - input.bounds.xy;
+    let half_extent = 0.5 * min(size.x, size.y);
+    let capsule = param(2u).x > 0.5;
+    // Pixel differences of distance quantize a small lens into 2x2 blocks.
+    // Differentiate the affine coordinates instead and project the exact
+    // normal from the nearest point on the capsule's medial segment.
+    let axis = max(0.5 * size - half_extent, float2(0.0));
+    let p = input.local - 0.5 * (input.bounds.xy + input.bounds.zw);
+    let delta = p - clamp(p, -axis, axis);
+    let unit = delta / max(length(delta), 1e-5);
+    let gradient = float2(dot(unit, ddx(input.local)), dot(unit, ddy(input.local)));
+    let derivative = capsule ? gradient : float2(ddx(edge), ddy(edge));
     let magnitude = max(length(derivative), 1e-5);
     let normal = derivative / magnitude;
     let pixels_inside = -edge / magnitude;
-    let size = input.bounds.zw - input.bounds.xy;
-    let bend = lens_bend(-edge, 0.5 * min(size.x, size.y));
+    let bend = lens_bend(-edge, half_extent, capsule);
     let refracted = input.pixel - normal * (refraction * bend);
     let background = frosted_backdrop(refracted);
     float4 result = float4(tint.rgb * tint.a, tint.a) + background * (1.0 - tint.a);
@@ -35,6 +51,18 @@ float4 material(SurfaceInput input) {
     let facing_light = dot(normal, float2(-0.5, -0.866));
     let luminance = dot(result.rgb, float3(0.2126, 0.7152, 0.0722)) / max(result.a, 1e-5);
     let bright = smoothstep(0.25, 0.8, luminance);
+    // A rounded cap also reflects the light field across its face, even
+    // over a uniform backing where refraction alone has no visible effect.
+    if (capsule) {
+        let slope = 0.8 * saturate(length(delta) / max(half_extent, 1e-5));
+        let z = sqrt(1.0 - slope * slope);
+        let reflection = 2.0 * z * slope * facing_light;
+        let rim = smoothstep(0.45, 0.8, slope);
+        let shade = optics * (0.06 * max(-reflection, 0.) + 0.14 * rim) * bright;
+        let highlight = optics * (0.22 * smoothstep(0.65, 1., reflection) + 0.13 * rim);
+        result = float4(result.rgb * (1.0 - shade), result.a);
+        result = float4(float3(highlight), highlight) + result * (1.0 - highlight);
+    }
     let bevel = 1.0 - smoothstep(0.35, 3.5, pixels_inside);
     let shade = optics * bevel * max(0.0, -facing_light) * lerp(0.06, 0.19, bright);
     result = float4(result.rgb * (1.0 - shade), result.a);

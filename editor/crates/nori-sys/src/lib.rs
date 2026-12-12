@@ -6,6 +6,8 @@ use std::{path::PathBuf, sync::Arc};
 
 pub enum Selection {
     Open,
+    #[cfg(target_os = "macos")]
+    FileOrFolder,
     Folder,
     Save,
 }
@@ -19,6 +21,8 @@ pub fn choose_file(
     let dialog = dialog.set_parent(&*parent);
     let task: std::pin::Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> =
         match selection {
+            #[cfg(target_os = "macos")]
+            Selection::FileOrFolder => Box::pin(dialog.pick_file_or_folder()),
             Selection::Open => Box::pin(dialog.pick_file()),
             Selection::Folder => Box::pin(dialog.pick_folder()),
             Selection::Save => Box::pin(dialog.save_file()),
@@ -28,4 +32,26 @@ pub fn choose_file(
         finish(result.map(|file| file.path().to_owned()));
         drop(parent);
     });
+}
+
+/// Directory model for hosts without a native mixed file and folder picker.
+/// Keep the actual OS paths separate from their display strings.
+pub struct PathEntry {
+    pub path: PathBuf,
+    pub folder: bool,
+}
+
+pub fn directory(path: &std::path::Path) -> std::io::Result<Vec<PathEntry>> {
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = entry.path();
+        let folder = kind.is_dir() || kind.is_symlink() && path.is_dir();
+        if folder || kind.is_file() || kind.is_symlink() && path.is_file() {
+            entries.push(PathEntry { path, folder });
+        }
+    }
+    entries.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.path.cmp(&b.path)));
+    Ok(entries)
 }

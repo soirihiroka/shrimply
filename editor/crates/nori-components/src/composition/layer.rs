@@ -33,7 +33,7 @@ struct Layout<A, K> {
 struct Interaction<A> {
     active_modal: bool,
     hover: Option<(usize, bool)>,
-    press: Option<A>,
+    press: Option<(A, bool)>,
     focus: Option<A>,
     keyboard_focus: bool,
     cursor: Option<(bool, crate::text_entry::CursorBlink)>,
@@ -90,7 +90,8 @@ impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
             }),
             press: controls
                 .captured()
-                .filter(|action| frame.pointer.pressed && contains(action)),
+                .filter(|action| frame.pointer.pressed && contains(action))
+                .map(|action| (action, controls.slider.is_some_and(|s| s.fine()))),
             focus,
             cursor: focus.map(|_| (controls.window_active, controls.cursor_blink)),
             keyboard_focus: controls.keyboard_focus && focus.is_some(),

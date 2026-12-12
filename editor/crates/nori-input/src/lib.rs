@@ -8,6 +8,7 @@ use std::{
 };
 
 mod math;
+pub use math::{Slider, SliderDrag};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollAxes {
@@ -151,6 +152,7 @@ pub struct Target<A> {
     pub on_middle: Option<Rc<dyn Fn(Vec2) -> bool>>,
     pub on_activate: Option<Rc<dyn Fn()>>,
     pub dropdown: Option<(Rect, Rect)>,
+    pub slider: Option<Slider>,
     pub value: Option<Rc<str>>,
 }
 
@@ -182,6 +184,11 @@ impl<A> Target<A> {
                 node.add_action(Action::SetValue);
                 node.add_action(Action::ReplaceSelectedText);
             }
+        }
+        if let Some(slider) = self.slider {
+            node.set_min_numeric_value(0.);
+            node.set_max_numeric_value(1.);
+            node.set_numeric_value(slider.fraction.into());
         }
         if self.dropdown.is_some() {
             node.set_has_popup(accesskit::HasPopup::Listbox);

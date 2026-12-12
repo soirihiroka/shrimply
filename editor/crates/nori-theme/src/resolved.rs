@@ -13,7 +13,7 @@ pub struct ResolvedTheme {
     pub bordered_surfaces: bool,
     pub tonal_buttons: bool,
     button_appearance: ButtonAppearance,
-    entry_focus: Color,
+    pub(crate) standalone_accent: Color,
 }
 
 impl ResolvedTheme {
@@ -29,16 +29,16 @@ impl ResolvedTheme {
     pub fn from_tokens(style: Style, tokens: Tokens, colors: Colors) -> Self {
         let shell = tokens.surfaces;
         // libadwaita --standalone-color-oklab is constant for a theme snapshot.
-        let entry_focus = if style == Style::Adwaita {
+        let standalone_accent = if style == Style::Adwaita {
             let accent = Color::from_srgba(colors.accent_bg.to_array()).to_oklab();
             let lightness = if colors.dark {
                 accent.l.max(0.85)
             } else {
                 accent.l.min(0.5)
             };
-            Color::from_oklaba(lightness, accent.a, accent.b, 0.5).into()
+            Color::from_oklaba(lightness, accent.a, accent.b, 1.0).into()
         } else {
-            colors.accent_bg.alpha_multiply(0.5)
+            colors.accent_bg
         };
         Self {
             style,
@@ -50,7 +50,7 @@ impl ResolvedTheme {
             bordered_surfaces: shell.bordered_surfaces,
             tonal_buttons: shell.tonal_buttons,
             button_appearance: tokens.button,
-            entry_focus,
+            standalone_accent,
         }
     }
 
@@ -122,7 +122,7 @@ impl crate::Theme for ResolvedTheme {
     fn entry_style(&self, search: bool) -> crate::EntryStyle {
         use crate::{EntryStyle, Shape};
         let mut entry = EntryStyle::from_palette(self.palette());
-        entry.focus = self.entry_focus;
+        entry.focus = self.standalone_accent.alpha_multiply(0.5);
         // AndroidX FilledTextFieldTokens. The container is square at the
         // indicator edge, independent of a preferences group's corner shape.
         if let Some(roles) = self.material
@@ -150,7 +150,19 @@ impl crate::Theme for ResolvedTheme {
             Style::LiquidGlass => entry.shape = Shape::Continuous(self.radius),
             Style::MaterialExpressive if search => {
                 entry.shape = Shape::Capsule;
-                entry.background = self.colors.card_bg;
+                entry.horizontal_padding = 16.;
+                entry.icon_gap = 12.;
+                if let Some(roles) = self.material {
+                    entry.background = if self.colors.dark {
+                        roles.surface_container_highest
+                    } else {
+                        Color::WHITE
+                    };
+                    entry.border = roles.outline.alpha_multiply(0.58);
+                    entry.focus = roles.primary;
+                    entry.icon = roles.on_surface_variant;
+                    entry.placeholder = roles.on_surface_variant;
+                }
             }
             _ => {}
         }
@@ -183,6 +195,14 @@ impl crate::Theme for ResolvedTheme {
     fn sheet_style(&self) -> crate::SheetStyle {
         self.style.sheet_style()
     }
+    fn about_style(&self) -> crate::SheetStyle {
+        let mut style = self.sheet_style();
+        if self.style == Style::LiquidGlass {
+            style.dismiss = crate::DismissPlacement::LeadingClose;
+            style.detail_opacity = 0.;
+        }
+        style
+    }
     fn alert_style(&self, short: bool) -> crate::AlertStyle {
         crate::AlertStyle::new(self.style, self.palette(), short)
     }
@@ -198,13 +218,50 @@ impl crate::Theme for ResolvedTheme {
     }
 
     fn draw_button(&self, painter: &mut dyn crate::ButtonPainter, mut input: crate::ButtonInput) {
+        if self.style == Style::LiquidGlass {
+            match input.style.variant {
+                crate::ButtonVariant::Action => {
+                    let mut appearance = self.button_appearance();
+                    appearance.pressed_scale = 1.10;
+                    let opacity = if input.state.disabled { 0.5 } else { 1. };
+                    painter.geometry(
+                        appearance,
+                        crate::Radius::Full,
+                        self.colors.window_fg.alpha_multiply(opacity),
+                        false,
+                    );
+                    painter.state_layer();
+                    painter.lens(
+                        self.colors.view_bg.alpha_multiply(0.18),
+                        crate::GlassHandleStyle::LIQUID.refraction,
+                    );
+                    if input.state.focused {
+                        painter.outline(self.colors.accent_bg, 2.);
+                    }
+                    return;
+                }
+                crate::ButtonVariant::Tool => {
+                    if input.state.selected {
+                        input.style = crate::ButtonStyle::PRIMARY;
+                    }
+                    input.radius = crate::Radius::Fixed(8.);
+                }
+                _ => {}
+            }
+        }
         if self.style == Style::LiquidGlass
             && input.radius == crate::Radius::Style
             && input.style.variant != crate::ButtonVariant::Text
         {
             input.radius = crate::Radius::Full;
         }
-        crate::button::themed_button(painter, input, self.palette(), self.button_appearance());
+        let mut palette = self.palette();
+        if input.style.color == crate::ButtonColor::Primary
+            && input.style.variant != crate::ButtonVariant::Contained
+        {
+            palette.primary = self.standalone_accent;
+        }
+        crate::button::themed_button(painter, input, palette, self.button_appearance());
     }
 
     fn modal_style(&self) -> crate::ModalStyle {
@@ -220,10 +277,10 @@ impl crate::Theme for ResolvedTheme {
                 // libadwaita's menu and popover stylesheet metrics.
                 style.radius = 15.0;
                 // widgets/_popovers.scss: y-offset, spread, blur, alpha.
-                style.shadows = &[(1., 1., 5., 0.09), (2., 3., 14., 0.05)];
+                style.shadows = &[(2., 3., 14., 0.05), (1., 1., 5., 0.09), (0., 1., 0., 0.05)];
                 style.row_radius = 9.0;
                 style.padding = 6.0;
-                style.border = Color::<f32>::BLACK.alpha_multiply(0.05);
+                style.border = Color::TRANSPARENT;
                 style.row_height = 34.0;
                 style.gap = 12.0;
                 style.minimum_width = 120.0;
@@ -232,6 +289,7 @@ impl crate::Theme for ResolvedTheme {
                 style.indicator = crate::DropdownIndicator::AfterLabel;
                 style.arrow_width = 24.0;
                 style.framed_trigger = false;
+                style.trigger_padding = 0.;
                 style.opening_scale = 1.0;
                 style.motion.duration = std::time::Duration::ZERO;
                 style.exit.duration = std::time::Duration::ZERO;
@@ -243,11 +301,21 @@ impl crate::Theme for ResolvedTheme {
                 style.indicator = crate::DropdownIndicator::Leading;
             }
             Style::MaterialExpressive => {
-                style.surface = self.colors.card_bg;
-                style.foreground = self.colors.card_fg;
-                style.border = Color::TRANSPARENT;
-                style.radius = 4.0;
-                style.padding = 8.0;
+                style.framed_trigger = false;
+                if let Some(roles) = self.material {
+                    style.surface = roles.surface_container_low;
+                    style.foreground = roles.on_surface;
+                }
+                style.border = self.colors.window_fg.alpha_multiply(0.08);
+                style.shadows = &[(1., 0., 2., 0.16), (2., 0., 4., 0.08)];
+                style.radius = 16.;
+                style.row_radius = 12.;
+                style.padding = 4.;
+                style.row_padding = 12.;
+                style.row_gap = 4.;
+                style.separator_height = 5.;
+                style.separator_inset = 8.;
+                style.shortcut_opacity = 0.86;
                 style.row_height = 40.0;
                 style.gap = 0.0;
                 style.placement = crate::DropdownPlacement::BelowStart;
@@ -264,6 +332,7 @@ impl crate::Theme for ResolvedTheme {
                 style.opening_scale = 1.;
                 style.exit.duration = std::time::Duration::from_millis(95);
                 style.framed_trigger = false;
+                style.trigger_padding = 0.;
                 style.row_radius = 8.0;
                 style.padding = 6.0;
                 style.surface = self.colors.view_bg;
@@ -272,6 +341,13 @@ impl crate::Theme for ResolvedTheme {
                 style.placement = crate::DropdownPlacement::OverSelected;
                 style.indicator = crate::DropdownIndicator::Leading;
                 style.minimum_width = 126.0;
+                style.hover_fill = Some((self.colors.accent_bg, self.colors.accent_fg));
+                style.indicator_size = 12.;
+                style.indicator_gap = 4.;
+                style.separator_align_label = true;
+                style.row_padding = 8.;
+                style.search_minimum = panko::Vec2::new(160., 0.);
+                style.search_height = 28.;
             }
         }
         style
@@ -349,6 +425,10 @@ impl crate::Theme for ResolvedTheme {
         crate::CheckStyle::resolve(self, radio, state, motion)
     }
 
+    fn scale_style(&self, hover: f32, press: f32) -> crate::ScaleStyle {
+        crate::ScaleStyle::resolve(self, hover, press)
+    }
+
     fn switch_style(&self, state: crate::ButtonState) -> crate::SwitchStyle {
         let mut style = crate::SwitchStyle::from_palette(self.palette(), state);
         if let Some(roles) = self.material {
@@ -388,10 +468,10 @@ impl crate::Theme for ResolvedTheme {
         }
         if self.style == Style::LiquidGlass {
             style.thumb = Color::WHITE;
-            style.glass = true;
-            style.thumb_size = 14.;
-            style.motion.duration = std::time::Duration::from_millis(220);
-            style.travel = 20.;
+            style.glass = Some(crate::GlassHandleStyle::LIQUID);
+            style.motion = crate::math::SHEET;
+            style.press_motion = Some(self.button_appearance.timing);
+            style.travel = 14.;
             style.padding = 2.0;
             style.track = if state.selected {
                 self.colors.accent_bg

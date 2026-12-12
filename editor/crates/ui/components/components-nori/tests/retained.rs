@@ -916,3 +916,60 @@ fn progress_and_tooltips_survive_retained_replay() {
         None
     );
 }
+
+#[test]
+fn adwaita_scale_retains_thumb_geometry_and_fractional_scroll() {
+    use nori::split::Axis;
+    use nori_ui::scale::{Scale, ScrollGesture};
+
+    let runtime = Runtime::new(|| {});
+    let mut tree: Tree<u8, Theme> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            mount.component(|_| {
+                |ui, bounds, _: &()| {
+                    ui.draw(
+                        Scale {
+                            action: 1,
+                            label: "Playback",
+                            axis: Axis::Horizontal,
+                            fraction: 0.5,
+                        },
+                        bounds,
+                    );
+                }
+            })
+        },
+    );
+    let bounds = Rect::from_xywh(0., 0., 320., 48.);
+    let theme = activate(Style::Adwaita, false);
+    let center = bounds.center();
+    let mut gesture = ScrollGesture::new(center);
+    for tick in 1..=4 {
+        tree.render(&Canvas::new([320, 48]), bounds, theme, &());
+        let controls = tree.controls();
+        let (_, amount) = controls
+            .slider_scroll(center, Vec2::new(-1., 0.), false, Some(&mut gesture))
+            .unwrap();
+        // 296 logical pixels of trough. Rounding individual events would lose all four.
+        assert_eq!(
+            amount.value(45., 0.0..=90., 1.).round(),
+            if tick < 2 { 45. } else { 46. }
+        );
+    }
+    let scale = tree
+        .controls()
+        .targets()
+        .iter()
+        .find(|t| t.action == 1)
+        .unwrap()
+        .slider
+        .unwrap();
+    assert_eq!(scale.thumb.size(), Vec2::splat(20.));
+    let grab = center + Vec2::new(9., 0.);
+    let mut drag = scale.begin(grab, false, 0.1);
+    assert_eq!(drag.update(grab, true), 0.5);
+    assert!(drag.fine());
+    assert_eq!(drag.update(grab + Vec2::new(146., 0.), true), 0.625);
+}

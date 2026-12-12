@@ -502,7 +502,9 @@ pub(in crate::app) fn rows_for(control: &Value, choices: &mut Vec<Choice>) -> Ve
 pub(super) fn action_choice(action: &Value) -> Choice {
     let label = text(action, "label");
     let editor = &action["editor"];
-    let command = if editor.is_object() {
+    let command = if action["mixed_picker"].is_object() {
+        Command::SettingsApply(action["mixed_picker"].clone())
+    } else if editor.is_object() {
         Command::SettingsForm(editor.clone())
     } else if action["choices"].is_array() {
         Command::SettingsChoices(label.into(), action["choices"].clone())

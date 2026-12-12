@@ -104,6 +104,8 @@ pub struct Controls<A> {
     active: HashSet<A>,
     focus_stack: Vec<Option<A>>,
     input: Dispatcher<A>,
+    pub(crate) slider: Option<nori_input::SliderDrag>,
+    switch: Option<crate::math::SwitchDrag>,
     clip: Option<Rect>,
     rounded_clip: Option<(Rect, f32)>,
     scroll_viewport: Option<Rect>,
@@ -136,6 +138,8 @@ impl<A> Default for Controls<A> {
             active: HashSet::new(),
             focus_stack: Vec::new(),
             input: Dispatcher::default(),
+            slider: None,
+            switch: None,
             clip: None,
             rounded_clip: None,
             scroll_viewport: None,
@@ -284,11 +288,8 @@ impl<A: Copy + Eq + Hash> Controls<A> {
             self.input.focus(Some(action));
             self.input.reconcile(&self.hit_targets);
         }
-        if previous_capture != self.captured()
-            && let Some(button) = previous_capture
-                .and_then(|action| self.buttons.get_mut(&(self.previous_depth, action)))
-        {
-            button.ripple(None);
+        if previous_capture != self.captured() {
+            self.release_capture(previous_capture, self.previous_depth);
         }
         if !self.hit_targets.finish() && self.previous_depth == self.depth {
             return;
@@ -327,10 +328,41 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         next
     }
 
+    /// Only the switch itself competes with vertical scrolling for a
+    /// horizontal drag. The rest of its row remains a regular tap target.
+    pub fn switch_at(&self, point: Vec2) -> Option<Rect> {
+        Dispatcher::target_at(self.hit_targets.iter(), point)
+            .filter(|t| {
+                t.role == crate::Role::Switch && !t.disabled && t.hover_bounds.contains(point)
+            })
+            .map(|t| t.hover_bounds)
+    }
+
+    fn release_capture(&mut self, previous: Option<A>, depth: usize) {
+        self.slider = None;
+        self.switch = None;
+        if let Some(button) = previous.and_then(|action| self.buttons.get_mut(&(depth, action))) {
+            button.ripple(None);
+        }
+    }
+
     pub fn dispatch(&mut self, event: ControlEvent<A>) -> Dispatch<A> {
         let previous_capture = self.captured();
         self.tooltip = tooltip::Tooltip::Idle;
-        let result = self.input.dispatch(event, &self.hit_targets);
+        let mut result = self.input.dispatch(event, &self.hit_targets);
+        if let ControlEvent::Release(point) = event
+            && let Some(value) = self.switch.as_mut().and_then(|drag| drag.update(point.x))
+            && let Some(action) = previous_capture
+        {
+            let changed = self.hit_targets.iter().any(|target| {
+                target.action == action && !target.disabled && target.selected != (value >= 0.5)
+            });
+            result = if changed {
+                Dispatch::Activate(action)
+            } else {
+                Dispatch::Handled
+            };
+        }
         if matches!(event, ControlEvent::GroupNext { .. }) && matches!(result, Dispatch::Ignored) {
             return result;
         }
@@ -344,10 +376,13 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         if matches!(
             event,
             ControlEvent::Press(_) | ControlEvent::Release(_) | ControlEvent::Cancel
-        ) && let Some(previous) =
-            previous_capture.and_then(|action| self.buttons.get_mut(&(self.depth, action)))
-        {
-            previous.ripple(None);
+        ) {
+            self.release_capture(previous_capture, self.depth);
+            if let ControlEvent::Press(point) = event {
+                self.switch = self
+                    .switch_at(point)
+                    .map(|bounds| crate::math::SwitchDrag::new(point.x, bounds));
+            }
         }
         if let ControlEvent::Press(position) = event
             && let Some(button) = self
@@ -692,6 +727,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 on_middle: None,
                 on_activate: None,
                 dropdown: None,
+                slider: None,
                 group: None,
                 value: None,
             };
@@ -765,7 +801,18 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         }
         let now = Instant::now();
         let [position, press, hover] = transitions;
-        self.controls.animating |= position.advance(now, value, motion);
+        if state.pressed
+            && let Some(point) = self.pointer.position
+            && let Some(fraction) = self
+                .controls
+                .switch
+                .as_mut()
+                .and_then(|drag| drag.update(point.x))
+        {
+            *position = Transition::new(fraction.into());
+        } else {
+            self.controls.animating |= position.advance(now, value, motion);
+        }
         self.controls.animating |=
             press.advance(now, f64::from(u8::from(state.pressed)), press_motion);
         self.controls.animating |=
@@ -818,7 +865,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             continuous: self.theme.continuous_corners(),
             canvas: self.painter.canvas(),
             animation: &mut stateful.animation,
-            bounds,
+            bounds: bounds.outset(-button.inset.clamp(Vec2::ZERO, bounds.size() * 0.5)),
             state,
             visual: None,
         };
@@ -998,6 +1045,11 @@ impl ButtonPainter for IkaButtonPainter<'_> {
     fn fill(&mut self, color: Color) {
         self.canvas
             .rect(self.draw().background.bounds, self.corners(), color);
+    }
+
+    fn lens(&mut self, tint: Color, refraction: f32) {
+        let shape = self.draw().background;
+        crate::glass_handle::paint_lens(self.canvas, shape.bounds, tint, refraction);
     }
 
     fn state_layer(&mut self) {

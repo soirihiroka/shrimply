@@ -106,7 +106,10 @@ impl<'a> TextField<'a> {
         self.show(frame, bounds, action, label, crate::Role::SearchInput);
         if show_clear {
             let slot = Rect::from_center_size(
-                vec2(Self::content_bounds(bounds).right() - 8., bounds.center().y),
+                vec2(
+                    bounds.right() - frame.theme.entry_style(true).horizontal_padding - 8.,
+                    bounds.center().y,
+                ),
                 vec2(CLEAR_SIZE, CLEAR_SIZE),
             );
             frame.draw(
@@ -246,12 +249,16 @@ impl<'a> TextField<'a> {
         if self.entry.is_read_only() {
             bounds
         } else {
-            self.slots(bounds, theme.entry_style(self.search).icon_gap)[1]
+            self.slots(bounds, theme.entry_style(self.search))[1]
         }
     }
 
-    fn slots(&self, bounds: Rect, gap: f32) -> [Rect; 2] {
-        let mut content = Self::content_bounds(bounds);
+    fn slots(&self, bounds: Rect, style: nori_theme::EntryStyle) -> [Rect; 2] {
+        let gap = style.icon_gap;
+        let mut content = bounds.outset(vec2(
+            -style.horizontal_padding.min(bounds.width() * 0.5),
+            0.,
+        ));
         if self.entry.is_multiline() {
             content = content.outset(vec2(0., -8_f32.min(bounds.height() * 0.5)));
         }
@@ -288,7 +295,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
                     1.,
                 );
             }
-            let [symbol, text] = self.slots(bounds, style.icon_gap);
+            let [symbol, text] = self.slots(bounds, style);
             if let Some(icon) = self.start_icon {
                 crate::icon(&frame.painter, icon, symbol, style.icon);
             }
@@ -416,7 +423,9 @@ impl<'a, A> EditableLabel<'a, A> {
 
 impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        let mut text = TextField::content_bounds(bounds);
+        let content = TextField::content_bounds(bounds);
+        let mut area = content;
+        let mut text = area;
         let mut leading = 0.;
         let mut trailing = 0.;
         if !self.inline {
@@ -439,11 +448,26 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
             // scroll, participate in selection or move the IME candidate box.
             let min_digits = self.font.width("0").ceil() + 1.;
             let suffix = self.font.width(unit).ceil() + 4.;
+            let start = self.font.width(prefix).ceil() + 4.;
+            // Narrow vector controls share the row with a lock and action
+            // buttons. Reclaim padding before truncating a numeric value.
+            let value = self
+                .draft
+                .as_ref()
+                .map_or(self.value, |(draft, _, _)| draft.text());
+            let required = self.font.width(value).ceil()
+                + 1.
+                + if prefix.is_empty() { 0. } else { start }
+                + if unit.is_empty() { 0. } else { suffix };
+            let extra = ((required - area.width()) * 0.5)
+                .ceil()
+                .clamp(0., (content.left() - bounds.left()).clamp(0., 6.));
+            area = area.outset(vec2(extra, 0.));
+            text = area;
             if !unit.is_empty() && suffix + min_digits <= text.width() {
                 trailing = suffix;
                 text.max.x -= suffix;
             }
-            let start = self.font.width(prefix).ceil() + 4.;
             if !prefix.is_empty() && start + min_digits <= text.width() {
                 leading = start;
                 text.min.x += start;
@@ -454,8 +478,8 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
         {
             let mut field = TextField::new(draft).autofocus().font(self.font);
             field.inline = true;
-            field.leading = leading;
-            field.trailing = trailing;
+            field.leading = text.left() - content.left();
+            field.trailing = content.right() - text.right();
             field.alignment = self.alignment;
             field.show(frame, bounds, action, label, crate::Role::TextInput);
         } else {
@@ -505,7 +529,6 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
                     .colors()
                     .foreground
                     .alpha_multiply(if self.disabled { 0.275 } else { 0.55 });
-            let area = TextField::content_bounds(bounds);
             for (label, left, space) in [
                 (prefix, area.left(), leading),
                 (unit, area.right() - trailing + 4., trailing),

@@ -2,7 +2,9 @@
 
 mod button;
 mod chrome;
-pub use chrome::{AlertStyle, CaptionStyle, DismissPlacement, HeaderStyle, Responses, SheetStyle};
+pub use chrome::{
+    AlertStyle, CaptionStyle, DismissPlacement, HeaderStyle, Responses, SheetFooter, SheetStyle,
+};
 mod check;
 pub use check::{CheckMotion, CheckStyle};
 mod colors;
@@ -12,7 +14,9 @@ pub use resolved::ResolvedTheme;
 mod math;
 pub use math::{OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, overshoot_distance};
 mod presets;
+mod scale;
 mod scroll_effect;
+pub use scale::{GlassHandleStyle, ScaleStyle, ThumbDetail};
 mod switch;
 
 use panko::{Color, Vec2};
@@ -200,6 +204,16 @@ pub struct DropdownStyle {
     pub border: Color,
     pub radius: f32,
     pub row_radius: f32,
+    /// Horizontal space between the row background and its label or shortcut.
+    pub row_padding: f32,
+    /// Space between visible row backgrounds, included in the hit targets.
+    pub row_gap: f32,
+    pub separator_inset: f32,
+    pub separator_align_label: bool,
+    pub hover_fill: Option<(Color, Color)>,
+    pub indicator_size: f32,
+    pub indicator_gap: f32,
+    pub shortcut_opacity: f32,
     pub separator_height: f32,
     pub page_motion: Timing,
     pub shadows: &'static [(f32, f32, f32, f32)],
@@ -213,9 +227,13 @@ pub struct DropdownStyle {
     pub indicator: DropdownIndicator,
     pub minimum_width: f32,
     pub max_content_height: f32,
+    /// Minimum list area and entry height for a searchable popup.
+    pub search_minimum: Vec2,
+    pub search_height: f32,
     pub arrow_width: f32,
     pub match_trigger_width: bool,
     pub framed_trigger: bool,
+    pub trigger_padding: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -249,6 +267,14 @@ impl DropdownStyle {
             border: colors.border,
             radius: 4.0,
             row_radius: 4.0,
+            row_padding: 10.,
+            row_gap: 0.,
+            separator_inset: 0.,
+            separator_align_label: false,
+            hover_fill: None,
+            indicator_size: 16.,
+            indicator_gap: 8.,
+            shortcut_opacity: 0.55,
             separator_height: 9.,
             // GtkPopoverMenu uses GtkStack's slide-left-right transition.
             page_motion: Timing {
@@ -266,9 +292,12 @@ impl DropdownStyle {
             indicator: DropdownIndicator::Trailing,
             minimum_width: 0.0,
             max_content_height: f32::INFINITY,
+            search_minimum: Vec2::new(280., 240.),
+            search_height: 34.,
             arrow_width: 0.0,
             match_trigger_width: false,
             framed_trigger: true,
+            trigger_padding: 8.,
         }
     }
 }
@@ -325,6 +354,7 @@ pub struct EntryStyle {
     pub background: Color,
     pub border: Color,
     pub focus: Color,
+    pub horizontal_padding: f32,
     pub icon_gap: f32,
     pub icon: Color,
     pub placeholder: Color,
@@ -342,6 +372,7 @@ impl EntryStyle {
                 Color::TRANSPARENT
             },
             focus: colors.primary.alpha_multiply(0.5),
+            horizontal_padding: 9.,
             icon_gap: 4.,
             icon: colors.foreground.alpha_multiply(0.70),
             placeholder: colors.foreground.alpha_multiply(0.65),
@@ -413,6 +444,10 @@ pub trait Theme {
         CheckStyle::from_palette(self.palette(), radio, state, motion)
     }
 
+    fn scale_style(&self, hover: f32, _press: f32) -> ScaleStyle {
+        ScaleStyle::from_palette(self.palette(), hover)
+    }
+
     fn switch_style(&self, state: ButtonState) -> SwitchStyle {
         SwitchStyle::from_palette(self.palette(), state)
     }
@@ -431,6 +466,9 @@ pub trait Theme {
     }
     fn sheet_style(&self) -> crate::SheetStyle {
         Style::Adwaita.sheet_style()
+    }
+    fn about_style(&self) -> crate::SheetStyle {
+        self.sheet_style()
     }
     fn alert_style(&self, short: bool) -> crate::AlertStyle {
         AlertStyle::new(Style::Adwaita, self.palette(), short)
@@ -508,6 +546,10 @@ impl<T: Theme + ?Sized> Theme for &T {
         (*self).check_style(radio, state, motion)
     }
 
+    fn scale_style(&self, hover: f32, press: f32) -> ScaleStyle {
+        (*self).scale_style(hover, press)
+    }
+
     fn switch_style(&self, state: ButtonState) -> SwitchStyle {
         (*self).switch_style(state)
     }
@@ -525,6 +567,9 @@ impl<T: Theme + ?Sized> Theme for &T {
     }
     fn sheet_style(&self) -> crate::SheetStyle {
         (*self).sheet_style()
+    }
+    fn about_style(&self) -> crate::SheetStyle {
+        (*self).about_style()
     }
     fn alert_style(&self, short: bool) -> crate::AlertStyle {
         (*self).alert_style(short)

@@ -58,7 +58,11 @@ float4 shade(Vertex input) {
         image.GetDimensions(width, height);
         let texel = 1.0 / float2(width, height);
         // Four bilinear taps average the sixteen texels covered by one output pixel.
-        let uv = input.uv;
+        // A fractional mask translation otherwise changes the bilinear
+        // weights, down to just four contributing samples at half a texel.
+        // Snap the footprint to the mask grid, preserving quarter-pixel
+        // positioning and equal weight for all sixteen coverage samples.
+        let uv = mode == 7u ? floor(input.uv * float2(width, height) + 0.5) * texel : input.uv;
         let color = (
             image.SampleLevel(image_sampler, uv + texel * float2(-1.0, -1.0), 0.0)
             + image.SampleLevel(image_sampler, uv + texel * float2(1.0, -1.0), 0.0)

@@ -6,6 +6,10 @@ pub enum ButtonVariant {
     #[default]
     Text,
     Contained,
+    /// A standalone toolbar action such as play or export.
+    Action,
+    /// A selectable tool in a palette.
+    Tool,
     /// Let the active theme choose its neutral button surface.
     Surface,
 }
@@ -28,6 +32,14 @@ impl ButtonStyle {
     pub const TEXT: Self = Self {
         variant: ButtonVariant::Text,
         color: ButtonColor::Neutral,
+    };
+    pub const ACTION: Self = Self {
+        variant: ButtonVariant::Action,
+        ..Self::TEXT
+    };
+    pub const TOOL: Self = Self {
+        variant: ButtonVariant::Tool,
+        ..Self::TEXT
     };
     pub const SURFACE: Self = Self {
         variant: ButtonVariant::Surface,
@@ -78,6 +90,7 @@ pub trait ButtonPainter {
         raised: bool,
     );
     fn fill(&mut self, color: Color);
+    fn lens(&mut self, tint: Color, refraction: f32);
     fn state_layer(&mut self);
     fn outline(&mut self, color: Color, width: f32);
 }

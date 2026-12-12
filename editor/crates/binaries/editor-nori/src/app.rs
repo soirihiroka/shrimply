@@ -3,6 +3,7 @@ pub(crate) use shrimply_preview_interaction_nori::surface::paint_toolbar::Action
 mod code;
 mod drag;
 mod dropdown;
+pub(crate) use dropdown::Anchor as MenuAnchor;
 mod export;
 pub(crate) mod fonts;
 mod graph;
@@ -12,6 +13,7 @@ use nori_winit::accessibility as access;
 mod commands;
 mod input;
 mod launcher_screen;
+pub(crate) mod location;
 pub(crate) mod picker;
 use shrimply_components_nori::color_picker::{ColorPicker, ColorSelection, PickerAction};
 
@@ -171,6 +173,7 @@ enum Command {
     CreateEbi,
     RecoverScript(PathBuf, bool),
     Scope(shrimply_preview_render_core::scopes::Mode),
+    PreviewControls,
     Settings(settings::Page),
     ThemeColor(settings::Accent),
     SelectSource(usize),
@@ -356,6 +359,7 @@ pub struct Dialog {
     pub title: String,
     pub message: String,
     pub input: Option<TextField>,
+    pub(crate) location: Option<Box<location::Browser>>,
     pub(crate) picker: Option<picker::Session>,
     pub choices: Vec<Choice>,
     pub(crate) panel: Option<settings::Panel>,
@@ -391,6 +395,7 @@ impl Dialog {
             export_page: None,
             message: String::new(),
             input: None,
+            location: None,
             picker: None,
             choices,
             panel: None,
@@ -498,7 +503,7 @@ pub(crate) struct WindowState {
     file_picker: Option<PathAction>,
     pub(crate) presenter: Option<ika::gpu::scene::SurfacePresenter>,
     closed: bool,
-    seeking: Option<Player>,
+    seeking: Option<crate::editor::inspect::SeekDrag>,
     step_repeat: Option<(Player, i32, Instant)>,
     access_adapter: Option<access::Adapter>,
     access_tree: access::Tree<accessibility::Key>,
@@ -517,7 +522,7 @@ pub(crate) struct WindowState {
     scrub: Option<property::Scrub>,
     drag: nori_ui::drag::DragDrop<String, String, Pane>,
     touch_scroll: nori::input::scroll::TouchScroll,
-    trackpad_origin: Option<Vec2>,
+    trackpad: Option<nori_ui::scale::ScrollGesture<Action>>,
     canvas_contacts: Vec<(u64, Pane)>,
     cursor_hidden: bool,
     touch_pointer: Option<u64>,
@@ -802,6 +807,9 @@ impl App {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(seek) = &mut self.ui.seeking {
+            seek.flush();
+        }
         self.flush_scrub();
         self.reactive.flush();
         if self.window_closed() {
@@ -809,6 +817,7 @@ impl App {
         }
         if let Some(dialog) = &mut self.ui.dialog {
             dialog.sync_picker();
+            dialog.poll_location();
         }
         let size = self.window().inner_size();
         if size.width == 0 || size.height == 0 {
@@ -867,6 +876,14 @@ impl App {
             })
         });
         self.frame_arena = arena;
+        if self
+            .ui
+            .seeking
+            .as_ref()
+            .is_some_and(|seek| self.ui.controls.captured() != Some(Action::Seek(seek.player)))
+        {
+            self.ui.seeking = None;
+        }
         if self.ui.presenter.is_none()
             && self.ui.dialog.is_none()
             && let Screen::Editor(editor) = &self.screen
@@ -1406,7 +1423,14 @@ impl App {
                 self.preview_key(&event.logical_key, false, event.repeat);
             }
             WindowEvent::Ime(event) => self.ime(event),
-            WindowEvent::ModifiersChanged(modifiers) => self.ui.modifiers = modifiers.state(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.ui.modifiers = modifiers.state();
+                if let Some(position) = self.ui.pointer.position {
+                    self.ui
+                        .controls
+                        .slider_modifiers(position, self.ui.modifiers.shift_key());
+                }
+            }
             WindowEvent::DroppedFile(path) if self.ui.presenter.is_none() => self.drop_path(path),
             WindowEvent::Focused(false) => {
                 self.cancel_input();

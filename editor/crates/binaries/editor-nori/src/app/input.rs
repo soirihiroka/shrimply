@@ -1,5 +1,6 @@
 use super::*;
 use nori_ui::{ControlEvent, Dispatch, ScrollAxes};
+use nori_winit::slider::SliderMove;
 use shrimply_editor_state::preferences::shortcuts::{self, Chord, Command, Focus};
 use shrimply_preview_interaction_nori::surface::Event as PreviewInput;
 use shrimply_preview_interaction_nori::surface::{
@@ -200,8 +201,8 @@ impl App {
         {
             editor.reveal_controls();
         }
-        if let Some(player) = self.ui.seeking {
-            self.seek_at(player, position.x);
+        if self.ui.seeking.is_some() {
+            self.seek_at(position);
             return;
         }
         if matches!(self.screen, Screen::Revision(_)) {
@@ -428,7 +429,7 @@ impl App {
         self.ui.controls.dispatch(ControlEvent::Cancel);
         self.end_pull(true);
         self.ui.touch_scroll = Default::default();
-        self.ui.trackpad_origin = None;
+        self.ui.trackpad = None;
         self.ui.canvas_contacts.clear();
         self.ui.touch_pointer = None;
         self.ui.auto_scroll = None;
@@ -463,7 +464,7 @@ impl App {
     ) {
         if press {
             self.ui.touch_scroll = Default::default();
-            self.ui.trackpad_origin = None;
+            self.ui.trackpad = None;
         }
         if !press && button == MouseButton::Middle {
             self.release_timeline_pointer();
@@ -598,7 +599,7 @@ impl App {
                     .is_some_and(|bounds| bounds.contains(position))
             {
                 self.close_dropdown();
-            } else if primary && popup.anchor == Action::Paint(PaintAction::Size) {
+            } else if primary && popup.anchor.owner() == Some(Action::Paint(PaintAction::Size)) {
                 self.ui.controls.dispatch(control_event);
                 if press {
                     self.drag_paint_size(position);
@@ -701,6 +702,29 @@ impl App {
                     return;
                 }
             }
+            if button == MouseButton::Right
+                && !(layout.overlay && layout.inspector.is_some())
+                && (layout.preview.contains(position)
+                    || layout.rail.is_some_and(|rail| rail.contains(position)))
+                && let Screen::Editor(editor) = &self.screen
+                && !editor.fullscreen
+            {
+                use shrimply_preview_render_core::playback::toolbar;
+                let choices = toolbar::context_menu(&editor.session.preferences, false)
+                    .into_iter()
+                    .map(|item| Choice {
+                        selected: item.checked.unwrap_or(false),
+                        ..Choice::new(item.label, super::Command::PreviewControls)
+                            .selector(item.action.id())
+                    })
+                    .collect();
+                self.command_menu(
+                    MenuAnchor::Context(position, None),
+                    choices,
+                    Default::default(),
+                );
+                return;
+            }
             if !layout.overlay
                 && let Some(split) = &layout.scopes
                 && split.trailing.contains(position)
@@ -725,7 +749,7 @@ impl App {
                             })
                         })
                         .collect();
-                    self.present_dropdown(Action::Scopes, choices);
+                    self.context_menu(Action::Scopes, position, choices);
                 }
                 return;
             }
@@ -793,11 +817,10 @@ impl App {
                             }
                             Some(Action::Seek(player)) => {
                                 self.ui.controls.focus(Some(Action::Seek(player)));
-                                self.ui.seeking = Some(player);
-                                if let Some(transport) = self.transport(player) {
-                                    player_state::set_scrubbing(transport.state, true);
-                                    self.seek_at(player, position.x);
-                                }
+                                self.ui.seeking = self
+                                    .transport(player)
+                                    .map(|transport| transport.begin_seek(player));
+                                self.seek_at(position);
                             }
                             _ => {}
                         }
@@ -942,7 +965,7 @@ impl App {
         let Some(position) = self.ui.pointer.position else {
             return;
         };
-        let position = self.ui.trackpad_origin.unwrap_or(position);
+        let position = self.ui.trackpad.as_ref().map_or(position, |g| g.origin);
         let (delta, input) = match delta {
             MouseScrollDelta::LineDelta(x, y) => {
                 (Vec2::new(x, y) * SCROLL_LINE, TimelineScrollInput::Wheel)
@@ -1064,6 +1087,41 @@ impl App {
         } else {
             delta
         };
+        if let Some((action, amount)) = self.ui.controls.slider_scroll(
+            position,
+            graph_delta,
+            matches!(input, TimelineScrollInput::Wheel),
+            self.ui.trackpad.as_mut(),
+        ) {
+            match action {
+                Action::PaintSize => {
+                    if let Some(size) = self.paint_size() {
+                        self.set_paint_size(amount.value(
+                            size.value,
+                            size.minimum..=size.maximum,
+                            size.page,
+                        ));
+                    }
+                }
+                Action::Seek(player) => {
+                    if let Some(transport) = self.transport(player) {
+                        let (frame, end) = transport.frames();
+                        let next = amount
+                            .value(
+                                frame as f32,
+                                0.0..=end as f32,
+                                transport.page_frames() as f32,
+                            )
+                            .round() as u64;
+                        if next != frame {
+                            transport.seek_frame(next.min(end));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.graph_scroll(position, graph_delta, input) {
             return;
         }
@@ -1087,23 +1145,13 @@ impl App {
                 .bounds
                 .is_some_and(|bounds| bounds.contains(position))
             {
-                if popup.anchor == Action::Paint(PaintAction::Size) {
-                    popup.scale_scroll -= delta.y / SCROLL_LINE;
-                    let steps = popup.scale_scroll.trunc();
-                    popup.scale_scroll -= steps;
-                    if steps != 0. {
-                        self.step_paint_size(steps as i32);
-                    }
-                } else {
-                    popup.state.scroll(-delta.y, popup.choices.len());
-                }
+                popup.state.scroll(-delta.y, popup.choices.len());
             }
             return;
         }
         let style = self.appearance().style;
         if let Some(dialog) = &mut self.ui.dialog {
-            let pulling =
-                self.ui.touch_scroll.owner().is_some() || self.ui.trackpad_origin.is_some();
+            let pulling = self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some();
             if let Some((bounds, maximum)) = dialog.search_region
                 && bounds.contains(position)
             {
@@ -1207,10 +1255,19 @@ impl App {
         self.ui.touch_scroll = Default::default();
         if let MouseScrollDelta::PixelDelta(pixels) = delta {
             if phase == TouchPhase::Started {
-                self.ui.trackpad_origin = self.ui.pointer.position;
+                self.ui.trackpad = self
+                    .ui
+                    .pointer
+                    .position
+                    .map(nori_ui::scale::ScrollGesture::new);
             }
             if phase != TouchPhase::Cancelled
-                && let Some(origin) = self.ui.trackpad_origin.or(self.ui.pointer.position)
+                && let Some(origin) = self
+                    .ui
+                    .trackpad
+                    .as_ref()
+                    .map(|g| g.origin)
+                    .or(self.ui.pointer.position)
             {
                 let delta = pixels.to_logical::<f32>(self.window().scale_factor());
                 if delta.x != 0. || delta.y != 0. {
@@ -1218,11 +1275,11 @@ impl App {
                 }
             }
             if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                self.ui.trackpad_origin = None;
+                self.ui.trackpad = None;
                 self.end_pull(phase == TouchPhase::Cancelled || self.ui.dialog.is_some());
             }
         } else {
-            self.ui.trackpad_origin = None;
+            self.ui.trackpad = None;
             self.scroll(delta);
         }
     }
@@ -1255,10 +1312,11 @@ impl App {
             match touch.phase {
                 TouchPhase::Moved => {
                     if let Some(origin) = self.ui.touch_scroll.horizontal_start(point)
-                        && let Some(Action::Property(index, _)) = self.ui.controls.hit(origin)
-                        && self.inspector_control(index).is_some_and(|control| {
-                            property::numeric(control.kind) && control.value_editable()
-                        })
+                        && (self.ui.controls.switch_at(origin).is_some()
+                            || matches!(self.ui.controls.hit(origin),
+                            Some(Action::Property(index,_)) if self.inspector_control(index).is_some_and(|control|{
+                                property::numeric(control.kind) && control.value_editable()
+                            })))
                     {
                         self.ui.touch_pointer = Some(id);
                         self.motion(origin);
@@ -1694,15 +1752,7 @@ impl App {
                 return;
             }
             if find
-                || searching
-                    && key == Key::Named(NamedKey::Escape)
-                    && (!self.appearance().style.sheet_style().sidebar_search
-                        || self.accepts_text()
-                        || self
-                            .ui
-                            .dialog
-                            .as_ref()
-                            .is_some_and(|d| !d.search_query.is_empty()))
+                || searching && key == Key::Named(NamedKey::Escape) && self.settings_search_active()
             {
                 self.toggle_settings_search();
                 return;
@@ -1962,7 +2012,9 @@ impl App {
                 .filter(|a| *a != Action::Entry)
                 .or_else(|| {
                     self.ui.dialog.as_ref().and_then(|dialog| {
-                        if dialog.input.is_some() && !dialog.choices.is_empty() {
+                        if dialog.location.is_some()
+                            || dialog.input.is_some() && !dialog.choices.is_empty()
+                        {
                             Some(Action::Choice(0))
                         } else if matches!(self.screen, Screen::Loading(_))
                             && key == Key::Named(NamedKey::Enter)
@@ -2175,7 +2227,7 @@ impl App {
                 delta,
                 self.inspector_limit,
                 self.appearance().style.scroll_behavior(),
-                self.ui.touch_scroll.owner().is_some() || self.ui.trackpad_origin.is_some(),
+                self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some(),
                 reveal || self.ui.auto_scroll.is_some(),
             );
             return true;
@@ -2187,15 +2239,19 @@ impl App {
     }
 
     fn drag_paint_size(&mut self, position: Vec2) {
-        if let Some(panel) = self
-            .ui
-            .dropdown
-            .as_ref()
-            .and_then(|popup| popup.state.bounds)
-            && let Some(size) = self.paint_size()
+        let Some(size) = self.paint_size() else {
+            return;
+        };
+        let minimum = size.minimum;
+        let span = size.maximum - minimum;
+        let page = size.page / span;
+        if span > 0.
+            && let Some(t) =
+                self.ui
+                    .controls
+                    .drag_slider(position, self.ui.modifiers.shift_key(), page)
         {
-            let t = nori_ui::scale::fraction_at(panel, Axis::Vertical, position.y);
-            self.set_paint_size(size.minimum + (size.maximum - size.minimum) * t);
+            self.set_paint_size(minimum + span * t);
         }
     }
 
@@ -2244,22 +2300,16 @@ impl App {
         if self.ui.controls.focused() == Some(Action::PaintSize)
             && let Some(size) = self.paint_size()
         {
-            let value = match key {
-                Key::Named(NamedKey::Home) => size.minimum,
-                Key::Named(NamedKey::End) => size.maximum,
-                Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => {
-                    return self.step_paint_size(1);
-                }
-                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => {
-                    return self.step_paint_size(-1);
-                }
-                Key::Named(NamedKey::PageDown) => size.value + size.page,
-                Key::Named(NamedKey::PageUp) => size.value - size.page,
-                Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                    self.close_dropdown();
-                    return;
-                }
-                _ => return,
+            if matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space)) {
+                self.close_dropdown();
+                return;
+            }
+            let value = match SliderMove::from_key(key, self.ui.modifiers.control_key(), true) {
+                Some(SliderMove::Start) => size.minimum,
+                Some(SliderMove::End) => size.maximum,
+                Some(SliderMove::Step(steps)) => return self.step_paint_size(steps),
+                Some(SliderMove::Page(pages)) => size.value + pages as f32 * size.page,
+                None => return,
             };
             self.set_paint_size(value);
             return;
@@ -2290,7 +2340,12 @@ impl App {
             Key::Named(NamedKey::Home) => (0..count).find(enabled),
             Key::Named(NamedKey::End) => (0..count).rev().find(enabled),
             Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                if let Some(index) = popup.state.highlighted.or_else(|| (0..count).find(enabled)) {
+                if let Some(index) = popup
+                    .state
+                    .highlighted
+                    .or(popup.selected.filter(enabled))
+                    .or_else(|| (0..count).find(enabled))
+                {
                     self.activate(Action::DropdownOption(index), event_loop);
                 }
                 return;
@@ -2372,10 +2427,8 @@ impl App {
 
     fn end_transport(&mut self) {
         self.ui.step_repeat = None;
-        if let Some(player) = self.ui.seeking.take()
-            && let Some(transport) = self.transport(player)
-        {
-            player_state::set_scrubbing(transport.state, false);
+        if let Some(mut seek) = self.ui.seeking.take() {
+            seek.flush();
         }
     }
 
@@ -2401,17 +2454,32 @@ impl App {
         true
     }
 
-    fn seek_at(&self, player: Player, x: f32) {
-        if let Some(transport) = self.transport(player)
-            && let Some(target) = self
+    fn seek_at(&mut self, position: Vec2) {
+        let Some(seek) = &mut self.ui.seeking else {
+            return;
+        };
+        let fraction = if seek.player == Player::Waveform {
+            let Some(target) = self
                 .ui
                 .controls
                 .targets()
                 .iter()
-                .find(|t| t.action == Action::Seek(player))
+                .find(|t| t.action == Action::Seek(seek.player))
+            else {
+                return;
+            };
+            let bounds = target.bounds;
+            ((position.x - bounds.left()) / bounds.width().max(1.)).clamp(0., 1.)
+        } else if let Some(value) =
+            self.ui
+                .controls
+                .drag_slider(position, self.ui.modifiers.shift_key(), seek.page)
         {
-            transport.seek(player, target.bounds, x);
-        }
+            value
+        } else {
+            return;
+        };
+        seek.pending = Some((fraction * seek.end as f32).round() as u64);
     }
 
     fn seek_key(&self, player: Player, key: &Key) -> bool {
@@ -2419,15 +2487,16 @@ impl App {
             return false;
         };
         let (frame, end) = transport.frames();
-        let next = match key {
-            Key::Named(NamedKey::Home) => 0,
-            Key::Named(NamedKey::End) => end,
-            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => frame.saturating_sub(1),
-            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => {
-                frame.saturating_add(1).min(end)
+        let next = match SliderMove::from_key(key, self.ui.modifiers.control_key(), false) {
+            Some(SliderMove::Start) => 0,
+            Some(SliderMove::End) => end,
+            Some(SliderMove::Step(steps)) => frame.saturating_add_signed(steps.into()),
+            Some(SliderMove::Page(pages)) => {
+                frame.saturating_add_signed(i64::from(pages) * transport.page_frames() as i64)
             }
-            _ => return false,
-        };
+            None => return false,
+        }
+        .min(end);
         transport.seek_frame(next);
         true
     }

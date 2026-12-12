@@ -14,6 +14,7 @@ pub enum CaptionStyle {
 pub struct HeaderStyle {
     pub height: f32,
     pub caption: CaptionStyle,
+    pub glass_actions: bool,
     pub button_size: Vec2,
     pub gap: f32,
     pub inset: f32,
@@ -26,13 +27,16 @@ pub enum DismissPlacement {
         radius: Radius,
         style: ButtonStyle,
     },
-    Footer {
-        height: f32,
-        inset: f32,
-        size: Vec2,
-        radius: Radius,
-        style: ButtonStyle,
-    },
+    LeadingClose,
+    Footer,
+}
+
+#[derive(Clone, Copy)]
+pub struct SheetFooter {
+    pub height: f32,
+    pub inset: f32,
+    pub size: Vec2,
+    pub radius: Radius,
 }
 
 #[derive(Clone, Copy)]
@@ -40,8 +44,10 @@ pub struct SheetStyle {
     pub navigation: crate::Timing,
     pub header_height: f32,
     pub dismiss: DismissPlacement,
+    pub footer: SheetFooter,
     pub margin: f32,
-    pub sidebar_search: bool,
+    pub sidebar_search: Option<f32>,
+    pub grouped_sidebar: bool,
     pub detail_opacity: f32,
     pub row_height: f32,
     pub search_button_size: f32,
@@ -60,7 +66,7 @@ impl Style {
                 10.,
             ),
             Self::MaterialExpressive => (
-                CaptionStyle::Symbolic(Radius::Style),
+                CaptionStyle::Symbolic(Radius::Full),
                 Vec2::splat(30.),
                 6.,
                 10.,
@@ -71,6 +77,7 @@ impl Style {
         HeaderStyle {
             height: 48.,
             caption,
+            glass_actions: self == Self::LiquidGlass,
             button_size,
             gap,
             inset,
@@ -79,25 +86,14 @@ impl Style {
 
     pub fn sheet_style(self) -> SheetStyle {
         let dismiss = match self {
-            Self::LiquidGlass => DismissPlacement::Footer {
-                height: 64.,
-                inset: 20.,
-                size: Vec2::new(64., 24.),
-                radius: Radius::Full,
-                style: ButtonStyle::PRIMARY,
-            },
+            Self::LiquidGlass => DismissPlacement::Footer,
             Self::Fluent => DismissPlacement::Header {
                 size: 32.,
                 radius: Radius::Fixed(4.),
                 style: ButtonStyle::TEXT,
             },
-            Self::MaterialExpressive => DismissPlacement::Header {
-                size: 40.,
-                radius: Radius::Full,
-                style: ButtonStyle::TEXT,
-            },
-            Self::Adwaita => DismissPlacement::Header {
-                size: 24.,
+            Self::MaterialExpressive | Self::Adwaita => DismissPlacement::Header {
+                size: self.header_style().button_size.x,
                 radius: Radius::Full,
                 style: ButtonStyle::SURFACE,
             },
@@ -115,15 +111,31 @@ impl Style {
                 46.
             },
             dismiss,
+            footer: if self == Self::LiquidGlass {
+                SheetFooter {
+                    height: 64.,
+                    inset: 20.,
+                    size: Vec2::new(64., 24.),
+                    radius: Radius::Full,
+                }
+            } else {
+                SheetFooter {
+                    height: 64.,
+                    inset: 16.,
+                    size: Vec2::new(80., 34.),
+                    radius: Radius::Style,
+                }
+            },
             margin: if self == Self::LiquidGlass { 32. } else { 18. },
-            sidebar_search: self == Self::LiquidGlass,
+            sidebar_search: match self {
+                Self::LiquidGlass => Some(28.),
+                Self::MaterialExpressive => Some(52.),
+                _ => None,
+            },
+            grouped_sidebar: self == Self::MaterialExpressive,
             detail_opacity: if self == Self::LiquidGlass { 0.90 } else { 0. },
             row_height: if self == Self::LiquidGlass { 38. } else { 52. },
-            search_button_size: if self == Self::MaterialExpressive {
-                40.
-            } else {
-                34.
-            },
+            search_button_size: 34.,
             search_radius: if self == Self::Adwaita {
                 Radius::Fixed(9.)
             } else {

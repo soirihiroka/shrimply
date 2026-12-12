@@ -296,6 +296,14 @@ impl App {
                 }
             }
             Action::Choice(index) => {
+                if self
+                    .ui
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|d| d.location.is_some())
+                {
+                    return self.location_action(index);
+                }
                 if self.begin_number_edit(action, false) {
                     return Ok(());
                 }
@@ -653,6 +661,13 @@ impl App {
         if self.close_dropdown() {
             return;
         }
+        if let Some(location) = self.ui.dialog.as_ref().and_then(|d| d.location.as_ref()) {
+            let cancel = location.request["cancel"].clone();
+            if let Err(error) = self.apply_settings_path(cancel, None) {
+                self.report(error);
+            }
+            return;
+        }
         if !self.ui.modal_parents.is_empty()
             && self.ui.dialog.as_ref().is_some_and(|d| {
                 d.settings_return.is_none() && !d.panel.as_ref().is_some_and(|p| p.server_config)
@@ -907,6 +922,10 @@ impl App {
             return Ok(());
         }
         match command {
+            Command::PreviewControls => {
+                shrimply_preview_render_core::playback::toolbar::ContextAction::ShowPreviewControls
+                    .activate(&self.active_editor()?.session.preferences);
+            }
             Command::Scope(mode) => self.active_editor()?.scope.select(mode),
             Command::RecoverScript(path, discard) => {
                 self.active_editor()?.code.recover(&path, discard)?;
@@ -1259,34 +1278,51 @@ impl App {
         if self.ui.dialog.is_some() {
             return false;
         }
-        if let Some((point, touch)) = requests.context_menu {
+        let mut choices = Vec::new();
+        let mut state = nori_ui::DropdownState::default();
+        let (point, button) = if let Some((point, touch)) = requests.context_menu {
             let menu = editor.timeline.prepare_context_menu_for_input(point, touch);
-            let choices = menu
-                .actions()
-                .filter(|item| item.enabled && context_supported(item.action))
-                .map(|item| Choice {
-                    selected: item.checked.unwrap_or(false),
-                    ..Choice::new(item.action.text(), Command::Timeline(item.action))
-                })
-                .collect::<Vec<_>>();
-            if !choices.is_empty() {
-                self.ui.dialog = Some(Dialog::new("Timeline", choices));
+            for section in &menu.sections {
+                state.section_before(choices.len());
+                for entry in section {
+                    if let timeline::ContextMenuEntry::Action(item) = *entry
+                        && context_supported(item.action)
+                    {
+                        choices.push(Choice {
+                            selected: item.checked.unwrap_or(false),
+                            ..Choice::new(menu.label(item), Command::Timeline(item.action))
+                                .enabled(item.enabled)
+                                .selector(item.key())
+                        });
+                    }
+                }
             }
+            (point, None)
         } else if let Some(request) = requests.track_add {
-            let choices = timeline::track_add_menu(request.key.kind)
-                .iter()
-                .filter_map(|entry| match entry {
-                    TrackAddMenuEntry::Action(action) => Some(Choice::new(
+            for entry in timeline::track_add_menu(request.key.kind) {
+                match entry {
+                    TrackAddMenuEntry::Action(action) => choices.push(Choice::new(
                         action.label(request.key.kind),
                         Command::Add(*action),
                     )),
-                    TrackAddMenuEntry::Separator => None,
-                })
-                .collect();
+                    TrackAddMenuEntry::Separator => state.section_before(choices.len()),
+                }
+            }
+            let anchor = (request.point, request.button_bounds);
             self.pending_add = Some(request);
-            self.ui.dialog = Some(Dialog::new("Add to track", choices));
-        }
-        self.ui.dialog.is_some()
+            anchor
+        } else {
+            return false;
+        };
+        let Some(tracks) = self.layout().and_then(|l| l.tracks) else {
+            return false;
+        };
+        let anchor = button.map_or_else(
+            || MenuAnchor::Context(tracks.min + point, None),
+            |bounds| MenuAnchor::Bounds(bounds.translated(tracks.min)),
+        );
+        self.command_menu(anchor, choices, state);
+        self.ui.dropdown.is_some()
     }
 
     pub(super) fn poll_export(&mut self) -> bool {

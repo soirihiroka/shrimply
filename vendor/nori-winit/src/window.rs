@@ -509,6 +509,9 @@ impl WindowHost {
     pub fn apply(&self, command: Command) -> Outcome {
         match command {
             Command::Minimize => self.native.set_minimized(true),
+            Command::Maximize if self.native.fullscreen().is_some() => {
+                self.native.set_fullscreen(None)
+            }
             Command::Maximize => self.native.set_maximized(!self.native.is_maximized()),
             Command::Close => return Outcome::CloseRequested,
         }

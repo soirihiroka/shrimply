@@ -18,6 +18,7 @@ pub struct Button<'a, A> {
     pub(crate) progress: Option<crate::Progress>,
     pub(crate) tooltip: Option<&'a str>,
     pub(crate) radius: Radius,
+    pub(crate) inset: crate::canvas::Vec2,
     pub(crate) on_middle: Option<Rc<dyn Fn(crate::canvas::Vec2) -> bool>>,
     pub(crate) on_click: Option<Rc<dyn Fn()>>,
     pub(crate) role: crate::Role,
@@ -37,6 +38,7 @@ impl<'a, A> Button<'a, A> {
             progress: None,
             tooltip: None,
             radius: Radius::Style,
+            inset: crate::canvas::Vec2::ZERO,
             on_middle: None,
             on_click: None,
             role: crate::Role::Button,
@@ -70,6 +72,11 @@ impl<'a, A> Button<'a, A> {
     }
     pub fn radius(mut self, radius: Radius) -> Self {
         self.radius = radius;
+        self
+    }
+    /// Inset the painted button while retaining its entire input and hover area.
+    pub fn inset(mut self, inset: crate::canvas::Vec2) -> Self {
+        self.inset = inset;
         self
     }
     pub fn on_middle_click(

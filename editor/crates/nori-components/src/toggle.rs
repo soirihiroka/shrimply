@@ -1,6 +1,6 @@
 use crate::{
     Component, Frame, Theme,
-    canvas::{Color, Rect, Stroke, StrokeKind, Vec2, ika_rect, vec2},
+    canvas::{Rect, Stroke, StrokeKind, Vec2, vec2},
 };
 use std::hash::Hash;
 
@@ -75,7 +75,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let state = frame.control_state(self.action, bounds, self.checked, self.disabled);
         let mut style = frame.theme.switch_style(state);
-        let (position, press, hover) = frame.control_transitions(
+        let (position, press, _) = frame.control_transitions(
             self.action,
             self.label,
             state,
@@ -97,7 +97,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
             } else {
                 1. - position
             };
-            if style.glass || style.icon.is_some() {
+            if style.glass.is_some() || style.icon.is_some() {
                 style.track = other.track.lerp(style.track, progress);
                 style.thumb = other.thumb.lerp(style.thumb, progress);
                 if let (Some(from), Some(to)) = (other.icon, style.icon) {
@@ -119,7 +119,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
         let radius = track.height() * 0.5;
         let thumb_radius = style.thumb_size * scale * 0.5;
         let thumb_center = vec2(
-            track.left() + style.padding * scale + thumb_radius + position * style.travel * scale,
+            track.center().x + (position - 0.5) * style.travel * scale,
             track.center().y,
         );
         let canvas = frame.painter.canvas();
@@ -136,37 +136,10 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
             );
         }
         frame.painter.rect_filled(track, radius, style.state_layer);
-        if style.glass {
-            use ika::gpu::scene::materials::Glass;
-            let lift = press.max(4. * position * (1. - position)).max(0.12 * hover);
-            let center = vec2(
-                track.center().x + (position - 0.5) * 14. * scale,
-                track.center().y,
-            );
-            let size = vec2(20. + 8. * lift, style.thumb_size + 6. * lift) * scale;
-            let lens = Rect::from_center_size(center, size);
-            let corners = ika::draw::Corners::Round(size.y * 0.5);
-            let pixel_scale = canvas.pixel_scale().x * scale;
-            canvas.outer_shadow(
-                ika_rect(lens),
-                size.y * 0.5,
-                scale,
-                1.5 * scale,
-                Color::<f32>::BLACK.alpha_multiply(0.24),
-            );
-            let glass = Glass {
-                corners,
-                tint: style.thumb.alpha_multiply(0.92 - 0.64 * lift),
-                blur: 0.,
-                refraction: (1. + 3. * lift) * pixel_scale,
-            };
-            canvas.material(ika_rect(lens), corners, glass.material());
-            canvas.border(
-                ika_rect(lens),
-                corners,
-                scale,
-                style.thumb.alpha_multiply(0.66),
-            );
+        if let Some(glass) = style.glass {
+            let lens = Rect::from_center_size(thumb_center, glass.size(press) * scale);
+            crate::GlassHandle::new(glass, style.thumb, press, state.pressed)
+                .paint(canvas, lens, scale);
         } else {
             if let Some(shadow) = style.shadow {
                 canvas.blur(shadow.sigma * scale, || {

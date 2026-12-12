@@ -12,17 +12,12 @@ pub(super) fn draw(
     body: Rect,
     pointer: Pointer,
 ) {
-    let style = ui.theme.sheet_style();
-    // A footer sheet has no empty title strip above the application icon.
-    let footer = matches!(
-        style.dismiss,
-        nori_ui::theme::DismissPlacement::Footer { .. }
-    );
-    let height = if footer {
-        12. + 134. + 64. + 57. + style.row_height * 4. + 3. * 18. + 64.
-    } else {
-        580.
+    let style = ui.theme.about_style();
+    let chrome = match style.dismiss {
+        nori_ui::theme::DismissPlacement::Footer => style.footer.height,
+        _ => style.header_height,
     };
+    let height = chrome + 12. + 134. + 64. + 57. + style.row_height * 4. + 3. * 18.;
     Modal::new(vec2(360., height))
         .background(ui.colors().background)
         .opening_elapsed(dialog.opened_at.elapsed())
@@ -50,19 +45,26 @@ pub(super) fn draw(
 }
 
 fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
-    let sheet = nori_ui::Sheet::show(ui, panel, panel, page == About::Overview, Action::Dismiss);
-    let header = sheet.header;
+    let sheet = nori_ui::Sheet::with_response(
+        ui,
+        panel,
+        panel,
+        page == About::Overview,
+        Action::Dismiss,
+        nori_ui::SheetResponse::About,
+    );
+    let mut header = sheet.header;
     let fg = ui.theme.colors.window_fg;
     let main = page == About::Overview;
     dialog.focus_order.clear();
     if !main {
         ui.draw(
             Button::new("Back", Action::Choice(0)).child(Icon::new("go-previous-symbolic")),
-            Rect::from_center_size(
-                vec2(panel.left() + header.height() * 0.5, header.center().y),
-                Vec2::splat(34.),
-            ),
+            Rect::from_center_size(sheet.leading.center(), Vec2::splat(34.)),
         );
+        let clearance = sheet.leading.right() - panel.left();
+        header.min.x = header.left().max(sheet.leading.right());
+        header.max.x = header.right().min(panel.right() - clearance);
         nori_ui::Sheet::title(ui, header, &dialog.title, ui.colors().background);
     }
     for action in [Action::Choice(0), Action::Dismiss] {
@@ -78,7 +80,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
     let origin = viewport.top() - dialog.scroll.offset;
     let mut y = origin + if main { 12. } else { 18. };
     let group = RowGroup::new(&ui.theme);
-    let row_height = ui.theme.sheet_style().row_height;
+    let row_height = ui.theme.about_style().row_height;
     ui.with_clip(viewport, |ui| {
         if main {
             let center = panel.center().x;
@@ -106,7 +108,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
             ui.draw(
                 Button::new(version, Action::Choice(0))
                     .radius(Radius::Full)
-                    .style(ButtonStyle::TEXT)
+                    .style(ButtonStyle::SURFACE)
                     .color(ButtonColor::Primary),
                 Rect::from_center_size(
                     vec2(center, y + 18.),

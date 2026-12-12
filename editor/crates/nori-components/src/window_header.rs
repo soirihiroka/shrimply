@@ -222,7 +222,7 @@ impl<'a> WindowHeader<'a> {
                     }
                     CaptionStyle::TrafficLights => {
                         let show = ui.pointer.position.is_some_and(|p| region.contains(p));
-                        traffic_button(ui, label, id, action, bounds, show);
+                        traffic_button(ui, label, id, action, bounds, show, maximized);
                     }
                     CaptionStyle::Symbolic(radius) => {
                         let button = Button::new(label, id)
@@ -236,13 +236,32 @@ impl<'a> WindowHeader<'a> {
     }
 }
 
-fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
+impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
+    /// Give a related set of toolbar actions one shared surface, keeping
+    /// each button's pointer, keyboard and accessibility target independent.
+    pub fn action_group(&self, bounds: Rect) -> Radius {
+        if !self.theme.header_style().glass_actions {
+            return Radius::Style;
+        }
+        let panel = bounds.outset(Vec2::splat(2.));
+        crate::glass_handle::paint_lens(
+            self.painter.canvas(),
+            crate::canvas::ika_rect(panel),
+            self.colors().panel.alpha_multiply(0.18),
+            nori_theme::GlassHandleStyle::LIQUID.refraction,
+        );
+        Radius::Full
+    }
+}
+
+pub(super) fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
     ui: &mut Frame<'_, A, T>,
     label: &str,
     id: A,
     action: Caption,
     bounds: Rect,
     show: bool,
+    restore: bool,
 ) {
     let active = ui.controls.window_active || show;
     let state = ui.control_state(id, bounds, false, false);
@@ -278,9 +297,13 @@ fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
             Caption::Minimize => painter.line_segment([p(-3.5, 0.), p(3.5, 0.)], pen),
             Caption::Maximize => {
                 for sign in [-1., 1.] {
-                    let edge = 3. * sign;
+                    let (edge, tip) = if restore {
+                        (0.5 * sign, 3.5 * sign)
+                    } else {
+                        (3. * sign, -sign)
+                    };
                     painter.convex_polygon(
-                        &[p(edge, edge), p(-sign, edge), p(edge, -sign)],
+                        &[p(edge, edge), p(tip, edge), p(edge, tip)],
                         pen.color,
                         Stroke::new(0., Color::TRANSPARENT),
                     );

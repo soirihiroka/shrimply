@@ -51,7 +51,7 @@ pub fn toolbar<A: Copy + Hash + Eq + 'static, P: Clone + PartialEq + 'static>(
                 for (index, &tool) in section.iter().enumerate() {
                     let tools = tools.clone();
                     let button = Button::new(&labels[index], action(section_start + index))
-                        .style(ButtonStyle::TEXT)
+                        .style(ButtonStyle::TOOL)
                         .selected(selected == Some(index))
                         .on_click(move || tool.activate(&tools));
                     ui.draw(

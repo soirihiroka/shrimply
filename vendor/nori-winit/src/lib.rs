@@ -3,6 +3,7 @@
 pub mod accessibility;
 pub mod popup;
 mod resize;
+pub mod slider;
 mod window;
 #[cfg(target_os = "linux")]
 mod x11;

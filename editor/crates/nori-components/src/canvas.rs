@@ -651,10 +651,19 @@ impl<'a> TimelinePainter<'a> {
             return;
         }
         let transform = self.canvas.local_to_device();
+        let aligned = transform.matrix2.x_axis.y == 0.0 && transform.matrix2.y_axis.x == 0.0;
+        let mut origin = origin;
+        if aligned && transform.matrix2.y_axis.y > 0. {
+            // Like GSK, align the baseline in device pixels, preserving the
+            // shaped horizontal advances and fractional scrolling position.
+            let baseline = transform
+                .transform_point2(origin + Vec2::Y * portable::first_baseline(&layout.paragraph))
+                .y;
+            origin.y += (baseline.round() - baseline) / transform.matrix2.y_axis.y;
+        }
         self.canvas.save();
         self.canvas.translate(origin);
         let scale = self.canvas.pixel_scale();
-        let aligned = transform.matrix2.x_axis.y == 0.0 && transform.matrix2.y_axis.x == 0.0;
         let lcd = SUBPIXEL_ORDER
             .get()
             .zip(self.text_background)
@@ -671,8 +680,9 @@ impl<'a> TimelinePainter<'a> {
                         .is_none_or(|prepared| prepared.scale != required_scale)
                     {
                         let scale = required_scale;
-                        let fill = PreparedFill::new(&outline.path, FillRule::NonZero, scale)
-                            .expect("tessellate UI text");
+                        let fill =
+                            PreparedFill::for_coverage(&outline.path, FillRule::NonZero, scale)
+                                .expect("tessellate UI text");
                         let coverage = fill.coverage_tile(scale);
                         *mesh = Some(PreparedTextOutline {
                             scale,

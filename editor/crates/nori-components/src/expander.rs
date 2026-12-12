@@ -10,7 +10,7 @@ use std::hash::Hash;
 pub struct Expander {
     suffix: f32,
     wrap: bool,
-    accented: bool,
+    selected: bool,
 }
 
 impl Expander {
@@ -24,13 +24,13 @@ impl Expander {
         let available = (width - Self::PAD * 2.).max(0.);
         Self {
             suffix: suffix.min(available),
-            accented: false,
+            selected: false,
             wrap: suffix > 0. && available - suffix < 3. * Self::BUTTON,
         }
     }
 
-    pub fn accented(mut self, accented: bool) -> Self {
-        self.accented = accented;
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
         self
     }
 
@@ -56,7 +56,7 @@ impl Expander {
         suffix: impl FnOnce(&mut Frame<'_, A, T>, Rect),
         body: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
-        let group = RowGroup::new(&ui.theme);
+        let group = RowGroup::new(&ui.theme).selected(self.selected);
         group.card(ui, bounds, true, |ui, _| {
             let area = bounds;
             let x = area.left() + Self::PAD;
@@ -77,11 +77,10 @@ impl Expander {
             );
             let left = x + Self::BUTTON + Self::GAP;
             if left < end {
-                let mut label = Label::new(title).font(FontId::body().semibold());
-                if self.accented {
-                    label = label.color(ui.theme.palette().primary);
-                }
-                ui.draw(label, Rect::from_xywh(left, y, end - left, Self::BUTTON));
+                ui.draw(
+                    Label::new(title).font(FontId::body().semibold()),
+                    Rect::from_xywh(left, y, end - left, Self::BUTTON),
+                );
             }
             if self.suffix > 0. {
                 let top = area.top() + self.header_height() - (Self::HEIGHT + Self::BUTTON) * 0.5;

@@ -13,6 +13,14 @@ pub struct Glass {
 }
 
 impl Glass {
+    /// Refract across the full curved cross-section of a capsule, including
+    /// its center. Large panels instead keep a flat reading surface.
+    pub fn lens(self) -> Material<'static> {
+        let mut material = self.material();
+        material.inputs[2][0] = 1.;
+        material
+    }
+
     pub fn material(self) -> Material<'static> {
         let (radius, continuous) = match self.corners {
             Corners::Round(radius) => (radius, 0.),

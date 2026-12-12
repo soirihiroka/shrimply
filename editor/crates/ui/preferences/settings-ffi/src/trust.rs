@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub(super) struct Sources {
-    pending: Option<(String, Kind)>,
+    pending: Option<(String, Option<Kind>)>,
     dialog: Option<Value>,
 }
 
 impl Sources {
     pub fn decorate(&self, document: &mut Value) {
-        document["source_picker"]=self.pending.as_ref().map(|(id,kind)|json!({"id":id,"folder":*kind==Kind::Folder,"title":text("Add trusted source"),"accept_label":text("Trust"),
+        document["source_picker"]=self.pending.as_ref().map(|(id,kind)|json!({"id":id,"folder":*kind==Some(Kind::Folder),"mixed":kind.is_none(),"title":text("Add trusted source"),"accept_label":text("Trust"),
             "complete":{"action":"trust_add","picker":id},"cancel":{"action":"trust_cancel","picker":id}})).unwrap_or(Value::Null);
         document["dialog"] = self.dialog.clone().unwrap_or(Value::Null);
     }
@@ -26,18 +26,34 @@ impl Sources {
             .as_str()
             .ok_or("Trust action is required")?
         {
-            "trust_pick" => self.pending = Some((uuid::Uuid::new_v4().to_string(), kind(request)?)),
+            "trust_pick" => {
+                let filter = if request["kind"] == "any" {
+                    None
+                } else {
+                    Some(kind(request)?)
+                };
+                self.pending = Some((uuid::Uuid::new_v4().to_string(), filter));
+            }
             "trust_cancel" | "trust_add" => {
                 let (id, kind) = self.pending.as_ref().ok_or("The source picker is closed")?;
                 if request["picker"] != *id {
                     return Err("The source picker changed".into());
                 }
                 let kind = *kind;
-                self.pending = None;
                 if request["action"] == "trust_add" {
                     let path = path.ok_or_else(||text("Open the source project before trusting files in its managed copy.").into_owned())?;
-                    shrimply_trust_core::approve_source(path, kind)?;
+                    let metadata = path.metadata().map_err(|err| err.to_string())?;
+                    let selected = if metadata.is_dir() {
+                        Kind::Folder
+                    } else {
+                        Kind::File
+                    };
+                    if kind.is_some_and(|expected| expected != selected) {
+                        return Err("The selected source changed type".into());
+                    }
+                    shrimply_trust_core::approve_source(path, selected)?;
                 }
+                self.pending = None;
             }
             action @ ("trust_remove" | "trust_info" | "trust_show") => {
                 let kind = kind(request)?;
@@ -121,6 +137,7 @@ impl Sources {
             "add":{
                 "label":text("Add source"),"title":text("Add trusted source"),
                 "body":text(shrimply_trust_core::EXPLANATION),
+                "mixed_picker":{"action":"trust_pick","kind":"any"},
                 "choices":[
                     {"label":text("Choose File"),"command":{"action":"trust_pick","kind":"file"}},
                     {"label":text("Choose Folder"),"command":{"action":"trust_pick","kind":"folder"}}

@@ -19,6 +19,7 @@ enum Sample {
     Spin,
     Search,
     Overshoot,
+    Slider(f32),
 }
 
 impl Sample {
@@ -30,6 +31,19 @@ impl Sample {
         selected: bool,
     ) {
         match self {
+            Self::Slider(fraction) => ui.draw(
+                nori_components::scale::Scale {
+                    label: "Playback",
+                    action: 0,
+                    axis: if rect.width() >= rect.height() {
+                        nori::split::Axis::Horizontal
+                    } else {
+                        nori::split::Axis::Vertical
+                    },
+                    fraction,
+                },
+                rect,
+            ),
             Self::Button => ui.draw(
                 Button::new("Check Connection", 0)
                     .selected(selected)
@@ -82,15 +96,20 @@ impl Sample {
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let name = args.next().unwrap_or_else(|| "switch".into());
-    let (sample, width, height) = match name.as_str() {
+    let (mut sample, width, height) = match name.as_str() {
         "button" => (Sample::Button, 180, 34),
         "search" => (Sample::Search, 232, 34),
         "radio" => (Sample::Radio, 52, 52),
         "switch" => (Sample::Switch, 354, 52),
         "combo" => (Sample::Combo, 354, 52),
         "spin" => (Sample::Spin, 354, 52),
+        "slider" => (Sample::Slider(0.4), 320, 48),
         "overshoot" => (Sample::Overshoot, 400, 100),
-        _ => return Err("Choose button, search, radio, switch, combo, spin or overshoot".into()),
+        _ => {
+            return Err(
+                "Choose button, search, radio, switch, combo, spin, slider or overshoot".into(),
+            );
+        }
     };
     let style =
         Style::from_id(&args.next().unwrap_or_else(|| "adwaita".into())).ok_or("Unknown theme")?;
@@ -115,6 +134,15 @@ fn main() -> Result<(), String> {
     let path = args
         .next()
         .unwrap_or_else(|| format!("target/nori-{name}.png"));
+    if let Sample::Slider(value) = &mut sample {
+        if let Some(input) = args.next() {
+            *value = input
+                .parse::<f32>()
+                .ok()
+                .filter(|v| (0.0..=1.0).contains(v))
+                .ok_or("Expected slider value in [0, 1]")?;
+        }
+    }
     let theme = ResolvedTheme::new(style, dark);
     let runtime = Runtime::new(|| {});
     let mut tree = Tree::new(

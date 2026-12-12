@@ -93,6 +93,7 @@ pub(crate) struct Popup {
     xdg: xdg_surface::XdgSurface,
     popup: xdg_popup::XdgPopup,
     viewport: wp_viewport::WpViewport,
+    compositor: wl_compositor::WlCompositor,
     dispatch: Mutex<(EventQueue<State>, State)>,
 }
 
@@ -135,14 +136,26 @@ impl Popup {
         let bottom = (anchor.bottom().ceil() as i32).clamp(top + 1, max_y);
         // Reserve the arrow inside the popup geometry. An offset alone
         // is not reflected when the compositor flips the anchor.
+        let overlaps = panel.top() < anchor.bottom() && panel.bottom() > anchor.top();
         let gap = (panel.top() - anchor.bottom()).round().max(0.) as i32;
         positioner.set_size(width, height + gap);
         positioner.set_anchor_rect(left, top, right - left, bottom - top);
         positioner.set_anchor(xdg_positioner::Anchor::Bottom);
         positioner.set_gravity(xdg_positioner::Gravity::Bottom);
-        positioner.set_offset(panel.center().x.round() as i32 - (right + left) / 2, 0);
+        // An over-selection menu must preserve the signed displacement of
+        // the selected row. Only slide it if it would cross an output edge.
+        let dy = if overlaps {
+            panel.top().round() as i32 - bottom
+        } else {
+            0
+        };
+        positioner.set_offset(panel.center().x.round() as i32 - (right + left) / 2, dy);
         use xdg_positioner::ConstraintAdjustment as Adjust;
-        positioner.set_constraint_adjustment(Adjust::SlideX | Adjust::FlipY | Adjust::SlideY);
+        let mut adjust = Adjust::SlideX | Adjust::SlideY;
+        if !overlaps {
+            adjust |= Adjust::FlipY;
+        }
+        positioner.set_constraint_adjustment(adjust);
         let popup = xdg.get_popup(Some(&objects.xdg), &positioner, &qh, ());
         positioner.destroy();
         surface.commit();
@@ -156,6 +169,7 @@ impl Popup {
             xdg,
             popup,
             viewport,
+            compositor,
             dispatch: Mutex::new((queue, state)),
         };
         configured.map_err(|e| e.to_string())?;
@@ -171,10 +185,6 @@ impl Popup {
             width,
             height + gap,
         );
-        let region = compositor.create_region(&qh, ());
-        region.add(margin, margin, width, height);
-        host.surface.set_input_region(Some(&region));
-        region.destroy();
         let data = host.surface.data::<PopupData>().expect("popup surface");
         *data.offset.lock().unwrap() = ((x + inset - margin) as f64, (y + inset - margin) as f64);
         Ok((
@@ -182,6 +192,19 @@ impl Popup {
             Rect::from_xywh(x as f32, y as f32, width as f32, height as f32),
         ))
     }
+    pub fn input_region(&self, visible: Rect, panel: Rect, margin: i32) {
+        let qh = self.dispatch.lock().unwrap().0.handle();
+        let region = self.compositor.create_region(&qh, ());
+        region.add(
+            margin,
+            margin + (visible.top() - panel.top()) as i32,
+            visible.width() as i32,
+            visible.height() as i32,
+        );
+        self.surface.set_input_region(Some(&region));
+        region.destroy();
+    }
+
     pub fn closed(&self) -> bool {
         let mut dispatch = self.dispatch.lock().unwrap();
         let (queue, state) = &mut *dispatch;

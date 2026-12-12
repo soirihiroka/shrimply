@@ -9,13 +9,20 @@ use std::hash::Hash;
 
 pub struct RowGroup {
     style: nori_theme::RowGroupStyle,
+    selected: bool,
 }
 
 impl RowGroup {
     pub fn new(theme: &impl Theme) -> Self {
         Self {
             style: theme.row_group_style(),
+            selected: false,
         }
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
     }
 
     /// Form fields can supply their own container and focus indicator.
@@ -124,5 +131,13 @@ impl RowGroup {
                 .rect_filled(card, self.style.outer, self.style.fill);
         }
         ui.with_rounded_clip(card, self.style.outer, |ui| draw(ui, content));
+        if self.selected && visible {
+            ui.painter.rect_stroke(
+                card,
+                self.style.outer,
+                crate::canvas::Stroke::new(1., ui.theme.palette().border),
+                crate::canvas::StrokeKind::Inside,
+            );
+        }
     }
 }

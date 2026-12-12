@@ -168,15 +168,54 @@ pub struct Transport<'a> {
     pub range: Option<[Time; 2]>,
 }
 
+/// Freeze the clip range for the gesture. A seek can move the playhead
+/// across cuts, so resolving the inspector's current clip again is incorrect.
+pub struct SeekDrag {
+    pub player: Player,
+    pub end: u64,
+    pub page: f32,
+    pub pending: Option<u64>,
+    state: player_state::SharedPlayerState,
+    range: Option<[Time; 2]>,
+}
+
+impl SeekDrag {
+    pub fn flush(&mut self) {
+        if let Some(frame) = self.pending.take() {
+            Transport {
+                state: &self.state,
+                range: self.range,
+            }
+            .seek_frame(frame);
+        }
+    }
+}
+
+impl Drop for SeekDrag {
+    fn drop(&mut self) {
+        player_state::set_scrubbing(&self.state, false);
+    }
+}
+
 impl Transport<'_> {
-    pub fn seek(&self, player: Player, bounds: Rect, x: f32) {
-        let (_, count) = self.frames();
-        let fraction = if player == Player::Waveform {
-            ((x - bounds.left()) / bounds.width().max(1.)).clamp(0., 1.)
-        } else {
-            nori_ui::scale::fraction_at(bounds, nori::split::Axis::Horizontal, x)
-        };
-        self.seek_frame((fraction * count as f32).round() as u64);
+    pub fn begin_seek(&self, player: Player) -> SeekDrag {
+        let end = self.frames().1;
+        player_state::set_scrubbing(self.state, true);
+        SeekDrag {
+            player,
+            end,
+            page: self.page_frames() as f32 / end.max(1) as f32,
+            pending: None,
+            state: self.state.clone(),
+            range: self.range,
+        }
+    }
+
+    // GtkScale::with_range sets the page increment to ten 10ms steps.
+    pub fn page_frames(&self) -> u64 {
+        Time::from_fraction(1, 10)
+            .as_frame(player_state::snapshot(self.state).frame_rate)
+            .max(1)
     }
 
     pub fn frames(&self) -> (u64, u64) {

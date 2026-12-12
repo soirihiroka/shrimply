@@ -59,7 +59,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                 trigger.width() - arrow_size - 6. - font.semibold().width(self.value).ceil();
             (label, trigger, (available * 0.5).clamp(4., 10.))
         } else {
-            let padding = if style.framed_trigger { 8. } else { 0. };
+            let padding = style.trigger_padding;
             let width = (font.width(self.value).ceil() + arrow_size + 6. + 2. * padding)
                 .min(content.width() * 0.62);
             let [label, trigger] = row(

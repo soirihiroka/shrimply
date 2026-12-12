@@ -113,14 +113,15 @@ pub fn lower(window: &Window) {
     }
 }
 
-/// X servers without a compositor have no per-pixel alpha. Install a
-/// bounding region once, before mapping, so the pointer has a visible tip
-/// and transparent corners don't intercept clicks.
+/// Without per-pixel alpha, the input shape also clips the visible surface.
 pub fn shape_popup(
+    conn: &RustConnection,
     window: &Window,
     panel: panko_geometry::Rect,
     arrow: Option<panko_geometry::Rect>,
     radius: f32,
+    composited: bool,
+    initial: bool,
 ) -> Result<(), String> {
     use x11rb::protocol::{
         shape::{ConnectionExt as _, SK, SO},
@@ -130,7 +131,6 @@ pub fn shape_popup(
     else {
         return Err("Expected an X11 window".into());
     };
-    let (conn, _) = x11rb::connect(None).map_err(|e| e.to_string())?;
     let mut rects = Vec::new();
     let mut band = |center: f32, width: f32, y: f32, height: f32| {
         let x = (center - width * 0.5).round();
@@ -180,16 +180,23 @@ pub fn shape_popup(
             );
         }
     }
-    conn.shape_rectangles(
-        SO::SET,
-        SK::BOUNDING,
-        ClipOrdering::UNSORTED,
-        handle.window as u32,
-        0,
-        0,
-        &rects,
-    )
-    .map_err(|e| e.to_string())?
-    .check()
-    .map_err(|e| e.to_string())
+    let request = conn
+        .shape_rectangles(
+            SO::SET,
+            if composited { SK::INPUT } else { SK::BOUNDING },
+            ClipOrdering::UNSORTED,
+            handle.window as u32,
+            0,
+            0,
+            &rects,
+        )
+        .map_err(|e| e.to_string())?;
+    if initial {
+        request.check().map_err(|e| e.to_string())
+    } else {
+        // The shape extension and window have already been validated.
+        // Do not wait for the X server on every frame of a transition.
+        request.ignore_error();
+        conn.flush().map_err(|e| e.to_string())
+    }
 }
