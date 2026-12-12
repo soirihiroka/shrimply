@@ -5,6 +5,7 @@ use panko_core::{
     fraction_is_finite,
 };
 
+pub const PICKER_COLUMN_WIDTH: i32 = 12;
 pub const DEFAULT_DRAG_PIXELS: f64 = 3.0;
 pub const DRAG_THRESHOLD_PIXELS: f64 = 2.0;
 pub const MAX_DRAG_STEPS: i64 = 1_000_000;

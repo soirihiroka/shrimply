@@ -2,11 +2,11 @@ use std::any::Any;
 
 use panko::Vec2;
 pub use shrimply_paint_edit_nori::{
-    DEFAULT_PAINT_ERASER_SCALE, PAINT_PREVIEW_STATE, PaintPreviewState,
+    DEFAULT_PAINT_ERASER_SCALE, PAINT_PREVIEW_FACET, PAINT_PREVIEW_STATE, PaintPreviewState,
 };
 use shrimply_paint_edit_nori::{
-    PAINT_PREVIEW_FACET, PaintOnionFrame, PaintPreviewRender, ResolvedPathOffset,
-    ResolvedShakyPath, preview_provider as paint_preview_provider, resolve_onion_frame,
+    PaintOnionFrame, PaintPreviewRender, ResolvedPathOffset, ResolvedShakyPath,
+    preview_provider as paint_preview_provider, resolve_onion_frame,
 };
 use shrimply_preview_provider_nori::drawing::CanvasOperation;
 use shrimply_preview_provider_nori::{

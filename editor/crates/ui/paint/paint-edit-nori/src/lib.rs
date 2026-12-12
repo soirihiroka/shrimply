@@ -34,48 +34,56 @@ pub fn append_samples(
     width_scale: f32,
     color_index: usize,
 ) -> AppendResult {
-    let samples: Vec<_> = samples.iter().copied().filter_map(normalize).collect();
-    if samples.is_empty() {
-        return AppendResult {
-            changed: false,
-            stroke_id: active_stroke,
-        };
+    let stroke = append_points(
+        drawing,
+        revision,
+        active_stroke,
+        samples.iter().copied(),
+        width_scale,
+        color_index,
+    );
+    AppendResult {
+        changed: stroke.is_some(),
+        stroke_id: stroke.map(|stroke| stroke.id).or(active_stroke),
     }
+}
 
-    let stroke_id = if let Some(stroke_id) = active_stroke {
+/// Return the modified stroke so a live preview can consume only the new points.
+fn append_points<'a>(
+    drawing: &'a mut PaintDrawing,
+    revision: &mut u64,
+    active_stroke: Option<Uuid>,
+    samples: impl Iterator<Item = PaintPoint>,
+    width_scale: f32,
+    color_index: usize,
+) -> Option<&'a PaintStroke> {
+    let mut samples = samples.filter_map(normalize).peekable();
+    samples.peek()?;
+    let stroke = if let Some(stroke_id) = active_stroke {
+        // New strokes are appended at the end of the drawing.
         let stroke = drawing
             .strokes
             .iter_mut()
+            .rev()
             .find(|stroke| stroke.id == stroke_id)
             .expect("active paint stroke is missing");
-        let changed = append_distinct(&mut stroke.points, &samples);
-        if changed {
-            bump_revision(revision);
+        if !append_distinct(&mut stroke.points, samples) {
+            return None;
         }
-        return AppendResult {
-            changed,
-            stroke_id: Some(stroke_id),
-        };
+        stroke
     } else {
         if !width_scale.is_finite() || width_scale < 0.0 {
-            return AppendResult {
-                changed: false,
-                stroke_id: None,
-            };
+            return None;
         }
         let mut points = Vec::new();
-        append_distinct(&mut points, &samples);
-        let stroke = PaintStroke::new(points, width_scale, color_index);
-        let stroke_id = stroke.id;
-        drawing.strokes.push(stroke);
-        stroke_id
+        append_distinct(&mut points, samples);
+        drawing
+            .strokes
+            .push(PaintStroke::new(points, width_scale, color_index));
+        drawing.strokes.last_mut().unwrap()
     };
-
     bump_revision(revision);
-    AppendResult {
-        changed: true,
-        stroke_id: Some(stroke_id),
-    }
+    Some(stroke)
 }
 
 /// Erases every raw centerline interval covered by a swept circular eraser.
@@ -369,9 +377,12 @@ fn normalize(mut point: PaintPoint) -> Option<PaintPoint> {
     Some(point)
 }
 
-fn append_distinct(points: &mut Vec<PaintPoint>, samples: &[PaintPoint]) -> bool {
+fn append_distinct(
+    points: &mut Vec<PaintPoint>,
+    samples: impl Iterator<Item = PaintPoint>,
+) -> bool {
     let mut changed = false;
-    for &sample in samples {
+    for sample in samples {
         if points.last().is_some_and(|previous| *previous == sample) {
             continue;
         }

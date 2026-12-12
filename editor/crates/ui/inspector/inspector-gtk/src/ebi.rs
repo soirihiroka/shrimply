@@ -9,7 +9,7 @@ use shrimply_components_nori::{
 use shrimply_inspector_core::{
     InspectorTarget,
     list::InspectorListState,
-    video::ebi_inspection::{Inspection, Node, Source},
+    video::ebi_inspection::{Inspection, Node, Row, Source},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -213,22 +213,6 @@ fn status(text: &str) -> gtk::Label {
 const ROW: i32 = ROW_HEIGHT as i32;
 const MAX_ROWS: i32 = 13;
 
-struct Row {
-    node: Arc<Node>,
-    key: String,
-    depth: usize,
-    expanded: bool,
-}
-
-impl Row {
-    fn label(&self) -> String {
-        match &self.node.detail {
-            Some(detail) => format!("{}  {detail}", self.node.label),
-            None => self.node.label.clone(),
-        }
-    }
-}
-
 struct Tree {
     root: Arc<Node>,
     rows: Vec<Row>,
@@ -238,57 +222,22 @@ struct Tree {
 
 impl Tree {
     fn rebuild(&mut self) {
-        fn append(
-            rows: &mut Vec<Row>,
-            node: &Arc<Node>,
-            key: String,
-            depth: usize,
-            state: &InspectorListState,
-            target: &InspectorTarget,
-        ) {
-            let expanded = !node.children.is_empty()
-                && state.expanded_or(target, &key, depth < 2 || key == "ebi-tree/1/0");
-            rows.push(Row {
-                node: node.clone(),
-                key: key.clone(),
-                depth,
-                expanded,
-            });
-            if expanded {
-                for (index, child) in node.children.iter().enumerate() {
-                    append(
-                        rows,
-                        child,
-                        format!("{key}/{index}"),
-                        depth + 1,
-                        state,
-                        target,
-                    );
-                }
-            }
-        }
-        self.rows.clear();
-        append(
+        Row::rebuild(
             &mut self.rows,
             &self.root,
-            "ebi-tree".into(),
-            0,
             &self.state.borrow(),
             &self.target,
         );
     }
 
     fn toggle(&mut self, index: usize) -> bool {
-        let Some(row) = self
+        if !self
             .rows
             .get(index)
-            .filter(|row| !row.node.children.is_empty())
-        else {
+            .is_some_and(|row| row.toggle(&mut self.state.borrow_mut(), &self.target))
+        {
             return false;
-        };
-        self.state
-            .borrow_mut()
-            .set_expanded(&self.target, &row.key, !row.expanded);
+        }
         self.rebuild();
         true
     }

@@ -7,6 +7,7 @@ mod video;
 
 #[derive(Clone, Copy)]
 pub struct TrackDrawInput<'a> {
+    scratch: nori_ui::frame::FrameScratch<'a>,
     painter: &'a TimelinePainter<'a>,
     pub project: &'a Project,
     selected_items: &'a [ItemKey],
@@ -55,6 +56,7 @@ pub fn draw_tracks(
         ..
     } = *draw;
     let input = TrackDrawInput {
+        scratch: draw.scratch,
         painter,
         project,
         selected_items,

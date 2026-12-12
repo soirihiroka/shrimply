@@ -58,6 +58,21 @@ pub fn visible_item_times(view: crate::view::TimelineViewState, width: f64) -> (
     )
 }
 
+/// Both collector series are sorted and disjoint. Include the preceding
+/// pixel because even a subpixel sample paints a one-pixel marker.
+pub(crate) fn visible_markers<T>(
+    ranges: &[T],
+    view: crate::view::TimelineViewState,
+    width: f64,
+    times: impl Fn(&T) -> (Time, Time),
+) -> &[T] {
+    let left = view.scroll_seconds - view.seconds_per_pixel;
+    let right = view.scroll_seconds + width * view.seconds_per_pixel;
+    let start = ranges.partition_point(|r| times(r).1.as_secs_f64() <= left);
+    let end = ranges.partition_point(|r| times(r).0.as_secs_f64() < right);
+    &ranges[start..end]
+}
+
 pub fn snap_distance(view: crate::view::TimelineViewState, radius_pixels: f64) -> Time {
     Time::from_big_fraction(
         BigFraction::from_fraction(fraction_from_f64(view.seconds_per_pixel))
@@ -96,6 +111,15 @@ pub fn scroll_zoom_factor(delta: f64) -> f64 {
 
 pub fn pinch_zoom_factor(magnification: f64) -> f64 {
     magnification.exp()
+}
+
+pub(crate) fn max_horizontal_scroll_seconds(
+    duration_seconds: f64,
+    timeline_width: f64,
+    seconds_per_pixel: f64,
+) -> f64 {
+    let visible_seconds = timeline_width * seconds_per_pixel;
+    duration_seconds.max(visible_seconds) + visible_seconds
 }
 
 pub fn scrollbar_wheel_pages(delta: f64) -> f64 {

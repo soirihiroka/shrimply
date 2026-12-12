@@ -9,12 +9,32 @@ pub enum Axis {
 }
 
 pub struct Split {
+    pub axis: Axis,
     pub leading: Rect,
     pub divider: Rect,
     pub trailing: Rect,
 }
 
-const HANDLE: f32 = 8.0;
+const HANDLE: f32 = 1.0;
+
+impl Split {
+    pub fn bounds(&self) -> Rect {
+        Rect::from_min_max(self.leading.min, self.trailing.max)
+    }
+
+    pub fn begin_drag(&self, pointer: Vec2) -> Drag {
+        Drag::begin(self.axis, self, pointer)
+    }
+
+    // GtkPaned extends the thin separator by six pixels on either side.
+    pub fn hit_bounds(&self) -> Rect {
+        self.divider.outset(if self.axis == Axis::Horizontal {
+            Vec2::new(6.0, 0.0)
+        } else {
+            Vec2::new(0.0, 6.0)
+        })
+    }
+}
 
 impl Axis {
     pub fn coordinate(self, point: Vec2) -> f32 {
@@ -50,6 +70,7 @@ impl Axis {
             Self::Vertical => Vec2::new(bounds.width(), 0.0),
         };
         Split {
+            axis: self,
             leading: Rect::from_min_max(bounds.min, handle_start + across),
             divider: Rect::from_min_max(handle_start, handle_end + across),
             trailing: Rect::from_min_max(handle_end, bounds.max),

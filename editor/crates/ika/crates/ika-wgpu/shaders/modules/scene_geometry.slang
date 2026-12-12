@@ -83,7 +83,9 @@ float geometry_opacity(float2 position, uint draw_index) {
     for (uint i = draw.clips.x; i < draw.clips.y; i++) {
         let clip = clips[i];
         let local = float2(dot(clip.x_axis.xyz, device), dot(clip.y_axis.xyz, device));
-        let radius = clip.x_axis.w;
+        // Negative radii subtract the inner rounded box of an outline.
+        let exclude = clip.x_axis.w < 0.0;
+        let radius = abs(clip.x_axis.w);
         if (radius > 0.0) {
             let pixels_per_local = clip.y_axis.w;
             let continuous = pixels_per_local < 0.0;
@@ -101,7 +103,7 @@ float geometry_opacity(float2 position, uint draw_index) {
                 let ey = box_edge(local + dy * 0.25, clip.bounds, radius, continuous) - edge;
                 coverage_scale = 0.25 / max(length(float2(ex, ey)), 1e-5);
             }
-            opacity *= saturate(0.5 - edge * coverage_scale);
+            opacity *= saturate(0.5 - (exclude ? -edge : edge) * coverage_scale);
             if (opacity <= 0.0) {
                 discard;
             }

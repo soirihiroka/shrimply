@@ -1,4 +1,7 @@
-mod model;
+pub(crate) mod form;
+pub(crate) mod model;
+mod properties;
+pub(crate) use properties::ProjectSetting;
 
 use super::*;
 use preferences::PreferencePage;
@@ -8,10 +11,34 @@ use std::borrow::Cow;
 pub(crate) use model::{Panel, Row as SettingRow, RowControl};
 
 impl Choice {
+    pub(crate) fn tag(&self) -> &str {
+        let ChoiceAction::Run(Command::ProjectSetting(ProjectSetting::RemoveTag(tag))) =
+            &self.action
+        else {
+            unreachable!("tag pill command")
+        };
+        tag
+    }
+
+    pub(crate) fn number_text(&self) -> Option<&str> {
+        if matches!(
+            self.action,
+            ChoiceAction::Run(Command::ProjectSetting(ProjectSetting::Dimension(..)))
+        ) {
+            return Some(&self.label);
+        }
+        if let ChoiceAction::Run(Command::SettingsEditor(_, value, _, Input::Number(_))) =
+            &self.action
+        {
+            Some(value)
+        } else {
+            None
+        }
+    }
     pub(crate) fn combo(&self) -> bool {
         match self.action {
             ChoiceAction::Run(Command::Settings(page)) => page.is_dropdown(),
-            ChoiceAction::Run(Command::SettingsChoices(..)) => true,
+            ChoiceAction::Run(Command::SettingsChoices(..) | Command::PropertyOptions(_)) => true,
             _ => false,
         }
     }
@@ -53,6 +80,7 @@ impl Choice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Category(PreferencePage),
+    Properties(&'static str),
     Theme,
     ColorScheme,
     Search,
@@ -70,6 +98,7 @@ impl Page {
             Self::Category(PreferencePage::Trust) => "trust",
             Self::Category(PreferencePage::Integrations) => "integrations",
             Self::Category(PreferencePage::Servers) => "servers",
+            Self::Properties(key) => key,
             Self::Theme => "window-style",
             Self::ColorScheme => "color-scheme",
             Self::Search => "search-settings",
@@ -77,20 +106,13 @@ impl Page {
     }
 }
 
-pub(crate) struct SettingsDropdown {
-    pub(crate) anchor: Action,
-    pub(crate) choices: Vec<Choice>,
-    pub(crate) state: nori_ui::DropdownState,
-    pub(crate) opened: Instant,
-    pub(crate) closed: Option<Instant>,
-}
-
 pub(crate) struct SettingsSearchResult {
     pub label: String,
     pub context: String,
     pub icon: String,
-    page: PreferencePage,
+    page: Page,
     section: usize,
+    row: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -118,8 +140,7 @@ impl Accent {
 #[derive(Clone)]
 pub enum Input {
     Color,
-    Value,
-    FontFamily,
+    Number(shrimply_components_core::number::NumberConfig),
     Path,
 }
 
@@ -129,8 +150,29 @@ pub(super) struct Settings {
     page: Option<PreferencePage>,
     pub(super) offset: f32,
     cancel_path: Option<Value>,
-    active_font_request: Option<u64>,
-    next_font_request: u64,
+}
+
+impl Dialog {
+    fn set_results(&mut self, query: String, document: &Value) {
+        let panel = self.panel.as_ref().expect("open category panel");
+        self.search_scroll.reset();
+        self.search_query = query;
+        self.search_results = model::items(&document["search_results"])
+            .iter()
+            .filter_map(|result| {
+                let id = result["category"].as_str()?;
+                let page = panel.pages.iter().find(|p| p.id == id)?.page;
+                Some(SettingsSearchResult {
+                    label: model::text(result, "label").into(),
+                    context: model::text(result, "context").into(),
+                    icon: model::text(result, "icon").into(),
+                    page,
+                    section: result["section"].as_u64().unwrap_or(0) as usize,
+                    row: result["row"].as_u64().map(|n| n as usize),
+                })
+            })
+            .collect();
+    }
 }
 
 impl App {
@@ -144,8 +186,16 @@ impl App {
     pub(super) fn show_settings(&mut self, page: Page) {
         let store = self.settings_store();
         let mut dialog = match page {
+            Page::Properties(key) => {
+                if let Some(dialog) = &mut self.ui.dialog {
+                    dialog.property_page(key);
+                    self.poll_history();
+                }
+                return;
+            }
             Page::Category(category) => {
                 if self
+                    .ui
                     .dialog
                     .as_ref()
                     .and_then(|dialog| dialog.panel.as_ref())
@@ -162,7 +212,11 @@ impl App {
                     self.settings.offset = 0.0;
                 }
                 self.settings.page = Some(category);
-                let document = self.settings.bridge.snapshot(&store);
+                let document = if category == PreferencePage::Appearance {
+                    preferences::remote::appearance_document(&store)
+                } else {
+                    self.settings.bridge.snapshot(&store)
+                };
                 model::dialog(category, &document)
             }
             Page::Theme => {
@@ -197,22 +251,114 @@ impl App {
         if dialog.panel.is_some() {
             self.restore_settings_panel(&mut dialog);
         }
-        self.dialog = Some(dialog);
+        self.ui.dialog = Some(dialog);
+    }
+
+    pub(super) fn begin_number_edit(&mut self, action: Action) -> bool {
+        let Action::Choice(index) = action else {
+            return false;
+        };
+        let Some(dialog) = self.ui.dialog.as_mut() else {
+            return false;
+        };
+        let Some(choice) = dialog.choices.get(index).filter(|c| c.enabled) else {
+            return false;
+        };
+        let Some(value) = choice.number_text() else {
+            return false;
+        };
+        self.ui.controls.focus(Some(action));
+        let mut field = TextField::new(value.to_string());
+        field.select_all();
+        dialog.number_edit = Some((index, field));
+        true
+    }
+
+    pub(crate) fn finish_number_edit(&mut self, step: i64) {
+        use shrimply_components_core::number::{accepted_value, parse_fraction};
+        let Some(dialog) = self.ui.dialog.as_mut() else {
+            return;
+        };
+        let Some((index, field)) = dialog.number_edit.take() else {
+            return;
+        };
+        if let ChoiceAction::Run(Command::ProjectSetting(ProjectSetting::Dimension(
+            property,
+            axis,
+        ))) = &dialog.choices[index].action
+        {
+            if let Some(value) = parse_fraction(field.text().trim())
+                && let Screen::Editor(editor) = &self.screen
+            {
+                let locked = dialog.properties().expect("project properties").locked;
+                if let Err(error) = property.set_number(
+                    &editor.inspector,
+                    *axis,
+                    locked,
+                    value + panko_core::fraction_from_integer(step),
+                ) {
+                    self.report(error);
+                } else {
+                    self.refresh_project_settings();
+                }
+            }
+            return;
+        }
+        let ChoiceAction::Run(Command::SettingsEditor(_, _, request, Input::Number(config))) =
+            &dialog.choices[index].action
+        else {
+            unreachable!()
+        };
+        let value = parse_fraction(field.text().trim()).unwrap_or(config.fallback);
+        let value = accepted_value(
+            config,
+            value + config.drag_step * panko_core::fraction_from_integer(step),
+        );
+        if value == config.fallback {
+            return;
+        }
+        let mut request = request.clone();
+        request["values"] = json!([value.to_string()]);
+        let Page::Category(category) = dialog.panel.as_ref().expect("numeric preference").category
+        else {
+            unreachable!("numeric preference outside settings")
+        };
+        let store = self.settings_store();
+        match self.settings.bridge.apply(&store, &request) {
+            Ok(document) => {
+                let next = model::dialog(category, &document);
+                let dialog = self.ui.dialog.as_mut().expect("open settings");
+                dialog.panel = next.panel;
+                dialog.choices = next.choices;
+            }
+            Err(err) => self.report(err),
+        }
     }
 
     pub(super) fn toggle_settings_search(&mut self) {
-        if let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.panel.is_some()) {
+        if let Some(dialog) = self
+            .ui
+            .dialog
+            .as_mut()
+            .filter(|dialog| dialog.panel.is_some())
+        {
             if dialog.input.take().is_none() {
                 dialog.input = Some(TextField::new(String::new()));
             }
+            dialog.search_expanded = dialog.input.is_some();
             dialog.search_query.clear();
             dialog.search_results.clear();
-            self.controls.focus(None);
+            self.ui.controls.focus(None);
         }
     }
 
     pub(super) fn update_settings_search(&mut self) {
-        let Some(dialog) = self.dialog.as_ref().filter(|dialog| dialog.panel.is_some()) else {
+        let Some(dialog) = self
+            .ui
+            .dialog
+            .as_ref()
+            .filter(|dialog| dialog.panel.is_some())
+        else {
             return;
         };
         let Some(query) = dialog.input.as_ref().map(TextField::text) else {
@@ -222,91 +368,43 @@ impl App {
             return;
         }
         let query = query.to_owned();
-        let store = self.settings_store();
-        let Ok(document) = self
-            .settings
-            .bridge
-            .apply(&store, &json!({"action":"category_search","query":query}))
-        else {
-            return;
+        let document = if let Some(properties) = dialog.properties() {
+            shrimply_settings_ffi::category_search(properties.navigation.clone(), &query)
+        } else {
+            let store = self.settings_store();
+            let Ok(document) = self
+                .settings
+                .bridge
+                .apply(&store, &json!({"action":"category_search","query":query}))
+            else {
+                return;
+            };
+            document
         };
-        let dialog = self.dialog.as_mut().expect("open settings panel");
-        dialog.search_query = query;
-        dialog.search_results = model::items(&document["search_results"])
-            .iter()
-            .filter_map(|result| {
-                let id = result["category"].as_str()?.strip_prefix("preferences:")?;
-                let page = PreferencePage::ALL
-                    .into_iter()
-                    .find(|page| page.id() == id)?;
-                Some(SettingsSearchResult {
-                    label: model::text(result, "label").into(),
-                    context: model::text(result, "context").into(),
-                    icon: model::text(result, "icon").into(),
-                    page,
-                    section: result["section"].as_u64().unwrap_or(0) as usize,
-                })
-            })
-            .collect();
+        let dialog = self.ui.dialog.as_mut().expect("open category panel");
+        dialog.set_results(query, &document);
     }
 
     pub(super) fn select_settings_search_result(&mut self, index: usize) {
         if let Some(result) = self
+            .ui
             .dialog
             .as_ref()
             .and_then(|dialog| dialog.search_results.get(index))
         {
-            let (page, section) = (result.page, result.section);
-            self.show_settings_result(page, section);
+            let (page, section, row) = (result.page, result.section, result.row);
+            self.show_settings(page);
+            if let Some(dialog) = &mut self.ui.dialog {
+                dialog.settings_section = row
+                    .and_then(|index| dialog.properties()?.position(index))
+                    .or(Some((section, row)));
+            }
         }
     }
 
     fn open_settings_dropdown(&mut self, page: Page, choices: Vec<Choice>) {
-        let Some(anchor) = self.dialog.as_ref().and_then(|dialog| dialog.choices.iter().position(|choice| matches!(choice.action, ChoiceAction::Run(Command::Settings(candidate)) if candidate == page))) else { return; };
-        self.present_settings_dropdown(Action::Choice(anchor), choices);
-    }
-
-    pub(super) fn present_settings_dropdown(&mut self, anchor: Action, choices: Vec<Choice>) {
-        let mut state = nori_ui::DropdownState::default();
-        if let Some(index) = choices
-            .iter()
-            .position(|choice| choice.is_selected(self.appearance()))
-        {
-            state.highlight(index);
-        }
-        self.dropdown = Some(SettingsDropdown {
-            anchor,
-            choices,
-            state,
-            opened: Instant::now(),
-            closed: None,
-        });
-    }
-
-    pub(super) fn close_settings_dropdown(&mut self) -> bool {
-        let Some(popup) = self
-            .dropdown
-            .as_mut()
-            .filter(|popup| popup.closed.is_none())
-        else {
-            return false;
-        };
-        popup.closed = Some(Instant::now());
-        self.restore_dropdown_focus = Some(popup.anchor);
-        self.controls.dispatch(nori_ui::ControlEvent::Cancel);
-        true
-    }
-
-    pub(super) fn choose_settings_dropdown(&mut self, index: usize) -> Option<ChoiceAction> {
-        let action = self
-            .dropdown
-            .as_ref()?
-            .choices
-            .get(index)
-            .filter(|choice| choice.enabled)?
-            .action
-            .clone();
-        self.close_settings_dropdown().then_some(action)
+        let Some(anchor) = self.ui.dialog.as_ref().and_then(|dialog| dialog.choices.iter().position(|choice| matches!(choice.action, ChoiceAction::Run(Command::Settings(candidate)) if candidate == page))) else { return; };
+        self.present_dropdown(Action::Choice(anchor), choices);
     }
 
     fn appearance_choice(&self, label: &str, selection: AppearanceSelection) -> Choice {
@@ -326,7 +424,7 @@ impl App {
         };
         Choice::appearance(label, value, selection, move || {
             if let Err(error) = preferences::set_nori_appearance(&store, key, value) {
-                let _ = proxy.send_event(Event::SettingsError(error));
+                let _ = proxy.send_event(Event::ReportError(error));
                 return;
             }
             appearance.update(|current| match selection {
@@ -342,6 +440,12 @@ impl App {
     pub(super) fn settings_apply(&mut self, request: Value) -> Result<(), String> {
         let store = self.settings_store();
         let document = self.settings.bridge.apply(&store, &request)?;
+        if self.ui.presenter.is_some() {
+            if let Some(page) = self.settings.page {
+                self.ui.dialog = Some(model::dialog(page, &document));
+            }
+            return Ok(());
+        }
         let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
         let picker = &document["source_picker"];
         if picker.is_object() {
@@ -357,37 +461,53 @@ impl App {
         self.settings.cancel_path = None;
         let mut dialog = model::dialog(category, &document);
         self.restore_settings_panel(&mut dialog);
-        self.dialog = Some(dialog);
+        self.ui.dialog = Some(dialog);
         Ok(())
     }
 
     fn restore_settings_panel(&mut self, dialog: &mut Dialog) {
         dialog.settings_scroll = self.settings.offset;
-        if let Some(root) = self.modal_parents.first() {
+        if let Some(root) = self.ui.modal_parents.first() {
             dialog.opened_at = root.opened_at;
-            self.modal_parents.clear();
+            self.ui.modal_parents.clear();
         }
     }
 
     pub(super) fn poll_settings(&mut self) -> bool {
-        if self.pointer.pressed
-            || !self.settings.bridge.has_pending_changes()
+        if self.poll_history() {
+            return true;
+        }
+        if self.ui.pointer.pressed
             || !self
+                .ui
                 .dialog
                 .as_ref()
-                .is_some_and(|dialog| dialog.panel.is_some())
+                .is_some_and(|dialog| dialog.panel.is_some() && dialog.properties().is_none())
         {
             return false;
         }
         let store = self.settings_store();
-        let previous = self.dialog.as_ref().expect("open settings panel");
+        let previous = self.ui.dialog.as_ref().expect("open settings panel");
         let page = self.settings.page.unwrap_or(PreferencePage::Appearance);
+        if previous.number_edit.is_some()
+            || previous.input.is_some()
+                && (self.appearance().style != Style::LiquidGlass
+                    || !previous.search_query.is_empty()
+                    || self.accepts_text())
+        {
+            return false;
+        }
+        if !(self.settings.bridge.has_pending_changes()
+            || page == PreferencePage::Servers && self.settings.bridge.poll_servers())
+        {
+            return false;
+        }
         let document = self.settings.bridge.snapshot(&store);
         let mut dialog = model::dialog(page, &document);
         dialog.settings_scroll = previous.settings_scroll;
         dialog.opened_at = previous.opened_at;
-        self.controls.dispatch(nori_ui::ControlEvent::Cancel);
-        self.dialog = Some(dialog);
+        self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
+        self.ui.dialog = Some(dialog);
         true
     }
 
@@ -408,58 +528,15 @@ impl App {
                     color.a.to_string()
                 ]);
             }
-            Input::Value => request["values"] = json!([input]),
+            Input::Number(_) => unreachable!("spin rows commit inline"),
             Input::Path => {
                 if input.is_empty() {
                     return Err("Enter a local path".into());
                 }
                 request["path"] = json!(input);
             }
-            Input::FontFamily => {
-                if input.is_empty() {
-                    return Err("Enter a font family".into());
-                }
-                self.load_settings_font(input.into());
-                return Ok(());
-            }
         }
         self.settings_apply(request)
-    }
-
-    fn load_settings_font(&mut self, input: String) {
-        let request = self.settings.next_font_request;
-        self.settings.next_font_request = request.wrapping_add(1);
-        self.settings.active_font_request = Some(request);
-        let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        self.dialog = Some(
-            Dialog::new("Default Text Font", Vec::new())
-                .message("Resolving the font…")
-                .return_to(category),
-        );
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let result = ika::fonts::catalog::resolve_family(
-                &input,
-                shrimply_inspector_core::font_cache::activate_named_google_family,
-            );
-            let _ = proxy.send_event(Event::SettingsFontResolved(request, result));
-        });
-    }
-
-    pub(super) fn finish_settings_font(
-        &mut self,
-        request: u64,
-        result: Result<preferences::FontFamily, String>,
-    ) {
-        if self.settings.active_font_request != Some(request) {
-            return;
-        }
-        self.settings.active_font_request = None;
-        if let Err(error) = result.and_then(|family| {
-            self.settings_apply(json!({"action":"font_select_native","family":family}))
-        }) {
-            self.report(error);
-        }
     }
 
     pub(super) fn open_settings_editor(
@@ -470,77 +547,76 @@ impl App {
         kind: Input,
     ) {
         let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        self.dialog = Some(
-            Dialog::new(
-                title,
-                vec![Choice::new("Apply", Command::SettingsInput(request, kind))],
+        let color = matches!(kind, Input::Color);
+        let dialog = Dialog::new(
+            title,
+            vec![Choice::new("Apply", Command::SettingsInput(request, kind))],
+        )
+        .return_to(category);
+        self.ui.dialog = Some(if color {
+            dialog.color(
+                panko::parse_css_color(&value).expect("settings RGBA"),
+                true,
+                false,
             )
-            .input(value)
-            .return_to(category),
-        );
+        } else {
+            dialog.input(value)
+        });
     }
 
     pub(super) fn open_settings_choices(&mut self, title: String, values: Value) {
         let page = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        self.dialog =
+        self.ui.dialog =
             Some(Dialog::new(title, Self::settings_choice_items(&values)).return_to(page));
     }
 
     pub(super) fn settings_choice_items(values: &Value) -> Vec<Choice> {
         model::items(values)
             .iter()
-            .map(|item| {
-                let command = if item["editor"].is_object() {
-                    let editor = &item["editor"];
-                    Command::SettingsEditor(
-                        model::text(editor, "title").into(),
-                        model::text(&editor["fields"][0], "value").into(),
-                        editor["command"].clone(),
-                        Input::Value,
-                    )
-                } else {
-                    Command::SettingsApply(item["command"].clone())
-                };
-                Choice {
-                    selected: item["selected"] == true,
-                    ..Choice::new(model::text(item, "label"), command)
-                        .enabled(item["enabled"] != false)
-                }
-            })
+            .map(model::action_choice)
             .collect()
     }
 
-    pub(super) fn show_settings_result(&mut self, page: PreferencePage, section: usize) {
-        self.show_settings(Page::Category(page));
-        if let Some(dialog) = &mut self.dialog {
-            dialog.settings_section = Some(section);
-        }
-    }
-
     pub(super) fn dismiss_settings(&mut self) -> Result<bool, String> {
-        let Some(dialog) = &self.dialog else {
+        if self.pop_project_confirmation() {
+            return Ok(true);
+        }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .and_then(Dialog::properties)
+            .is_some_and(properties::Properties::is_project)
+        {
+            self.active_editor()?.inspector.discard_project_settings();
+            return Ok(false);
+        }
+        let Some(dialog) = &self.ui.dialog else {
             return Ok(false);
         };
-        self.settings.active_font_request = None;
+        if dialog.form.as_ref().is_some_and(|f| f.pending) {
+            return Ok(true);
+        }
         if let Some(cancel) = self.settings.cancel_path.take() {
             self.settings_apply(cancel)?;
             return Ok(true);
         }
         if let Some(category) = dialog.settings_return {
-            let closing = self.dialog.take();
+            let closing = self.ui.dialog.take();
             if self
+                .ui
                 .modal_parents
                 .last()
                 .is_some_and(|parent| parent.panel.is_none())
             {
-                self.dialog = self.modal_parents.pop();
+                self.ui.dialog = self.ui.modal_parents.pop();
             } else {
                 self.show_settings(Page::Category(category));
             }
             self.animate_closed_dialog(closing);
             return Ok(true);
         }
-        if dialog.panel.is_some() {
+        if dialog.panel.is_some() && dialog.properties().is_none() {
             let store = self.settings_store();
             if dialog
                 .panel
@@ -555,7 +631,7 @@ impl App {
                 .apply(&store, &json!({"action":"preferences_close"}))?;
             self.settings.page = None;
             self.settings.offset = 0.0;
-            self.modal_parents.clear();
+            self.ui.modal_parents.clear();
         }
         Ok(false)
     }
@@ -566,8 +642,18 @@ impl App {
         input: Option<&str>,
     ) -> Result<(), String> {
         let Some(input) = input.map(str::trim) else {
-            let value = format_color(self.appearance().colors, accent);
-            self.dialog = Some(
+            let appearance = self.appearance();
+            let initial = match accent {
+                Accent::Primary => appearance.colors.primary.unwrap_or_else(|| {
+                    Color::from_srgba(appearance.theme().colors.accent_bg.to_array())
+                }),
+                Accent::MaterialSeed => appearance
+                    .colors
+                    .material_seed
+                    .or(appearance.system_accent)
+                    .unwrap_or(panko::perceptual::material::Expressive::DEFAULT_SEED),
+            };
+            self.ui.dialog = Some(
                 Dialog::new(
                     accent.label(),
                     vec![Choice {
@@ -575,12 +661,7 @@ impl App {
                         ..Choice::new("Apply", Command::ThemeColor(accent))
                     }],
                 )
-                .message("Enter a CSS color, or leave this blank to use the theme default.")
-                .input(if value == "Default" {
-                    String::new()
-                } else {
-                    value
-                })
+                .color(initial, false, true)
                 .return_to(PreferencePage::Appearance),
             );
             return Ok(());
@@ -607,7 +688,6 @@ impl App {
             }
             updated
         });
-        self.show_settings(Page::Category(PreferencePage::Appearance));
         Ok(())
     }
 }
@@ -619,6 +699,6 @@ fn format_color(colors: ThemeColors, accent: Accent) -> String {
     };
     color.map_or_else(
         || "Default".into(),
-        |color| format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b),
+        |color| shrimply_components_core::color::color_hex(color, false),
     )
 }

@@ -1,0 +1,42 @@
+use crate::canvas::Rect;
+
+pub(crate) fn clipped(rect: Rect, clip: Option<Rect>) -> Rect {
+    clip.map_or(rect, |clip| {
+        Rect::from_min_max(rect.min.max(clip.min), rect.max.min(clip.max))
+    })
+}
+
+// GTK's indeterminate progress button sweeps one quarter of the bar
+// across the width and back over a two-second cycle.
+pub(crate) fn progress_bar(bounds: Rect, fraction: Option<f32>) -> Rect {
+    let (start, width) = if let Some(fraction) = fraction {
+        (0., fraction)
+    } else {
+        let phase = (activity_elapsed().as_millis() % 2000) as f32 / 1000.;
+        ((1. - (phase - 1.).abs()) * 0.75, 0.25)
+    };
+    Rect::from_xywh(
+        bounds.left() + bounds.width() * start,
+        bounds.bottom() - 2.,
+        bounds.width() * width,
+        2.,
+    )
+}
+
+pub(crate) fn activity_elapsed() -> std::time::Duration {
+    use nori::animation::Instant;
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
+pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: crate::canvas::Vec2) -> Rect {
+    const GAP: f32 = 4.;
+    let below = anchor.bottom() + GAP;
+    let y = if below + size.y <= viewport.bottom() {
+        below
+    } else {
+        anchor.top() - GAP - size.y
+    };
+    let origin = crate::canvas::vec2(anchor.center().x - size.x / 2., y);
+    Rect::from_min_size(origin.min(viewport.max - size).max(viewport.min), size)
+}

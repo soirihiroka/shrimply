@@ -43,7 +43,7 @@ impl InlineSnapshot {
 pub struct Editor {
     buffer: EditorBuffer,
     scroll: [f32; 2],
-    scroll_press: Option<(usize, f32, f64)>,
+    scroll_press: Option<(usize, f32, slider::Drag)>,
     indicators: [Indicator; 2],
     animate_indicators: bool,
     selection_drag: Option<(Pointer, Instant)>,
@@ -56,7 +56,8 @@ pub struct Editor {
     width: f32,
     height: f32,
     surface_height: f32,
-    dark: bool,
+    palette: shrimply_cross_ui_theme::Theme,
+    caret_alpha: f32,
     find_focus: bool,
     find_drag: bool,
     find_press: bool,
@@ -105,7 +106,8 @@ impl Editor {
             width: 0.0,
             height: 0.0,
             surface_height: 0.0,
-            dark: false,
+            palette: shrimply_cross_ui_theme::LIGHT,
+            caret_alpha: 1.,
             find_focus: false,
             find_drag: false,
             find_press: false,
@@ -449,18 +451,13 @@ impl Editor {
             return true;
         }
         for (axis, scrollbar) in self.scrollbars().into_iter().enumerate() {
-            if let Some(mut scrollbar) = scrollbar {
-                scrollbar.state.expansion = 1.0;
-                let slider::Action::Drag { target } = slider::action(scrollbar, Vec2::new(x, y))
-                else {
-                    continue;
-                };
-                let origin = target.unwrap_or(scrollbar.value);
+            if let Some(press) = scrollbar.and_then(|bar| slider::Drag::begin(bar, Vec2::new(x, y)))
+            {
                 let mut delta = [0.; 2];
-                delta[axis] = origin as f32 - self.scroll[axis];
+                delta[axis] = press.source as f32 - self.scroll[axis];
                 self.scroll(delta[0], delta[1]);
                 if drag {
-                    self.scroll_press = Some((axis, [x, y][axis], origin));
+                    self.scroll_press = Some((axis, [x, y][axis], press));
                 }
                 return true;
             }
@@ -495,18 +492,11 @@ impl Editor {
         let previous_hover =
             std::mem::replace(&mut self.hover_pointer, (!pointer.touch).then_some(pointer));
         if !pointer.touch {
-            if let Some((axis, start, value)) = self.scroll_press {
-                if let Some(scrollbar) = self.scrollbars()[axis]
-                    && let Some(target) = slider::drag_target(
-                        scrollbar,
-                        value,
-                        f64::from([pointer.x, pointer.y][axis] - start),
-                    )
-                {
-                    let mut delta = [0.; 2];
-                    delta[axis] = target as f32 - self.scroll[axis];
-                    self.scroll(delta[0], delta[1]);
-                }
+            if let Some((axis, start, press)) = self.scroll_press {
+                let target = press.target(f64::from([pointer.x, pointer.y][axis] - start));
+                let mut delta = [0.; 2];
+                delta[axis] = target as f32 - self.scroll[axis];
+                self.scroll(delta[0], delta[1]);
                 return true;
             }
             let redraw_scrollbar = self.show_indicators(previous_hover);
@@ -701,12 +691,5 @@ impl Editor {
 }
 
 fn scrollbar_hover(bar: nori::scrollbar::Scrollbar, pointer: Option<Pointer>) -> (bool, bool) {
-    let Some(pointer) = pointer else {
-        return (false, false);
-    };
-    let point = Vec2::new(pointer.x, pointer.y);
-    let over = slider::hit_test(bar, point);
-    let thumb =
-        over && nori::scrollbar::metrics(bar).is_some_and(|m| m.thumb.expand(4.).contains(point));
-    (over, thumb)
+    slider::hover(bar, pointer.map(|p| Vec2::new(p.x, p.y)))
 }

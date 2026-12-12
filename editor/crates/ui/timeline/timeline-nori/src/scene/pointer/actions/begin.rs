@@ -1,18 +1,19 @@
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::scene::pointer) fn begin_pointer_action(
     pos: Vec2,
     project: &Project,
     player_state: &SharedPlayerState,
     selection_state: &SharedSelectionState,
     runtime: &mut Scene,
-    width: f64,
-    timeline_width: f64,
-    height: f64,
-    track_content_height: f64,
-    duration_seconds: f64,
+    viewport: TrackViewport,
 ) {
+    let TrackViewport {
+        timeline_width,
+        height,
+        track_content_height,
+        duration_seconds,
+    } = viewport;
     let x = pos.x as f64;
     let y = pos.y as f64;
     let frame_step_seconds = frame_step_seconds(project);
@@ -40,35 +41,21 @@ pub(in crate::scene::pointer) fn begin_pointer_action(
     runtime.vertical_scrollbar.cancel_scroll();
     runtime.pressed_track_selection = None;
 
-    let (vertical_drag_mode, vertical_target_handled) = begin_vertical_slider_action(
-        &mut runtime.view,
-        &mut runtime.vertical_scrollbar,
-        x,
-        y,
-        width,
-        height,
-        track_content_height,
-    );
-    let (horizontal_drag_mode, horizontal_target_handled) =
-        if matches!(vertical_drag_mode, DragMode::VerticalSliderMove) || vertical_target_handled {
-            (DragMode::None, false)
-        } else {
-            begin_slider_action(
-                &mut runtime.view,
-                &mut runtime.horizontal_scrollbar,
-                x,
-                y,
-                timeline_width,
-                height,
-                duration_seconds,
-            )
-        };
-    runtime.view.drag_mode = if matches!(vertical_drag_mode, DragMode::VerticalSliderMove) {
-        vertical_drag_mode
-    } else if vertical_target_handled {
-        DragMode::None
-    } else if !matches!(horizontal_drag_mode, DragMode::None) || horizontal_target_handled {
-        horizontal_drag_mode
+    use nori::slider::Begin;
+    let (horizontal, vertical) = viewport.scrollbars(runtime.view);
+    runtime.view.drag_mode = if vertical.is_some_and(|bar| {
+        runtime
+            .vertical_scrollbar
+            .begin(bar, pos, |value| runtime.view.scroll_y = value)
+            == Begin::Drag
+    }) {
+        DragMode::VerticalSliderMove
+    } else if runtime
+        .horizontal_scrollbar
+        .begin(horizontal, pos, |value| runtime.view.scroll_seconds = value)
+        == Begin::Drag
+    {
+        DragMode::SliderMove
     } else if runtime.suppress_double_click_selection
         && let Some(path) = crate::folded_sequence::hit_folded_item(project, runtime.view, x, y)
     {

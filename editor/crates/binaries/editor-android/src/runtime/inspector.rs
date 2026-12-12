@@ -1,6 +1,6 @@
 use super::Runtime;
 use serde_json::Value;
-use shrimply_inspector_core::{InspectorAnalysisBackend, InspectorController};
+use shrimply_inspector_core::InspectorController;
 use shrimply_inspector_ffi::{self as document, InspectorHost};
 use shrimply_player_core as player;
 
@@ -13,16 +13,6 @@ impl InspectorHost for Runtime {
     #[cfg(not(target_os = "android"))]
     fn format_date(_: i64) -> Option<String> {
         None
-    }
-
-    fn analysis_backend() -> InspectorAnalysisBackend {
-        let backend = InspectorAnalysisBackend::default();
-        #[cfg(target_os = "android")]
-        let backend = backend
-            .camera(shrimply_preview_render_vulkan::analysis::camera)
-            .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill)
-            .visual_cache_images(shrimply_preview_render_vulkan::modifier_cache::bake);
-        backend
     }
 }
 

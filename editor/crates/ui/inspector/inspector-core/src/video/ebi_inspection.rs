@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{InspectorController, InspectorTarget};
+use crate::{InspectorController, InspectorTarget, list::InspectorListState};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -20,6 +20,14 @@ pub enum Source {
 }
 
 impl Source {
+    pub fn external_revision(&self) -> Option<(u64, Option<usize>)> {
+        let Self::External(asset) = self else {
+            return None;
+        };
+        let snapshot = asset.snapshot().ok()?;
+        Some((snapshot.revision(), snapshot.bound_reader_identity()))
+    }
+
     pub fn path(&self) -> &Path {
         match self {
             Self::Embedded { path, .. } | Self::Missing(path) => Path::new(path),
@@ -119,6 +127,67 @@ pub struct Node {
     pub label: String,
     pub detail: Option<String>,
     pub children: Vec<Arc<Node>>,
+}
+
+pub struct Row {
+    pub node: Arc<Node>,
+    key: String,
+    pub depth: usize,
+    pub expanded: bool,
+}
+
+impl Row {
+    pub fn label(&self) -> String {
+        match &self.node.detail {
+            Some(detail) => format!("{}  {detail}", self.node.label),
+            None => self.node.label.clone(),
+        }
+    }
+    pub fn rebuild(
+        rows: &mut Vec<Self>,
+        root: &Arc<Node>,
+        state: &InspectorListState,
+        target: &InspectorTarget,
+    ) {
+        fn append(
+            rows: &mut Vec<Row>,
+            node: &Arc<Node>,
+            key: String,
+            depth: usize,
+            state: &InspectorListState,
+            target: &InspectorTarget,
+        ) {
+            let expanded = !node.children.is_empty()
+                && state.expanded_or(target, &key, depth < 2 || key == "ebi-tree/1/0");
+            rows.push(Row {
+                node: node.clone(),
+                key: key.clone(),
+                depth,
+                expanded,
+            });
+            if expanded {
+                for (index, child) in node.children.iter().enumerate() {
+                    append(
+                        rows,
+                        child,
+                        format!("{key}/{index}"),
+                        depth + 1,
+                        state,
+                        target,
+                    );
+                }
+            }
+        }
+        rows.clear();
+        append(rows, root, "ebi-tree".into(), 0, state, target);
+    }
+    pub fn toggle(&self, state: &mut InspectorListState, target: &InspectorTarget) -> bool {
+        if self.node.children.is_empty() {
+            return false;
+        }
+        state.set_expanded(target, &self.key, !self.expanded);
+        true
+    }
 }
 
 impl Node {

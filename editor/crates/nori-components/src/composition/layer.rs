@@ -1,0 +1,292 @@
+//! A retained component owns its subscriptions, input bindings and GPU allocation.
+//! The parent can supply borrowed data to the render function. Anything outside
+//! the signal graph that affects its pixels must be represented in its props.
+use super::view::Subscription;
+use super::*;
+use ika::gpu::{
+    canvas::{Canvas, TileSampling, VectorTile},
+    scene::{GpuRenderer, ImageSampling},
+    texture_2d, wgpu,
+};
+
+#[derive(PartialEq)]
+struct Layout<A, K> {
+    palette: Palette,
+    text: crate::canvas::TextEnvironment,
+    continuous: bool,
+    entries: [nori_theme::EntryStyle; 2],
+    foreground: Option<Color>,
+    activation_area: Option<(A, Rect)>,
+    bounds: Rect,
+    scale: Vec2,
+    phase: Vec2,
+    clip: Option<Rect>,
+    scroll_viewport: Option<Rect>,
+    transform: Affine2,
+    depth: usize,
+    passive: bool,
+    props: K,
+}
+
+#[derive(PartialEq)]
+struct Interaction<A> {
+    active_modal: bool,
+    hover: Option<(usize, bool)>,
+    press: Option<A>,
+    focus: Option<A>,
+    keyboard_focus: bool,
+    cursor: Option<(bool, crate::text_entry::CursorBlink)>,
+}
+
+pub struct Layer<A, K> {
+    subscription: Subscription,
+    layout: Option<Layout<A, K>>,
+    window_handle: Option<Rect>,
+    interaction: Option<Interaction<A>>,
+    tile: Option<(VectorTile, Rect)>,
+    targets: Rc<[Target<A>]>,
+    modal_depth: usize,
+    animating: bool,
+    deadline: Option<Instant>,
+}
+
+impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
+    pub(super) fn new(subscription: Subscription) -> Self {
+        Self {
+            subscription,
+            layout: None,
+            window_handle: None,
+            interaction: None,
+            tile: None,
+            targets: Rc::default(),
+            modal_depth: 0,
+            animating: false,
+            deadline: None,
+        }
+    }
+
+    fn interaction<T: Theme>(&self, frame: &Frame<'_, A, T>) -> Interaction<A> {
+        let controls = &frame.controls;
+        let active = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.depth + self.modal_depth == controls.previous_depth);
+        let contains = |action: &A| active && self.targets.iter().any(|t| t.action == *action);
+        let focus = controls.focused().filter(contains);
+        Interaction {
+            // Only a modal recording can discard covered targets that used to
+            // contribute hover or focus. Ordinary layers retain those targets.
+            active_modal: self.modal_depth != 0 && active,
+            hover: frame.pointer.position.filter(|_| active).and_then(|point| {
+                let point = controls.modal_transform.transform_point2(point);
+                self.targets
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, t)| t.contains(point))
+                    .filter(|(_, t)| !t.disabled)
+                    .map(|(i, t)| (i, t.hover_bounds.contains(point)))
+            }),
+            press: controls
+                .captured()
+                .filter(|action| frame.pointer.pressed && contains(action)),
+            focus,
+            cursor: focus.map(|_| (controls.window_active, controls.cursor_blink)),
+            keyboard_focus: controls.keyboard_focus && focus.is_some(),
+        }
+    }
+
+    pub fn invalidate(&self) {
+        self.subscription.invalidate();
+    }
+
+    /// Compose a subtree into the current frame. Modal boundaries replay
+    /// with the input targets even when the pixels are reused.
+    pub fn draw<T: Theme + Copy>(
+        &mut self,
+        frame: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        props: K,
+        render: impl FnOnce(&mut Frame<'_, A, T>, Rect),
+    ) {
+        self.subscription.attach(frame.controls);
+        let parent = frame.painter.canvas();
+        let scale = parent.pixel_scale();
+        // Crop the backing allocation, but keep the full logical bounds in
+        // the key. A scrolling child can fill the same viewport at many offsets.
+        let visible = frame.hit_bounds(bounds);
+        if visible.size().min_element() <= 0.0 {
+            return;
+        }
+        // Keep the same subpixel phase as direct drawing, including fractional
+        // window insets. Composite at an integer pixel origin, exactly 1:1.
+        let device = parent.local_to_device().transform_point2(visible.min);
+        let phase = device - device.floor();
+        let origin = visible.min - phase / scale;
+        let layout = Layout {
+            palette: frame.theme.palette(),
+            text: crate::canvas::TextEnvironment::new(frame.theme.typography()),
+            continuous: frame.theme.continuous_corners(),
+            entries: [false, true].map(|search| frame.theme.entry_style(search)),
+            foreground: frame.controls.foreground,
+            activation_area: frame.controls.activation_area,
+            bounds,
+            scale,
+            phase,
+            props,
+            clip: frame.controls.clip,
+            scroll_viewport: frame.controls.scroll_viewport,
+            transform: frame.controls.modal_transform,
+            depth: frame.controls.depth,
+            passive: frame.controls.passive,
+        };
+        let size = (visible.size() * scale + phase)
+            .ceil()
+            .max(Vec2::ONE)
+            .as_uvec2()
+            .to_array();
+        if self.subscription.dirty()
+            || self.deadline.is_some_and(|at| Instant::now() >= at)
+            || self.animating
+            || self.layout.as_ref() != Some(&layout)
+            || self.interaction.as_ref() != Some(&self.interaction(frame))
+        {
+            let canvas = Canvas::new(size);
+            canvas.transform(Affine2::from_scale_angle_translation(
+                scale,
+                0.0,
+                -origin * scale,
+            ));
+            canvas.clip_rect(ika_rect(bounds), ika::draw::Corners::Round(0.));
+            frame.controls.layers.recorded += 1;
+            let recording = frame.controls.recording.replace(Recording {
+                owner: self.subscription.dirty.clone(),
+                targets: Vec::new(),
+            });
+            let handle = frame.controls.window_handle.take();
+            let deadline = frame.controls.deadline.take();
+            let animating = std::mem::take(&mut frame.controls.animating);
+            let previous = frame.controls.clip;
+            if frame.controls.scroll_viewport != Some(visible) {
+                frame.controls.clip = Some(frame.content_bounds(bounds));
+            }
+            self.subscription.track(|| {
+                let mut child = Frame {
+                    painter: Painter::themed(&canvas, &frame.theme),
+                    scratch: frame.scratch,
+                    theme: frame.theme,
+                    pointer: frame.pointer,
+                    controls: frame.controls,
+                };
+                child.compose(|child| render(child, bounds));
+            });
+            let controls = &mut frame.controls;
+            self.modal_depth = controls.depth - layout.depth;
+            controls.clip = previous;
+            self.deadline = controls.deadline.take();
+            controls.deadline = deadline;
+            self.animating = controls.animating;
+            controls.animating |= animating;
+            self.window_handle = controls.window_handle.take();
+            controls.window_handle = handle;
+            self.targets = std::mem::replace(&mut controls.recording, recording)
+                .unwrap()
+                .targets
+                .into();
+            if self.modal_depth != 0 {
+                // The child discarded its own covered targets during recording.
+                // Discard covered siblings in the parent recording as well.
+                controls.clear_targets();
+            }
+            self.layout = Some(layout);
+            self.interaction = Some(self.interaction(frame));
+            let destination = Rect::from_min_size(
+                origin - bounds.min,
+                Vec2::from_array(size.map(|s| s as f32)) / scale,
+            );
+            self.tile = Some((canvas.into_tile(), destination));
+        } else {
+            frame.controls.layers.reused += 1;
+            for _ in 0..self.modal_depth {
+                frame.controls.modal();
+            }
+        }
+        if self.window_handle.is_some() {
+            frame.controls.window_handle = self.window_handle;
+        }
+        if let Some(at) = self.deadline {
+            frame.controls.redraw_at(at);
+        }
+        if let Some(recording) = &mut frame.controls.recording {
+            recording.targets.extend_from_slice(&self.targets);
+        } else {
+            frame.controls.hit_targets.attach(&self.targets);
+        }
+        self.paint_last(frame, bounds.min);
+    }
+
+    /// Replay only the recorded pixels, without input, timers, or a new layout.
+    /// Useful while an active control moves between two animated surfaces.
+    pub fn paint_last<T: Theme>(&self, frame: &Frame<'_, A, T>, origin: Vec2) {
+        if let Some((tile, destination)) = &self.tile {
+            frame.painter.canvas().image_tile(
+                ika_rect(destination.translated(origin)),
+                tile,
+                TileSampling::Retained,
+                1.,
+            );
+        }
+    }
+}
+
+/// Reusable, device-resident backing for an embedded Ika canvas.
+#[derive(Default)]
+pub struct Surface(Option<wgpu::TextureView>);
+
+impl Surface {
+    pub fn render(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        canvas: &Canvas,
+        clear: Color,
+    ) -> Result<(), String> {
+        let size = canvas.size();
+        if self.0.as_ref().is_none_or(|view| {
+            let texture = view.texture();
+            [texture.width(), texture.height()] != size || texture.format() != renderer.format()
+        }) {
+            self.0 = Some(
+                texture_2d(
+                    renderer.device(),
+                    "Nori component",
+                    size,
+                    renderer.format(),
+                    1,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+                .create_view(&Default::default()),
+            );
+        }
+        canvas
+            .render(renderer, self.0.as_ref().unwrap(), clear)?
+            .ok_or("Could not submit Nori component")?;
+        Ok(())
+    }
+
+    pub fn paint(&self, parent: &Canvas, origin: Vec2, scale: Vec2) {
+        let view = self
+            .0
+            .as_ref()
+            .expect("paint before rendering Nori surface");
+        let size = vec2(
+            view.texture().width() as f32,
+            view.texture().height() as f32,
+        );
+        parent.image_view_premultiplied(
+            ika_rect(Rect::from_min_size(origin, size / scale)),
+            view,
+            1.0,
+            ImageSampling::Linear,
+        );
+    }
+}

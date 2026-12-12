@@ -1,6 +1,35 @@
 //! Component layout backed by Ika's flex engine.
-pub use nori::adaptive::{Item, ResolvedSidebar, Sidebar, aligned_row, column, row, stack};
+pub use nori::adaptive::{Item, aligned_row, column, row, stack};
 use panko_geometry::Rect;
+
+/// Keep a consistent label column across a form. On a narrow row, reserve
+/// room for the editor before spending any extra space on a long label.
+pub fn form_row(bounds: Rect, title: &str) -> [Rect; 2] {
+    use crate::canvas::{FontId, vec2};
+    if title.is_empty() {
+        return [
+            Rect::from_min_size(bounds.min, vec2(0., bounds.height())),
+            bounds,
+        ];
+    }
+    let font = FontId::body();
+    let gap = 6_f32.min(bounds.width());
+    let space = bounds.width() - gap;
+    // GTK control labels request 13 average character widths.
+    let column = (font.width("abcdefghijklmnopqrstuvwxyz") * 0.5).round();
+    let natural = font.width(title).ceil() + 1.;
+    let label = column
+        .max(natural)
+        .min((space - column).max(natural).min(space * 0.5));
+    row(
+        bounds,
+        gap,
+        [
+            Item::fixed(vec2(label, bounds.height())),
+            Item::stretch(vec2(0., bounds.height())),
+        ],
+    )
+}
 
 #[derive(Clone, Copy)]
 pub enum Direction {
@@ -31,5 +60,163 @@ impl Stack {
             Direction::Row => row(bounds, self.spacing, items),
             Direction::Column => column(bounds, self.spacing, items),
         }
+    }
+}
+
+/// Slide a fixed-size child into a column, clipping both paint and input.
+/// Returns the remaining column. Reversing a reveal preserves its current position.
+#[derive(Default)]
+pub struct Revealer(nori::animation::Transition);
+
+impl Revealer {
+    pub fn new(open: bool) -> Self {
+        Self(nori::animation::Transition::new(f64::from(open)))
+    }
+
+    pub fn progress(
+        &mut self,
+        animating: &mut bool,
+        open: bool,
+        duration: std::time::Duration,
+    ) -> f32 {
+        use nori::animation::{Instant, Timing, ease_out_cubic};
+        let motion = Timing {
+            duration,
+            easing: ease_out_cubic,
+        };
+        *animating |= self.0.advance(Instant::now(), f64::from(open), motion);
+        self.0.value() as f32
+    }
+
+    pub fn show<A: Copy + Eq + std::hash::Hash, T: crate::Theme>(
+        &mut self,
+        frame: &mut crate::Frame<'_, A, T>,
+        area: Rect,
+        height: f32,
+        open: bool,
+        draw: impl FnOnce(&mut crate::Frame<'_, A, T>, Rect),
+    ) -> Rect {
+        self.progress(
+            &mut frame.controls.animating,
+            open,
+            std::time::Duration::from_millis(250),
+        );
+        self.place(frame, area, height, open, draw)
+    }
+
+    fn place<A: Copy + Eq + std::hash::Hash, T: crate::Theme>(
+        &self,
+        frame: &mut crate::Frame<'_, A, T>,
+        area: Rect,
+        height: f32,
+        open: bool,
+        draw: impl FnOnce(&mut crate::Frame<'_, A, T>, Rect),
+    ) -> Rect {
+        let mut rest = area;
+        rest.min.y += self.height(height, open).min(area.height());
+        let mut clip = area;
+        clip.max.y = rest.min.y;
+        if clip.height() <= 0. {
+            return rest;
+        }
+        let mut child = clip;
+        child.min.y = child.bottom() - height;
+        frame.with_clip(clip, |frame| {
+            if open {
+                draw(frame, child)
+            } else {
+                frame.without_input(|frame| draw(frame, child))
+            }
+        });
+        rest
+    }
+
+    /// The layout pass and the paint pass must use the same transition sample.
+    fn height(&self, height: f32, open: bool) -> f32 {
+        // The first pixel mounts the child's focus and accessibility target
+        // on the same frame as the key that opened the revealer.
+        (height * self.0.value() as f32)
+            .round()
+            .max(f32::from(u8::from(open)))
+    }
+}
+
+/// Keyed children can finish sliding out after removal from the live model.
+/// Only live entries take input. Sampling once before measuring keeps layout,
+/// clipping and hit testing in sync when the animation reverses.
+pub struct RevealedList<K, T> {
+    pub active: std::collections::HashMap<K, T>,
+    motion: std::collections::HashMap<K, (Revealer, Option<T>)>,
+}
+
+impl<K, T> Default for RevealedList<K, T> {
+    fn default() -> Self {
+        Self {
+            active: Default::default(),
+            motion: Default::default(),
+        }
+    }
+}
+
+impl<K: Copy + Eq + std::hash::Hash, T> RevealedList<K, T> {
+    /// Call before replacing the active children, for the keys to animate.
+    pub fn transition(&mut self, key: K) {
+        self.motion
+            .entry(key)
+            .or_insert_with(|| (Revealer::new(self.active.contains_key(&key)), None));
+    }
+
+    pub fn retire(&mut self, key: K, value: T) {
+        if let Some((_, leaving)) = self.motion.get_mut(&key) {
+            *leaving = Some(value);
+        }
+    }
+
+    pub fn settle(&mut self) {
+        self.motion.clear();
+    }
+
+    pub fn advance(&mut self, animating: &mut bool, duration: std::time::Duration) {
+        self.motion.retain(|key, (reveal, leaving)| {
+            let open = self.active.contains_key(key);
+            if open {
+                *leaving = None;
+            }
+            let mut moving = false;
+            reveal.progress(&mut moving, open, duration);
+            *animating |= moving;
+            moving
+        });
+    }
+
+    pub fn height(&self, key: K, measure: impl FnOnce(&T) -> f32) -> f32 {
+        let active = self.active.get(&key);
+        let Some((reveal, leaving)) = self.motion.get(&key) else {
+            return active.map_or(0., measure);
+        };
+        active
+            .or(leaving.as_ref())
+            .map_or(0., |child| reveal.height(measure(child), active.is_some()))
+    }
+
+    pub fn show<A: Copy + Eq + std::hash::Hash, S: crate::Theme>(
+        &mut self,
+        key: K,
+        frame: &mut crate::Frame<'_, A, S>,
+        area: Rect,
+        measure: impl FnOnce(&T) -> f32,
+        draw: impl FnOnce(&mut crate::Frame<'_, A, S>, Rect, &mut T),
+    ) -> Rect {
+        let active = self.active.get_mut(&key);
+        let open = active.is_some();
+        let settled = Revealer::new(true);
+        let (reveal, child) = match self.motion.get_mut(&key) {
+            Some((reveal, leaving)) => (&*reveal, active.or(leaving.as_mut())),
+            None => (&settled, active),
+        };
+        let Some(child) = child else { return area };
+        reveal.place(frame, area, measure(child), open, |ui, r| {
+            draw(ui, r, child)
+        })
     }
 }

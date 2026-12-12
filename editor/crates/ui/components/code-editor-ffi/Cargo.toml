@@ -4,9 +4,11 @@ version.workspace = true
 edition = "2024"
 
 [features]
+nori = ["copilot", "dep:nori-ui"]
 copilot = ["dep:serde_json", "dep:shrimply-components-core", "dep:shrimply-project-evaluation"]
 
 [dependencies]
+nori-ui = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 shrimply-components-core = { workspace = true, features = ["copilot"], optional = true }
 shrimply-project-evaluation = { workspace = true, optional = true }

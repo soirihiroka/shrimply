@@ -253,7 +253,6 @@ pub fn draw_expanded_audio_tracks(
             y,
             draw.timeline_width,
         );
-        let mut waveform_columns = vec![0.0; draw.timeline_width.ceil() as usize];
         let mut unplayed_ranges = Vec::new();
         let mut transitions = Vec::new();
         let mut clip_transitions = Vec::new();
@@ -300,7 +299,6 @@ pub fn draw_expanded_audio_tracks(
                     selected,
                     Color::GREEN1,
                     detailed || selected,
-                    &mut waveform_columns,
                 );
                 draw_item_icon(
                     draw.painter,
@@ -313,15 +311,7 @@ pub fn draw_expanded_audio_tracks(
                     Color::GREEN1,
                 );
             } else {
-                draw_audio_item_into(
-                    draw,
-                    item,
-                    item.start,
-                    y,
-                    selected,
-                    detailed || selected,
-                    &mut waveform_columns,
-                );
+                draw_audio_item_into(draw, item, item.start, y, selected, detailed || selected);
             }
             let (intro, outro) = transition_durations(project, &address).unwrap_or_default();
             transitions.push((address.clone(), item.start, item.end, intro, outro));
@@ -355,13 +345,7 @@ pub fn draw_expanded_audio_tracks(
                 );
             }
         }
-        draw_waveform_columns(
-            draw.painter,
-            &waveform_columns,
-            draw.timeline_x,
-            y,
-            Color::GREEN1,
-        );
+        draw_waveform_columns(draw, y, Color::GREEN1);
         for (address, start, end, intro, outro) in transitions {
             draw_item_transitions(
                 draw.painter,

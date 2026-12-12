@@ -14,9 +14,77 @@ $ make build
 `make dev` builds and launches GTK and logs to `target/shrimply-dev.log`.
 Use `make nori-dev` to run the Nori launcher from a local debug build.
 
-Use `nori-ui` for reusable Nori components. Its buttons take a variant, a
-theme color, and optional icons. `Stack` resolves row and column layouts through
-Ika. A host supplies a theme palette, input events, and a canvas through `Frame`.
+## Nori components
+
+Keep a `nori_ui::Tree` per window. Build components once and read signals in
+the smallest component that uses them. For example, this button updates its
+own selected state and gives the icon an accessible name.
+
+```rust
+use nori_ui::{Button, Icon, ResolvedTheme, Tree, signals::Runtime};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Action {
+    Sidebar,
+}
+
+fn sidebar_button(runtime: &Runtime, redraw: impl Fn() + 'static)
+    -> Tree<Action, ResolvedTheme>
+{
+    let (open, set_open) = runtime.create_signal(true);
+    Tree::new(runtime, redraw, |mount| {
+        mount.bind(move |_: &()| {
+            let set_open = set_open.clone();
+            Button::new("Toggle sidebar", Action::Sidebar)
+                .selected(open.get())
+                .on_click(move || set_open.update(|old| !*old))
+                .child(Icon::new("sidebar-show-symbolic"))
+        })
+    })
+}
+```
+
+Forward pointer motion and control events to the tree. Schedule a redraw when
+the runtime requests a flush. `Tree::render` flushes queued writes and composes
+retained layers on the Ika canvas. Request another frame while it returns
+`true`. Otherwise include `tree.controls().next_redraw()` in the window's wake
+deadlines so a blinking cursor can sleep between fades.
+
+Use `Mount::component` for persistent state and cleanup, `Mount::keyed` for
+lists, and `Mount::loading` for a pending branch. On native hosts,
+`Scope::resource` runs work on a worker and returns a read signal. The wake
+callback must schedule a UI-thread flush. Use `Runtime::resource_with` to
+install prepared assets on the UI thread before notifying readers. A reload
+keeps the last result visible until its replacement settles.
+
+Create children once during setup and draw them inside the parent's paint
+callback with `ui.draw(&mut child, bounds)`. When a child reads a signal, a
+change invalidates that child and its enclosing layers. Unchanged siblings
+reuse their GPU tiles. Keep modal boundaries outside those layers. Each
+frame's `tree.controls().layer_stats()` counts newly recorded and reused
+layers. Reusing a parent skips its descendants, so they don't count twice.
+
+Use `ToggleGroup` for mutually exclusive icon buttons. Its `.tabs()` variant
+shows labels when space permits. Send `ControlEvent::FocusNext` for Tab and
+`ControlEvent::GroupNext` for arrow keys. The latter returns `Dispatch::Ignored`
+outside a group, letting the focused pane handle the key.
+
+For inline editing, keep a `TextEntry` in the owning component and pass it
+to `EditableLabel::draft` while editing. Keep the same action and accessible
+name across both states. With `.numeric("X", "px")`, the prefix and unit
+stay out of the editable text. Commit a vector before starting the next
+axis edit so a Tab press sees the updated coordinates.
+
+`SplitView` handles sidebar, rail, and overlay layouts. Use `TextField::show`
+for editable content, `TextField::show_search` for a search box with a clear
+action, and `EditableLabel` for click-to-edit labels. All three use the same
+persistent `TextEntry` for selection, composition and caret geometry. Include
+`entry.revision()` in the enclosing layer's props when editing borrowed state.
+`SpinRow` uses that editor for the number between its label and step buttons.
+Use `Frame::with_activation_area` to extend a control's hit area while keeping
+its own hover and popup geometry. A `ComboRow` uses the full row for input
+and positions the menu relative to its value. LiquidGlass opens at full size
+over the selected option and fades on dismissal.
 
 ## Nix
 
@@ -63,7 +131,7 @@ Shrimply is licensed under the GNU General Public License, version 3 or later.
 For nonfree GPU SDKs and optional camera RAW codec workers, see
 [Nonfree Codecs and Licenses](integrations/nonfree-codecs.md).
 
-## Nori desktop automation
+## Nori window automation
 
 The Nori window uses the same Rust view tree for manual interaction and
 automation. Build it with `make nori-build`, then start the executable with
@@ -80,9 +148,9 @@ visible controls by selector, name, or logical-pixel bounds.
 {"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
 {"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"click","target":"dialog.preferences"}
-{"id":4,"method":"click","target":"dialog.appearance"}
-{"id":5,"method":"click","target":"dialog.material-expressive"}
+{"id":3,"method":"wait_for","selector":"dropdown.preferences","timeout_ms":5000}
+{"id":4,"method":"click","target":"dropdown.preferences"}
+{"id":5,"method":"wait_for","selector":"dialog.appearance","timeout_ms":5000}
 {"id":6,"method":"click","target":"dialog.dismiss"}
 {"id":7,"method":"drag","target":"inspector-divider","delta":[96,0]}
 {"id":8,"method":"press","key":"F6"}
@@ -96,15 +164,51 @@ exercise touch gestures such as pull-to-refresh. Pass
 `[x,y]` delta, and `type` to insert text into the active input. The
 `Primary+` key modifier maps to Command on macOS and Control elsewhere.
 When a text entry is available, `snapshot` includes its value and UTF-8
-selection boundaries. The launcher search selector is `search.projects`.
+selection boundaries. Password entries report masked text and byte offsets
+into that masked value. The launcher search selector is `search.projects`.
 F6 cycles visible panes, Shift+F6 reverses direction, and Primary+Tab cycles
-the inspector tabs. Settings → Appearance applies changes immediately and
+the inspector tabs. Select a clip with the Pointer tool to expose the
+inspector. Use the `inspector.section.*` controls to expand sections.
+For a position vector, `property./transform/position.0` addresses X and
+`property./transform/position.1` addresses Y. Click to type or drag
+horizontally to adjust. Escape cancels the edit.
+
+For a position graph, click `graph./transform/position.keyframes`.
+The same prefix exposes `plot`, `previous`, `toggle` and `next`. Click the
+ruler to seek, then use `toggle` to add or remove a key. Right-click
+a segment for its interpolation options. Middle-drag pans the graph.
+
+Click `graph./transform/position.expression` to edit the expression in
+`graph./transform/position.source`. The `expand` button opens the same
+editor in a dialog. Escape dismisses Find or completion first, then the
+dialog. The `output` and `diagnostic` fields support selection and copying.
+
+On an Ebi clip, choose Code and click `inspector.code` to focus the script.
+Primary+F opens Find, Escape closes it, and Primary+S formats and saves.
+Edits also save after 750 ms or when you leave the tab. In Inspect,
+`inspector.seek`, `inspector.play`, `inspector.previous`, and `inspector.next`
+operate on the selected clip. The main transport keeps its `button.*`
+selectors. Expand branches with `inspector.tree.*` and read a fresh snapshot
+after each expansion because visible row indices can change.
+
+Open Properties with `inspector.info` or right-click a clip or track and
+choose `dialog.inspect-properties`. Primary+F searches across categories.
+Press Enter to reveal the matching row. On `dialog.info` and `dialog.file`,
+use the accessible names of `dialog.field.*` to find selectable, read-only
+values. For video with multiple streams, `dialog.track_id` and
+`dialog.alpha_mask_video` choose the video and alpha mask streams.
+Track controls include `dialog.enabled` and, for captions, `dialog.language`.
+
+Color pickers open in independent, nonmodal windows.
+Automation addresses the most recently opened picker until it closes.
+Each picker uses its own focus and accessibility tree and shares the main
+GPU device. Settings → Appearance applies changes immediately and
 saves them for the next launch. The Adwaita window reads GNOME's window-button
 layout on Linux and updates when the setting changes. These optional
 environment values override the saved appearance at launch.
 
 | Variable | Example | Effect |
 | --- | --- | --- |
-| `SHRIMPLY_NORI_THEME` | `material-expressive` | Selects Adwaita, Fluent, or Material Expressive. |
+| `SHRIMPLY_NORI_THEME` | `material-expressive` | Selects `adwaita`, `fluent`, `material-expressive`, or `liquid-glass`. The old `macos` value still works. |
 | `SHRIMPLY_NORI_PRIMARY` | `#005fb8` | Sets the primary accent and chooses a contrast-safe foreground. |
-| `SHRIMPLY_NORI_MATERIAL_SEED` | `#6750a4` | Generates the Material Expressive light and dark palettes through Panko's HCT solver. |
+| `SHRIMPLY_NORI_MATERIAL_SEED` | `#6750a4` | Overrides the system accent used for the light and dark Material palettes. Nori preserves the accent hue across HCT tones. |

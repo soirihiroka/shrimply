@@ -179,8 +179,11 @@ impl TimelineViewState {
         self.seconds_per_pixel = self
             .seconds_per_pixel
             .clamp(min_seconds_per_pixel, MAX_SECONDS_PER_PIXEL);
-        let visible_seconds = timeline_width * self.seconds_per_pixel;
-        let max_scroll = duration_seconds.max(visible_seconds) + visible_seconds;
+        let max_scroll = crate::math::max_horizontal_scroll_seconds(
+            duration_seconds,
+            timeline_width,
+            self.seconds_per_pixel,
+        );
         self.scroll_seconds = self.scroll_seconds.clamp(0.0, max_scroll);
         self.clamp_y(track_content_height, height);
     }
@@ -190,26 +193,9 @@ impl TimelineViewState {
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll_y);
     }
 
-    pub fn keep_time_visible(
-        &mut self,
-        time: Time,
-        duration_seconds: f64,
-        timeline_width: f64,
-        min_seconds_per_pixel: f64,
-        track_content_height: f64,
-        height: f64,
-    ) {
-        if timeline_width <= 0.0 {
-            return;
-        }
-
-        self.clamp(
-            duration_seconds,
-            timeline_width,
-            min_seconds_per_pixel,
-            track_content_height,
-            height,
-        );
+    /// The view is clamped before following. The target is within the timeline
+    /// duration, so following can only overshoot the lower scroll bound.
+    pub(super) fn keep_time_visible(&mut self, time: Time, timeline_width: f64) {
         let visible_seconds = timeline_width * self.seconds_per_pixel;
         if !visible_seconds.is_finite() || visible_seconds <= 0.0 {
             return;
@@ -224,18 +210,10 @@ impl TimelineViewState {
         let right_edge = self.scroll_seconds + visible_seconds - margin_seconds;
 
         if time_seconds < left_edge {
-            self.scroll_seconds = time_seconds - margin_seconds;
+            self.scroll_seconds = (time_seconds - margin_seconds).max(0.0);
         } else if time_seconds > right_edge {
             self.scroll_seconds = time_seconds - visible_seconds + margin_seconds;
         }
-
-        self.clamp(
-            duration_seconds,
-            timeline_width,
-            min_seconds_per_pixel,
-            track_content_height,
-            height,
-        );
     }
 
     pub fn center_time(

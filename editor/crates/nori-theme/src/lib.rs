@@ -1,6 +1,10 @@
 //! Renderer-independent themes, role colors, and motion for Nori controls.
 
 mod button;
+mod colors;
+mod resolved;
+pub use colors::Colors;
+pub use resolved::ResolvedTheme;
 mod math;
 mod presets;
 mod scroll_effect;
@@ -8,8 +12,11 @@ mod switch;
 
 use panko::{Color, Vec2};
 use panko_interpolation::cubic_bezier;
-use presets::{Adwaita, Fluent, MacOs, MaterialExpressive, ThemeStyle};
-use std::time::Duration;
+use presets::{Adwaita, Fluent, LiquidGlass, MaterialExpressive, ThemeStyle};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 pub use button::{
     ButtonColor, ButtonInput, ButtonPainter, ButtonState, ButtonStyle, ButtonVariant, Radius,
@@ -68,8 +75,19 @@ impl Default for ButtonAppearance {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Palette {
+    pub dark: bool,
+    pub background: Color,
+    pub sidebar: Color,
+    pub on_sidebar: Color,
+    pub sidebar_border: Color,
+    pub on_panel: Color,
+    pub on_dialog: Color,
+    pub header: Color,
+    pub on_header: Color,
+    pub popover: Color,
+    pub on_popover: Color,
     pub foreground: Color,
     pub panel: Color,
     pub dialog: Color,
@@ -84,6 +102,7 @@ pub struct Palette {
     pub on_error: Color,
     pub border: Color,
     pub corner_radius: f32,
+    pub dialog_radius: f32,
     pub bordered_surfaces: bool,
     pub tonal_surface: bool,
 }
@@ -130,13 +149,20 @@ pub struct ScrollbarFade {
 }
 
 #[derive(Clone, Copy)]
+pub enum ModalTransition {
+    Zoom(f32),
+    ZoomIn(f32),
+    SlideFromTop,
+}
+
+#[derive(Clone, Copy)]
 pub struct ModalStyle {
     pub compact_at: Vec2,
-    pub opening_scale: f32,
+    pub transition: ModalTransition,
     pub motion: Timing,
     pub exit: Timing,
-    pub exit_scale: Option<f32>,
     pub shadow: f32,
+    pub shadow_strength: f32,
     pub scrim_opacity: f32,
     pub outer_padding: fn(Vec2) -> Vec2,
 }
@@ -145,7 +171,7 @@ impl Default for ModalStyle {
     fn default() -> Self {
         Self {
             compact_at: Vec2::ZERO,
-            opening_scale: 0.98,
+            transition: ModalTransition::Zoom(0.98),
             motion: Timing {
                 duration: Duration::from_millis(160),
                 easing: panko_interpolation::ease_out_cubic,
@@ -154,8 +180,8 @@ impl Default for ModalStyle {
                 duration: Duration::from_millis(140),
                 easing: panko_interpolation::ease_out_cubic,
             },
-            exit_scale: Some(0.98),
             shadow: 7.0,
+            shadow_strength: 1.,
             scrim_opacity: 0.38,
             outer_padding: |_| Vec2::ZERO,
         }
@@ -181,6 +207,7 @@ pub struct DropdownStyle {
     pub max_content_height: f32,
     pub arrow_width: f32,
     pub match_trigger_width: bool,
+    pub framed_trigger: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -195,8 +222,7 @@ pub enum DropdownPlacement {
     BelowStart,
     BelowCenter,
     BelowEnd,
-    AboveEnd,
-    AlignSelection,
+    OverSelected,
 }
 
 #[derive(Clone, Copy)]
@@ -218,7 +244,7 @@ impl DropdownStyle {
             padding: 4.0,
             gap: 4.0,
             row_height: 32.0,
-            opening_scale: timing.opening_scale,
+            opening_scale: 0.98,
             motion: timing.motion,
             exit: timing.exit,
             placement: DropdownPlacement::BelowEnd,
@@ -227,6 +253,7 @@ impl DropdownStyle {
             max_content_height: f32::INFINITY,
             arrow_width: 0.0,
             match_trigger_width: false,
+            framed_trigger: true,
         }
     }
 }
@@ -247,11 +274,86 @@ impl ScrollbarStyle {
     }
 }
 
+impl Palette {
+    /// Custom colors follow the same scheme as built-in semantic roles.
+    pub fn light_dark(&self, light: Color, dark: Color) -> Color {
+        if self.dark { dark } else { light }
+    }
+}
+
+impl Theme for Palette {
+    fn palette(&self) -> Palette {
+        *self
+    }
+}
+
+/// Shape is resolved against the actual allocated short side by the renderer.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Shape {
+    Rounded(f32),
+    Continuous(f32),
+    Capsule,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct EntryStyle {
+    pub shape: Shape,
+    pub background: Color,
+    pub border: Color,
+    pub focus: Color,
+    pub icon_gap: f32,
+    pub icon: Color,
+    pub placeholder: Color,
+}
+
+impl EntryStyle {
+    pub fn from_palette(colors: Palette) -> Self {
+        Self {
+            shape: Shape::Rounded(colors.corner_radius),
+            background: colors.panel,
+            border: if colors.bordered_surfaces {
+                colors.foreground.alpha_multiply(0.16)
+            } else {
+                Color::TRANSPARENT
+            },
+            focus: colors.primary.alpha_multiply(0.5),
+            icon_gap: 4.,
+            icon: colors.foreground.alpha_multiply(0.70),
+            placeholder: colors.foreground.alpha_multiply(0.65),
+        }
+    }
+}
+
 pub trait Theme {
     fn palette(&self) -> Palette;
 
-    fn typography(&self) -> Typography {
-        Typography::default()
+    fn entry_style(&self, _search: bool) -> EntryStyle {
+        EntryStyle::from_palette(self.palette())
+    }
+
+    /// Background, text and outline of a transient tooltip.
+    fn tooltip_colors(&self) -> (Color, Color, Color) {
+        let colors = self.palette();
+        (colors.popover, colors.on_popover, colors.border)
+    }
+
+    /// Background and selected segment colors for inset toggle groups.
+    fn toggle_group_colors(&self) -> Option<(Color, Color)> {
+        None
+    }
+
+    fn continuous_corners(&self) -> bool {
+        false
+    }
+
+    fn typography(&self) -> Arc<Typography> {
+        static STYLE: LazyLock<Arc<Typography>> = LazyLock::new(Arc::default);
+        STYLE.clone()
+    }
+
+    /// Ring and dot colors for radios with a hollow selected indicator.
+    fn radio_ring(&self, _state: ButtonState) -> Option<(Color, Color)> {
+        None
     }
 
     fn switch_style(&self, state: ButtonState) -> SwitchStyle {
@@ -305,8 +407,27 @@ pub trait Theme {
 }
 
 impl<T: Theme + ?Sized> Theme for &T {
-    fn typography(&self) -> Typography {
+    fn entry_style(&self, search: bool) -> EntryStyle {
+        (**self).entry_style(search)
+    }
+
+    fn tooltip_colors(&self) -> (Color, Color, Color) {
+        (**self).tooltip_colors()
+    }
+
+    fn toggle_group_colors(&self) -> Option<(Color, Color)> {
+        (*self).toggle_group_colors()
+    }
+
+    fn continuous_corners(&self) -> bool {
+        (*self).continuous_corners()
+    }
+    fn typography(&self) -> Arc<Typography> {
         (*self).typography()
+    }
+
+    fn radio_ring(&self, state: ButtonState) -> Option<(Color, Color)> {
+        (*self).radio_ring(state)
     }
 
     fn switch_style(&self, state: ButtonState) -> SwitchStyle {
@@ -374,7 +495,7 @@ pub enum Style {
     Fluent,
     Adwaita,
     MaterialExpressive,
-    MacOs,
+    LiquidGlass,
 }
 
 impl Style {
@@ -382,7 +503,7 @@ impl Style {
         Self::Adwaita,
         Self::Fluent,
         Self::MaterialExpressive,
-        Self::MacOs,
+        Self::LiquidGlass,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -390,13 +511,13 @@ impl Style {
             Self::Adwaita => "adwaita",
             Self::Fluent => "fluent",
             Self::MaterialExpressive => "material-expressive",
-            Self::MacOs => "macos",
+            Self::LiquidGlass => "liquid-glass",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        if id == "liquid-glass" {
-            return Some(Self::MacOs);
+        if id == "macos" {
+            return Some(Self::LiquidGlass);
         }
         Self::ALL.into_iter().find(|style| style.id() == id)
     }
@@ -406,7 +527,7 @@ impl Style {
             Self::Fluent => "Fluent",
             Self::Adwaita => "Adwaita",
             Self::MaterialExpressive => "Material Expressive",
-            Self::MacOs => "macOS",
+            Self::LiquidGlass => "LiquidGlass",
         }
     }
 
@@ -415,11 +536,11 @@ impl Style {
             Self::Adwaita => &Adwaita,
             Self::Fluent => &Fluent,
             Self::MaterialExpressive => &MaterialExpressive,
-            Self::MacOs => &MacOs,
+            Self::LiquidGlass => &LiquidGlass,
         }
     }
 
-    pub fn typography(self) -> Typography {
+    pub fn typography(self) -> Arc<Typography> {
         self.provider().typography()
     }
 
@@ -427,7 +548,7 @@ impl Style {
         match self {
             Self::Adwaita => ModalStyle {
                 compact_at: Vec2::new(450.0, 360.0),
-                opening_scale: 0.8,
+                transition: ModalTransition::Zoom(0.8),
                 motion: Timing {
                     duration: Duration::from_millis(350),
                     easing: math::adwaita_dialog_open,
@@ -436,8 +557,8 @@ impl Style {
                     duration: Duration::from_millis(200),
                     easing: panko_interpolation::ease_out_cubic,
                 },
-                exit_scale: Some(0.8),
                 shadow: 7.0,
+                shadow_strength: 1.,
                 scrim_opacity: 0.38,
                 outer_padding: |size| {
                     let progress = ((size - Vec2::splat(720.0)) / 720.0).max(Vec2::ZERO);
@@ -447,7 +568,7 @@ impl Style {
             },
             Self::MaterialExpressive => ModalStyle {
                 // Material3 dialog's m3_motion_fade_enter and m3_motion_fade_exit.
-                opening_scale: 0.8,
+                transition: ModalTransition::ZoomIn(0.8),
                 motion: Timing {
                     duration: Duration::from_millis(400),
                     easing: math::material_dialog_enter,
@@ -456,14 +577,19 @@ impl Style {
                     duration: Duration::from_millis(150),
                     easing: math::material_dialog_exit,
                 },
-                exit_scale: None,
                 ..ModalStyle::default()
             },
             Self::Fluent => ModalStyle::default(),
-            Self::MacOs => ModalStyle {
-                opening_scale: 0.96,
-                shadow: 10.0,
-                scrim_opacity: 0.20,
+            Self::LiquidGlass => ModalStyle {
+                transition: ModalTransition::SlideFromTop,
+                motion: math::SHEET,
+                exit: Timing {
+                    duration: Duration::from_millis(200),
+                    easing: |t| t * t,
+                },
+                shadow: 12.,
+                shadow_strength: 2.5,
+                scrim_opacity: 0.32,
                 ..ModalStyle::default()
             },
         }
@@ -473,6 +599,8 @@ impl Style {
         let provider = self.provider();
         Tokens {
             palette: provider.palette(dark, material_seed),
+            material: (self == Self::MaterialExpressive)
+                .then(|| presets::material_roles(dark, material_seed)),
             button: provider.button(),
             surfaces: provider.shell(),
         }
@@ -498,7 +626,7 @@ impl Style {
         effect: ScrollEffect,
         colors: Palette,
     ) {
-        if self == Self::MacOs {
+        if self == Self::LiquidGlass {
             if effect.pull_progress > 0.0 || effect.refreshing {
                 let progress = if effect.refreshing {
                     1.0
@@ -534,6 +662,7 @@ impl Style {
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
+    material: Option<panko::perceptual::material::Expressive>,
     pub palette: Option<PlatformPalette>,
     pub button: ButtonAppearance,
     pub surfaces: SurfaceShapes,

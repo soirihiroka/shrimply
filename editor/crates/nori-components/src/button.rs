@@ -1,12 +1,11 @@
 use crate::{
     Component, Frame, Theme,
     canvas::{FontId, Rect, vec2},
-    layout::{Item, row},
 };
 pub use nori_theme::{ButtonColor, ButtonStyle, ButtonVariant, Radius};
 use std::{hash::Hash, rc::Rc};
 
-const SYMBOL_SIZE: f32 = 16.0;
+const SYMBOL_SIZE: f32 = crate::Icon::SIZE;
 const SYMBOL_GAP: f32 = 6.0;
 
 /// The action identifies this control and must be unique among visible targets.
@@ -16,13 +15,16 @@ pub struct Button<'a, A> {
     pub(crate) action: A,
     pub(crate) style: ButtonStyle,
     pub(crate) hover_style: Option<ButtonStyle>,
+    pub(crate) progress: Option<crate::Progress>,
+    pub(crate) tooltip: Option<&'a str>,
     pub(crate) radius: Radius,
+    pub(crate) on_middle: Option<Rc<dyn Fn(crate::canvas::Vec2) -> bool>>,
     pub(crate) on_click: Option<Rc<dyn Fn()>>,
+    pub(crate) role: crate::Role,
+    pub(crate) toggle: bool,
     pub(crate) selected: bool,
     pub(crate) disabled: bool,
     font: FontId,
-    start_icon: Option<&'a str>,
-    end_icon: Option<&'a str>,
 }
 
 impl<'a, A> Button<'a, A> {
@@ -32,14 +34,30 @@ impl<'a, A> Button<'a, A> {
             action,
             style: ButtonStyle::default(),
             hover_style: None,
+            progress: None,
+            tooltip: None,
             radius: Radius::Style,
+            on_middle: None,
             on_click: None,
+            role: crate::Role::Button,
+            toggle: false,
             selected: false,
             disabled: false,
             font: FontId::label(),
-            start_icon: None,
-            end_icon: None,
         }
+    }
+
+    pub fn progress(mut self, progress: crate::Progress) -> Self {
+        if let crate::Progress::Fraction(value) = progress {
+            assert!((0.0..=1.0).contains(&value), "progress must be in 0..=1");
+        }
+        self.progress = Some(progress);
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = (!tooltip.is_empty()).then_some(tooltip);
+        self
     }
 
     pub fn style(mut self, style: ButtonStyle) -> Self {
@@ -54,6 +72,13 @@ impl<'a, A> Button<'a, A> {
         self.radius = radius;
         self
     }
+    pub fn on_middle_click(
+        mut self,
+        handler: impl Fn(crate::canvas::Vec2) -> bool + 'static,
+    ) -> Self {
+        self.on_middle = Some(Rc::new(handler));
+        self
+    }
     pub fn on_click(mut self, handler: impl Fn() + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
@@ -66,21 +91,43 @@ impl<'a, A> Button<'a, A> {
         self.style.color = color;
         self
     }
+    pub fn role(mut self, role: crate::Role) -> Self {
+        self.role = role;
+        self
+    }
     pub fn selected(mut self, selected: bool) -> Self {
+        self.toggle = true;
         self.selected = selected;
         self
     }
+    pub fn disclosure(mut self, expanded: bool) -> ButtonContent<'a, A, crate::Icon<'a>> {
+        self.role = crate::Role::DisclosureTriangle;
+        self.selected = expanded;
+        self.leading(crate::Icon::new(if expanded {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        }))
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
-    pub fn start_icon(mut self, name: &'a str) -> Self {
-        self.start_icon = Some(name);
-        self
+    /// Compose an arbitrary leading or trailing visual with the text label.
+    pub fn leading<C>(self, child: C) -> ButtonContent<'a, A, C> {
+        ButtonContent {
+            button: self,
+            child,
+            leading: true,
+        }
     }
-    pub fn end_icon(mut self, name: &'a str) -> Self {
-        self.end_icon = Some(name);
-        self
+    pub fn trailing<C>(self, child: C) -> ButtonContent<'a, A, C> {
+        ButtonContent {
+            button: self,
+            child,
+            leading: false,
+        }
     }
 
     pub fn font(mut self, font: FontId) -> Self {
@@ -89,10 +136,16 @@ impl<'a, A> Button<'a, A> {
     }
 
     pub fn preferred_width(&self) -> f32 {
-        let icons = usize::from(self.start_icon.is_some()) + usize::from(self.end_icon.is_some());
-        self.font.width(self.label).ceil()
-            + 2.0 * nori::button::HORIZONTAL_PADDING
-            + icons as f32 * (SYMBOL_SIZE + SYMBOL_GAP)
+        self.font.width(self.label).ceil() + 2.0 * nori::button::HORIZONTAL_PADDING
+    }
+
+    /// Replace the visual label while keeping its accessible name and one
+    /// focusable target for the entire button.
+    pub fn child<C>(self, child: C) -> ButtonChild<'a, A, C> {
+        ButtonChild {
+            button: self,
+            child,
+        }
     }
 
     pub fn draw_with<T: Theme>(
@@ -103,7 +156,8 @@ impl<'a, A> Button<'a, A> {
     ) where
         A: Copy + Eq + Hash,
     {
-        frame.paint_button(self, bounds, content);
+        let (rect, foreground) = frame.paint_button(self, bounds);
+        content(&frame.painter.with_clip_rect(bounds), rect, foreground);
     }
 }
 
@@ -111,83 +165,78 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Button<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let label = self.label;
         let font = self.font;
-        let (start, end) = (self.start_icon, self.end_icon);
         self.draw_with(frame, bounds, |painter, content, color| {
-            let icon_count = usize::from(start.is_some()) + usize::from(end.is_some());
-            if icon_count == 0 {
-                let size = vec2(
-                    font.width(label).ceil().min(content.width()),
-                    content.height(),
-                );
-                painter.system_text_ellipsized(
-                    Rect::from_center_size(content.center(), size),
-                    label,
-                    font,
-                    color,
-                );
-                return;
-            }
-            let icon_budget = content.width() / icon_count as f32;
-            let icon_side = SYMBOL_SIZE.min(content.height()).min(icon_budget);
-            let gap = SYMBOL_GAP.min((icon_budget - icon_side).max(0.0));
-            let available = (content.width() - icon_count as f32 * (icon_side + gap)).floor();
-            let label_width = font.width(label).ceil().min(available.max(0.0));
-            let gap = if label_width == 0.0 { 0.0 } else { gap };
-            let adornment = icon_side + gap;
-            let adornments = adornment * icon_count as f32;
-            let total = label_width + adornments;
-            let active = Rect::from_center_size(content.center(), vec2(total, content.height()));
-            let [start_slot, text_slot, end_slot] = row(
-                active,
-                0.0,
-                [
-                    Item::fixed(vec2(
-                        if start.is_some() { adornment } else { 0.0 },
-                        icon_side,
-                    )),
-                    Item::fixed(vec2(label_width, content.height())),
-                    Item::fixed(vec2(if end.is_some() { adornment } else { 0.0 }, icon_side)),
-                ],
+            let size = vec2(
+                font.width(label).ceil().min(content.width()),
+                content.height(),
             );
-            painter.system_text_ellipsized(text_slot, label, font, color);
-            if let Some(name) = start {
-                let icon = Rect::from_min_size(start_slot.min, vec2(icon_side, icon_side));
-                crate::desktop::icon(painter, name, icon, color);
-            }
-            if let Some(name) = end {
-                let icon =
-                    Rect::from_min_size(end_slot.min + vec2(gap, 0.0), vec2(icon_side, icon_side));
-                crate::desktop::icon(painter, name, icon, color);
-            }
+            painter.system_text_ellipsized(
+                Rect::from_center_size(content.center(), size),
+                label,
+                font,
+                color,
+            );
         });
     }
 }
 
-pub struct IconButton<'a, A> {
-    icon: &'a str,
+#[must_use]
+pub struct ButtonContent<'a, A, C> {
     button: Button<'a, A>,
+    child: C,
+    leading: bool,
 }
 
-impl<'a, A> IconButton<'a, A> {
-    pub fn new(icon: &'a str, button: Button<'a, A>) -> Self {
-        Self { icon, button }
+impl<'a, A, C> ButtonContent<'a, A, C> {
+    pub fn icon_only(self) -> ButtonChild<'a, A, C> {
+        self.button.child(self.child)
+    }
+
+    pub fn preferred_width(&self) -> f32 {
+        self.button.preferred_width() + SYMBOL_SIZE + SYMBOL_GAP
     }
 }
 
-impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for IconButton<'_, A> {
+impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T>
+    for ButtonContent<'_, A, C>
+{
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        let name = self.icon;
-        self.button
-            .draw_with(frame, bounds, |painter, content, color| {
-                let side = bounds.size().min_element().clamp(0.0, 16.0);
-                if side > 0.0 {
-                    crate::desktop::icon(
-                        painter,
-                        name,
-                        Rect::from_center_size(content.center(), vec2(side, side)),
-                        color,
-                    );
-                }
-            });
+        let label = self.button.label;
+        let font = self.button.font;
+        let disclosure = self.button.role == crate::Role::DisclosureTriangle;
+        let (content, color) = frame.paint_button(self.button, bounds);
+        let side = SYMBOL_SIZE.min(content.size().min_element()).max(0.);
+        let width = font
+            .width(label)
+            .ceil()
+            .min((content.width() - side - SYMBOL_GAP).max(0.));
+        let gap = if width > 0. { SYMBOL_GAP } else { 0. };
+        let x = if disclosure {
+            content.left()
+        } else {
+            content.center().x - (side + gap + width) * 0.5
+        };
+        let text_x = if self.leading { x + side + gap } else { x };
+        let symbol_x = if self.leading { x } else { x + width + gap };
+        let symbol = Rect::from_xywh(symbol_x, content.center().y - side * 0.5, side, side);
+        frame.draw_child(self.child, symbol, color);
+        frame.painter.system_text_ellipsized(
+            Rect::from_xywh(text_x, content.top(), width, content.height()),
+            label,
+            font,
+            color,
+        );
+    }
+}
+
+#[must_use]
+pub struct ButtonChild<'a, A, C> {
+    button: Button<'a, A>,
+    child: C,
+}
+impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for ButtonChild<'_, A, C> {
+    fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        let (_, foreground) = frame.paint_button(self.button, bounds);
+        frame.draw_child(self.child, bounds, foreground);
     }
 }

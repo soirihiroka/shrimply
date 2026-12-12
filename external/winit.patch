@@ -1,0 +1,458 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -86,7 +86,7 @@
+ [dependencies]
+ bitflags = "2"
+ cursor-icon = "1.1.0"
+-dpi = { version = "0.1.1", path = "dpi" }
++dpi = "0.1.1"
+ rwh_04 = { package = "raw-window-handle", version = "0.4", optional = true }
+ rwh_05 = { package = "raw-window-handle", version = "0.5.2", features = [
+     "std",
+--- a/src/platform/wayland.rs
++++ b/src/platform/wayland.rs
+@@ -75,15 +75,98 @@
+     }
+ }
+ 
++/// The live protocol objects of a Wayland toplevel. The window owns their lifetime.
++#[derive(Debug, Clone)]
++pub struct WaylandSurface {
++    /// Connection used for the event loop.
++    pub connection: wayland_client::Connection,
++    /// Compositor for regions and child surfaces.
++    pub compositor: wayland_client::protocol::wl_compositor::WlCompositor,
++    /// The KDE compositor offers its own blur protocol.
++    pub kde_blur: bool,
++    /// Shared registry of the event loop.
++    pub globals: std::sync::Arc<wayland_client::globals::GlobalList>,
++    /// Main drawable.
++    pub surface: wayland_client::protocol::wl_surface::WlSurface,
++    /// Transient parent for auxiliary toplevels.
++    pub toplevel: sctk::reexports::protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
++    /// Parent for xdg popups.
++    pub xdg: sctk::reexports::protocols::xdg::shell::client::xdg_surface::XdgSurface,
++}
++
++/// User data for a popup surface whose input belongs to the parent window.
++#[derive(Debug)]
++pub struct PopupData {
++    /// Main drawable receiving events.
++    pub parent: wayland_client::protocol::wl_surface::WlSurface,
++    /// Popup surface origin in the parent's logical surface coordinates.
++    pub offset: std::sync::Mutex<(f64, f64)>,
++}
++
+ /// Additional methods on [`Window`] that are specific to Wayland.
+ ///
+ /// [`Window`]: crate::window::Window
+ pub trait WindowExtWayland {
++    /// Move or resize using the named active contact's implicit grab.
++    fn touch_drag(&self, id: u64, edge: Option<crate::window::ResizeDirection>) -> bool;
++    /// Whether the compositor has activated this toplevel.
++    fn xdg_active(&self) -> Option<bool>;
++    /// Current exterior margin in logical units, zero when tiled or maximized.
++    fn client_shadow(&self) -> Option<u32>;
++    /// Reserve exterior pixels for a client-side shadow and input band.
++    fn set_client_shadow(&self, margin: u32, resize: u32) -> Option<()>;
++    /// Borrow the parent xdg_surface while the window is alive.
++    fn xdg_surface(&self) -> Option<WaylandSurface>;
+     /// Returns `xdg_toplevel` of the window or [`None`] if the window is X11 window.
+     fn xdg_toplevel(&self) -> Option<NonNull<c_void>>;
+ }
+ 
+ impl WindowExtWayland for Window {
++    fn touch_drag(&self, id: u64, edge: Option<crate::window::ResizeDirection>) -> bool {
++        match &self.window {
++            #[cfg(x11_platform)]
++            crate::platform_impl::Window::X(_) => false,
++            #[cfg(wayland_platform)]
++            crate::platform_impl::Window::Wayland(window) => window.touch_drag(id, edge),
++        }
++    }
++
++    fn xdg_active(&self) -> Option<bool> {
++        match &self.window {
++            #[cfg(x11_platform)]
++            crate::platform_impl::Window::X(_) => None,
++            #[cfg(wayland_platform)]
++            crate::platform_impl::Window::Wayland(window) => window.xdg_active(),
++        }
++    }
++
++    fn client_shadow(&self) -> Option<u32> {
++        match &self.window {
++            #[cfg(x11_platform)]
++            crate::platform_impl::Window::X(_) => None,
++            #[cfg(wayland_platform)]
++            crate::platform_impl::Window::Wayland(window) => window.client_shadow(),
++        }
++    }
++
++    fn set_client_shadow(&self, margin: u32, resize: u32) -> Option<()> {
++        match &self.window {
++            #[cfg(x11_platform)]
++            crate::platform_impl::Window::X(_) => None,
++            #[cfg(wayland_platform)]
++            crate::platform_impl::Window::Wayland(window) => window.set_client_shadow(margin, resize),
++        }
++    }
++
++    fn xdg_surface(&self) -> Option<WaylandSurface> {
++        match &self.window {
++            #[cfg(x11_platform)]
++            crate::platform_impl::Window::X(_) => None,
++            #[cfg(wayland_platform)]
++            crate::platform_impl::Window::Wayland(window) => window.xdg_surface(),
++        }
++    }
++
+     #[inline]
+     fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
+         #[allow(clippy::single_match)]
+--- a/src/platform_impl/linux/wayland/mod.rs
++++ b/src/platform_impl/linux/wayland/mod.rs
+@@ -83,3 +83,14 @@
+     let height = size.height as f64 * scale_factor;
+     (width.round(), height.round()).into()
+ }
++
++// A popup is part of the same input tree. Map logical coordinates before
++// device scaling so pointer, touch and scroll all use the same transform.
++fn popup_position(surface: &WlSurface, point: (f64, f64)) -> (&WlSurface, (f64, f64)) {
++    if let Some(data) = surface.data::<crate::platform::wayland::PopupData>() {
++        let (x, y) = *data.offset.lock().unwrap();
++        (&data.parent, (x + point.0, y + point.1))
++    } else {
++        (surface, point)
++    }
++}
+--- a/src/platform_impl/linux/wayland/event_loop/mod.rs
++++ b/src/platform_impl/linux/wayland/event_loop/mod.rs
+@@ -153,6 +153,7 @@
+         map_err!(result, WaylandError::Calloop)?;
+ 
+         let window_target = ActiveEventLoop {
++            globals: Arc::new(globals),
+             connection: connection.clone(),
+             wayland_dispatcher: wayland_dispatcher.clone(),
+             event_loop_awakener,
+@@ -366,7 +367,7 @@
+                     let windows = state.windows.get_mut();
+                     let window = windows.get(&window_id).unwrap().lock().unwrap();
+                     let scale_factor = window.scale_factor();
+-                    let size = logical_to_physical_rounded(window.inner_size(), scale_factor);
++                    let size = logical_to_physical_rounded(window.surface_size(), scale_factor);
+                     (size, scale_factor)
+                 });
+ 
+@@ -414,7 +415,7 @@
+                     let window = windows.get(&window_id).unwrap().lock().unwrap();
+ 
+                     let scale_factor = window.scale_factor();
+-                    let size = logical_to_physical_rounded(window.inner_size(), scale_factor);
++                    let size = logical_to_physical_rounded(window.surface_size(), scale_factor);
+ 
+                     // Mark the window as needed a redraw.
+                     state
+@@ -653,6 +654,7 @@
+ 
+     /// Connection to the wayland server.
+     pub connection: Connection,
++    pub globals: Arc<globals::GlobalList>,
+ }
+ 
+ impl ActiveEventLoop {
+--- a/src/platform_impl/linux/wayland/seat/pointer/mod.rs
++++ b/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+@@ -63,10 +63,10 @@
+         let device_id = crate::event::DeviceId(crate::platform_impl::DeviceId::Wayland(DeviceId));
+ 
+         for event in events {
+-            let surface = &event.surface;
++            let (surface, point) = wayland::popup_position(&event.surface, event.position);
+ 
+             // The parent surface.
+-            let parent_surface = match event.surface.data::<SurfaceData>() {
++            let parent_surface = match surface.data::<SurfaceData>() {
+                 Some(data) => data.parent_surface().unwrap_or(surface),
+                 None => continue,
+             };
+@@ -81,7 +81,7 @@
+ 
+             let scale_factor = window.scale_factor();
+             let position: PhysicalPosition<f64> =
+-                LogicalPosition::new(event.position.0, event.position.1).to_physical(scale_factor);
++                LogicalPosition::new(point.0, point.1).to_physical(scale_factor);
+ 
+             match event.kind {
+                 // Pointer movements on decorations.
+--- a/src/platform_impl/linux/wayland/seat/touch/mod.rs
++++ b/src/platform_impl/linux/wayland/seat/touch/mod.rs
+@@ -21,15 +21,20 @@
+         _: &Connection,
+         _: &QueueHandle<Self>,
+         touch: &WlTouch,
+-        _: u32,
++        serial: u32,
+         _: u32,
+         surface: WlSurface,
+         id: i32,
+         position: (f64, f64),
+     ) {
+-        let window_id = wayland::make_wid(&surface);
++        let (parent, position) = wayland::popup_position(&surface, position);
++        let window_id = wayland::make_wid(parent);
+         let scale_factor = match self.windows.get_mut().get(&window_id) {
+-            Some(window) => window.lock().unwrap().scale_factor(),
++            Some(window) => {
++                let mut window = window.lock().unwrap();
++                window.touch_grabs.insert(id as u64, (touch.seat().clone(), serial));
++                window.scale_factor()
++            },
+             None => return,
+         };
+ 
+@@ -82,9 +87,13 @@
+             None => return,
+         };
+ 
+-        let window_id = wayland::make_wid(&touch_point.surface);
++        let window_id = wayland::make_wid(wayland::popup_position(&touch_point.surface, (0., 0.)).0);
+         let scale_factor = match self.windows.get_mut().get(&window_id) {
+-            Some(window) => window.lock().unwrap().scale_factor(),
++            Some(window) => {
++                let mut window = window.lock().unwrap();
++                window.touch_grabs.remove(&(id as u64));
++                window.scale_factor()
++            },
+             None => return,
+         };
+ 
+@@ -119,13 +128,13 @@
+             },
+         };
+ 
+-        // Remove the touch point.
+         let touch_point = match seat_state.touch_map.get_mut(&id) {
+             Some(touch_point) => touch_point,
+             None => return,
+         };
+ 
+-        let window_id = wayland::make_wid(&touch_point.surface);
++        let (parent, position) = wayland::popup_position(&touch_point.surface, position);
++        let window_id = wayland::make_wid(parent);
+         let scale_factor = match self.windows.get_mut().get(&window_id) {
+             Some(window) => window.lock().unwrap().scale_factor(),
+             None => return,
+@@ -157,10 +166,14 @@
+         };
+ 
+         for (id, touch_point) in seat_state.touch_map.drain() {
+-            let window_id = wayland::make_wid(&touch_point.surface);
++            let window_id = wayland::make_wid(wayland::popup_position(&touch_point.surface, (0., 0.)).0);
+             let scale_factor = match self.windows.get_mut().get(&window_id) {
+-                Some(window) => window.lock().unwrap().scale_factor(),
+-                None => return,
++                Some(window) => {
++                    let mut window = window.lock().unwrap();
++                    window.touch_grabs.remove(&(id as u64));
++                    window.scale_factor()
++                },
++                None => continue,
+             };
+ 
+             let location = touch_point.location.to_physical(scale_factor);
+--- a/src/platform_impl/linux/wayland/window/mod.rs
++++ b/src/platform_impl/linux/wayland/window/mod.rs
+@@ -51,6 +51,7 @@
+ 
+     /// Compositor to handle WlRegion stuff.
+     compositor: Arc<CompositorState>,
++    globals: Arc<wayland_client::globals::GlobalList>,
+ 
+     /// The wayland display used solely for raw window handle.
+     #[allow(dead_code)]
+@@ -222,6 +223,7 @@
+             monitors,
+             window_id,
+             compositor,
++            globals: event_loop_window_target.globals.clone(),
+             window_state,
+             queue_handle,
+             xdg_activation,
+@@ -232,6 +234,44 @@
+         })
+     }
+ 
++    pub(crate) fn xdg_surface(&self) -> Option<crate::platform::wayland::WaylandSurface> {
++        use sctk::shell::xdg::XdgSurface;
++        let state=self.window_state.lock().unwrap();
++        Some(crate::platform::wayland::WaylandSurface {
++            connection: state.connection.clone(),
++            kde_blur:state.blur_manager.is_some(),
++            compositor: self.compositor.wl_compositor().clone(),
++            globals: self.globals.clone(),
++            surface: self.window.wl_surface().clone(),
++            xdg: self.window.xdg_surface().clone(),
++            toplevel: self.window.xdg_toplevel().clone(),
++        })
++    }
++
++    pub(crate) fn set_client_shadow(&self, margin: u32, resize: u32) -> Option<()> {
++        self.window_state.lock().unwrap().set_client_shadow(margin, resize);
++        Some(())
++    }
++
++    pub(crate) fn client_shadow(&self) -> Option<u32> {
++        Some(self.window_state.lock().unwrap().client_shadow())
++    }
++
++    pub(crate) fn touch_drag(&self, id: u64, edge: Option<crate::window::ResizeDirection>) -> bool {
++        let state = self.window_state.lock().unwrap();
++        let Some((seat, serial)) = state.touch_grabs.get(&id) else { return false };
++        let toplevel = self.window.xdg_toplevel();
++        match edge {
++            Some(edge) => toplevel.resize(seat, *serial, edge.into()),
++            None => toplevel._move(seat, *serial),
++        }
++        true
++    }
++
++    pub(crate) fn xdg_active(&self) -> Option<bool> {
++        self.window_state.lock().unwrap().xdg_active()
++    }
++
+     pub(crate) fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
+         NonNull::new(self.window.xdg_toplevel().id().as_ptr().cast())
+     }
+@@ -278,7 +318,7 @@
+     pub fn inner_size(&self) -> PhysicalSize<u32> {
+         let window_state = self.window_state.lock().unwrap();
+         let scale_factor = window_state.scale_factor();
+-        super::logical_to_physical_rounded(window_state.inner_size(), scale_factor)
++        super::logical_to_physical_rounded(window_state.surface_size(), scale_factor)
+     }
+ 
+     #[inline]
+--- a/src/platform_impl/linux/wayland/window/state.rs
++++ b/src/platform_impl/linux/wayland/window/state.rs
+@@ -66,6 +66,9 @@
+     /// The last received configure.
+     pub last_configure: Option<WindowConfigure>,
+ 
++    /// Touch down serials remain usable only for the active contacts.
++    pub touch_grabs: std::collections::HashMap<u64, (WlSeat, u32)>,
++
+     /// The pointers observed on the window.
+     pub pointers: Vec<Weak<ThemedPointer<WinitPointerData>>>,
+ 
+@@ -133,6 +136,7 @@
+     /// is to fallback to original window size, before it was maximized, if the compositor
+     /// sends `None` for the new size in the configure.
+     stateless_size: LogicalSize<u32>,
++    client_shadow: (u32, u32),
+ 
+     /// Initial window size provided by the user. Removed on the first
+     /// configure.
+@@ -144,7 +148,7 @@
+     viewport: Option<WpViewport>,
+     fractional_scale: Option<WpFractionalScaleV1>,
+     blur: Option<OrgKdeKwinBlur>,
+-    blur_manager: Option<KWinBlurManager>,
++    pub(super) blur_manager: Option<KWinBlurManager>,
+ 
+     /// Whether the client side decorations have pending move operations.
+     ///
+@@ -205,6 +209,7 @@
+             min_inner_size: MIN_WINDOW_SIZE,
+             resize_increments: None,
+             pointer_constraints,
++            touch_grabs: Default::default(),
+             pointers: Default::default(),
+             queue_handle: queue_handle.clone(),
+             resizable: true,
+@@ -212,6 +217,7 @@
+             shm: winit_state.shm.wl_shm().clone(),
+             custom_cursor_pool: winit_state.custom_cursor_pool.clone(),
+             size: initial_size.to_logical(1.),
++            client_shadow: (0, 0),
+             stateless_size: initial_size.to_logical(1.),
+             initial_size: Some(initial_size),
+             text_inputs: Vec::new(),
+@@ -671,10 +677,37 @@
+     /// Try to resize the window when the user can do so.
+     pub fn request_inner_size(&mut self, inner_size: Size) -> PhysicalSize<u32> {
+         if self.last_configure.as_ref().map(Self::is_stateless).unwrap_or(true) {
+-            self.resize(inner_size.to_logical(self.scale_factor()))
+-        }
+-
+-        logical_to_physical_rounded(self.inner_size(), self.scale_factor())
++            let size: LogicalSize<u32> = inner_size.to_logical(self.scale_factor());
++            let extra = 2 * self.client_shadow();
++            self.resize(LogicalSize::new(
++                size.width.saturating_sub(extra).max(1),
++                size.height.saturating_sub(extra).max(1),
++            ));
++        }
++
++        logical_to_physical_rounded(self.surface_size(), self.scale_factor())
++    }
++
++    pub fn set_client_shadow(&mut self, margin: u32, resize: u32) {
++        self.client_shadow = (margin, resize.min(margin));
++        self.resize(self.size);
++    }
++
++    pub fn client_shadow(&self) -> u32 {
++        if self.last_configure.as_ref().map(Self::is_stateless).unwrap_or(true) {
++            self.client_shadow.0
++        } else {
++            0
++        }
++    }
++
++    pub fn xdg_active(&self) -> Option<bool> {
++        self.last_configure.as_ref().map(|c| c.state.contains(XdgWindowState::ACTIVATED))
++    }
++
++    pub fn surface_size(&self) -> LogicalSize<u32> {
++        let extra = self.client_shadow() * 2;
++        LogicalSize::new(self.size.width + extra, self.size.height + extra)
+     }
+ 
+     /// Resize the window to the new inner size.
+@@ -704,10 +737,21 @@
+         // Reload the hint.
+         self.reload_transparency_hint();
+ 
++        // The compositor configures content. Only the drawable includes the exterior.
++        let margin = self.client_shadow() as i32;
++        if self.client_shadow.0 != 0 {
++            if let Ok(region) = Region::new(&*self.compositor) {
++                let band = margin.min(self.client_shadow.1 as i32);
++                region.add(margin - band, margin - band, self.size.width as i32 + 2 * band,
++                           self.size.height as i32 + 2 * band);
++                self.window.wl_surface().set_input_region(Some(region.wl_region()));
++            }
++        }
++
+         // Set the window geometry.
+         self.window.xdg_surface().set_window_geometry(
+-            x,
+-            y,
++            x + margin,
++            y + margin,
+             outer_size.width as i32,
+             outer_size.height as i32,
+         );
+@@ -715,7 +759,8 @@
+         // Update the target viewport, this is used if and only if fractional scaling is in use.
+         if let Some(viewport) = self.viewport.as_ref() {
+             // Set inner size without the borders.
+-            viewport.set_destination(self.size.width as _, self.size.height as _);
++            let size = self.surface_size();
++            viewport.set_destination(size.width as _, size.height as _);
+         }
+     }
+ 

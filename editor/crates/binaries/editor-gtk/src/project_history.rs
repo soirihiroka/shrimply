@@ -1,11 +1,9 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
-use shrimply_components_gtk::{i18n::text_args, tr};
+use shrimply_components_gtk::tr;
+use shrimply_cross_ui_core::history::{self, Revision, SharedWorkspace, revision_title};
 use shrimply_preferences_core::SharedPreferences;
-use shrimply_project_service::{ProjectClient, RevisionInfo, SharedWorkspace};
 use std::{cell::Cell, rc::Rc};
-
-const PAGE_SIZE: u32 = 30;
 
 pub(super) fn page(
     workspace: SharedWorkspace,
@@ -51,11 +49,9 @@ pub(super) fn page(
             let more = more.downgrade();
             let next_before = next_before.clone();
             glib::spawn_future_local(async move {
-                let link = workspace.link().clone();
+                let source = workspace.clone();
                 let result = gio::spawn_blocking(move || {
-                    ProjectClient::new(&link.server)?
-                        .revisions(link.project_id, cursor, PAGE_SIZE)
-                        .map_err(|error| error.to_string())
+                    history::page(&source, cursor, shrimply_inspector_gtk::format_date)
                 })
                 .await
                 .expect("project history worker");
@@ -116,27 +112,10 @@ pub(super) fn page(
         .build()
 }
 
-fn revision_title(revision: u64) -> String {
-    text_args(
-        "Revision %{revision}",
-        &[("revision", revision.to_string())],
-    )
-}
-
-fn revision_row(entry: &RevisionInfo) -> adw::ActionRow {
-    let revision = revision_title(entry.revision);
-    let date = entry
-        .created_at
-        .and_then(shrimply_inspector_gtk::format_date);
-    let subtitle = if let Some(date) = date {
-        format!("{revision} · {date}")
-    } else {
-        revision
-    };
-    let label = tr!(&entry.label);
+fn revision_row(entry: &Revision) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
-        .title(entry.name.as_deref().unwrap_or(label.as_ref()))
-        .subtitle(subtitle)
+        .title(&entry.title)
+        .subtitle(&entry.subtitle)
         .use_markup(false)
         .activatable(true)
         .tooltip_text(tr!("Open read-only version").as_ref())

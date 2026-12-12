@@ -1112,9 +1112,37 @@ impl Parser<'_> {
         });
         Ok(name)
     }
+    // Keep else-if chains out of the much larger general statement frame.
+    // Each branch still consumes the same block nesting budget.
+    fn conditional(&mut self) -> Result<Statement, Diagnostic> {
+        let mut span = self.span();
+        self.expect(Keyword::If.text())?;
+        let condition = self.expr(0)?;
+        let yes = self.block()?;
+        self.skip_lines();
+        let no = if self.eat(Keyword::Else.text()) {
+            self.skip_lines();
+            if self.is(Keyword::If.text()) {
+                vec![self.nested_block(Self::conditional)?]
+            } else {
+                self.block()?
+            }
+        } else {
+            vec![]
+        };
+        span.end = self.offset;
+        Ok(Statement {
+            kind: StatementKind::If { condition, yes, no },
+            span,
+            name_span: None,
+        })
+    }
     fn statement(&mut self) -> Result<Statement, Diagnostic> {
         if self.failure.is_some() {
             return Err(self.error("parser work limit exceeded"));
+        }
+        if self.is(Keyword::If.text()) {
+            return self.conditional();
         }
         let span = self.span();
         let declaration_start = self.declarations.as_ref().map_or(0, Vec::len);
@@ -1225,21 +1253,6 @@ impl Parser<'_> {
             };
             self.end_statement()?;
             StatementKind::Return(value)
-        } else if self.eat(Keyword::If.text()) {
-            let condition = self.expr(0)?;
-            let yes = self.block()?;
-            self.skip_lines();
-            let no = if self.eat(Keyword::Else.text()) {
-                self.skip_lines();
-                if self.is(Keyword::If.text()) {
-                    vec![self.nested_block(Self::statement)?]
-                } else {
-                    self.block()?
-                }
-            } else {
-                vec![]
-            };
-            StatementKind::If { condition, yes, no }
         } else if self.eat(Keyword::For.text()) {
             let name = self.declared_name(&mut name_span)?;
             self.expect(Keyword::In.text())?;

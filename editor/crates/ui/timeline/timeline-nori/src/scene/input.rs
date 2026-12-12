@@ -148,8 +148,21 @@ impl Scene {
     }
 
     fn process_event(&mut self, event: Event, touch: bool) {
-        self.media_refresh.redraw.set(true);
         self.sync_revision();
+        // Motion over clips normally changes only the native cursor or a
+        // scrollbar. Tool previews, label hover and captured gestures repaint.
+        if matches!(event, Event::Motion { point, .. } if f64::from(point.x) >= timeline_x(self.view))
+            && !touch
+            && !self.cut_enabled
+            && self.hovered_track_button.is_none()
+            && !self.primary_down
+            && !self.middle_down
+            && self.view.drag_mode == DragMode::None
+        {
+            self.media_refresh.overlay.set(true);
+        } else {
+            self.media_refresh.redraw.set(true);
+        }
         match event {
             Event::ContextMenu { point, touch } => {
                 self.pointer_cancelled();
@@ -374,18 +387,7 @@ impl Scene {
     }
 
     pub fn draw(&mut self, canvas: &ika::gpu::canvas::Canvas, size: Vec2) {
-        self.draw_frame(
-            canvas,
-            size,
-            Frame {
-                before_seek: None,
-                accent_color: Color::BLUE3,
-                active_audio_recording_key: None,
-                active_video_recording_key: None,
-                live_recording: None,
-                live_video_recording: None,
-            },
-        );
+        self.draw_frame(canvas, size, Color::BLUE3);
         self.apply_internal_actions();
     }
 
@@ -422,47 +424,27 @@ impl Scene {
         Ok(())
     }
 
-    pub fn draw_frame(
-        &mut self,
-        canvas: &ika::gpu::canvas::Canvas,
-        size: Vec2,
-        mut frame: Frame<'_>,
-    ) {
-        self.media_refresh.redraw.set(false);
+    pub fn draw_frame(&mut self, canvas: &ika::gpu::canvas::Canvas, size: Vec2, accent: Color) {
+        self.draw_tracks(canvas, size);
+        self.draw_overlay(canvas, accent);
+    }
+
+    /// Record the local-coordinate track layer. Hosts retaining it must also
+    /// composite draw_overlay on each presentation, including cache hits.
+    pub fn draw_tracks(&mut self, canvas: &ika::gpu::canvas::Canvas, size: Vec2) {
         self.suspended = false;
         self.sync_revision();
         self.viewport = Rect::from_min_size(Vec2::ZERO, size);
         self.apply_preferences(&preferences::snapshot(&self.preferences));
         self.update_media();
+        self.media_refresh.redraw.set(false);
         self.track_controls_animating = false;
-        let before_seek = frame.before_seek.take();
-        let chunks = waveform::chunks_per_second(self.project.borrow().fps);
-        let live_recording = self
-            .active_audio_recording
-            .as_ref()
-            .and_then(|recording| recording.draw(chunks));
-        let (active_video_recording_key, live_video_recording) = self.video_recording_draw();
-        frame::draw(
-            self,
-            &TimelinePainter::new(canvas),
-            size,
-            Frame {
-                before_seek: None,
-                accent_color: frame.accent_color,
-                active_audio_recording_key: self
-                    .active_audio_recording
-                    .as_ref()
-                    .map(|recording| recording.key),
-                active_video_recording_key,
-                live_recording: live_recording.as_ref(),
-                live_video_recording,
-            },
-        );
-        self.flush_seek(before_seek);
+        frame::draw(self, &TimelinePainter::new(canvas));
+        self.flush_seek();
         self.finish_pointer_frame();
     }
 
-    fn flush_seek(&mut self, before_seek: Option<&mut dyn FnMut(Time)>) {
+    fn flush_seek(&mut self) {
         if let Some(position) = self.pending_seek.take() {
             if self.active_audio_recording.is_some()
                 && position < player_state::snapshot(&self.player).position
@@ -471,9 +453,6 @@ impl Scene {
                 self.finish_audio_recording();
             }
             self.stop_video_recording_before_backward_seek(position);
-            if let Some(before_seek) = before_seek {
-                before_seek(position);
-            }
             player_state::seek_time(&self.player, position);
         }
     }
@@ -492,7 +471,6 @@ impl Scene {
         changed |= self.poll_drop_preview();
         changed |= self.poll_caption_speech();
         changed |= self.poll_transcription();
-        changed |= self.performance.updated();
         changed |= self.sync_waveforms();
         if self.media_refresh.beats.replace(false) {
             self.reload_beats();
@@ -502,15 +480,17 @@ impl Scene {
             audio::beat::apply_update(&mut self.beats, key, update);
             changed = true;
         }
-        changed
+        if changed {
+            self.media_refresh.redraw.set(true);
+        }
+        changed | self.performance.updated()
     }
 
     /// Poll jobs even while idle, but retain the last surface until UI state changes.
     pub fn needs_redraw(&mut self, size: Vec2) -> bool {
-        if self.update_media() {
-            self.media_refresh.redraw.set(true);
-        }
-        self.redraw_pending()
+        self.update_media()
+            || self.overlay_pending()
+            || self.redraw_pending()
             || self.viewport.size() != size
             || (self.waveforms.loading() && self.wake.is_none())
     }
@@ -591,22 +571,27 @@ impl Scene {
     }
 
     pub fn animating(&self) -> bool {
-        if !self.external_imports.is_empty() {
-            return true;
-        }
-        !self.pending_scrolls.is_empty()
+        self.tracks_animating() || self.overlay_animating()
+    }
+
+    pub(super) fn tracks_animating(&self) -> bool {
+        !self.external_imports.is_empty()
+            || !self.pending_scrolls.is_empty()
             || self.touch_input.waiting_long_press()
             || self.track_controls_animating
             || self.move_preview.animating()
             || self.controls_animation.is_some()
+    }
+
+    pub(super) fn overlay_pending(&self) -> bool {
+        self.media_refresh.overlay.get() || self.overlay_animating()
+    }
+
+    fn overlay_animating(&self) -> bool {
+        // draw_overlay clears an expired rebound after painting its final frame.
+        self.overscroll.is_some()
             || self.horizontal_scrollbar.animating()
             || self.vertical_scrollbar.animating()
-            || self.overscroll.is_some_and(|overscroll| {
-                shrimply_components_nori::overshoot_distance(
-                    overscroll.distance,
-                    overscroll.started_at.elapsed(),
-                ) > shrimply_components_nori::OVERSHOOT_VISIBLE_DISTANCE
-            })
     }
 
     pub(super) fn pointer_in_viewport(&self, point: Vec2) -> bool {
@@ -766,7 +751,7 @@ impl Scene {
     }
 
     fn apply_internal_actions(&mut self) {
-        self.flush_seek(None);
+        self.flush_seek();
         if std::mem::take(&mut self.pending_pause_playback) {
             player_state::set_playing(&self.player, false);
         }
@@ -788,6 +773,7 @@ impl Scene {
         }
         if let Some(path) = self.pending_sequence_toggle.take() {
             folded_sequence::toggle_sequence(&self.project, &self.selection, path);
+            self.media_refresh.redraw.set(true);
         }
     }
 
@@ -811,37 +797,9 @@ impl Scene {
         let project = self.project.clone();
         let player = self.player.clone();
         let selection = self.selection.clone();
-        let (duration, step, track_height) = {
-            let project = project.borrow();
-            let player = player_state::snapshot(&player);
-            let virtual_tracks = drawing::active_virtual_tracks(
-                self.dragged_group.as_ref(),
-                self.import_preview.as_ref(),
-            );
-            (
-                self.timeline_end
-                    .max(player.duration)
-                    .max(player.position)
-                    .max(Time::from_seconds(1))
-                    .as_secs_f64(),
-                frame_step_seconds(&project),
-                timeline_track_content_height(&project, &virtual_tracks),
-            )
-        };
-        let width = f64::from(self.viewport.width());
-        let height = f64::from(self.viewport.height());
-        pointer::handle_timeline_input(
-            &project,
-            &player,
-            &selection,
-            self,
-            width,
-            timeline_width(width, self.view),
-            height,
-            track_height,
-            duration,
-            step,
-        );
+        let viewport = self.track_viewport();
+        let step = frame_step_seconds(&project.borrow());
+        pointer::handle_timeline_input(&project, &player, &selection, self, viewport, step);
         self.finish_pointer_frame();
     }
 

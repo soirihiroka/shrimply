@@ -30,6 +30,7 @@ fn compile() {
         ("audio_scope", &["analyze_audio", "draw_audio"][..]),
         ("backdrop_blur", &["vertex", "fragment"][..]),
         ("material_glass", material_entries),
+        ("material_shadow", material_entries),
         ("material_hatches", material_entries),
         ("material_marble", material_entries),
         ("material_paper", material_entries),

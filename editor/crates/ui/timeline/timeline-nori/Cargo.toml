@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 nori = { workspace = true, features = ["surface"] }
+nori-ui.workspace = true
 shrimply-video-recording.workspace = true
 shrimply-asset.workspace = true
 shrimply-media-import.workspace = true

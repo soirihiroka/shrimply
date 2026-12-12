@@ -141,7 +141,7 @@ impl InspectorGraphEdit {
     }
 }
 
-fn same_graph_control(left: &crate::InspectorControl, right: &crate::InspectorControl) -> bool {
+pub fn same_graph_control(left: &crate::InspectorControl, right: &crate::InspectorControl) -> bool {
     left.kind == right.kind
         && left.path == right.path
         && left.timeline_path == right.timeline_path

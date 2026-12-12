@@ -1067,6 +1067,10 @@ fn positioned(template: &Token, position: [f64; 2]) -> Token {
 mod wrapping_tests {
     use super::*;
     use ebi_core::text::{OverflowWrap, WhiteSpace};
+    // Reflow checks require a stable family font epoch. Font registration
+    // changes that process-wide epoch and invalidates the cache by design.
+    static FONT_EPOCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn options() -> Options {
         Options {
             font: Font::family("monospace", "monospace").unwrap(),
@@ -1082,6 +1086,7 @@ mod wrapping_tests {
     }
     #[test]
     fn resizing_reuses_the_source_map_styles_and_normalized_text() {
+        let _epoch = FONT_EPOCH.lock().unwrap();
         let document = crate::code::parse(
             Document::source_shared(
                 "",
@@ -1344,6 +1349,7 @@ mod wrapping_tests {
     #[test]
     #[cfg(feature = "native-text")]
     fn family_font_epoch_invalidates_glyph_templates() {
+        let _epoch = FONT_EPOCH.lock().unwrap();
         let document =
             Document::source_shared("", "a sample".into(), ebi_core::code::Language::Plain)
                 .unwrap();

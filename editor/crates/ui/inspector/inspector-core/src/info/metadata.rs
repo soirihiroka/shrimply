@@ -7,24 +7,41 @@ use std::{
 
 use super::{InspectorMedia, MediaInfoPresentation};
 
-/// A bounded PNG retained by inspector models while native views use it.
+/// Keep thumbnail pixels in memory for renderers that consume RGBA directly.
+/// Native hosts that require a URL use a temporary PNG prepared on the worker.
 #[derive(Debug)]
-pub struct Thumbnail(tempfile::TempPath);
+pub enum Thumbnail {
+    File(tempfile::TempPath),
+    Rgba { size: [u32; 2], pixels: Arc<[u8]> },
+}
 
 impl PartialEq for Thumbnail {
     fn eq(&self, other: &Self) -> bool {
-        self.path() == other.path()
+        match (self, other) {
+            (Self::File(a), Self::File(b)) => a.as_os_str() == b.as_os_str(),
+            (Self::Rgba { pixels: a, .. }, Self::Rgba { pixels: b, .. }) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
 impl Thumbnail {
     pub fn path(&self) -> &Path {
-        &self.0
+        match self {
+            Self::File(path) => path,
+            Self::Rgba { .. } => panic!("an in-memory thumbnail has no file path"),
+        }
     }
 
-    fn prepare(bytes: Vec<u8>) -> Result<Arc<Self>, String> {
+    fn prepare(bytes: Vec<u8>, in_memory: bool) -> Result<Arc<Self>, String> {
         let source = ika::media::prepare(&bytes)?;
         let thumbnail = source.thumbnail(super::ARTWORK_PREVIEW_HEIGHT)?;
+        if in_memory {
+            return Ok(Arc::new(Self::Rgba {
+                size: thumbnail.size(),
+                pixels: thumbnail.rgba8()?,
+            }));
+        }
         let [width, height] = thumbnail.size();
         Self::new(width, height, &thumbnail.rgba8()?)
     }
@@ -40,7 +57,7 @@ impl Thumbnail {
             .map_err(|error| error.to_string())?;
         file.write_all(&encoded)
             .map_err(|error| error.to_string())?;
-        Ok(Arc::new(Self(file.into_temp_path())))
+        Ok(Arc::new(Self::File(file.into_temp_path())))
     }
 }
 
@@ -75,6 +92,7 @@ pub struct Metadata {
     pending: Vec<Key>,
     state: MetadataState,
     remote_generation: u64,
+    pub(crate) in_memory: bool,
 }
 
 impl Default for Metadata {
@@ -87,6 +105,7 @@ impl Default for Metadata {
             pending: Vec::new(),
             state: MetadataState::Loading,
             remote_generation: 0,
+            in_memory: false,
         }
     }
 }
@@ -137,13 +156,14 @@ impl Metadata {
             self.pending.push(key.clone());
             let sender = self.sender.clone();
             let asset = media.asset.clone();
+            let in_memory = self.in_memory;
             thread::spawn(move || {
                 let result = shrimply_media_info::inspect(&asset).map(|info| {
                     let mut presentation = super::media_info_presentation(&info, format_date);
                     let artwork = presentation
                         .artwork
                         .take()
-                        .map(|artwork| Thumbnail::prepare(artwork.data));
+                        .map(|artwork| Thumbnail::prepare(artwork.data, in_memory));
                     let stream_count = |kind| {
                         u32::try_from(
                             info.streams

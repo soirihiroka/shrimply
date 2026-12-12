@@ -1,7 +1,8 @@
 use super::{Action, App, Event, Screen, TextField, launcher};
 use nori::virtual_list::VirtualList;
 use nori_signals::{ReadSignal, Runtime, WriteSignal};
-use nori_ui::ControlEvent;
+use nori_ui::{ControlEvent, Layer, Mount, canvas::Rect};
+use shrimply_components_nori::theme::Style;
 use shrimply_project_document::project::creation::NewProject;
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
 use std::{
@@ -16,19 +17,18 @@ pub struct LauncherScreen {
     pub projects: VirtualList,
     pub sources: VirtualList,
     pub search: TextField,
-    pub content: ReadSignal<LauncherContent>,
+    pub source_rows: ReadSignal<Vec<SourceRow>>,
+    pub project_rows: ReadSignal<Vec<ProjectRow>>,
+    pub toolbar_layer: Layer<Action, (Style, Rect, u64)>,
+    pub sidebar_layer: Layer<Action, (Style, Rect, f32)>,
+    pub project_layer: Layer<Action, (Style, f32, f32, bool)>,
     pub refresh_indicator: ReadSignal<bool>,
-    set_content: WriteSignal<LauncherContent>,
+    set_sources: WriteSignal<Vec<SourceRow>>,
+    set_projects: WriteSignal<Vec<ProjectRow>>,
     set_refresh_indicator: WriteSignal<bool>,
     pub refreshing: bool,
     refresh_queued: bool,
     search_deadline: Option<Instant>,
-}
-
-#[derive(PartialEq)]
-pub struct LauncherContent {
-    pub sources: Vec<SourceRow>,
-    pub projects: Vec<ProjectRow>,
 }
 
 #[derive(PartialEq)]
@@ -45,45 +45,52 @@ pub struct ProjectRow {
     pub icon: &'static str,
 }
 
-fn launcher_content(model: &launcher::Launcher) -> LauncherContent {
-    LauncherContent {
-        sources: model
-            .sources()
-            .map(|source| SourceRow {
-                name: source.name.into_owned(),
-                icon: source.icon,
-                selected: source.url == model.source(),
-            })
-            .collect(),
-        projects: (0..model.project_count())
-            .map(|index| {
-                let project = model.project(index).expect("visible project");
-                ProjectRow {
-                    title: project.name.clone(),
-                    subtitle: launcher::project_subtitle(project),
-                    icon: if project.remote.is_some() {
-                        "folder-remote-symbolic"
-                    } else {
-                        "folder-symbolic"
-                    },
-                }
-            })
-            .collect(),
-    }
+fn source_rows(model: &launcher::Launcher) -> Vec<SourceRow> {
+    model
+        .sources()
+        .map(|source| SourceRow {
+            name: source.name.into_owned(),
+            icon: source.icon,
+            selected: source.url == model.source(),
+        })
+        .collect()
+}
+fn project_rows(model: &launcher::Launcher) -> Vec<ProjectRow> {
+    (0..model.project_count())
+        .map(|index| {
+            let project = model.project(index).expect("visible project");
+            ProjectRow {
+                title: project.name.clone(),
+                subtitle: launcher::project_subtitle(project),
+                icon: if project.remote.is_some() {
+                    "folder-remote-symbolic"
+                } else {
+                    "folder-symbolic"
+                },
+            }
+        })
+        .collect()
 }
 
 impl LauncherScreen {
-    pub fn new(runtime: &Runtime) -> Self {
+    pub fn new(runtime: &Runtime, redraw: impl Fn() + 'static) -> Self {
+        let mount = Mount::new(runtime, redraw);
         let model = launcher::Launcher::default();
-        let (content, set_content) = runtime.create_signal(launcher_content(&model));
+        let (source_rows, set_sources) = runtime.create_signal(source_rows(&model));
+        let (project_rows, set_projects) = runtime.create_signal(project_rows(&model));
         let (refresh_indicator, set_refresh_indicator) = runtime.create_signal(false);
         Self {
             model,
             projects: VirtualList::default(),
             sources: VirtualList::default(),
             search: TextField::new(String::new()),
-            content,
-            set_content,
+            source_rows,
+            set_sources,
+            project_rows,
+            set_projects,
+            toolbar_layer: mount.layer(),
+            sidebar_layer: mount.layer(),
+            project_layer: mount.layer(),
             refresh_indicator,
             set_refresh_indicator,
             refreshing: false,
@@ -92,9 +99,14 @@ impl LauncherScreen {
         }
     }
 
+    fn refresh_rows(&self) {
+        self.set_sources.set(source_rows(&self.model));
+        self.set_projects.set(project_rows(&self.model));
+    }
+
     pub fn set_catalog(&mut self, catalog: launcher::ProjectCatalog) {
         self.model.set_catalog(catalog);
-        self.set_content.set(launcher_content(&self.model));
+        self.refresh_rows();
     }
 
     pub fn update_search(&mut self) {
@@ -104,7 +116,7 @@ impl LauncherScreen {
     pub fn apply_search(&mut self) {
         self.search_deadline = None;
         self.model.set_search(self.search.text());
-        self.set_content.set(launcher_content(&self.model));
+        self.set_projects.set(project_rows(&self.model));
         self.projects.reset();
     }
 
@@ -127,7 +139,7 @@ impl LauncherScreen {
             .map(|filter| filter.url.to_owned());
         if let Some(source) = source {
             self.model.set_source(source);
-            self.set_content.set(launcher_content(&self.model));
+            self.refresh_rows();
             self.projects.reset();
         }
     }
@@ -136,10 +148,10 @@ impl LauncherScreen {
 impl App {
     pub(super) fn cancel_pressed_project(&mut self) {
         if matches!(
-            self.controls.captured(),
+            self.ui.controls.captured(),
             Some(Action::Project(_) | Action::ProjectOptions(_) | Action::Source(_))
         ) {
-            self.controls.dispatch(ControlEvent::Cancel);
+            self.ui.controls.dispatch(ControlEvent::Cancel);
         }
     }
 
@@ -187,7 +199,7 @@ impl App {
             }
             match launcher.model.finish_project_load(load, result) {
                 Ok(true) => {
-                    launcher.set_content.set(launcher_content(&launcher.model));
+                    launcher.refresh_rows();
                     self.cancel_pressed_project();
                 }
                 Err(error) => tracing::warn!(%error, "Could not refresh the project catalog"),

@@ -1,12 +1,9 @@
 use super::*;
 use crate::drawing::{TimelineInput, active_virtual_tracks, draw_timeline};
 use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
-use nori::{
-    scrollbar::{ScrollAnimation, animate_scroll},
-    slider,
-};
+use nori::scrollbar::{ScrollAnimation, animate_scroll};
 
-pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, frame: Frame<'_>) {
+pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     scene.source_events.take();
     if let Some((started, tools, controls, monitor)) = scene.controls_animation {
         let elapsed = started.elapsed();
@@ -34,7 +31,6 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
             scene.controls_animation = None;
         }
     }
-    let playback_performance = scene.performance.snapshot();
     let project = scene.project.clone();
     let player_state = scene.player.clone();
     let selection_state = scene.selection.clone();
@@ -42,38 +38,28 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
     let player_state = &player_state;
     let selection_state = &selection_state;
     let runtime = scene;
-    let width = f64::from(size.x);
-    let height = f64::from(size.y);
-    let accent_color = frame.accent_color;
-    let timeline_width = timeline_width(width, runtime.view);
+    let width = f64::from(runtime.viewport.width());
+    let viewport = runtime.track_viewport();
+    let TrackViewport {
+        timeline_width,
+        height,
+        track_content_height,
+        duration_seconds,
+    } = viewport;
     if timeline_width <= 0.0 {
+        runtime.media_refresh.overlay.set(false);
+        runtime.overscroll = None;
+        runtime.horizontal_scrollbar = Default::default();
+        runtime.vertical_scrollbar = Default::default();
+        runtime.pending_scrolls.clear();
+        painter.rect_filled(runtime.viewport, 0, crate::theme::current().view_bg);
         return;
     }
-    let (duration_seconds, frame_step_seconds) = {
-        let project = project.borrow();
-        let player = player_state::snapshot(player_state);
-        (
-            runtime
-                .timeline_end
-                .max(player.duration)
-                .max(player.position)
-                .max(Time::from_seconds(1))
-                .as_secs_f64(),
-            frame_step_seconds(&project),
-        )
-    };
+    let frame_step_seconds = frame_step_seconds(&project.borrow());
     let min_seconds_per_pixel = min_seconds_per_pixel(frame_step_seconds);
     runtime
         .view
         .initialize(duration_seconds, timeline_width, min_seconds_per_pixel);
-    let track_content_height = {
-        let project = project.borrow();
-        let virtual_tracks = active_virtual_tracks(
-            runtime.dragged_group.as_ref(),
-            runtime.import_preview.as_ref(),
-        );
-        timeline_track_content_height(&project, &virtual_tracks)
-    };
     if let Some(time) = runtime.initial_center.take() {
         runtime.view.center_time(
             time,
@@ -97,11 +83,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
         player_state,
         selection_state,
         runtime,
-        width,
-        timeline_width,
-        height,
-        track_content_height,
-        duration_seconds,
+        viewport,
         frame_step_seconds,
     );
     apply_scrollbar_scroll_animation(runtime);
@@ -135,69 +117,14 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
         track_content_height,
         height,
     );
-    let player_snapshot = player_state::snapshot(player_state);
-    let current_time = player_state::current_time(player_state);
-    let playhead_position_changed = runtime
-        .last_playhead_position
-        .is_some_and(|position| position != current_time);
-    runtime.last_playhead_position = Some(current_time);
-    let playhead_visibility_requested = runtime.playhead_visibility_requested.replace(false);
-    let explicit_paused_seek =
-        playhead_visibility_requested && playhead_position_changed && !player_snapshot.playing;
-    let keep_playhead_visible = player_snapshot.playing
-        || matches!(runtime.view.drag_mode, DragMode::Seek)
-        || explicit_paused_seek;
-    if keep_playhead_visible {
-        runtime.horizontal_scrollbar.cancel_scroll();
-        runtime.vertical_scrollbar.cancel_scroll();
-        runtime.view.keep_time_visible(
-            current_time,
-            duration_seconds,
-            timeline_width,
-            min_seconds_per_pixel,
-            track_content_height,
-            height,
-        );
-    }
+    runtime.track_content_height = track_content_height;
+    runtime.follow_playhead();
     let waveform_chunks_per_second = waveform::chunks_per_second(project.fps);
-    let active_audio_recording_key = frame.active_audio_recording_key;
-    let active_video_recording_key = frame.active_video_recording_key;
-    let live_recording = frame.live_recording;
-    let live_video_recording = frame.live_video_recording;
-    let overscroll = runtime.overscroll.and_then(|overscroll| {
-        let distance = shrimply_components_nori::overshoot_distance(
-            overscroll.distance,
-            overscroll.started_at.elapsed(),
-        );
-        (distance > shrimply_components_nori::OVERSHOOT_VISIBLE_DISTANCE)
-            .then_some((overscroll.edge, distance))
-    });
-    if overscroll.is_none() {
-        runtime.overscroll = None;
-    }
-    let horizontal_scrollbar_frame = runtime.horizontal_scrollbar.frame(
-        Some(horizontal_scrollbar(
-            runtime.view,
-            timeline_width,
-            height,
-            duration_seconds,
-            slider::idle_state(),
-        )),
-        runtime.pointer_pos,
-    );
-    let vertical_scrollbar_frame = runtime.vertical_scrollbar.frame(
-        vertical_scrollbar(
-            runtime.view,
-            width,
-            height,
-            track_content_height,
-            slider::idle_state(),
-        ),
-        runtime.pointer_pos,
-    );
-    if horizontal_scrollbar_frame.animating || vertical_scrollbar_frame.animating {
-        runtime.track_controls_animating = true;
-    }
+    let live_recording = runtime
+        .active_audio_recording
+        .as_ref()
+        .and_then(|recording| recording.draw(waveform_chunks_per_second));
+    let (active_video_recording_key, live_video_recording) = runtime.video_recording_draw();
     let mut track_control_draw = TrackControlDraw {
         animation_active: &mut runtime.track_controls_animating,
         buttons: &mut runtime.track_buttons,
@@ -208,75 +135,65 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter, size: Vec2, fra
             .as_ref()
             .filter(|feedback| feedback.phase == TouchButtonPhase::Pressed)
             .map(|feedback| feedback.button),
-        active_audio_recording_key,
+        active_audio_recording_key: runtime
+            .active_audio_recording
+            .as_ref()
+            .map(|recording| recording.key),
         active_video_recording_key,
     };
     let selected_items = selected_timeline_items(selection_state);
     let selected_nested_items = selection_state::selected_nested_items(selection_state);
     let selected_tracks = selection_state::selected_track_addresses(selection_state, project);
     let selected_gap = selection_state::selected_gap(selection_state);
-    let collaborators = player_state::collaborators(player_state);
-    let selected_item_addresses = if collaborators.is_empty() {
-        Vec::new()
-    } else {
-        selection_state::selected_item_addresses(selection_state, project)
-    };
     let waveform_demand = RefCell::new(hashbrown::HashSet::new());
-    draw_timeline(TimelineInput {
-        painter,
-        project,
-        playback_performance: &playback_performance,
-        current_time,
-        collaborators: &collaborators,
-        waveforms: &runtime.waveforms.values,
-        waveform_demand: &waveform_demand,
-        beats: &runtime.beats,
-        beat_grid_enabled: runtime.beat_grid_enabled,
-        selected_items: &selected_items,
-        selected_nested_items: &selected_nested_items,
-        selected_item_addresses: &selected_item_addresses,
-        selected_tracks: &selected_tracks,
-        selected_gap,
-        track_control_draw: &mut track_control_draw,
-        ruler_backdrop: runtime.options.ruler_backdrop,
-        dragged_group: runtime
-            .dragged_group
-            .as_ref()
-            .filter(|_| runtime.view.drag_moved),
-        folded_drag: runtime.folded_drag.as_ref().filter(|drag| {
-            runtime.view.drag_moved || drag.kind != folded_sequence::FoldedDragKind::Move
-        }),
-        move_preview: &mut runtime.move_preview,
-        drag_pointer: runtime.pointer_pos,
-        snap_moves: runtime.snap_enabled,
-        resize_drag: runtime.resize_drag.as_ref(),
-        transition_drag: runtime.transition_drag.as_ref(),
-        clip_transition_drag: runtime.clip_transition_drag.as_ref(),
-        focused_transition: focused_timeline_transition(selection_state, project),
-        import_preview: runtime.import_preview.as_ref(),
-        text_drop_preview: runtime.text_drop_preview.as_ref(),
-        cut_preview: runtime.cut_preview.as_ref(),
-        live_recording,
-        live_video_recording,
-        view: runtime.view,
-        virtual_tracks: &virtual_tracks,
-        width,
-        height,
-        timeline_width,
-        frame_step_seconds,
-        animation_seconds: runtime.started_at.elapsed().as_secs_f64(),
-        waveform_chunks_per_second,
-        accent_color,
-        overscroll,
-        horizontal_scrollbar: horizontal_scrollbar_frame.scrollbar,
-        vertical_scrollbar: vertical_scrollbar_frame.scrollbar,
-        software_cursor: runtime.software_cursor.as_ref(),
+    let waveform_animating = runtime.scratch.frame(|scratch| {
+        draw_timeline(TimelineInput {
+            scratch,
+            painter,
+            project,
+            waveforms: &runtime.waveforms.values,
+            waveform_demand: &waveform_demand,
+            beats: &runtime.beats,
+            beat_grid_enabled: runtime.beat_grid_enabled,
+            selected_items: &selected_items,
+            selected_nested_items: &selected_nested_items,
+            selected_tracks: &selected_tracks,
+            selected_gap,
+            track_control_draw: &mut track_control_draw,
+            ruler_backdrop: runtime.options.ruler_backdrop,
+            dragged_group: runtime
+                .dragged_group
+                .as_ref()
+                .filter(|_| runtime.view.drag_moved),
+            folded_drag: runtime.folded_drag.as_ref().filter(|drag| {
+                runtime.view.drag_moved || drag.kind != folded_sequence::FoldedDragKind::Move
+            }),
+            move_preview: &mut runtime.move_preview,
+            drag_pointer: runtime.pointer_pos,
+            snap_moves: runtime.snap_enabled,
+            resize_drag: runtime.resize_drag.as_ref(),
+            transition_drag: runtime.transition_drag.as_ref(),
+            clip_transition_drag: runtime.clip_transition_drag.as_ref(),
+            focused_transition: focused_timeline_transition(selection_state, project),
+            import_preview: runtime.import_preview.as_ref(),
+            text_drop_preview: runtime.text_drop_preview.as_ref(),
+            cut_preview: runtime.cut_preview.as_ref(),
+            live_recording: live_recording.as_ref(),
+            live_video_recording,
+            view: runtime.view,
+            virtual_tracks: &virtual_tracks,
+            width,
+            height,
+            timeline_width,
+            animation_seconds: runtime.started_at.elapsed().as_secs_f64(),
+            waveform_chunks_per_second,
+        })
     });
-    runtime.waveforms.request(
-        &source_project,
-        &waveform_demand.into_inner(),
-        runtime.wake.clone(),
-    );
+    let visible = waveform_demand.into_inner();
+    runtime
+        .waveforms
+        .request(&source_project, &visible, runtime.wake.clone());
+    runtime.track_controls_animating |= waveform_animating && runtime.waveforms.loading();
 }
 
 fn apply_scrollbar_scroll_animation(runtime: &mut Scene) {
@@ -296,12 +213,127 @@ fn apply_scrollbar_scroll_animation(runtime: &mut Scene) {
     }
     runtime.view.scroll_y = scroll_y;
 }
-/// Optional host data for the shared drawing pass; the component owns interaction state.
-pub struct Frame<'a> {
-    pub before_seek: Option<&'a mut dyn FnMut(Time)>,
-    pub accent_color: Color,
-    pub active_audio_recording_key: Option<TrackKey>,
-    pub active_video_recording_key: Option<TrackKey>,
-    pub live_recording: Option<&'a LiveRecordingDraw>,
-    pub live_video_recording: Option<LiveVideoRecordingDraw>,
+
+impl Scene {
+    pub(super) fn follow_playhead(&mut self) -> bool {
+        let player_snapshot = player_state::snapshot(&self.player);
+        let requested = self.media_refresh.overlay.replace(false);
+        let current_time = player_snapshot.position;
+        let moved = self
+            .last_playhead_position
+            .replace(current_time)
+            .is_some_and(|last| last != current_time);
+        if player_snapshot.playing
+            || matches!(self.view.drag_mode, DragMode::Seek)
+            || (requested && moved)
+        {
+            self.horizontal_scrollbar.cancel_scroll();
+            self.vertical_scrollbar.cancel_scroll();
+            let previous = self.view.scroll_seconds;
+            self.view.keep_time_visible(
+                current_time,
+                timeline_width(f64::from(self.viewport.width()), self.view),
+            );
+            return self.view.scroll_seconds != previous;
+        }
+        false
+    }
+
+    /// Compose live playback indicators above the track surface, in local coordinates.
+    pub fn draw_overlay(&mut self, canvas: &ika::gpu::canvas::Canvas, accent_color: Color) {
+        use crate::drawing::{
+            draw_collaborators, draw_performance_ranges, draw_timeline_overscroll,
+        };
+        let view = self.view;
+        let width = f64::from(self.viewport.width());
+        let player = player_state::snapshot(&self.player);
+        let viewport = self.viewport_for(player, self.track_content_height);
+        let TrackViewport {
+            timeline_width,
+            height,
+            ..
+        } = viewport;
+        let timeline_x = timeline_x(view);
+        if timeline_width <= 0.0 {
+            return;
+        }
+        let painter = &TimelinePainter::new(canvas);
+        draw_performance_ranges(
+            painter,
+            &self.performance.snapshot(),
+            view,
+            timeline_x,
+            timeline_width,
+        );
+
+        if view.scroll_y > 0.0 && matches!(self.options.ruler_backdrop, RulerBackdrop::ScrollShadow)
+        {
+            ruler::draw_scroll_shadow(painter, width, crate::theme::current().shade);
+        }
+
+        let playhead_x = time_to_x(player.position.as_secs_f64(), timeline_x, view);
+        let playhead_clip = rect(timeline_x, 0.0, timeline_width, height);
+        {
+            let playhead_painter = painter.with_clip_rect(playhead_clip);
+            let collaborators = player_state::collaborators(&self.player);
+            if !collaborators.is_empty() {
+                let project = self.project.borrow();
+                let track_clip = rect(
+                    timeline_x,
+                    RULER_HEIGHT,
+                    timeline_width,
+                    visible_track_height(height),
+                );
+                draw_collaborators(
+                    &playhead_painter,
+                    &project,
+                    &collaborators,
+                    &selection_state::selected_item_addresses(&self.selection, &project),
+                    &selection_state::selected_track_addresses(&self.selection, &project),
+                    view,
+                    track_clip,
+                );
+            }
+            crate::paint::draw_playhead(
+                &playhead_painter,
+                playhead_x,
+                frame_width(view, frame_step_seconds(&self.project.borrow())),
+                height,
+                accent_color,
+            );
+        }
+        let overscroll = self.overscroll.and_then(|overscroll| {
+            let distance = shrimply_components_nori::overshoot_distance(
+                overscroll.distance,
+                overscroll.started_at.elapsed(),
+            );
+            (distance > shrimply_components_nori::OVERSHOOT_VISIBLE_DISTANCE)
+                .then_some((overscroll.edge, distance))
+        });
+        if overscroll.is_none() {
+            self.overscroll = None;
+        }
+        let (horizontal, vertical) = viewport.scrollbars(view);
+        let horizontal_scrollbar_frame = self
+            .horizontal_scrollbar
+            .frame(Some(horizontal), self.pointer_pos);
+        let vertical_scrollbar_frame = self.vertical_scrollbar.frame(vertical, self.pointer_pos);
+        if let Some((edge, distance)) = overscroll {
+            draw_timeline_overscroll(painter, timeline_x, timeline_width, height, edge, distance);
+        }
+        for scrollbar in [
+            vertical_scrollbar_frame.scrollbar,
+            horizontal_scrollbar_frame.scrollbar,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            shrimply_components_nori::draw_scrollbar(painter.canvas(), scrollbar);
+        }
+        if let Some(software_cursor) = &self.software_cursor {
+            software_cursor
+                .cursor
+                .draw(painter.canvas(), software_cursor.position);
+        }
+    }
 }

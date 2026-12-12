@@ -27,6 +27,7 @@ pub use ripple::Ripple;
 const SHADER_LIMIT: usize = 64 * 1024;
 const UNIFORM_BYTES: usize = std::mem::size_of::<Uniforms>();
 const GLASS: &str = include_str!(concat!(env!("OUT_DIR"), "/material_glass.wgsl"));
+pub(crate) const SHADOW: &str = include_str!(concat!(env!("OUT_DIR"), "/material_shadow.wgsl"));
 const HATCHES: &str = include_str!(concat!(env!("OUT_DIR"), "/material_hatches.wgsl"));
 const MARBLE: &str = include_str!(concat!(env!("OUT_DIR"), "/material_marble.wgsl"));
 const PAPER: &str = include_str!(concat!(env!("OUT_DIR"), "/material_paper.wgsl"));
@@ -134,6 +135,101 @@ pub(super) struct Prepared {
     values: Option<wgpu::Buffer>,
 }
 
+/// These two common programs can be compiled before the first modal.
+/// Keep their handles out of the user material cache so drawing each card
+/// does not hash WGSL or evict a user shader.
+#[derive(Clone)]
+struct Builtin {
+    source: &'static str,
+    pipeline: Arc<std::sync::OnceLock<Arc<wgpu::RenderPipeline>>>,
+}
+
+impl Builtin {
+    fn new(source: &'static str) -> Self {
+        Self {
+            source,
+            pipeline: Default::default(),
+        }
+    }
+
+    fn get(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+    ) -> &Arc<wgpu::RenderPipeline> {
+        self.pipeline.get_or_init(|| {
+            compile_pipeline(device, layout, format, self.source, Output::Over)
+                .expect("built-in Ika surface shader")
+        })
+    }
+}
+
+impl GpuRenderer {
+    /// Prepare compositing and shadow shaders on a worker. On-demand rendering
+    /// and the worker share each pipeline, including during concurrent startup.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prepare_layer_pipeline(&self) -> impl FnOnce() + Send + 'static + use<> {
+        let device = self.device.clone();
+        let format = self.format;
+        let layout = self.materials.pipeline_layout.clone();
+        let programs = [
+            self.materials.overlay.clone(),
+            self.materials.shadow.clone(),
+        ];
+        move || {
+            for program in programs {
+                program.get(&device, &layout, format);
+            }
+        }
+    }
+}
+
+fn compile_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    source: &str,
+    output: Output,
+) -> Result<Arc<wgpu::RenderPipeline>, String> {
+    let builtin = matches!(
+        source,
+        GLASS | SHADOW | HATCHES | MARBLE | PAPER | EGGSHELL | RIPPLE | LAYER
+    );
+    let source = if builtin {
+        std::borrow::Cow::Borrowed(source.trim_end_matches('\0'))
+    } else {
+        let source = format!("{SURFACE_ADAPTER}\n{source}");
+        validate(&source)?;
+        std::borrow::Cow::Owned(source)
+    };
+
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Ika surface shader"),
+        source: wgpu::ShaderSource::Wgsl(source),
+    });
+    let targets = [Some(wgpu::ColorTargetState {
+        format,
+        blend: output.blend(),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    let entry = if output == Output::Replace {
+        bindings::SURFACE_BACKDROP_ENTRY
+    } else {
+        bindings::SURFACE_OVERLAY_ENTRY
+    };
+    let pipeline = Arc::new(geometry_pipeline(
+        device,
+        layout,
+        &module,
+        (bindings::VERTEX_ENTRY, entry),
+        Vertex::LAYOUT,
+        None,
+        &targets,
+    ));
+    Ok(pipeline)
+}
+
 pub(super) struct Renderer {
     bindings: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -141,6 +237,8 @@ pub(super) struct Renderer {
     fallback: wgpu::TextureView,
     empty_values: wgpu::Buffer,
     values: Cache<Arc<str>, wgpu::Buffer>,
+    overlay: Builtin,
+    shadow: Builtin,
     pipelines: Cache<(String, Output, bool), wgpu::RenderPipeline>,
     input_bytes: Vec<u8>,
     input_stride: usize,
@@ -214,6 +312,8 @@ impl Renderer {
                 mapped_at_creation: false,
             }),
             values: Cache::new(2 * 1024 * 1024, 64),
+            overlay: Builtin::new(LAYER),
+            shadow: Builtin::new(SHADOW),
             pipelines: Cache::new(1024 * 1024, 32),
             input_bytes: Vec::new(),
             input_stride: UNIFORM_BYTES
@@ -230,6 +330,9 @@ impl Renderer {
     }
 
     pub(super) fn needs_preparation(&mut self, material: Material<'_>) -> bool {
+        if material.backdrop.is_none() && material.wgsl == SHADOW {
+            return self.shadow.pipeline.get().is_none();
+        }
         let key = Output::for_surface(material).pipeline_key(material.wgsl, false);
         self.pipelines.get(&key).is_none()
             || matches!(material.backdrop, Some(Backdrop::Gaussian { sigma, .. }) if sigma > 0.)
@@ -593,47 +696,23 @@ impl Renderer {
             return Err("surface shader source or inputs exceed their limits".into());
         }
         let backdrop = output == Output::Replace;
-        let key = output.pipeline_key(source, layer.is_some());
-        let pipeline = match self.pipelines.get(&key) {
-            Some(pipeline) => pipeline,
-            None => {
-                let builtin = matches!(
-                    source,
-                    GLASS | HATCHES | MARBLE | PAPER | EGGSHELL | RIPPLE | LAYER
-                );
-                let source = if builtin {
-                    std::borrow::Cow::Borrowed(source.trim_end_matches('\0'))
-                } else {
-                    let source = format!("{SURFACE_ADAPTER}\n{source}");
-                    validate(&source)?;
-                    std::borrow::Cow::Owned(source)
-                };
-                let code_bytes = source.len();
-                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Ika surface shader"),
-                    source: wgpu::ShaderSource::Wgsl(source),
-                });
-                let targets = [Some(wgpu::ColorTargetState {
-                    format,
-                    blend: output.blend(),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })];
-                let entry = if backdrop {
-                    bindings::SURFACE_BACKDROP_ENTRY
-                } else {
-                    bindings::SURFACE_OVERLAY_ENTRY
-                };
-                let pipeline = Arc::new(geometry_pipeline(
-                    device,
-                    &self.pipeline_layout,
-                    &module,
-                    (bindings::VERTEX_ENTRY, entry),
-                    Vertex::LAYOUT,
-                    None,
-                    &targets,
-                ));
-                self.pipelines.insert(key, pipeline.clone(), code_bytes);
-                pipeline
+        let builtin = match (output, layer.is_some(), source) {
+            (Output::Over, true, _) => Some(&self.overlay),
+            (Output::Over, false, SHADOW) => Some(&self.shadow),
+            _ => None,
+        };
+        let pipeline = if let Some(program) = builtin {
+            program.get(device, &self.pipeline_layout, format).clone()
+        } else {
+            let key = output.pipeline_key(source, layer.is_some());
+            match self.pipelines.get(&key) {
+                Some(pipeline) => pipeline,
+                None => {
+                    let pipeline =
+                        compile_pipeline(device, &self.pipeline_layout, format, source, output)?;
+                    self.pipelines.insert(key, pipeline.clone(), source.len());
+                    pipeline
+                }
             }
         };
         let [width, height] = size.map(|value| value as f32);

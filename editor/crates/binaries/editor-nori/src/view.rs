@@ -1,60 +1,48 @@
 mod controls;
 mod dialog;
-mod editor;
+pub(crate) mod editor;
+mod fonts;
+mod form;
 mod launcher;
-mod settings;
+pub(crate) mod settings;
 
-pub(crate) use controls::icon_button;
-use controls::{button, focus_ring, icon};
+use controls::icon;
 
 pub use launcher::{Layout as LauncherLayout, PROJECT_ROW, SOURCE_ROW};
 
 use crate::{
-    app::{Action, App, InspectorTab, Pane, Property, Screen},
+    app::{Action, App, Screen},
     gpu::Gpu,
     window::Header,
 };
-use ika::{draw::Corners, gpu::canvas::Canvas};
+use ika::gpu::canvas::Canvas;
 use nori::split::Axis;
-use nori_ui::{Button, ButtonStyle, Frame, IconButton, frame::FrameScratch};
+use nori_ui::{Button, ButtonStyle, Frame, Icon, frame::FrameScratch};
 use panko::{Affine2, Color, Vec2, vec2};
 use shrimply_components_nori::{
     Rect,
-    canvas::{Align2, FontId, Stroke, StrokeKind, TimelinePainter as Painter, ika_rect},
+    canvas::{Align2, FontId, Stroke, TimelinePainter as Painter, ika_rect},
     theme::Theme,
 };
 use shrimply_editor_state::player_state;
 use shrimply_inspector_core::ControlKind;
-use shrimply_inspector_ffi::{InspectorHost, InspectorListItem};
+use shrimply_inspector_ffi::InspectorListItem;
 use shrimply_project_document::time_format;
-use shrimply_timeline_nori::{TimelineTool, TimelineTools};
 
 pub use crate::window::HEADER;
 pub const MARGIN: f32 = 12.0;
 const CONTROL_HEIGHT: f32 = 32.0;
-const BUTTON_GAP: f32 = 4.0;
 const ICON_SIZE: f32 = 16.0;
 
 pub(crate) type Ui<'a> = Frame<'a, Action, Theme>;
 type Nodes = Vec<(&'static str, &'static str, Rect)>;
 
-#[derive(Clone, Copy)]
-pub(crate) struct InputGeometry {
-    pub bounds: Rect,
-    pub content: Rect,
-    pub transform: Affine2,
-}
-
 pub fn body(size: Vec2) -> Rect {
-    Rect::from_xywh(
-        MARGIN,
-        HEADER + MARGIN,
-        (size.x - MARGIN * 2.0).max(0.0),
-        (size.y - HEADER - MARGIN * 2.0).max(0.0),
-    )
+    Rect::from_xywh(0.0, HEADER, size.x, (size.y - HEADER).max(0.0))
 }
 
 pub fn draw(
+    event_loop: &winit::event_loop::ActiveEventLoop,
     app: &mut App,
     gpu: &mut Gpu,
     physical_size: [u32; 2],
@@ -63,8 +51,9 @@ pub fn draw(
     scratch: FrameScratch<'_>,
 ) -> Canvas {
     let canvas = Canvas::new(physical_size);
-    let window = app.window_host();
+    let window = app.ui.window.as_ref().expect("active Nori window");
     let inset = window.inset();
+    let popup_space = app.ui.dropdown.as_ref().and_then(|_| window.popup_space());
     let size = window.content_size(vec2(
         physical_size[0] as f32 / scale,
         physical_size[1] as f32 / scale,
@@ -76,254 +65,420 @@ pub fn draw(
         Vec2::splat(inset * scale),
     ));
     let content_bounds = Rect::from_min_size(Vec2::ZERO, size);
+    let painter = Painter::themed(&canvas, &theme);
+    let radius = theme.window_radius;
+    let corners = painter.corners(content_bounds, radius);
+    if inset > 0. {
+        let ink = Color::<f32>::BLACK;
+        let bounds = ika_rect(content_bounds);
+        if window.active() {
+            canvas.outer_shadow(bounds, radius, 5., 14., ink.alpha_multiply(0.15));
+            canvas.outer_shadow(bounds, radius, 2., 5., ink.alpha_multiply(0.10));
+        } else {
+            canvas.outer_shadow(bounds, radius, 5., 10., ink.alpha_multiply(0.08));
+        }
+        canvas.outer_shadow(bounds, radius, 1., 0., ink.alpha_multiply(0.05));
+    }
     if gpu.transparent_surface
+        && (inset > 0. || !window.uses_client_shadow())
         && !window.native().is_maximized()
         && window.native().fullscreen().is_none()
     {
-        canvas.clip_rect(
-            ika_rect(content_bounds),
-            Corners::Round(theme.window_radius),
-        );
+        canvas.clip_rect(ika_rect(content_bounds), corners);
     }
+    app.ui.controls.window_active = window.active();
+    app.ui.controls.cursor_blink = app
+        .window_preferences
+        .as_ref()
+        .expect("active preferences")
+        .blink;
+    app.ui.controls.begin();
+    app.ui.nodes.clear();
+
+    let appearance = app.appearance();
     let editing = matches!(app.screen, Screen::Editor(_));
     let launcher_layout =
         matches!(app.screen, Screen::Launcher(_)).then(|| app.launcher_layout(size));
     let maximized = app.maximized();
     let buttons = app
-        .desktop_preferences
+        .window_preferences
         .as_ref()
         .expect("active Nori preferences")
         .buttons(theme.style);
     let header_controls = Header::new(size, buttons, theme.style, window.native_caption_inset());
     let (leading, trailing) = header_controls.insets();
-    let divider_axis = app.divider_axis();
-    app.controls.begin();
-    app.nodes.clear();
-    app.properties.clear();
-    app.inspector_limit = 0;
-    let appearance = app.appearance();
     let mut ui = Frame {
-        painter: Painter::new(&canvas),
+        painter,
         scratch,
         theme,
-        pointer: if app.dialog.is_some() {
+        pointer: if app.ui.dialog.is_some() {
             Default::default()
         } else {
-            app.pointer
+            app.ui.pointer
         },
-        controls: &mut app.controls,
+        controls: &mut app.ui.controls,
     };
-    ui.painter
-        .rect_filled(content_bounds, 0.0, theme.colors.window_bg);
-    let (leading_reserved, trailing_reserved) = if editing { (316.0, 96.0) } else { (0.0, 0.0) };
-    let title_bounds = header_controls.title_bounds(
-        launcher_layout.map_or(0.0, |layout| layout.sidebar.right()),
-        leading_reserved,
-        trailing_reserved,
-    );
-    app.nodes
-        .push(("window.title", "drag-region", title_bounds));
-    if !matches!(app.screen, Screen::Launcher(_)) {
-        let header = Rect::from_xywh(0.0, 0.0, size.x, HEADER);
+    let mut popup_focus = None;
+    if app.ui.presenter.is_some() {
+        ui.pointer = app.ui.pointer;
         ui.painter
-            .rect_filled(header, 0.0, theme.colors.headerbar_bg);
-        ui.painter.line_segment(
-            [vec2(0.0, HEADER), vec2(size.x, HEADER)],
-            Stroke::new(1.0, theme.colors.headerbar_border),
-        );
-        let title = if let Screen::Editor(editor) = &app.screen {
-            editor.session.title().text
-        } else {
-            "Shrimply".into()
-        };
-        ui.label(
-            Rect::from_xywh(
-                title_bounds.left() + MARGIN,
-                0.0,
-                (title_bounds.width() - MARGIN * 2.0).max(0.0),
-                HEADER,
-            ),
-            &title,
-            15.0,
-        );
-    }
-
-    let body = body(size);
-    match &mut app.screen {
-        Screen::Launcher(model) => {
-            let launcher_layout = launcher_layout.expect("launcher has layout");
-            launcher::draw(
-                &mut ui,
-                model,
-                launcher::Context {
-                    layout: launcher_layout,
-                    title: title_bounds.outset(vec2(-MARGIN, 0.0)),
-                },
-            );
-            app.nodes
-                .push(("projects", "list", launcher_layout.projects));
-        }
-        Screen::Loading(_) => {
-            let bounds = Rect::from_xywh(body.left(), body.center().y - 24.0, body.width(), 48.0);
-            ui.painter.text(
-                bounds.center(),
-                Align2::CENTER_CENTER,
-                &app.status,
-                FontId::proportional(16.0),
-                theme.colors.window_fg,
-            );
-        }
-        Screen::Editor(editor) => editor::draw(
-            editor,
-            &mut ui,
-            editor::Context {
-                size,
-                body,
-                scale,
-                chrome: (leading, trailing),
-                gpu,
-                nodes: &mut app.nodes,
-                status: &mut app.status,
-                pane_focus: app.pane_focus,
-                divider_axis,
-                inspector_tab: app.inspector_tab,
-                inspector_scroll: &mut app.inspector_scroll,
-                inspector_limit: &mut app.inspector_limit,
-                properties: &mut app.properties,
-            },
-        ),
-    }
-
-    header_controls.draw(&mut ui, maximized);
-    if let Some(dialog) = &mut app.dialog {
-        for parent in &mut app.modal_parents {
-            if parent.panel.is_some() {
-                settings::draw(
-                    parent,
-                    &mut ui,
-                    content_bounds,
-                    Default::default(),
-                    appearance,
-                );
-            } else {
-                let mut parent_nodes = Vec::new();
-                dialog::draw(
-                    parent,
-                    &mut ui,
-                    content_bounds,
-                    Default::default(),
-                    &mut parent_nodes,
-                    appearance,
+            .rect_filled(content_bounds, 0., theme.colors.window_bg);
+        let header = Rect::from_xywh(0., 0., size.x, HEADER);
+        if let Screen::Revision(revision) = &mut app.screen {
+            let mut preview = body(size);
+            {
+                ui.window_handle(header);
+                app.ui.nodes.push(("window.title", "drag-region", header));
+                header_controls.draw(&mut ui, maximized);
+                let title = header_controls.title_bounds(0., 0., 0.);
+                let mut label = nori_ui::Label::new(&revision.title);
+                let read_only = shrimply_i18n::text("Read Only");
+                if revision.playback.is_some() {
+                    label = label.subtitle(&read_only);
+                }
+                let width = (FontId::body().width(&revision.title) + 8.).min(title.width());
+                ui.draw(
+                    label,
+                    Rect::from_center_size(title.center(), vec2(width, title.height())),
                 );
             }
-        }
-        if dialog.panel.is_some() {
-            settings::draw(dialog, &mut ui, content_bounds, app.pointer, appearance);
-            if let Some(geometry) = dialog.input_geometry {
-                app.nodes.push((
-                    "dialog.input",
-                    "textbox",
-                    Rect::from_min_max(
-                        geometry.transform.transform_point2(geometry.bounds.min),
-                        geometry.transform.transform_point2(geometry.bounds.max),
-                    ),
-                ));
+            if let Some(playback) = &mut revision.playback {
+                preview = revision.controls.revision(
+                    &mut ui,
+                    preview,
+                    appearance,
+                    playback,
+                    revision.rail_visible.get(),
+                );
+                app.ui.nodes.push(("preview", "canvas", preview));
+                if let Err(error) = playback.preview().draw_preview(
+                    &revision.render_prefs.borrow(),
+                    &canvas,
+                    gpu,
+                    preview,
+                    scale,
+                    theme.colors.window_bg,
+                ) {
+                    revision.error = Some(error);
+                }
+            }
+            if let Some(error) = revision
+                .error
+                .as_ref()
+                .or_else(|| revision.playback.as_ref()?.video.error.as_ref())
+            {
+                let title = shrimply_i18n::text("Could not open project version");
+                ui.draw(
+                    nori_ui::Label::new(&title).subtitle(error),
+                    preview.outset(Vec2::splat(-20.)),
+                );
+            } else if revision.playback.is_none()
+                || (!revision.rail_visible.get()
+                    && revision.playback.as_ref().is_some_and(|p| p.video.pending))
+            {
+                ui.draw(
+                    nori_ui::Spinner(revision.started.elapsed()),
+                    Rect::from_center_size(preview.center(), Vec2::splat(32.)),
+                );
             }
         } else {
-            dialog::draw(
-                dialog,
+            app.ui.nodes.push(("window.title", "drag-region", header));
+            dialog::draw_picker(
+                app.ui.dialog.as_mut().expect("picker window"),
                 &mut ui,
                 content_bounds,
-                app.pointer,
-                &mut app.nodes,
+            );
+        }
+    } else {
+        let mut base = content_bounds;
+        if let Some(layout) = launcher_layout {
+            base.min.x = layout.sidebar.right();
+            let sidebar = layout.sidebar;
+            let material = gpu.backdrop.draw(window, &canvas, sidebar);
+            ui.painter.rect_filled(
+                sidebar,
+                0.,
+                if material {
+                    theme.colors.sidebar_bg.alpha_multiply(0.5)
+                } else {
+                    theme.colors.sidebar_bg
+                },
+            );
+        }
+        ui.painter.rect_filled(base, 0., ui.colors().background);
+        let (leading_reserved, trailing_reserved) =
+            if editing { (120.0, 130.0) } else { (0.0, 0.0) };
+        let title_bounds = header_controls.title_bounds(
+            launcher_layout.map_or(0.0, |layout| layout.sidebar.right()),
+            leading_reserved,
+            trailing_reserved,
+        );
+        if matches!(app.screen, Screen::Loading(_)) {
+            let header = Rect::from_xywh(0.0, 0.0, size.x, HEADER);
+            ui.painter
+                .rect_filled(header, 0.0, theme.colors.headerbar_bg);
+            ui.painter.line_segment(
+                [vec2(0.0, HEADER), vec2(size.x, HEADER)],
+                Stroke::new(1.0, ui.colors().border),
+            );
+            let title = "Shrimply";
+            ui.label(
+                Rect::from_xywh(
+                    title_bounds.left() + MARGIN,
+                    0.0,
+                    (title_bounds.width() - MARGIN * 2.0).max(0.0),
+                    HEADER,
+                ),
+                title,
+                15.0,
+            );
+        }
+
+        let body = body(size);
+        match &mut app.screen {
+            Screen::Launcher(model) => {
+                let launcher_layout = launcher_layout.expect("launcher has layout");
+                launcher::draw(
+                    &mut ui,
+                    model,
+                    launcher::Context {
+                        layout: launcher_layout,
+                        title: title_bounds.outset(vec2(-MARGIN, 0.0)),
+                    },
+                );
+                app.ui
+                    .nodes
+                    .push(("projects", "list", launcher_layout.projects));
+            }
+            Screen::Loading(_) => {
+                let bounds =
+                    Rect::from_xywh(body.left(), body.center().y - 24.0, body.width(), 48.0);
+                ui.painter.text(
+                    bounds.center(),
+                    Align2::CENTER_CENTER,
+                    &app.status,
+                    FontId::proportional(16.0),
+                    theme.colors.window_fg,
+                );
+            }
+            Screen::Revision(_) => unreachable!("Revisions have an independent presenter"),
+            Screen::Editor(editor) => editor::draw(
+                editor,
+                &mut ui,
+                editor::Context {
+                    size,
+                    appearance,
+                    scale,
+                    chrome: (leading, trailing),
+                    gpu,
+                    nodes: &mut app.ui.nodes,
+                    status: &mut app.status,
+                    expression_expanded: app
+                        .ui
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|d| d.expression.is_some()),
+                    inspector_tab: &mut app.inspector_tab,
+                    inspector_scroll: &mut app.inspector_scroll,
+                    inspector_limit: &mut app.inspector_limit,
+                },
+            ),
+        }
+
+        if !matches!(&app.screen,Screen::Editor(editor) if editor.fullscreen) {
+            let header = Rect::from_xywh(0., 0., size.x, HEADER);
+            ui.window_handle(header);
+            app.ui.nodes.push(("window.title", "drag-region", header));
+            header_controls.draw(&mut ui, maximized);
+        }
+        let ready = app.overlays.as_ref().expect("active renderer").is_ready()
+            && (app.ui.dialog.as_ref().is_none_or(|d| d.panel.is_none())
+                || app.settings_text.as_ref().is_some_and(|r| r.is_ready()));
+        if !ready && let Some(dialog) = &mut app.ui.dialog {
+            ui.controls.modal();
+            ui.draw(
+                nori_ui::Spinner(dialog.opened_at.elapsed()),
+                Rect::from_center_size(content_bounds.center(), Vec2::splat(32.)),
+            );
+        } else if let Some(dialog) = &mut app.ui.dialog {
+            if dialog.properties().is_some()
+                && let Screen::Editor(editor) = &app.screen
+            {
+                // The timeline can open Properties with the inspector hidden.
+                editor.document_revision.get();
+            }
+            for parent in &mut app.ui.modal_parents {
+                dialog::draw(
+                    parent,
+                    &mut app.screen,
+                    &mut ui,
+                    content_bounds,
+                    Default::default(),
+                    &mut Vec::new(),
+                    appearance,
+                );
+            }
+            dialog::draw(
+                dialog,
+                &mut app.screen,
+                &mut ui,
+                content_bounds,
+                app.ui.pointer,
+                &mut app.ui.nodes,
                 appearance,
             );
         }
-    }
-    if let Some(dialog) = &mut app.exiting_dialog {
-        if dialog.closed_at.is_some_and(|closed| {
-            closed.elapsed() < nori_ui::Theme::modal_style(&theme).exit.duration
-        }) {
-            ui.without_input(|ui| {
-                if dialog.panel.is_some() {
-                    settings::draw(dialog, ui, content_bounds, Default::default(), appearance);
-                } else {
+        if !ready {
+            app.ui.exiting_dialog = None;
+        }
+        if let Some(dialog) = &mut app.ui.exiting_dialog {
+            if dialog.closed_at.is_some_and(|closed| {
+                closed.elapsed() < nori_ui::Theme::modal_style(&theme).exit.duration
+            }) {
+                ui.without_input(|ui| {
                     dialog::draw(
                         dialog,
+                        &mut app.screen,
                         ui,
                         content_bounds,
                         Default::default(),
                         &mut Vec::new(),
                         appearance,
                     );
-                }
-            });
-        } else {
-            app.exiting_dialog = None;
-        }
-    }
-    let mut popup_focus = None;
-    if let Some(popup) = &mut app.dropdown {
-        if let Some(anchor) = ui
-            .controls
-            .targets()
-            .iter()
-            .find(|target| target.action == popup.anchor)
-            .map(|target| target.bounds)
-            && popup.closed.is_none_or(|closed| {
-                closed.elapsed() < nori_ui::Theme::dropdown_style(&theme).exit.duration
-            })
-        {
-            let mut choices = ui.scratch.vec();
-            for (index, choice) in popup.choices.iter().enumerate() {
-                choices.push(nori_ui::DropdownOption {
-                    action: Action::DropdownOption(index),
-                    label: &choice.label,
-                    selected: choice.is_selected(appearance),
-                    disabled: !choice.enabled,
                 });
+            } else {
+                app.ui.exiting_dialog = None;
             }
-            let (trigger, arrow) = ui
+        }
+
+        if let Some(popup) = &mut app.ui.dropdown {
+            let anchor = ui
                 .controls
-                .dropdown_anchor(popup.anchor)
-                .unwrap_or((anchor, anchor));
-            nori_ui::Dropdown::new(&choices, trigger)
+                .targets()
+                .iter()
+                .find(|target| target.action == popup.anchor)
+                .map(|target| target.bounds);
+            if popup.anchor == Action::Paint(crate::app::PaintAction::Size) {
+                if let Some(anchor) = anchor
+                    && let Screen::Editor(editor) = &app.screen
+                    && let Some(model) = &editor.paint
+                {
+                    let size = &model.size;
+                    let panel = nori_ui::scale::vertical_popover(anchor, content_bounds);
+                    ui.controls.modal();
+                    ui.popover_surface(panel, false, false);
+                    popup.state.bounds = Some(panel);
+                    ui.draw(
+                        nori_ui::scale::Scale {
+                            label: &size.label,
+                            action: Action::PaintSize,
+                            axis: Axis::Vertical,
+                            fraction: (size.value - size.minimum) / (size.maximum - size.minimum),
+                        },
+                        panel,
+                    );
+                    popup_focus = Some(Action::PaintSize);
+                } else {
+                    app.ui.dropdown = None;
+                }
+            } else if let Some(anchor) = anchor
+                && popup.closed.is_none_or(|closed| {
+                    closed.elapsed() < nori_ui::Theme::dropdown_style(&theme).exit.duration
+                })
+            {
+                let option = |index: usize| {
+                    let choice = &popup.choices[index];
+                    nori_ui::DropdownOption {
+                        action: Action::DropdownOption(index),
+                        label: &choice.label,
+                        selected: choice.is_selected(appearance),
+                        disabled: !choice.enabled,
+                    }
+                };
+                let (trigger, arrow) = if let Some(point) = popup.point {
+                    let anchor = Rect::from_center_size(point, Vec2::ONE);
+                    (anchor, anchor)
+                } else {
+                    ui.controls
+                        .dropdown_anchor(popup.anchor)
+                        .unwrap_or((anchor, anchor))
+                };
+                let menu = nori_ui::Dropdown::indexed(
+                    popup.choices.len(),
+                    popup.selected,
+                    trigger,
+                    &option,
+                )
                 .arrow_anchor(arrow)
                 .opening_elapsed(popup.opened.elapsed())
-                .exit_elapsed(popup.closed.map(|closed| closed.elapsed()))
-                .show(&mut ui, content_bounds, &mut popup.state);
-            if popup.closed.is_none() {
-                popup_focus = popup.state.highlighted.map(Action::DropdownOption);
+                .exit_elapsed(popup.closed.map(|closed| closed.elapsed()));
+                let menu = if let Some(search) = &popup.search {
+                    menu.searchable(&search.hint, Action::DropdownSearch, Action::ClearSearch)
+                } else {
+                    menu
+                };
+                if let Some(space) = popup_space {
+                    if let Err(error) = menu.show_on(
+                        &mut ui,
+                        space.available,
+                        &mut popup.state,
+                        |panel, anchor, arrow| {
+                            if (!space.wayland() || panel.max.y + 16. <= size.y)
+                                && panel.min.x >= 0.
+                                && panel.min.y >= 0.
+                                && panel.max.x <= size.x
+                                && panel.max.y <= size.y
+                            {
+                                return Ok(None);
+                            }
+                            gpu.popup_frame(
+                                event_loop,
+                                space,
+                                panel,
+                                anchor,
+                                arrow,
+                                nori_ui::Theme::dropdown_style(&theme),
+                            )
+                            .map(Some)
+                        },
+                    ) {
+                        tracing::warn!(%error,"Native menu unavailable");
+                        menu.show(&mut ui, content_bounds, &mut popup.state);
+                    }
+                } else {
+                    menu.show(&mut ui, content_bounds, &mut popup.state);
+                }
+                if popup.closed.is_none() {
+                    popup_focus = popup
+                        .state
+                        .highlighted
+                        .map(Action::DropdownOption)
+                        .or_else(|| popup.search.as_ref().map(|_| Action::DropdownSearch));
+                }
+            } else {
+                app.ui.dropdown = None;
             }
-        } else {
-            app.dropdown = None;
         }
     }
-    ui.controls.finish();
-    if let Some(action) = app.restore_dropdown_focus.take().or(popup_focus) {
+    ui.finish(content_bounds);
+    if let Some(action) = app.ui.restore_dropdown_focus.take().or(popup_focus) {
         ui.controls.focus(Some(action));
     }
-    if let Some(scroll) = &app.auto_scroll {
-        let center = scroll.origin();
-        let colors = nori_ui::Theme::palette(&theme);
-        let marker = Rect::from_center_size(center, Vec2::splat(28.0));
-        ui.painter.rect_filled(marker, 14.0, colors.dialog);
-        ui.painter.rect_stroke(
-            marker.outset(Vec2::splat(-0.5)),
-            14.0,
-            Stroke::new(1.0, colors.border),
-            StrokeKind::Inside,
+    if let Some(scroll) = &app.ui.auto_scroll {
+        ui.draw(
+            scroll,
+            Rect::from_center_size(scroll.origin(), Vec2::splat(28.)),
         );
-        for (symbol, y) in [("pan-up-symbolic", -5.0), ("pan-down-symbolic", 5.0)] {
-            nori_ui::desktop::icon(
-                &ui.painter,
-                symbol,
-                Rect::from_center_size(center + vec2(0.0, y), Vec2::splat(10.0)),
-                colors.foreground,
-            );
-        }
     }
     drop(ui);
+    if inset > 0. {
+        canvas.border(
+            ika_rect(content_bounds),
+            corners,
+            1.,
+            Color::<f32>::WHITE.alpha_multiply(0.07),
+        );
+    }
     canvas.restore();
     canvas
 }

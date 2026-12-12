@@ -79,7 +79,7 @@ pub enum FontStyle {
     Oblique,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[must_use]
 pub struct TextStyle {
     pub families: FontStack,
@@ -130,7 +130,7 @@ impl TextStyle {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[must_use]
 pub struct Typography {
     pub body: TextStyle,

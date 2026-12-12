@@ -53,7 +53,7 @@ use crate::selection_state::SharedSelectionState;
 use gtk::glib;
 use gtk::prelude::*;
 use shrimply_editor_state::preferences::SharedPreferences;
-use shrimply_inspector_core::{InspectorAnalysisBackend, InspectorController};
+use shrimply_inspector_core::InspectorController;
 use shrimply_inspector_ffi::InspectorHost;
 use shrimply_project_document::project::{ItemAddress, Project};
 
@@ -87,15 +87,6 @@ impl InspectorHost for InspectorState {
 
     fn format_date(seconds: i64) -> Option<String> {
         info::format_date(seconds)
-    }
-
-    fn analysis_backend() -> InspectorAnalysisBackend {
-        let backend = InspectorAnalysisBackend::default();
-        #[cfg(target_os = "linux")]
-        let backend = backend
-            .camera(shrimply_preview_render_vulkan::analysis::camera)
-            .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill);
-        backend
     }
 }
 

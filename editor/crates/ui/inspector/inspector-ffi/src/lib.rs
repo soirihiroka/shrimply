@@ -29,15 +29,13 @@ pub trait InspectorHost {
 
     fn format_date(seconds: i64) -> Option<String>;
 
-    fn analysis_backend() -> shrimply_inspector_core::InspectorAnalysisBackend;
-
     fn configure_inspector(
         controller: InspectorController,
         preferences: shrimply_preferences_core::SharedPreferences,
     ) -> InspectorController {
         controller
             .with_preferences(preferences)
-            .with_analysis_backend(Self::analysis_backend())
+            .with_analysis_backend(shrimply_inspector_core::InspectorAnalysisBackend::native())
     }
 
     fn inspector_document(controller: &InspectorController) -> InspectorDocument {
@@ -63,6 +61,27 @@ pub struct InspectorDocument {
 }
 
 impl InspectorDocument {
+    /// Hosts that embed the Ebi editor share its position and stable tab key.
+    pub fn with_code(mut self) -> Self {
+        if self.ebi.is_some()
+            && !self
+                .categories
+                .iter()
+                .any(|tab| tab.icon == CategoryIcon::Code)
+        {
+            self.categories.insert(
+                1.min(self.categories.len()),
+                InspectorCategory {
+                    key: "code",
+                    label: "Code",
+                    icon: CategoryIcon::Code,
+                    items: Vec::new(),
+                },
+            );
+        }
+        self
+    }
+
     pub fn media_bin(&self) -> Option<(&[InspectorControl], &[InspectorControl])> {
         (self.target == InspectorTarget::MediaBin)
             .then(|| media_bin_controls(&self.categories))
@@ -280,6 +299,16 @@ pub struct InspectorCategory {
 }
 
 impl InspectorCategory {
+    pub fn controls(&self) -> impl Iterator<Item = &shrimply_inspector_core::InspectorControl> {
+        self.items.iter().flat_map(|item| {
+            let section = match item {
+                InspectorListItem::Item(item) => &item.section,
+                InspectorListItem::Flat(section) => section,
+            };
+            section.controls.iter()
+        })
+    }
+
     fn effect(key: &'static str, items: Vec<InspectorListItem>) -> Self {
         Self {
             key,
@@ -301,6 +330,7 @@ impl InspectorCategory {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CategoryIcon {
+    Code,
     Project,
     MediaBin,
     Track,
@@ -316,6 +346,7 @@ pub enum CategoryIcon {
 impl CategoryIcon {
     pub const fn symbolic_name(self) -> &'static str {
         match self {
+            Self::Code => "code-symbolic",
             Self::Project | Self::Track => "sliders-symbolic",
             Self::MediaBin => "folder-symbolic",
             Self::Text => "rich-text-symbolic",
@@ -347,7 +378,55 @@ pub struct InspectorItem {
     >,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeaderCommand {
+    Reset,
+    Toggle,
+    ButtonToggle,
+    Action(usize),
+}
+
 impl InspectorItem {
+    pub fn apply_header(
+        &self,
+        controller: &InspectorController,
+        target: &InspectorTarget,
+        command: HeaderCommand,
+    ) -> Result<Option<String>, String> {
+        if controller.target() != *target {
+            return Err("The inspector selection has changed".into());
+        }
+        let action = match command {
+            HeaderCommand::Reset => self
+                .reset
+                .as_ref()
+                .ok_or("inspector item cannot be reset")?,
+            HeaderCommand::Toggle => {
+                &self
+                    .toggle
+                    .as_ref()
+                    .ok_or("inspector item has no toggle")?
+                    .activate
+            }
+            HeaderCommand::ButtonToggle => {
+                let toggle = self
+                    .button_toggle
+                    .as_ref()
+                    .ok_or("inspector item has no button toggle")?;
+                &toggle.activate.action(!toggle.active)
+            }
+            HeaderCommand::Action(i) => {
+                &self
+                    .actions
+                    .get(i)
+                    .filter(|a| a.sensitive)
+                    .ok_or("inspector action is unavailable")?
+                    .activate
+            }
+        };
+        controller.apply_basic_action(target, action)
+    }
+
     pub fn new(
         key: impl Into<String>,
         title: impl Into<String>,
@@ -432,6 +511,7 @@ fn basic(snapshot: InspectorSnapshot) -> InspectorDocument {
                 .project
                 .as_ref()
                 .expect("project snapshot must include project presentation"),
+            None,
         ),
         InspectorTarget::Track(_) => track::categories(
             snapshot
@@ -516,7 +596,15 @@ fn document(
         .find(|category| category.icon == CategoryIcon::Preview)
     {
         if !inline_properties {
-            category.items.clear();
+            // Properties hosts move metadata into a separate dialog. Interactive
+            // preview controls (such as beat detection) belong with the player.
+            category.items.retain(|item| {
+                !matches!(item,
+                    InspectorListItem::Flat(section) if section.controls.iter().all(|control|
+                        matches!(control.kind, ControlKind::ReadOnly | ControlKind::FileLocation)
+                    )
+                )
+            });
         }
         if let Some(section) = metadata {
             category.items.push(InspectorListItem::Flat(section));
@@ -569,6 +657,19 @@ fn document(
         }
     }
     document
+}
+
+pub fn project_properties(controller: &InspectorController) -> (Vec<InspectorCategory>, bool) {
+    let snapshot = controller.snapshot_for(InspectorTarget::Project, None);
+    let settings = controller.project_settings_presentation();
+    let dirty = settings.dirty;
+    (
+        project::categories(
+            snapshot.project.as_ref().expect("project presentation"),
+            Some(settings),
+        ),
+        dirty,
+    )
 }
 
 pub fn properties(

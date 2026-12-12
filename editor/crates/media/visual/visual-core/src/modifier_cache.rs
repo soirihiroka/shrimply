@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::thread;
 
 use panko_core::Fraction;
 use serde::{Deserialize, Serialize};
@@ -185,7 +184,10 @@ impl Runtime {
                     inputs: inputs.clone(),
                 },
                 |job| {
-                    let _ = thread::spawn(job);
+                    std::thread::Builder::new()
+                        .name("visual-cache".into())
+                        .spawn(job)
+                        .expect("spawn visual cache worker");
                 },
             ),
             inputs,
@@ -336,6 +338,16 @@ pub fn invalidate(address: &ItemAddress, modifier_id: Uuid) -> Result<(), String
         .lock()
         .expect("visual cache operation lock poisoned");
     invalidate_inner(&cache_key(address, modifier_id))
+}
+
+pub(crate) fn cancel_all() {
+    let _operation = CACHE_OPERATIONS
+        .lock()
+        .expect("visual cache operation lock poisoned");
+    // Dropping the sole subscription signals cancellation to the pipeline.
+    JOBS.lock()
+        .expect("visual modifier cache job lock poisoned")
+        .clear();
 }
 
 fn invalidate_inner(key: &CacheKey) -> Result<(), String> {
@@ -507,6 +519,7 @@ fn bake_input(
 }
 
 fn bake_inner(input: BakeInput, context: &JobContext<Progress>) -> Result<(), String> {
+    let _rendering = crate::workers::begin_rendering()?;
     if context.is_cancelled() {
         return Err("visual cache bake cancelled".to_string());
     }

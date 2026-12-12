@@ -7,6 +7,23 @@ use shrimply_inspector_core::{
     InspectorTarget,
 };
 
+/// Both hosts show paste as a separate action next to the add menu.
+pub fn modifier_choices<'a>(
+    control: &'a InspectorControl,
+    query: &str,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    shrimply_components_core::selector::ranked_matching_indices(
+        &control.labels,
+        &control.search_terms,
+        query,
+    )
+    .into_iter()
+    .filter_map(move |i| {
+        let value = control.values[i].as_str();
+        (value != "__paste__").then_some((value, control.labels[i].as_str()))
+    })
+}
+
 pub fn choices(control: &InspectorControl) -> impl Iterator<Item = StringChoice> + '_ {
     assert_eq!(
         control.values.len(),
@@ -63,7 +80,7 @@ pub fn action(control: &InspectorControl) -> ActionPresentation<'_> {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum TimelineToggle {
     Keyframes,
     Expression,
@@ -86,7 +103,7 @@ impl TimelineToggle {
             .find(|toggle| toggle.action() == action)
     }
 
-    pub(super) fn action(self) -> &'static str {
+    pub fn action(self) -> &'static str {
         match self {
             Self::Keyframes => "keyframes",
             Self::Expression => "expression",

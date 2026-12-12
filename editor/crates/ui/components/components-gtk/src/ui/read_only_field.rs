@@ -67,7 +67,7 @@ impl ReadOnlyFieldBuilder {
     }
 }
 
-const INLINE_VALUE_MAX_CHARS: usize = 24;
+use shrimply_components_core::presentation::INLINE_VALUE_MAX_CHARS;
 
 pub fn property_row(title: &str, value: &str) -> adw::ActionRow {
     let row = adw::ActionRow::builder()

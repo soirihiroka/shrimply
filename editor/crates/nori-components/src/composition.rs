@@ -1,0 +1,893 @@
+//! Input and composition shared by retained layers and transient overlays.
+mod tooltip;
+mod view;
+pub use view::{Mount, View};
+mod layer;
+pub use layer::{Layer, Surface};
+
+use crate::{
+    ControlEvent, Dispatch, Pointer,
+    button::Button,
+    canvas::{FontId, Rect, Stroke, StrokeKind, TimelinePainter as Painter, Vec2, ika_rect, vec2},
+    frame::FrameScratch,
+};
+use nori::{
+    animation::{Instant, Transition},
+    button::{Button as Animation, Config, Draw, Style},
+};
+use nori_input::{Dispatcher, Target, Targets};
+use nori_theme::{ButtonAppearance, ButtonInput, ButtonPainter, ButtonState, Radius, Timing};
+pub use nori_theme::{Palette, Theme};
+use panko::{Affine2, Color};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    rc::{Rc, Weak},
+};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct LayerStats {
+    pub recorded: usize,
+    pub reused: usize,
+}
+
+struct Recording<A> {
+    owner: Rc<view::Dirty>,
+    targets: Vec<Target<A>>,
+}
+
+#[derive(Default)]
+struct ButtonAnimation {
+    label: String,
+    animation: Animation,
+    owner: Weak<view::Dirty>,
+}
+
+impl ButtonAnimation {
+    // A complete click can arrive between two frames. The final pointer
+    // state is then unchanged even though a new ripple needs to run.
+    fn ripple(&mut self, start: Option<Vec2>) {
+        if let Some(point) = start {
+            self.animation.begin_ripple(point);
+        } else {
+            self.animation.end_ripple();
+        }
+        if let Some(owner) = self.owner.upgrade() {
+            owner.mark();
+        }
+    }
+}
+
+pub struct Controls<A> {
+    mount: Option<Mount>,
+    buttons: HashMap<(usize, A), ButtonAnimation>,
+    motions: HashMap<(usize, A), (String, [Transition; 3])>,
+    hit_targets: Targets<A>,
+    window_handle: Option<Rect>,
+    activation_area: Option<(A, Rect)>,
+    recording: Option<Recording<A>>,
+    layers: LayerStats,
+    active: HashSet<A>,
+    focus_stack: Vec<Option<A>>,
+    input: Dispatcher<A>,
+    clip: Option<Rect>,
+    scroll_viewport: Option<Rect>,
+    modal_transform: Affine2,
+    depth: usize,
+    previous_depth: usize,
+    initial_focus: Option<A>,
+    keyboard_focus: bool,
+    pub cursor_blink: crate::text_entry::CursorBlink,
+    pub window_active: bool,
+    tooltip: tooltip::Tooltip<A>,
+    deadline: Option<Instant>,
+    passive: bool,
+    foreground: Option<Color>,
+    pub animating: bool,
+}
+
+impl<A> Default for Controls<A> {
+    fn default() -> Self {
+        Self {
+            mount: None,
+            buttons: HashMap::new(),
+            motions: HashMap::new(),
+            hit_targets: Targets::default(),
+            window_handle: None,
+            activation_area: None,
+            recording: None,
+            layers: LayerStats::default(),
+            active: HashSet::new(),
+            focus_stack: Vec::new(),
+            input: Dispatcher::default(),
+            clip: None,
+            scroll_viewport: None,
+            modal_transform: Affine2::IDENTITY,
+            depth: 0,
+            previous_depth: 0,
+            initial_focus: None,
+            keyboard_focus: false,
+            cursor_blink: Default::default(),
+            window_active: true,
+            tooltip: tooltip::Tooltip::Idle,
+            deadline: None,
+            passive: false,
+            foreground: None,
+            animating: false,
+        }
+    }
+}
+
+impl<A: Copy + Eq + Hash> Controls<A> {
+    fn button_animation(&mut self, action: A, label: &str) -> &mut ButtonAnimation {
+        let owner = self.owner();
+        let stateful = self.buttons.entry((self.depth, action)).or_default();
+        stateful.owner = owner;
+        if stateful.label != label {
+            stateful.label.clear();
+            stateful.label.push_str(label);
+            stateful.animation = Animation::default();
+        }
+        stateful
+    }
+
+    fn owner(&self) -> Weak<view::Dirty> {
+        self.recording
+            .as_ref()
+            .map(|r| Rc::downgrade(&r.owner))
+            .unwrap_or_default()
+    }
+
+    pub fn mounted(mount: Mount) -> Self {
+        Self {
+            mount: Some(mount),
+            ..Self::default()
+        }
+    }
+
+    /// Offscreen measurement and text preparation run without a window host.
+    pub fn mount(&self) -> Option<&Mount> {
+        self.mount.as_ref()
+    }
+
+    /// Hosts can sleep until the earliest pending visual change.
+    pub fn next_redraw(&self) -> Option<Instant> {
+        self.deadline
+    }
+    pub fn redraw_at(&mut self, deadline: Instant) {
+        self.deadline = Some(
+            self.deadline
+                .map_or(deadline, |previous| previous.min(deadline)),
+        );
+    }
+    /// Counts visited layers. Reusing a parent skips its descendants entirely.
+    pub fn layer_stats(&self) -> LayerStats {
+        self.layers
+    }
+    pub fn begin(&mut self) {
+        self.layers = LayerStats::default();
+        self.deadline = None;
+        self.hit_targets.begin();
+        self.window_handle = None;
+        self.animating = false;
+        self.previous_depth = self.depth;
+        self.depth = 0;
+    }
+
+    pub fn modal(&mut self) {
+        if self.passive {
+            return;
+        }
+        self.depth += 1;
+        self.initial_focus = None;
+        self.clear_targets();
+    }
+
+    fn clear_targets(&mut self) {
+        if let Some(recording) = &mut self.recording {
+            recording.targets.clear();
+        } else {
+            self.hit_targets.begin();
+        }
+        self.window_handle = None;
+    }
+
+    /// Check only after giving interactive children the first chance at the press.
+    pub fn window_handle_at(&self, point: Vec2) -> bool {
+        self.window_handle
+            .is_some_and(|header| header.contains(point))
+    }
+
+    pub fn targets(&self) -> &Targets<A> {
+        &self.hit_targets
+    }
+
+    pub fn dropdown_anchor(&self, action: A) -> Option<(Rect, Rect)> {
+        self.hit_targets
+            .iter()
+            .rev()
+            .find(|t| t.action == action)?
+            .dropdown
+    }
+
+    pub fn focused(&self) -> Option<A> {
+        self.input.focused()
+    }
+
+    pub fn focus(&mut self, action: Option<A>) {
+        self.input.focus(action);
+    }
+
+    pub(crate) fn request_focus(&mut self, action: A) {
+        if !self.passive {
+            self.initial_focus.get_or_insert(action);
+        }
+    }
+
+    pub fn captured(&self) -> Option<A> {
+        self.input.captured()
+    }
+
+    pub fn finish(&mut self) {
+        let previous_capture = self.captured();
+        if self.previous_depth != self.depth {
+            // Re-evaluate hover and focus with the new topmost modal.
+            self.animating = true;
+            while self.focus_stack.len() < self.depth {
+                self.focus_stack.push(self.input.focused());
+                self.input.focus(None);
+            }
+            while self.focus_stack.len() > self.depth {
+                self.input.focus(self.focus_stack.pop().unwrap());
+            }
+            self.input.dispatch(ControlEvent::Cancel, &self.hit_targets);
+        }
+        self.input.reconcile(&self.hit_targets);
+        if let Some(action) = self.initial_focus.take() {
+            self.input.focus(Some(action));
+            self.input.reconcile(&self.hit_targets);
+        }
+        if previous_capture != self.captured()
+            && let Some(button) = previous_capture
+                .and_then(|action| self.buttons.get_mut(&(self.previous_depth, action)))
+        {
+            button.ripple(None);
+        }
+        if !self.hit_targets.finish() && self.previous_depth == self.depth {
+            return;
+        }
+        self.active.clear();
+        self.active
+            .extend(self.hit_targets.iter().map(|t| t.action));
+        let mounted = |(depth, action): &(usize, A)| {
+            *depth < self.depth || (*depth == self.depth && self.active.contains(action))
+        };
+        self.buttons.retain(|key, _| mounted(key));
+        self.motions.retain(|key, _| mounted(key));
+    }
+
+    pub fn hit(&self, position: Vec2) -> Option<A> {
+        Dispatcher::hit(self.hit_targets.iter(), position)
+    }
+
+    /// Traverse a logical order that can include virtualized children.
+    /// The caller reveals the chosen item before the next reconciliation.
+    pub fn focus_next_in(
+        &mut self,
+        order: impl DoubleEndedIterator<Item = A>,
+        reverse: bool,
+    ) -> Option<A> {
+        let focused = self.focused();
+        let next = if reverse {
+            nori_input::next_focus(order.rev(), focused)
+        } else {
+            nori_input::next_focus(order, focused)
+        };
+        self.keyboard_focus = true;
+        self.focus(next);
+        next
+    }
+
+    pub fn dispatch(&mut self, event: ControlEvent<A>) -> Dispatch<A> {
+        let previous_capture = self.captured();
+        self.tooltip = tooltip::Tooltip::Idle;
+        let result = self.input.dispatch(event, &self.hit_targets);
+        if matches!(event, ControlEvent::GroupNext { .. }) && matches!(result, Dispatch::Ignored) {
+            return result;
+        }
+        match event {
+            ControlEvent::Press(_) => self.keyboard_focus = false,
+            ControlEvent::FocusNext { .. } | ControlEvent::GroupNext { .. } => {
+                self.keyboard_focus = true
+            }
+            _ => {}
+        }
+        if matches!(
+            event,
+            ControlEvent::Press(_) | ControlEvent::Release(_) | ControlEvent::Cancel
+        ) && let Some(previous) =
+            previous_capture.and_then(|action| self.buttons.get_mut(&(self.depth, action)))
+        {
+            previous.ripple(None);
+        }
+        if let ControlEvent::Press(position) = event
+            && let Some(button) = self
+                .captured()
+                .and_then(|action| self.buttons.get_mut(&(self.depth, action)))
+        {
+            button.ripple(Some(position));
+        }
+        if let Dispatch::Activate(action) = result
+            && let Some(target) = self.hit_targets.iter().rev().find(|t| t.action == action)
+        {
+            if target.role == crate::Role::RadioButton && target.selected {
+                return Dispatch::Handled;
+            }
+            if matches!(
+                event,
+                ControlEvent::Activate(_) | ControlEvent::GroupNext { .. }
+            ) && let Some(button) = self.buttons.get_mut(&(self.depth, action))
+            {
+                button.ripple(Some(target.bounds.center()));
+                button.ripple(None);
+            }
+            if let Some(handler) = &target.on_activate {
+                handler();
+                return Dispatch::Handled;
+            }
+        }
+        result
+    }
+}
+
+pub trait Component<A, T> {
+    fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect);
+}
+
+impl<A, T, F: FnOnce(&mut Frame<'_, A, T>, Rect)> Component<A, T> for F {
+    fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        self(frame, bounds);
+    }
+}
+
+pub struct Frame<'a, A, T> {
+    pub painter: Painter<'a>,
+    pub scratch: FrameScratch<'a>,
+    pub theme: T,
+    pub pointer: Pointer,
+    pub controls: &'a mut Controls<A>,
+}
+
+impl<A, T: Theme> Frame<'_, A, T> {
+    pub fn colors(&self) -> Palette {
+        self.theme.palette()
+    }
+
+    pub fn foreground(&self) -> Color {
+        self.controls
+            .foreground
+            .unwrap_or_else(|| self.theme.palette().foreground)
+    }
+}
+
+impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
+    /// Record layout and text geometry without touching a surface or reading
+    /// pixels. Run on a worker and install the result on the owning UI thread.
+    pub fn prepare_text(
+        theme: T,
+        size: Vec2,
+        scale: f32,
+        build: impl FnOnce(&mut Frame<'_, A, T>, Rect),
+    ) -> crate::canvas::PreparedText {
+        crate::canvas::PreparedText::collect(|| {
+            let canvas = ika::gpu::canvas::Canvas::new(
+                (size * scale).ceil().max(Vec2::ONE).as_uvec2().to_array(),
+            );
+            canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
+            let mut controls = Controls::default();
+            crate::frame::FrameArena::default().frame(|scratch| {
+                let mut frame = Frame {
+                    painter: Painter::themed(&canvas, &theme),
+                    scratch,
+                    theme,
+                    pointer: Default::default(),
+                    controls: &mut controls,
+                };
+                frame.compose(|frame| build(frame, Rect::from_min_size(Vec2::ZERO, size)));
+            });
+        })
+    }
+
+    /// Run composition and layout with the active theme's typography.
+    pub fn compose<R>(&mut self, compose: impl FnOnce(&mut Self) -> R) -> R {
+        crate::canvas::with_typography(self.theme.typography(), || compose(self))
+    }
+
+    pub fn draw(&mut self, component: impl Component<A, T>, bounds: Rect) {
+        self.compose(|frame| component.draw(frame, bounds));
+    }
+
+    pub fn without_input(&mut self, draw: impl FnOnce(&mut Self)) {
+        let passive = self.controls.passive;
+        self.controls.passive = true;
+        draw(self);
+        self.controls.passive = passive;
+    }
+
+    /// Clip a mounted vertical list while preserving keyboard and accessibility
+    /// traversal. On focus, apply the target's reveal_y to the scroll offset.
+    pub fn with_vertical_scroll(&mut self, bounds: Rect, draw: impl FnOnce(&mut Self)) {
+        let viewport = self.hit_bounds(bounds);
+        self.with_clip(bounds, |ui| {
+            // Distinguish clipping by a fixed viewport from clipping within the
+            // moving content (e.g. the body of an expanding card).
+            let previous = ui.controls.scroll_viewport.replace(viewport);
+            ui.controls.clip = None;
+            draw(ui);
+            ui.controls.scroll_viewport = previous;
+        });
+    }
+
+    /// Clip both drawing and pointer targets to a scroll viewport.
+    pub fn with_clip(&mut self, bounds: Rect, draw: impl FnOnce(&mut Self)) {
+        self.with_rounded_clip(bounds, 0., draw);
+    }
+    pub fn with_rounded_clip(&mut self, bounds: Rect, radius: f32, draw: impl FnOnce(&mut Self)) {
+        let canvas = self.painter.canvas();
+        let previous = self.controls.clip;
+        self.controls.clip = Some(self.content_bounds(bounds));
+        canvas.save();
+        canvas.clip_rect(ika_rect(bounds), self.painter.corners(bounds, radius));
+        draw(self);
+        canvas.restore();
+        self.controls.clip = previous;
+    }
+
+    /// Local intersection with the current input clip, before surface transforms.
+    pub fn hit_bounds(&self, bounds: Rect) -> Rect {
+        crate::math::clipped(self.content_bounds(bounds), self.controls.scroll_viewport)
+    }
+
+    pub(crate) fn content_bounds(&self, bounds: Rect) -> Rect {
+        crate::math::clipped(bounds, self.controls.clip)
+    }
+
+    /// Register the title bar for the current window or topmost modal.
+    pub fn window_handle(&mut self, bounds: Rect) {
+        if !self.controls.passive {
+            self.controls.window_handle = Some(self.surface_bounds(self.hit_bounds(bounds)));
+        }
+    }
+
+    pub fn surface_bounds(&self, bounds: Rect) -> Rect {
+        let transform = self.controls.modal_transform;
+        Rect::from_min_max(
+            transform.transform_point2(bounds.min),
+            transform.transform_point2(bounds.max),
+        )
+    }
+
+    pub fn surface_transform(&self) -> Affine2 {
+        self.controls.modal_transform
+    }
+
+    pub(crate) fn set_dropdown_anchor(
+        &mut self,
+        action: A,
+        trigger: Rect,
+        arrow: Rect,
+        value: &str,
+    ) {
+        if !self.controls.passive {
+            let anchor = (self.surface_bounds(trigger), self.surface_bounds(arrow));
+            if let Some(target) = self.last_target(action) {
+                target.dropdown = Some(anchor);
+                target.value = Some(value.into());
+            }
+        }
+    }
+
+    pub(crate) fn with_modal_transform(
+        &mut self,
+        transform: Affine2,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        let previous_transform = self.controls.modal_transform;
+        let previous_pointer = self.pointer.position;
+        self.controls.modal_transform *= transform;
+        self.pointer.position =
+            previous_pointer.map(|point| transform.inverse().transform_point2(point));
+        let canvas = self.painter.canvas();
+        canvas.save();
+        canvas.transform(transform);
+        draw(self);
+        canvas.restore();
+        self.pointer.position = previous_pointer;
+        self.controls.modal_transform = previous_transform;
+    }
+
+    /// Give a control a larger interactive area without adding a second
+    /// tab stop or changing its painted size or popup anchor.
+    pub fn with_activation_area(&mut self, action: A, area: Rect, draw: impl FnOnce(&mut Self)) {
+        let previous = self.controls.activation_area.replace((action, area));
+        draw(self);
+        self.controls.activation_area = previous;
+    }
+
+    fn activation_bounds(&self, action: A, bounds: Rect) -> Rect {
+        self.hit_bounds(
+            self.controls
+                .activation_area
+                .filter(|(id, _)| *id == action)
+                .map_or(bounds, |(_, area)| area),
+        )
+    }
+
+    pub fn control_state(
+        &self,
+        action: A,
+        bounds: Rect,
+        selected: bool,
+        disabled: bool,
+    ) -> ButtonState {
+        if self.controls.passive {
+            return ButtonState {
+                selected,
+                disabled,
+                ..ButtonState::default()
+            };
+        }
+        let active = !disabled && self.controls.depth == self.controls.previous_depth;
+        ButtonState {
+            hovered: active
+                && self.pointer.position.is_some_and(|p| {
+                    let hit = self.hit_bounds(bounds);
+                    hit.height() > 0. && hit.width() > 0. && hit.contains(p)
+                }),
+            pressed: active && self.pointer.pressed && self.controls.captured() == Some(action),
+            focused: self.controls.keyboard_focus
+                && active
+                && self.controls.focused() == Some(action),
+            selected,
+            disabled,
+        }
+    }
+
+    pub(crate) fn last_target(&mut self, action: A) -> Option<&mut Target<A>> {
+        if self.controls.passive {
+            return None;
+        }
+        match &mut self.controls.recording {
+            Some(recording) => recording.targets.last_mut(),
+            None => self.controls.hit_targets.last_mut(),
+        }
+        .filter(|t| t.action == action)
+    }
+
+    pub fn register_control(
+        &mut self,
+        action: A,
+        label: &str,
+        bounds: Rect,
+        state: ButtonState,
+        role: crate::Role,
+    ) {
+        let hover_bounds = self.surface_bounds(self.hit_bounds(bounds));
+        let mut hit = self.activation_bounds(action, bounds);
+        let mut reveal_y = 0.;
+        if let Some(viewport) = self.controls.scroll_viewport
+            && viewport.height() > 0.
+        {
+            let bounds = self.content_bounds(bounds);
+            if bounds.height() <= 0. {
+                return;
+            }
+            reveal_y = (bounds.top() - viewport.top()).min(0.)
+                + (bounds.bottom() - viewport.bottom()).max(0.);
+            if hit.height() <= 0. {
+                let edge = bounds.top().clamp(viewport.top(), viewport.bottom());
+                hit.min.y = edge;
+                hit.max.y = edge;
+            }
+        }
+        if !self.controls.passive && hit.width() > 0.0 && (hit.height() > 0.0 || reveal_y != 0.) {
+            let bounds = hit;
+            let target = Target {
+                progress: None,
+                tooltip: None,
+                hover_bounds,
+                reveal_y,
+                bounds: self.surface_bounds(bounds),
+                action,
+                label: label.into(),
+                selected: state.selected,
+                disabled: state.disabled,
+                role,
+                toggle: false,
+                on_middle: None,
+                on_activate: None,
+                dropdown: None,
+                group: None,
+                value: None,
+            };
+            match &mut self.controls.recording {
+                Some(recording) => recording.targets.push(target),
+                None => self.controls.hit_targets.push(target),
+            }
+        }
+    }
+
+    /// Retarget selection, press and hover amounts without changing hit geometry.
+    pub fn control_motion(
+        &mut self,
+        action: A,
+        label: &str,
+        state: ButtonState,
+        motion: Timing,
+    ) -> (f32, f32, f32) {
+        self.control_transitions(action, label, state, motion, motion)
+    }
+
+    pub(crate) fn control_transitions(
+        &mut self,
+        action: A,
+        label: &str,
+        state: ButtonState,
+        motion: Timing,
+        press_motion: Timing,
+    ) -> (f32, f32, f32) {
+        let value = f64::from(u8::from(state.selected));
+        let initial = || {
+            [
+                Transition::new(value),
+                Transition::new(0.),
+                Transition::new(0.),
+            ]
+        };
+        let (name, transitions) = self
+            .controls
+            .motions
+            .entry((self.controls.depth, action))
+            .or_insert_with(|| (label.into(), initial()));
+        if name != label {
+            *name = label.into();
+            *transitions = initial();
+        }
+        let now = Instant::now();
+        let [position, press, hover] = transitions;
+        self.controls.animating |= position.advance(now, value, motion);
+        self.controls.animating |=
+            press.advance(now, f64::from(u8::from(state.pressed)), press_motion);
+        self.controls.animating |= hover.advance(now, f64::from(u8::from(state.hovered)), motion);
+        (
+            position.value() as f32,
+            press.value() as f32,
+            hover.value() as f32,
+        )
+    }
+
+    /// Paint hover and press feedback for a composite control using its
+    /// existing action, capture and animation owner, without another target.
+    pub fn row_feedback(&mut self, action: A, label: &str, bounds: Rect, disabled: bool) {
+        let state = self.control_state(action, bounds, false, disabled);
+        let draw = self
+            .controls
+            .button_animation(action, label)
+            .animation
+            .draw(
+                Config::new(bounds, self.theme.palette().foreground)
+                    .appearance(self.theme.button_appearance())
+                    .style(Style::Flat)
+                    .radius(Radius::Fixed(0.))
+                    .interaction(state.hovered, state.pressed),
+            );
+        self.controls.animating |= draw.animating;
+        draw.paint(self.painter.canvas());
+    }
+
+    pub(crate) fn paint_button(&mut self, button: Button<'_, A>, bounds: Rect) -> (Rect, Color) {
+        let action = button.action;
+        let state = self.control_state(
+            action,
+            bounds,
+            button.selected && button.role != crate::Role::DisclosureTriangle,
+            button.disabled,
+        );
+        let style = if state.hovered || state.pressed {
+            button.hover_style.unwrap_or(button.style)
+        } else {
+            button.style
+        };
+        // Dynamic lists may reuse an action slot for different content.
+        let progress = button
+            .progress
+            .filter(|_| self.hit_bounds(bounds).height() > 0.);
+        let stateful = self.controls.button_animation(action, button.label);
+        let mut chrome = IkaButtonPainter {
+            continuous: self.theme.continuous_corners(),
+            canvas: self.painter.canvas(),
+            animation: &mut stateful.animation,
+            bounds,
+            state,
+            visual: None,
+        };
+        self.theme.draw_button(
+            &mut chrome,
+            ButtonInput {
+                style,
+                state,
+                radius: button.radius,
+            },
+        );
+        let (draw, foreground) = chrome.visual.expect("button theme must set its geometry");
+        let corners = chrome.corners();
+        let canvas = chrome.canvas;
+        self.controls.animating |= draw.animating;
+        if let Some(progress) = progress {
+            let fraction = match progress {
+                crate::Progress::Indeterminate => {
+                    self.controls.animating = true;
+                    None
+                }
+                crate::Progress::Fraction(value) => Some(value),
+            };
+            let bar = crate::math::progress_bar(bounds, fraction);
+            if bar.width() > 0. {
+                canvas.save();
+                canvas.clip_rect(draw.background.bounds, corners);
+                self.painter
+                    .rect_filled(bar, 0., self.theme.palette().primary);
+                canvas.restore();
+            }
+        }
+        self.register_control(action, button.label, bounds, state, button.role);
+        if let Some(target) = self.last_target(action) {
+            target.on_middle = button.on_middle;
+            target.on_activate = button.on_click;
+            target.toggle = button.toggle;
+            target.progress = button.progress;
+            target.tooltip = button.tooltip.map(Rc::from);
+            target.selected = button.selected;
+        }
+        (draw.content_bounds, foreground)
+    }
+
+    pub(crate) fn draw_child(
+        &mut self,
+        child: impl Component<A, T>,
+        bounds: Rect,
+        foreground: Color,
+    ) {
+        let previous = self.controls.foreground.replace(foreground);
+        self.without_input(|ui| ui.with_clip(bounds, |ui| ui.draw(child, bounds)));
+        self.controls.foreground = previous;
+    }
+
+    pub fn label(&self, bounds: Rect, label: &str, font_size: f32) {
+        self.painter.system_text_ellipsized(
+            bounds,
+            label,
+            FontId::proportional(font_size),
+            self.theme.palette().foreground,
+        );
+    }
+
+    pub fn panel(&self, bounds: Rect) {
+        let colors = self.theme.palette();
+        self.painter
+            .rect_filled(bounds, colors.corner_radius, colors.panel);
+        if colors.bordered_surfaces {
+            self.painter.rect_stroke(
+                bounds,
+                colors.corner_radius,
+                Stroke::new(1.0, colors.border),
+                StrokeKind::Inside,
+            );
+        }
+    }
+
+    pub fn overlay_surface(&self, bounds: Rect, radius: f32, fill: Color) {
+        if let Some(style) = self.theme.glass_style() {
+            let canvas = self.painter.canvas();
+            let scale = canvas.pixel_scale().x;
+            let corners = self.painter.corners(bounds, radius);
+            let glass = ika::gpu::scene::materials::Glass {
+                tint: style.tint,
+                blur: style.blur * scale,
+                refraction: style.refraction * scale,
+                corners,
+            };
+            canvas.material(ika_rect(bounds), corners, glass.material());
+        } else {
+            self.painter.rect_filled(bounds, radius, fill);
+        }
+    }
+
+    pub fn divider(&self, bounds: Rect, active: bool) {
+        let colors = self.theme.palette();
+        self.painter.rect_filled(
+            bounds,
+            0.0,
+            if active {
+                colors.primary
+            } else {
+                colors.border
+            },
+        );
+    }
+}
+
+pub fn icon(painter: &Painter<'_>, name: &str, bounds: Rect, color: Color) {
+    if bounds.width() > 0.0 && bounds.height() > 0.0 {
+        ika::icons::draw(painter.canvas(), name, ika_rect(bounds), color)
+            .unwrap_or_else(|error| panic!("Render icon {name}: {error}"));
+    }
+}
+
+struct IkaButtonPainter<'a> {
+    continuous: bool,
+    canvas: &'a ika::gpu::canvas::Canvas,
+    animation: &'a mut Animation,
+    bounds: Rect,
+    state: ButtonState,
+    visual: Option<(Draw, Color)>,
+}
+
+impl IkaButtonPainter<'_> {
+    fn corners(&self) -> ika::draw::Corners {
+        let shape = self.draw().background;
+        if self.continuous {
+            ika::draw::Corners::smooth(
+                shape.radius,
+                shape.bounds.width().min(shape.bounds.height()),
+            )
+        } else {
+            ika::draw::Corners::Round(shape.radius)
+        }
+    }
+
+    fn draw(&self) -> Draw {
+        self.visual
+            .expect("button theme must set its geometry before drawing")
+            .0
+    }
+}
+
+impl ButtonPainter for IkaButtonPainter<'_> {
+    fn geometry(
+        &mut self,
+        appearance: ButtonAppearance,
+        radius: Radius,
+        foreground: Color,
+        raised: bool,
+    ) {
+        let draw = self.animation.draw(
+            Config::new(self.bounds, foreground)
+                .appearance(appearance)
+                .radius(radius)
+                .style(if raised { Style::Raised } else { Style::Flat })
+                .checked(self.state.selected)
+                .interaction(self.state.hovered, self.state.pressed),
+        );
+        self.visual = Some((draw, foreground));
+    }
+
+    fn fill(&mut self, color: Color) {
+        self.canvas
+            .rect(self.draw().background.bounds, self.corners(), color);
+    }
+
+    fn state_layer(&mut self) {
+        self.draw().paint_with(self.canvas, self.corners());
+    }
+
+    fn outline(&mut self, color: Color, width: f32) {
+        let shape = self.draw().background;
+        self.canvas.border(
+            shape.bounds.inflate(width * 0.5, width * 0.5),
+            self.corners().with_radius(shape.radius + width * 0.5),
+            width,
+            color,
+        );
+    }
+}

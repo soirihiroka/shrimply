@@ -53,7 +53,8 @@ struct CategoryModel {
 
 impl CategoryModel {
     fn from_document(document: InspectorDocument) -> Vec<Self> {
-        let mut categories = document
+        let document = document.with_code();
+        document
             .categories
             .into_iter()
             .map(|category| {
@@ -69,6 +70,15 @@ impl CategoryModel {
                 let mut items = Vec::with_capacity(category.items.len());
                 if let Some(inspection) = inspection {
                     items.push((ItemKey::Inspect, ItemModel::Inspect(inspection.clone())));
+                }
+                if let Some(inspection) = document
+                    .ebi
+                    .as_ref()
+                    .filter(|_| category.icon == CategoryIcon::Code)
+                {
+                    let source = inspection.source.clone();
+                    let revision = source.external_revision();
+                    items.push((ItemKey::Code, ItemModel::Code(source, revision)));
                 }
                 let mut flat = 0;
                 for item in category.items {
@@ -92,33 +102,7 @@ impl CategoryModel {
                     preview,
                 }
             })
-            .collect::<Vec<_>>();
-        if let Some(inspection) = document.ebi {
-            categories.insert(1, inspection.source.into());
-        }
-        categories
-    }
-}
-
-impl From<Source> for CategoryModel {
-    fn from(source: Source) -> Self {
-        let revision = if let Source::External(asset) = &source {
-            asset
-                .snapshot()
-                .ok()
-                .map(|snapshot| (snapshot.revision(), snapshot.bound_reader_identity()))
-        } else {
-            None
-        };
-        Self {
-            tab: CategoryTab {
-                key: "code",
-                label: "Code",
-                icon: "code-symbolic",
-            },
-            items: vec![(ItemKey::Code, ItemModel::Code(source, revision))],
-            preview: None,
-        }
+            .collect()
     }
 }
 

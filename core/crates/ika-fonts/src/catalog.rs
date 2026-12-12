@@ -1,12 +1,9 @@
 //! Installed and downloaded faces, preserving the exact face in font collections.
 use crate::{ShapedText, portable};
 use cairo::freetype::{Library, ffi};
-use parley::fontique::{Blob, Collection, FamilyInfo, FontInfo, SourceCache};
+use parley::fontique::{Blob, FamilyInfo, FontInfo, SourceCache};
 pub use skrifa::bitmap::{BitmapData, BitmapGlyph};
 use skrifa::{FontRef, MetadataProvider};
-use std::sync::{Mutex, OnceLock};
-
-static SYSTEM: OnceLock<Mutex<Collection>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 pub struct FontFace {
@@ -108,10 +105,8 @@ impl FontFace {
 }
 
 pub fn installed_families() -> Vec<String> {
-    let mut names = SYSTEM
-        .get_or_init(Mutex::default)
-        .lock()
-        .expect("system font collection lock")
+    let mut names = portable::font_context()
+        .collection
         .family_names()
         .map(str::to_owned)
         .collect::<Vec<_>>();
@@ -152,11 +147,7 @@ pub fn installed_axes(name: &str) -> Vec<FontAxis> {
 }
 
 fn installed_family(name: &str) -> Option<FamilyInfo> {
-    SYSTEM
-        .get_or_init(Mutex::default)
-        .lock()
-        .expect("system font collection lock")
-        .family_by_name(name)
+    portable::font_context().collection.family_by_name(name)
 }
 
 /// Return a browser font's decoded SFNT stream, suitable for native registries.

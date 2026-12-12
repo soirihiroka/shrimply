@@ -177,6 +177,7 @@ use std::time::Instant;
 pub mod math;
 pub mod scene;
 pub mod selection;
+pub mod tools;
 use audio::beat::BeatMap;
 use audio::waveform::{self, WaveformMap};
 use project::{

@@ -1,3 +1,4 @@
+pub mod view;
 use std::{cell::RefCell, rc::Rc};
 
 use panko_core::Time;
@@ -119,6 +120,10 @@ impl FrameGraphCore {
         state.set_snapping(snapping.0, snapping.1);
         state.set_external_clipboard(external_clipboard);
         state.set_text_interpolation(text_interpolation);
+    }
+
+    pub fn set_snapping(&self, (enabled, radius): (bool, f64)) {
+        self.components.borrow_mut().set_snapping(enabled, radius);
     }
 
     pub fn set_playhead(&self, playhead: Time) {

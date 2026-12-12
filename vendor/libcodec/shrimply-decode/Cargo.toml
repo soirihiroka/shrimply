@@ -1,0 +1,32 @@
+[package]
+name = "shrimply-decode"
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-or-later"
+publish = false
+
+[workspace]
+members = ["core", "h264", "hevc", "vpx", "av1"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+shrimply-decode-core = { path = "core" }
+shrimply-decode-h264 = { path = "h264" }
+shrimply-decode-hevc = { path = "hevc" }
+shrimply-decode-av1 = { path = "av1" }
+shrimply-decode-vpx = { path = "vpx" }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
+futures-channel = "0.3"
+bytemuck = "1"
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["vulkan"] }
+pollster = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["webgpu"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"

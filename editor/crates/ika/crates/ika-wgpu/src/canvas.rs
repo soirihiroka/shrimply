@@ -133,6 +133,12 @@ pub struct AlphaPattern {
 #[derive(Clone)]
 pub struct VectorTile(Arc<DisplayList>, u64);
 
+impl PartialEq for VectorTile {
+    fn eq(&self, other: &Self) -> bool {
+        self.1 == other.1
+    }
+}
+
 impl VectorTile {
     pub fn is_valid(&self) -> bool {
         self.0.error.is_none()
@@ -700,6 +706,7 @@ impl Canvas {
         let mut recording = self.recording.borrow_mut();
         let state = &mut recording.state;
         Arc::make_mut(&mut state.clips).push(Clip {
+            exclude: false,
             inverse: state.transform.inverse(),
             bounds,
             corners,
@@ -971,8 +978,13 @@ impl Canvas {
 
     pub fn rect(&self, bounds: Rect, corners: Corners, color: Color) {
         if !color.is_transparent() {
-            self.draw_box(bounds, corners, Brush::solid(color), Item::Geometry);
+            self.rect_brush(bounds, corners, Brush::solid(color));
         }
+    }
+
+    /// Analytic coverage for gradient and solid boxes uses identical corner geometry.
+    pub fn rect_brush(&self, bounds: Rect, corners: Corners, brush: Brush) {
+        self.draw_box(bounds, corners, brush, Item::Geometry);
     }
 
     fn draw_box(
@@ -999,6 +1011,7 @@ impl Canvas {
             let inverse = transform.inverse();
             let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
             Arc::make_mut(&mut clips).push(Clip {
+                exclude: false,
                 inverse,
                 bounds,
                 corners,
@@ -1030,15 +1043,112 @@ impl Canvas {
         recording.items.push(item(geometry));
     }
 
+    /// Exterior-only rounded shadow. Spread and CSS blur radius are in local units.
+    pub fn outer_shadow(&self, bounds: Rect, radius: f32, spread: f32, blur: f32, color: Color) {
+        self.offset_shadow(bounds, radius, Vec2::ZERO, spread, blur, color);
+    }
+
+    /// Offset the shadow without moving its interior cutout.
+    pub fn offset_shadow(
+        &self,
+        bounds: Rect,
+        radius: f32,
+        offset: Vec2,
+        spread: f32,
+        blur: f32,
+        color: Color,
+    ) {
+        if bounds.is_empty() || color.is_transparent() {
+            return;
+        }
+        let sigma = blur.max(0.) * 0.5;
+        let pad = (offset.abs().max_element() + spread + 3. * sigma)
+            .ceil()
+            .max(1.);
+        self.material(
+            bounds.inflate(pad, pad),
+            Corners::Round(0.),
+            Material {
+                wgsl: crate::scene::materials::SHADOW,
+                inputs: [
+                    color.to_array(),
+                    [radius, spread, sigma, 0.],
+                    [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
+                    [offset.x, offset.y, 0., 0.],
+                ],
+                backdrop: None,
+            },
+        );
+    }
+
+    /// Mirror a drawing across the top edge of the destination and fade to
+    /// transparent at its bottom edge. The source can reuse a retained tile.
+    pub fn reflection(&self, destination: Rect, opacity: f32, draw: impl FnOnce()) {
+        if destination.is_empty() || opacity <= 0. {
+            return;
+        }
+        let top = destination.min.y;
+        self.mask(
+            || {
+                self.clip_rect(destination, Corners::Round(0.));
+                self.transform(Affine2::from_scale_angle_translation(
+                    Vec2::new(1., -1.),
+                    0.,
+                    Vec2::new(0., 2. * top),
+                ));
+                draw();
+            },
+            || {
+                let axis = Brush::linear_axis(
+                    Vec2::new(0., top),
+                    Vec2::new(0., destination.max.y),
+                    Affine2::IDENTITY,
+                );
+                let fade = Brush::linear(
+                    vec![[1., 1., 1., opacity.min(1.), 0.], [1., 1., 1., 0., 1.]],
+                    axis,
+                    Default::default(),
+                );
+                self.rect_brush(destination, Corners::Round(0.), fade);
+            },
+        );
+    }
+
+    /// An inset stroke uses the same analytic edge coverage as filled shapes.
+    /// The inner edge is a subtractive clip in local coordinates, so neither
+    /// edge depends on tessellation density or multisample support.
+    pub fn border(&self, bounds: Rect, corners: impl Into<Corners>, width: f32, color: Color) {
+        if width <= 0. || bounds.is_empty() || color.is_transparent() {
+            return;
+        }
+        let corners = corners.into();
+        let radius = corners.fitted_radius(bounds);
+        let inner = bounds.inflate(-width, -width);
+        self.save();
+        if !inner.is_empty() {
+            let mut recording = self.recording.borrow_mut();
+            let state = &mut recording.state;
+            Arc::make_mut(&mut state.clips).push(Clip {
+                inverse: state.transform.inverse(),
+                bounds: inner,
+                corners: corners.with_radius((radius - width).max(f32::EPSILON)),
+                exclude: true,
+            });
+        }
+        self.rect(bounds, corners.with_radius(radius), color);
+        self.restore();
+    }
+
     pub fn rounded_rect(&self, shape: draw::RoundedRect) {
         if shape.bounds.is_empty() || shape.color.is_transparent() {
             return;
         }
         if let Some(width) = shape.stroke {
-            self.stroke(
-                &draw::rounded_rect(shape.bounds, shape.radius),
+            self.border(
+                shape.bounds.inflate(width * 0.5, width * 0.5),
+                shape.radius + width * 0.5,
+                width,
                 shape.color,
-                StrokeOptions::default().with_line_width(width),
             );
         } else {
             self.rect(shape.bounds, Corners::Round(shape.radius), shape.color);

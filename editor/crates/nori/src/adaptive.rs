@@ -3,44 +3,6 @@ use crate::{Rect, Vec2};
 use ika::layout::flow::{Align, Child, Direction, Flow, Justify};
 
 #[derive(Clone, Copy)]
-pub struct Sidebar {
-    pub width: f32,
-    pub compact_width: f32,
-    pub min_content: f32,
-}
-
-#[derive(Clone, Copy)]
-pub struct ResolvedSidebar {
-    pub sidebar: Rect,
-    pub content: Rect,
-    pub compact: bool,
-}
-
-impl Sidebar {
-    pub fn resolve(self, bounds: Rect) -> ResolvedSidebar {
-        let compact = bounds.width() < self.width + self.min_content;
-        let width = if compact {
-            self.compact_width
-        } else {
-            self.width
-        };
-        let [sidebar, content] = row(
-            bounds,
-            0.0,
-            [
-                Item::fixed(Vec2::new(width, bounds.height())),
-                Item::stretch(Vec2::new(0.0, bounds.height())),
-            ],
-        );
-        ResolvedSidebar {
-            sidebar,
-            content,
-            compact,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
 pub struct Item {
     size: Vec2,
     stretch: bool,
@@ -139,3 +101,4 @@ fn resolve(
         })
         .collect()
 }
+pub use crate::math::clamp_size;

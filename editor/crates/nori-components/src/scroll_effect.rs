@@ -1,7 +1,7 @@
 use crate::{
     Component, Frame, Theme,
     canvas::{Rect, Stroke, TimelinePainter, ika_rect, vec2},
-    desktop::icon,
+    icon,
 };
 use nori::animation::Instant;
 use nori_theme::{RefreshGlyph, RefreshIndicator, ScrollEffect, ScrollEffectPainter};
@@ -134,5 +134,35 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
         } else {
             icon(self.painter, "view-refresh-symbolic", glyph, foreground);
         }
+    }
+}
+
+/// libadwaita's top undershoot, painted over the viewport below a pinned header.
+pub struct Undershoot(pub Color);
+impl<A, T: Theme> Component<A, T> for Undershoot {
+    fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        use ika::gpu::scene::Brush;
+        let shade = self.0.alpha_multiply(0.75);
+        let [r, g, b, a] = shade.to_array();
+        let strip = Rect::from_min_size(bounds.min, vec2(bounds.width(), 4.));
+        let axis = Brush::linear_axis(
+            strip.min,
+            strip.min + Vec2::Y * strip.height(),
+            Affine2::IDENTITY,
+        );
+        frame.painter.canvas().rect_brush(
+            ika_rect(strip),
+            ika::draw::Corners::Round(0.),
+            Brush::linear(
+                vec![[r, g, b, a, 0.], [r, g, b, 0., 1.]],
+                axis,
+                Default::default(),
+            ),
+        );
+        frame.painter.rect_filled(
+            Rect::from_min_size(bounds.min, vec2(bounds.width(), 1.)),
+            0.,
+            shade,
+        );
     }
 }

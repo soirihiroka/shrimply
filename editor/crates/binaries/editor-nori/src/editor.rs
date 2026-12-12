@@ -1,22 +1,34 @@
+pub mod code;
+pub mod expression;
+pub mod inspect;
+pub use inspect::Player;
+mod scope;
 use crate::gpu::{Gpu, VideoFrame};
 use ika::{
     draw::Corners,
     gpu::{canvas::Canvas, scene::ImageSampling},
 };
-use nori::split::{Axis, Split};
+pub mod layout;
+pub use layout::{Layout, Panel};
+use nori_signals::{ReadSignal, Runtime, WriteSignal};
 use panko::{Affine2, Color, Vec2, vec2};
-use shrimply_components_core::layout::INSPECTOR_MIN_WIDTH;
+use shrimply_components_nori::audio_meter::AudioMeter;
+use shrimply_inspector_ffi::{InspectorDocument, MediaBinSelection, media_bin_matches};
+use shrimply_preview_render_core::scopes;
+use std::{cell::RefCell, rc::Rc, time::Instant};
+
 use shrimply_components_nori::{Rect, canvas::ika_rect};
 use shrimply_cross_ui_core::editor::EditorSession;
 use shrimply_editor_state::{
     player_state,
     preferences::{self, EditorLayout},
+    preview_focus::{self, FocusedPreview},
 };
-use shrimply_inspector_core::{InspectorAnalysisBackend, InspectorController};
+use shrimply_inspector_core::InspectorController;
 use shrimply_inspector_ffi::InspectorHost;
 use shrimply_preview_interaction_nori::{
     captions::CaptionAppearance,
-    surface::{self, Clock, Configuration, PointerEvent, Surface},
+    surface::{self, Clock, Configuration, Surface},
 };
 use shrimply_preview_render_core::{playback::PreviewMedia, worker::VideoEvent};
 use shrimply_timeline_nori::{
@@ -25,118 +37,103 @@ use shrimply_timeline_nori::{
 };
 use std::sync::Arc;
 
-const PREVIEW_MIN: f32 = 230.0;
-const TIMELINE_MIN: f32 = 140.0;
-const TRANSPORT_HEIGHT: f32 = 52.0;
-const TIMELINE_TOOLBAR: f32 = 42.0;
-
 pub struct Editor {
     pub session: EditorSession,
     pub timeline: Scene,
     pub inspector: InspectorController,
     pub view: EditorLayout,
+    pub render_prefs: Rc<RefCell<preferences::PreferencesSnapshot>>,
     pub fullscreen: bool,
-    media: PreviewMedia<VideoFrame>,
-    surface: Surface,
-    frame: Option<VideoFrame>,
-    media_files: Option<(u64, Vec<(String, String)>)>,
+    pub media: PreviewMedia<VideoFrame>,
+    pub surface: Surface,
+    pub frame: Option<VideoFrame>,
+    pub layers: crate::view::editor::Layers,
+    pub panels: layout::Panels,
+    pub rail_visible: ReadSignal<bool>,
+    guides: ReadSignal<bool>,
+    pub paint: Option<Rc<surface::paint_toolbar::Presentation>>,
+    pub meter: AudioMeter,
+    pub meter_revision: u64,
+    pub scope: scopes::Pane,
+    scope_surface: nori_ui::Surface,
+    scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
+    #[cfg(target_os = "macos")]
+    waveform: Option<ika::gpu::waveform::Waveform>,
+    pub scopes_visible: bool,
+    pub scope_extent: [f32; 2],
+    pub title: Rc<shrimply_cross_ui_core::editor::EditorTitle>,
+    pub started: Instant,
+    pub document: Rc<InspectorDocument>,
+    pub document_revision: ReadSignal<u64>,
+    invalidate_document: WriteSignal<u64>,
+    pub mounted_revision: u64,
+    pub files: MediaBinSelection,
+    pub search: crate::app::TextField,
+    pub code: code::Scripts,
+    pub inspection: Option<inspect::Inspection>,
+    retiring: Vec<PreviewMedia<VideoFrame>>,
+    pub inspector_state: crate::app::property::State,
+    pub property_edit: Option<crate::app::property::Edit>,
+    pub rename: Option<crate::app::TextField>,
+    pub fullscreen_until: Option<Instant>,
 }
 
-pub struct Layout {
-    pub body: Rect,
-    pub top: Rect,
-    pub inspector: Option<Split>,
-    pub timeline: Option<Split>,
-    pub viewer: Rect,
-    pub preview: Rect,
-    pub transport: Rect,
-    pub track_toolbar: Option<Rect>,
-    pub tracks: Option<Rect>,
-}
-
-impl Layout {
-    pub fn position(&self, axis: Axis, leading: f32) -> f32 {
-        match axis {
-            Axis::Horizontal => Axis::Horizontal
-                .split(self.top, leading, [INSPECTOR_MIN_WIDTH, PREVIEW_MIN])
-                .leading
-                .width(),
-            Axis::Vertical => {
-                let leading = Axis::Vertical
-                    .split(self.body, leading, [PREVIEW_MIN, TIMELINE_MIN])
-                    .leading
-                    .height();
-                (1.0 - leading / Axis::Vertical.available(self.body).max(1.0)).clamp(0.05, 0.95)
-            }
-        }
-    }
-
-    pub fn new(body: Rect, view: EditorLayout, fullscreen: bool) -> Self {
-        let timeline = (view.timeline_visible && !fullscreen).then(|| {
-            let available = Axis::Vertical.available(body);
-            Axis::Vertical.split(
-                body,
-                (1.0 - view.timeline_fraction) * available,
-                [PREVIEW_MIN, TIMELINE_MIN],
-            )
-        });
-        let top = timeline.as_ref().map_or(body, |split| split.leading);
-        let inspector = (view.inspector_visible && !fullscreen).then(|| {
-            Axis::Horizontal.split(
-                top,
-                view.inspector_width,
-                [INSPECTOR_MIN_WIDTH, PREVIEW_MIN],
-            )
-        });
-        let viewer = inspector.as_ref().map_or(top, |split| split.trailing);
-        let transport_height = TRANSPORT_HEIGHT.min(viewer.height());
-        let preview = Rect::from_xywh(
-            viewer.left(),
-            viewer.top(),
-            viewer.width(),
-            viewer.height() - transport_height,
-        );
-        let transport = Rect::from_xywh(
-            viewer.left(),
-            preview.bottom(),
-            viewer.width(),
-            transport_height,
-        );
-        let (track_toolbar, tracks) = timeline.as_ref().map_or((None, None), |split| {
-            let bounds = split.trailing;
-            let height = bounds.height().min(TIMELINE_TOOLBAR);
-            (
-                Some(Rect::from_xywh(
-                    bounds.left(),
-                    bounds.top(),
-                    bounds.width(),
-                    height,
-                )),
-                Some(Rect::from_xywh(
-                    bounds.left(),
-                    bounds.top() + height,
-                    bounds.width(),
-                    bounds.height() - height,
-                )),
-            )
-        });
-        Self {
-            body,
-            top,
-            inspector,
-            timeline,
-            viewer,
-            preview,
-            transport,
-            track_toolbar,
-            tracks,
-        }
-    }
+fn video_sampling(
+    media: &PreviewMedia<VideoFrame>,
+    frame: Option<&VideoFrame>,
+    extent: Vec2,
+    content: Vec2,
+    scale: f32,
+    prefs: &preferences::PreferencesSnapshot,
+) -> ImageSampling {
+    media.set_preview_extent(Some(
+        (extent * scale)
+            .round()
+            .max(Vec2::ONE)
+            .as_uvec2()
+            .to_array(),
+    ));
+    frame.map_or(ImageSampling::Linear, |frame| {
+        #[cfg(target_os = "macos")]
+        let size = [frame.size.0, frame.size.1];
+        #[cfg(not(target_os = "macos"))]
+        let size = [frame.width, frame.height];
+        surface::video_sampling(
+            content,
+            scale,
+            size,
+            prefs.preview_upsample_method,
+            prefs.preview_downsample_method,
+        )
+    })
 }
 
 impl Editor {
-    pub fn new(session: EditorSession, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let view = preferences::snapshot(&session.preferences).editor_layout;
+    pub fn new(
+        session: EditorSession,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        runtime: &Runtime,
+        window: Arc<winit::window::Window>,
+    ) -> Self {
+        let prefs = preferences::snapshot(&session.preferences);
+        let view = prefs.editor_layout;
+        let (rail_visible, set_rail) = runtime.create_signal(prefs.preview_controls_visible);
+        let (tools, set_tools) =
+            runtime.create_signal(timeline::ToolState::from_preferences(&prefs));
+        let (guides, set_guides) = runtime.create_signal(prefs.preview_guides_visible);
+        // Both previews use this snapshot. Rebuild it on changes, never on
+        // pointer motion or video presentation.
+        let render_prefs = Rc::new(RefCell::new(prefs));
+        preferences::connect_weak(
+            &session.preferences,
+            &render_prefs,
+            move |current, prefs| {
+                current.replace(prefs.clone());
+                set_rail.set(prefs.preview_controls_visible);
+                set_tools.set(timeline::ToolState::from_preferences(prefs));
+                set_guides.set(prefs.preview_guides_visible);
+            },
+        );
         let mut timeline = Scene::new(
             session.project.clone(),
             session.player_state.clone(),
@@ -145,15 +142,31 @@ impl Editor {
             session.property_clipboard.clone(),
             session.playback_performance.clone(),
         );
+        timeline = timeline.with_options(scene::Options {
+            ruler_backdrop: scene::RulerBackdrop::ScrollShadow,
+        });
         timeline.set_wake(wake.clone());
         timeline.set_recording_available(true, false);
-        let inspector = InspectorController::new(
-            session.project.clone(),
-            session.player_state.clone(),
-            session.selection_state.clone(),
+        let inspector = NoriInspector::configure_inspector(
+            InspectorController::new(
+                session.project.clone(),
+                session.player_state.clone(),
+                session.selection_state.clone(),
+            ),
+            session.preferences.clone(),
         )
-        .with_preferences(session.preferences.clone())
-        .with_property_clipboard(session.property_clipboard.clone());
+        .with_property_clipboard(session.property_clipboard.clone())
+        .with_project_fonts();
+        inspector.use_in_memory_artwork();
+        let document = Rc::new(NoriInspector::inspector_document(&inspector).with_code());
+        let (document_revision, invalidate_document) = runtime.create_signal(0u64);
+        let invalidate = invalidate_document.clone();
+        inspector.connect_document_refresh(
+            "Nori inspector",
+            true,
+            || true,
+            move || invalidate.update(|n| n + 1),
+        );
         let surface = Surface::new(&session.selection_state);
         let media = PreviewMedia::new(
             session.project.clone(),
@@ -184,32 +197,92 @@ impl Editor {
             },
         );
         Self {
+            title: Rc::new(session.title()),
+            render_prefs,
+            layers: crate::view::editor::Layers::new(
+                runtime,
+                window,
+                session.preferences.clone(),
+                tools,
+                guides.clone(),
+            ),
+            guides,
+            panels: layout::Panels::new(view),
             session,
             view,
+            rail_visible,
+            paint: None,
+            meter: AudioMeter::default(),
+            meter_revision: 0,
+            scope_surface: Default::default(),
+            scope_audio: None,
+            #[cfg(target_os = "macos")]
+            waveform: None,
+            scope: scopes::Pane::default(),
+            scopes_visible: false,
+            scope_extent: [0.0; 2],
+            started: Instant::now(),
+            document,
+            document_revision,
+            invalidate_document,
+            mounted_revision: 0,
+            files: Default::default(),
+            search: crate::app::TextField::new(String::new()),
+            code: Default::default(),
+            inspection: None,
+            retiring: Vec::new(),
+            inspector_state: Default::default(),
+            property_edit: None,
+            rename: None,
+            fullscreen_until: None,
             timeline,
             inspector,
             media,
             surface,
             frame: None,
-            media_files: None,
+
             fullscreen: false,
         }
     }
 
     pub fn poll(&mut self, bounds: &Layout) -> (bool, Option<String>) {
+        self.retiring.retain(|worker| !worker.poll_stopped());
         let update = self.session.poll(true);
         let media = self
             .media
             .poll_with_surface(|apply| apply(&mut self.surface));
         let mut redraw = update.title.is_some() || media.toolbar_changed;
         let state = player_state::snapshot(&self.session.player_state);
+        if let Some(title) = update.title {
+            self.title = Rc::new(title);
+        }
+        let now = Instant::now();
         if self
-            .media_files
-            .as_ref()
-            .is_some_and(|(revision, _)| *revision != state.revision)
+            .meter
+            .update(self.session.audio_levels.take_peaks(), now)
         {
-            self.media_files = None;
+            self.meter_revision += 1;
+            redraw |= bounds.meter.is_some();
+        }
+        if self
+            .inspection
+            .as_mut()
+            .and_then(|i| i.video.as_mut())
+            .is_some_and(|video| video.poll())
+        {
+            self.layers.inspector.invalidate();
             redraw = true;
+        }
+        if self
+            .fullscreen_until
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.fullscreen_until = None;
+            redraw = true;
+        }
+        redraw |= self.scopes_visible && self.scope.pending();
+        if self.inspector.poll_document_dependencies() {
+            self.invalidate_document.update(|n| n + 1);
         }
         if let Some(event) = media.visual {
             redraw = true;
@@ -247,22 +320,131 @@ impl Editor {
         self.inspector.clone().for_media_bin().add_bin_files(paths)
     }
 
-    pub fn media_files(&mut self) -> &[(String, String)] {
-        let revision = player_state::snapshot(&self.session.player_state).revision;
-        &self
-            .media_files
-            .get_or_insert_with(|| {
-                let section =
-                    shrimply_inspector_core::project::media_bin(&self.session.project.borrow());
-                let files = section
-                    .controls
-                    .into_iter()
-                    .filter(|control| !control.path.is_empty())
-                    .map(|control| (control.path, control.value))
-                    .collect();
-                (revision, files)
-            })
-            .1
+    pub fn reveal_controls(&mut self) {
+        self.fullscreen_until = self.fullscreen.then(|| {
+            Instant::now() + shrimply_preview_interaction_nori::fullscreen::CONTROLS_HIDE_DELAY
+        });
+    }
+
+    pub fn select_file(&mut self, index: usize, extend: bool, additive: bool) {
+        if let Some((_, files)) = self.document.media_bin()
+            && let Some(file) = files.get(index)
+        {
+            let visible: Vec<_> = files
+                .iter()
+                .filter(|f| media_bin_matches(&f.path, self.search.text()))
+                .map(|f| f.path.as_str())
+                .collect();
+            self.files.select(&file.path, &visible, extend, additive);
+        }
+    }
+
+    pub fn inspector_control(
+        &self,
+        category: usize,
+        index: usize,
+    ) -> Option<&shrimply_inspector_core::InspectorControl> {
+        self.document
+            .categories
+            .get(category)?
+            .controls()
+            .nth(index)
+    }
+
+    pub fn paint_action(
+        &mut self,
+        action: surface::paint_toolbar::Action,
+        value: Option<f32>,
+    ) -> Result<(), String> {
+        if preview_focus::snapshot(&self.session.preview_focus).is_some_and(|focus| {
+            focus.target.facet() != shrimply_project_document::project::PAINT_PREVIEW_FACET
+        }) {
+            self.set_preview_focus(None);
+        } else if !self.surface.is_idle() {
+            self.cancel_preview();
+        }
+        let project = self.session.project.borrow();
+        let (_, paint, time) = surface::selected_paint(
+            &project,
+            self.timeline.focused_video_address(),
+            player_state::snapshot(&self.session.player_state).position,
+        )
+        .ok_or("No paint item is selected")?;
+        self.surface.paint_toolbar_action(paint, action, value)?;
+        self.paint = Some(self.surface.paint_toolbar(paint, time));
+        Ok(())
+    }
+
+    pub fn cancel_preview(&mut self) {
+        let response = self.surface.cancel(&mut self.session.project.borrow_mut());
+        self.media
+            .apply_interaction(&response, |apply| apply(&mut self.surface));
+    }
+
+    pub fn set_preview_focus(&mut self, focus: Option<FocusedPreview>) {
+        if preview_focus::snapshot(&self.session.preview_focus) == focus {
+            return;
+        }
+        self.cancel_preview();
+        let state = &self.session.preview_focus;
+        self.surface
+            .focus(focus.as_ref().map(|f| (f.item.clone(), f.target)));
+        if let Some(focus) = focus {
+            preview_focus::set(state, focus)
+        } else {
+            preview_focus::clear(state)
+        }
+        self.layers.inspector.invalidate();
+    }
+
+    pub fn focus_inspector_at(&mut self, point: Vec2) -> bool {
+        if !self.view.inspector_visible || self.fullscreen {
+            return false;
+        }
+        let Some((_, focus)) = self
+            .inspector_state
+            .focus_regions
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(point))
+        else {
+            return false;
+        };
+        if let Some(focus) = self
+            .inspector
+            .resolve_preview_focus(&self.document.target, focus)
+        {
+            self.set_preview_focus(Some(focus));
+        }
+        true
+    }
+
+    pub fn refresh_document(&mut self) -> bool {
+        let revision = self.document_revision.get();
+        if revision == self.mounted_revision {
+            return false;
+        }
+        self.reload_document()
+    }
+
+    pub fn reload_document(&mut self) -> bool {
+        self.mounted_revision = self.document_revision.get();
+        let document = NoriInspector::inspector_document(&self.inspector).with_code();
+        let changed = document.target != self.document.target;
+        if let Some(focus) = preview_focus::snapshot(&self.session.preview_focus)
+            && !matches!(&document.target,shrimply_inspector_core::InspectorTarget::Item(address)
+                if self.inspector.valid_preview_focus(&focus.item,focus.target,address))
+        {
+            self.set_preview_focus(None);
+        }
+        if let Some((_, files)) = document.media_bin() {
+            self.files.retain(files.iter().map(|f| f.path.as_str()));
+        }
+        if changed {
+            self.property_edit = None;
+        }
+        self.document = Rc::new(document);
+        changed
     }
 
     pub fn save_view(&mut self) -> Result<(), String> {
@@ -277,11 +459,12 @@ impl Editor {
     }
 
     fn preview_config(
-        &self,
+        player: &player_state::SharedPlayerState,
+        fullscreen: bool,
         size: Vec2,
         prefs: &preferences::PreferencesSnapshot,
     ) -> (Clock, Configuration) {
-        let state = player_state::snapshot(&self.session.player_state);
+        let state = player_state::snapshot(player);
         (
             Clock {
                 revision: state.revision,
@@ -292,7 +475,7 @@ impl Editor {
                 size,
                 padding: prefs.preview_padding_px,
                 guides_visible: prefs.preview_guides_visible,
-                fullscreen: self.fullscreen,
+                fullscreen,
                 snap_enabled: prefs.timeline_magnet == "true",
                 snap_radius: prefs.timeline_snap_radius_px as f32,
                 navigation_enabled: prefs.preview_zoom_pan_enabled,
@@ -301,9 +484,17 @@ impl Editor {
         )
     }
 
-    pub fn preview_event(&mut self, size: Vec2, event: PointerEvent<'_>) -> Result<(), String> {
-        let prefs = preferences::snapshot(&self.session.preferences);
-        let (clock, config) = self.preview_config(size, &prefs);
+    pub fn preview_event<'a>(
+        &mut self,
+        size: Vec2,
+        event: impl Into<surface::Event<'a>>,
+    ) -> Result<surface::InteractionResponse, String> {
+        let (clock, config) = Self::preview_config(
+            &self.session.player_state,
+            self.fullscreen,
+            size,
+            &self.render_prefs.borrow(),
+        );
         let response = {
             let mut project = self.session.project.borrow_mut();
             let selected = timeline::selection_state::focused_video_address(
@@ -311,49 +502,85 @@ impl Editor {
                 &project,
             );
             self.surface
-                .pointer(&mut project, selected.as_ref(), clock, config, event)?
+                .dispatch(&mut project, selected.as_ref(), clock, config, event.into())?
         };
         self.media
-            .apply_interaction(&response, |apply| apply(&mut self.surface));
-        Ok(())
+            .apply_interaction(&response.response, |apply| apply(&mut self.surface));
+        Ok(response)
     }
 
+    pub fn preview(&mut self) -> ProjectPreview<'_> {
+        ProjectPreview {
+            project: &self.session.project,
+            player_state: &self.session.player_state,
+            selection: Some(&self.session.selection_state),
+            media: &self.media,
+            surface: &mut self.surface,
+            frame: self.frame.as_ref(),
+            stream: None,
+            fullscreen: self.fullscreen,
+        }
+    }
+}
+
+pub struct NoriInspector;
+
+impl InspectorHost for NoriInspector {
+    const INLINE_PROPERTIES: bool = false;
+    fn format_date(seconds: i64) -> Option<String> {
+        use chrono::{Local, TimeZone};
+        Some(
+            Local
+                .timestamp_opt(seconds, 0)
+                .single()?
+                .format("%x %X")
+                .to_string(),
+        )
+    }
+}
+
+pub struct ProjectPreview<'a> {
+    project: &'a RefCell<shrimply_project_document::project::Project>,
+    player_state: &'a player_state::SharedPlayerState,
+    selection: Option<&'a timeline::selection_state::SharedSelectionState>,
+    media: &'a PreviewMedia<VideoFrame>,
+    surface: &'a mut Surface,
+    frame: Option<&'a VideoFrame>,
+    stream: Option<&'a mut crate::gpu::VideoStream>,
+    fullscreen: bool,
+}
+
+impl ProjectPreview<'_> {
     pub fn draw_preview(
-        &mut self,
+        self,
+        prefs: &preferences::PreferencesSnapshot,
         canvas: &Canvas,
         gpu: &mut Gpu,
         bounds: Rect,
         scale: f32,
+        background: Color,
     ) -> Result<(), String> {
         if bounds.size().min_element() <= 0.0 {
             return Ok(());
         }
-        let prefs = preferences::snapshot(&self.session.preferences);
-        let (clock, config) = self.preview_config(bounds.size(), &prefs);
-        let project = self.session.project.borrow();
+        let (clock, config) =
+            Editor::preview_config(self.player_state, self.fullscreen, bounds.size(), prefs);
+        let project = self.project.borrow();
         let layout = self.surface.layout(&project, config);
         let content_rect = layout.viewport.content_rect;
-        self.media.set_preview_extent(Some(
-            (layout.fit.content_rect.size() * scale)
-                .round()
-                .max(Vec2::ONE)
-                .as_uvec2()
-                .to_array(),
-        ));
-        let sampling = self.frame.as_ref().map_or(ImageSampling::Linear, |frame| {
-            #[cfg(target_os = "macos")]
-            let size = [frame.size.0, frame.size.1];
-            #[cfg(not(target_os = "macos"))]
-            let size = [frame.width, frame.height];
-            surface::video_sampling(
-                content_rect.size(),
-                scale,
-                size,
-                prefs.preview_upsample_method,
-                prefs.preview_downsample_method,
-            )
-        });
-        let image = gpu.video_view(self.frame.as_ref(), sampling == ImageSampling::Trilinear)?;
+        let sampling = video_sampling(
+            self.media,
+            self.frame,
+            layout.fit.content_rect.size(),
+            content_rect.size(),
+            scale,
+            prefs,
+        );
+        let image = gpu.video_view(
+            self.frame,
+            sampling == ImageSampling::Trilinear,
+            self.stream,
+        )?;
         canvas.save();
         canvas.clip_rect(ika_rect(bounds), Corners::Round(0.0));
         canvas.transform(Affine2::from_translation(bounds.min));
@@ -362,7 +589,7 @@ impl Editor {
             surface::BackgroundAppearance {
                 content_rect,
                 clip_rect: layout.clip_rect,
-                background: Color::BLACK,
+                background: surface::background_color(background, self.fullscreen),
                 shadow_size: prefs.preview_shadow_size_px,
                 pixel_scale: scale,
             },
@@ -373,10 +600,9 @@ impl Editor {
             canvas.image_view_premultiplied(ika_rect(content_rect), &image, 1.0, sampling);
             canvas.restore();
         }
-        let selected = timeline::selection_state::focused_video_address(
-            &self.session.selection_state,
-            &project,
-        );
+        let selected = self
+            .selection
+            .and_then(|s| timeline::selection_state::focused_video_address(s, &project));
         let result = self.surface.draw_overlay(
             canvas,
             &project,
@@ -395,65 +621,5 @@ impl Editor {
         self.surface.take_frame_pending();
         canvas.restore();
         result
-    }
-
-    pub fn draw_tracks(&mut self, canvas: &Canvas, bounds: Rect, accent_color: Color) {
-        if bounds.size().min_element() <= 0.0 {
-            return;
-        }
-        canvas.save();
-        canvas.clip_rect(ika_rect(bounds), Corners::Round(0.0));
-        canvas.translate(bounds.min);
-        self.timeline.draw_frame(
-            canvas,
-            vec2(bounds.width(), bounds.height()),
-            scene::Frame {
-                before_seek: None,
-                accent_color,
-                active_audio_recording_key: None,
-                active_video_recording_key: None,
-                live_recording: None,
-                live_video_recording: None,
-            },
-        );
-        canvas.restore();
-    }
-}
-
-pub struct DesktopInspector;
-
-impl InspectorHost for DesktopInspector {
-    fn format_date(seconds: i64) -> Option<String> {
-        use std::process::Command;
-        let seconds = seconds.to_string();
-        #[cfg(target_os = "linux")]
-        let result = Command::new("date")
-            .args(["-d", &format!("@{seconds}"), "+%x %X"])
-            .output()
-            .ok()?;
-        #[cfg(target_os = "macos")]
-        let result = Command::new("date")
-            .args(["-r", &seconds, "+%x %X"])
-            .output()
-            .ok()?;
-        #[cfg(windows)]
-        let result = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!(
-                    "[DateTimeOffset]::FromUnixTimeSeconds({seconds}).LocalDateTime.ToString('G')"
-                ),
-            ])
-            .output()
-            .ok()?;
-        if !result.status.success() {
-            return None;
-        }
-        Some(String::from_utf8(result.stdout).ok()?.trim().to_owned())
-    }
-
-    fn analysis_backend() -> InspectorAnalysisBackend {
-        InspectorAnalysisBackend::default()
     }
 }

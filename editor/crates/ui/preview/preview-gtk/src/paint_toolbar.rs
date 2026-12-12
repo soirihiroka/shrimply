@@ -15,7 +15,8 @@ struct Rail {
     player: SharedPlayerState,
     selection: SharedSelectionState,
     surface: PreviewController,
-    model: RefCell<Option<Presentation>>,
+    cache: RefCell<toolbar::Cache>,
+    model: RefCell<Option<Rc<Presentation>>>,
     widgets: RefCell<Vec<Widgets>>,
 }
 
@@ -32,6 +33,7 @@ pub(super) fn new(
         player,
         selection,
         surface,
+        cache: Default::default(),
         model: RefCell::new(None),
         widgets: RefCell::new(Vec::new()),
     });
@@ -51,22 +53,17 @@ pub(super) fn new(
     tools
 }
 
-fn presentation(rail: &Rail) -> Option<Presentation> {
+fn presentation(rail: &Rail) -> Option<Rc<Presentation>> {
     let project = rail.project.borrow();
-    let address = selection_state::focused_video_address(&rail.selection, &project)?;
-    let item = project.video_item(&address)?;
-    let project::VideoItemContent::Paint(paint) = &item.content else {
-        return None;
-    };
-    let sequence_time = project.timeline_time_to_sequence(
-        &address.track(),
+    let (_, paint, time) = shrimply_preview_interaction_nori::surface::selected_paint(
+        &project,
+        selection_state::focused_video_address(&rail.selection, &project),
         player_state::snapshot(&rail.player).position,
     )?;
-    let time = project::generated_item_time(item, sequence_time).unwrap_or(Time::ZERO);
     Some(
         rail.surface
             .preview_state(PAINT_PREVIEW_STATE, |state: &PaintPreviewState| {
-                Presentation::new(state, paint, time)
+                rail.cache.borrow_mut().resolve(state, paint, time)
             }),
     )
 }
@@ -182,7 +179,8 @@ fn size_popover(rail: &Rc<Rail>, button: &gtk::ToggleButton) {
     let update = Rc::downgrade(rail);
     shrimply_components_gtk::ui::adaptive_popover(button, move || {
         let rail = update.upgrade().expect("paint toolbar is alive");
-        let size = presentation(&rail).expect("paint toolbar is visible").size;
+        let model = presentation(&rail).expect("paint toolbar is visible");
+        let size = &model.size;
         let slider = gtk::Scale::with_range(
             gtk::Orientation::Vertical,
             size.minimum.into(),
@@ -214,12 +212,11 @@ fn size_popover(rail: &Rc<Rail>, button: &gtk::ToggleButton) {
     let update = Rc::downgrade(rail);
     gesture.connect_pressed(move |_, _, _, _| {
         let Some(rail) = update.upgrade() else { return };
-        let state = rail
+        let value = rail
             .surface
             .preview_state(PAINT_PREVIEW_STATE, |state: &PaintPreviewState| {
-                state.clone()
+                state.stepped_size(-1)
             });
-        let value = toolbar::stepped_size(&state, false);
         activate(&rail, Action::Size, Some(value));
         refresh(&rail);
     });

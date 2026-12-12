@@ -16,6 +16,7 @@ pub use worker::ProjectInvalidation;
 
 pub use shrimply_project_evaluation::FrameAudioAnalysis;
 pub use shrimply_video_recording::live_preview::{LivePreviewFrame, LivePreviewPixels};
+pub use shrimply_visual_core::shutdown_visual_workers;
 
 pub use ika::image::Raster;
 use panko_core::Time;

@@ -14,6 +14,8 @@ shrimply-asset = { workspace = true }
 shrimply-audio-engine = { workspace = true }
 shrimply-blender-core = { workspace = true }
 shrimply-i18n = { workspace = true }
+panko.workspace = true
+shrimply-components-core.workspace = true
 panko-core = { workspace = true }
 shrimply-media-import.workspace = true
 shrimply-fcpxml-parser.workspace = true

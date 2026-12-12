@@ -3,8 +3,6 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::cairo;
-use gtk::gio;
-use gtk::gio::prelude::SettingsExt;
 use gtk::glib;
 use panko::{Color, parse_css_color};
 use shrimply_components_core::color::picker::{
@@ -22,13 +20,6 @@ const NARROW_WIDTH: i32 = 760;
 const SMALL_WIDTH: i32 = 430;
 const SMALL_SELECTION_SIZE: i32 = 200;
 const CONTENT_MARGIN: i32 = 24;
-
-const COLOR_CHOOSER_SETTINGS: &str = "org.gtk.gtk4.Settings.ColorChooser";
-const CUSTOM_COLORS_KEY: &str = "custom-colors";
-
-thread_local! {
-    static RECENT_COLORS: RefCell<Vec<Color<u8>>> = RefCell::new(load_recent_colors());
-}
 
 pub struct ColorPicker;
 
@@ -411,7 +402,7 @@ fn show_window(
                 button_hex.set_label(&color_hex(color, with_alpha));
                 on_change(color);
             }
-            remember_color(color);
+            shrimply_cross_ui_core::screen_color::remember_color(color);
             window.close();
         }
     });
@@ -682,7 +673,7 @@ fn recent_row(
         .row_spacing(6)
         .column_spacing(6)
         .build();
-    for color in RECENT_COLORS.with(|colors| colors.borrow().clone()) {
+    for color in shrimply_cross_ui_core::screen_color::recent_colors() {
         let sample = ColorSwatch::new(color, SwatchShape::Rounded, selected == color, {
             let update = update.clone();
             move || update(color)
@@ -794,42 +785,6 @@ fn connect_hex_entry(
             entry.remove_css_class("error");
         }
     });
-}
-
-fn remember_color(color: Color<u8>) {
-    RECENT_COLORS.with(|colors| {
-        let mut colors = colors.borrow_mut();
-        shrimply_components_core::color::remember_color(&mut colors, color);
-        let values = colors
-            .iter()
-            .map(|color| {
-                (
-                    channel(color.r),
-                    channel(color.g),
-                    channel(color.b),
-                    channel(color.a),
-                )
-            })
-            .collect::<Vec<_>>()
-            .to_variant();
-        if let Err(error) =
-            gio::Settings::new(COLOR_CHOOSER_SETTINGS).set_value(CUSTOM_COLORS_KEY, &values)
-        {
-            tracing::warn!("could not save recent colors: {error}");
-        }
-    });
-}
-
-fn load_recent_colors() -> Vec<Color<u8>> {
-    gio::Settings::new(COLOR_CHOOSER_SETTINGS)
-        .value(CUSTOM_COLORS_KEY)
-        .iter()
-        .filter_map(|value| value.get::<(f64, f64, f64, f64)>())
-        .map(|(red, green, blue, alpha)| {
-            Color::from_srgba([red as f32, green as f32, blue as f32, alpha as f32])
-        })
-        .take(RECENT_LIMIT)
-        .collect()
 }
 
 fn draw_checkerboard(context: &cairo::Context, width: i32, height: i32) {

@@ -170,8 +170,22 @@ impl PartialEq for Overlay {
     }
 }
 
+/// Host events share the same preparation, provider and history routing.
+pub enum Event<'a> {
+    Pointer(PointerEvent<'a>),
+    Keyboard(KeyboardEvent),
+    Touch(&'a [TouchChange]),
+    Prepare { pixel_scale: f32 },
+}
+
+impl<'a> From<PointerEvent<'a>> for Event<'a> {
+    fn from(event: PointerEvent<'a>) -> Self {
+        Self::Pointer(event)
+    }
+}
+
 #[derive(Default)]
-pub struct TouchResponse {
+pub struct InteractionResponse {
     pub response: PreviewResponse,
     pub history: Option<bool>,
 }
@@ -192,6 +206,7 @@ struct Stamp {
 #[derive(Default)]
 pub struct Surface {
     core: Controller,
+    paint_tools: RefCell<paint_toolbar::Cache>,
     text: crate::ocr::State,
     selection_state: Weak<RefCell<SelectionState>>,
     expressions: RefCell<TransformExpressionCache>,
@@ -210,6 +225,29 @@ pub struct Surface {
     cursor: Cursor,
 }
 
+pub fn selected_paint(
+    project: &Project,
+    address: Option<ItemAddress>,
+    position: Time,
+) -> Option<(
+    &shrimply_project_document::project::VideoItem,
+    &shrimply_project_document::project::PaintItem,
+    Time,
+)> {
+    use shrimply_project_document::project::{VideoItemContent, generated_item_time};
+    let address = address?;
+    let item = project.video_item(&address)?;
+    let VideoItemContent::Paint(paint) = &item.content else {
+        return None;
+    };
+    let time = project.timeline_time_to_sequence(&address.track(), position)?;
+    Some((
+        item,
+        paint,
+        generated_item_time(item, time).unwrap_or(Time::ZERO),
+    ))
+}
+
 impl Surface {
     pub fn new(selection_state: &SharedSelectionState) -> Self {
         Self {
@@ -222,9 +260,9 @@ impl Surface {
         &self,
         paint: &shrimply_project_document::project::PaintItem,
         time: Time,
-    ) -> paint_toolbar::Presentation {
+    ) -> Rc<paint_toolbar::Presentation> {
         use shrimply_project_document::project::{PAINT_PREVIEW_STATE, PaintPreviewState};
-        paint_toolbar::Presentation::new(
+        self.paint_tools.borrow_mut().resolve(
             self.core
                 .extension::<PaintPreviewState>(PAINT_PREVIEW_STATE)
                 .expect("paint preview state"),
@@ -242,13 +280,11 @@ impl Surface {
         use shrimply_project_document::project::{PAINT_PREVIEW_STATE, PaintPreviewState};
         let mut result = Ok(());
         assert!(
-            self.core
-                .update_extension(PAINT_PREVIEW_STATE, |state: &mut PaintPreviewState| {
-                    result = paint_toolbar::apply(state, paint, action, value)
-                }),
+            self.update_extension(PAINT_PREVIEW_STATE, |state: &mut PaintPreviewState| {
+                result = paint_toolbar::apply(state, paint, action, value)
+            }),
             "paint preview state"
         );
-        self.stamp = None;
         result
     }
 
@@ -665,6 +701,32 @@ impl Surface {
         Ok(response)
     }
 
+    pub fn dispatch(
+        &mut self,
+        project: &mut Project,
+        selected: Option<&ItemAddress>,
+        clock: Clock,
+        configuration: Configuration,
+        event: Event<'_>,
+    ) -> Result<InteractionResponse, String> {
+        let response = match event {
+            Event::Pointer(pointer) => {
+                self.pointer(project, selected, clock, configuration, pointer)?
+            }
+            Event::Keyboard(key) => self.keyboard(project, selected, clock, configuration, key)?,
+            Event::Touch(changes) => {
+                return self.touch(project, selected, clock, configuration, changes);
+            }
+            Event::Prepare { pixel_scale } => {
+                self.prepare_overlay(project, selected, clock, configuration, pixel_scale)?
+            }
+        };
+        Ok(InteractionResponse {
+            response,
+            history: None,
+        })
+    }
+
     pub fn keyboard(
         &mut self,
         project: &mut Project,
@@ -674,13 +736,14 @@ impl Surface {
         event: KeyboardEvent,
     ) -> Result<PreviewResponse, String> {
         let mut response = self.ensure(project, selected, clock, configuration)?;
-        if event.key == Key::Escape && self.selecting_text() && self.clear_text_selection() {
+        let escape = event.key == Key::Escape && event.state == KeyState::Pressed;
+        if escape && self.selecting_text() && self.clear_text_selection() {
             response.merge(PreviewResponse::handled().redraw());
             return Ok(response);
         }
-        if event.key == Key::Escape && self.guides.active() {
-            let canceled = self.cancel_pointer(project, true);
-            response.merge(canceled);
+        if escape && self.guides.active() {
+            response.merge(self.cancel_pointer(project, true));
+            response.handled = true;
             return Ok(response);
         }
         if let Some(navigation) = self.navigation.keyboard(event) {
@@ -697,8 +760,13 @@ impl Surface {
         }
         self.apply_cursor(keyboard.cursor);
         response.merge(keyboard);
-        if event.key == Key::Escape && !keyboard.handled && self.clear_text_selection() {
-            response.merge(PreviewResponse::handled().redraw());
+        if escape && !keyboard.handled {
+            if self.core.sequence == PointerSequence::Active {
+                response.merge(self.cancel_pointer(project, true));
+                response.handled = true;
+            } else if self.clear_text_selection() {
+                response.merge(PreviewResponse::handled().redraw());
+            }
         }
         Ok(response)
     }
@@ -710,9 +778,9 @@ impl Surface {
         clock: Clock,
         configuration: Configuration,
         changes: &[TouchChange],
-    ) -> Result<TouchResponse, String> {
+    ) -> Result<InteractionResponse, String> {
         self.synchronize_history();
-        let mut output = TouchResponse::default();
+        let mut output = InteractionResponse::default();
         for action in self.touch.update(changes) {
             let pointer = |position| PointerInput {
                 sample: PointerSample {

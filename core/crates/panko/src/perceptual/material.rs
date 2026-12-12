@@ -71,9 +71,13 @@ static VIEWING: LazyLock<ViewingConditions> = LazyLock::new(|| {
 #[derive(Clone, Copy)]
 pub struct Expressive {
     pub surface: Color,
+    pub surface_bright: Color,
+    pub surface_container_highest: Color,
+    pub outline: Color,
     pub surface_container: Color,
     pub surface_container_low: Color,
     pub on_surface: Color,
+    pub on_surface_variant: Color,
     pub outline_variant: Color,
     pub primary: Color,
     pub on_primary: Color,
@@ -87,6 +91,16 @@ impl Expressive {
 
     /// Generate the light or dark role colors from the seed's sRGB channels.
     pub fn from_seed(seed: Color<u8>, dark: bool) -> Self {
+        Self::roles(seed, dark, true)
+    }
+
+    /// Use the chosen accent's hue across the same tonal roles. System
+    /// accents already represent a color choice, unlike a wallpaper seed.
+    pub fn from_accent(accent: Color<u8>, dark: bool) -> Self {
+        Self::roles(accent, dark, false)
+    }
+
+    fn roles(seed: Color<u8>, dark: bool, rotate: bool) -> Self {
         let hue =
             hue([seed.r, seed.g, seed.b].map(|channel| linearize(f64::from(channel) / 255.0)))
                 .rem_euclid(TAU)
@@ -97,16 +111,21 @@ impl Expressive {
             .find_map(|(range, rotation)| (range[0] < hue && hue < range[1]).then_some(rotation))
             .unwrap_or(0.0);
         let tone = |light, dim| if dark { dim } else { light };
-        let neutral = |value| hct(hue + 15.0, 8.0, value);
-        let primary = |value| hct(hue + 240.0, 40.0, value);
-        let secondary = |value| hct(hue + secondary_rotation, 24.0, value);
+        let palette_hue = |rotation: f64| if rotate { hue + rotation } else { hue };
+        let neutral = |value| hct(palette_hue(15.), 8.0, value);
+        let primary = |value| hct(palette_hue(240.), 40.0, value);
+        let secondary = |value| hct(palette_hue(secondary_rotation), 24.0, value);
 
         Self {
             surface: neutral(tone(98.0, 6.0)),
+            surface_bright: neutral(tone(98.0, 24.0)),
             surface_container: neutral(tone(94.0, 12.0)),
             surface_container_low: neutral(tone(96.0, 10.0)),
             on_surface: neutral(tone(10.0, 90.0)),
-            outline_variant: hct(hue + 15.0, 12.0, tone(80.0, 30.0)),
+            on_surface_variant: hct(palette_hue(15.), 12., tone(30., 80.)),
+            outline: hct(palette_hue(15.), 12., tone(50., 60.)),
+            surface_container_highest: neutral(tone(90., 22.)),
+            outline_variant: hct(palette_hue(15.), 12.0, tone(80.0, 30.0)),
             primary: primary(tone(40.0, 80.0)),
             on_primary: primary(tone(100.0, 20.0)),
             secondary_container: secondary(tone(90.0, 30.0)),

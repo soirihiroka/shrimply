@@ -146,36 +146,51 @@ pub(in crate::drawing) fn draw_track_divider(
     crate::paint::draw_track_divider(painter, x, y, width, crate::theme::current().sidebar_shade);
 }
 
-pub(in crate::drawing) struct TinyItems {
+pub(in crate::drawing) struct TinyItems<'a> {
+    scratch: nori_ui::frame::FrameScratch<'a>,
     timeline_x: f64,
-    normal: TinyItemColumns,
-    selected: TinyItemColumns,
-    selected_subpixel: Vec<bool>,
+    width: usize,
+    normal: TinyItemColumns<'a>,
+    selected: TinyItemColumns<'a>,
+    selected_subpixel: &'a mut [bool],
 }
 
-struct TinyItemColumns {
-    fill: Vec<bool>,
-    edges: Vec<bool>,
+#[derive(Default)]
+struct TinyItemColumns<'a> {
+    fill: &'a mut [bool],
+    edges: &'a mut [bool],
 }
 
-impl TinyItems {
-    pub fn new(timeline_x: f64, timeline_width: f64) -> Self {
-        let width = timeline_width.ceil() as usize;
-        let columns = || TinyItemColumns {
-            fill: vec![false; width],
-            edges: vec![false; width + 1],
-        };
+impl<'a> TinyItems<'a> {
+    pub fn new(
+        scratch: nori_ui::frame::FrameScratch<'a>,
+        timeline_x: f64,
+        timeline_width: f64,
+    ) -> Self {
         Self {
+            scratch,
             timeline_x,
-            normal: columns(),
-            selected: columns(),
-            selected_subpixel: vec![false; width],
+            width: timeline_width.ceil() as usize,
+            normal: Default::default(),
+            selected: Default::default(),
+            selected_subpixel: &mut [],
         }
     }
 
     pub fn add(&mut self, x: f64, width: f64, pixel_width: f64, selected: bool) -> bool {
+        // Most rows contain only fully detailed clips. Keep their masks empty
+        // so painting them requires neither allocations nor full-width scans.
+        if self.normal.edges.is_empty() {
+            let columns = || TinyItemColumns {
+                fill: self.scratch.slice(self.width, false),
+                edges: self.scratch.slice(self.width + 1, false),
+            };
+            self.normal = columns();
+            self.selected = columns();
+            self.selected_subpixel = self.scratch.slice(self.width, false);
+        }
         if selected && pixel_width < SUBPIXEL_ITEM_WIDTH {
-            add_tiny_item_fill(&mut self.selected_subpixel, self.timeline_x, x, width);
+            add_tiny_item_fill(self.selected_subpixel, self.timeline_x, x, width);
             return true;
         }
 
@@ -184,13 +199,7 @@ impl TinyItems {
         } else {
             &mut self.normal
         };
-        add_tiny_item(
-            &mut columns.fill,
-            &mut columns.edges,
-            self.timeline_x,
-            x,
-            width,
-        );
+        add_tiny_item(columns.fill, columns.edges, self.timeline_x, x, width);
         false
     }
 
@@ -199,7 +208,7 @@ impl TinyItems {
             .normal
             .fill
             .iter()
-            .zip(&self.selected.fill)
+            .zip(self.selected.fill.iter())
             .map(|(&normal, &selected)| normal || selected);
         draw_tiny_item_fill(painter, occupied, self.timeline_x, y, fill);
     }
@@ -209,8 +218,8 @@ impl TinyItems {
             (&self.normal, crate::theme::current().sidebar_border),
             (&self.selected, highlight),
         ] {
-            draw_tiny_item_edges(painter, &columns.edges, self.timeline_x, y, color);
-            draw_tiny_item_horizontal_edges(painter, &columns.fill, self.timeline_x, y, color);
+            draw_tiny_item_edges(painter, columns.edges, self.timeline_x, y, color);
+            draw_tiny_item_horizontal_edges(painter, columns.fill, self.timeline_x, y, color);
         }
         draw_tiny_item_fill(
             painter,
@@ -249,15 +258,14 @@ fn draw_tiny_item_fill(
     y: f64,
     color: Color,
 ) {
-    let mut segments = Vec::new();
     let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
-    for span in filled_spans(columns) {
-        segments.extend([
+    let segments = filled_spans(columns).map(|span| {
+        [
             vec2((timeline_x + span.start as f64) as f32, center_y),
             vec2((timeline_x + span.end as f64) as f32, center_y),
-        ]);
-    }
-    painter.line_segments(&segments, Stroke::new(TRACK_HEIGHT as f32, color));
+        ]
+    });
+    painter.stroke_segments(segments, Stroke::new(TRACK_HEIGHT as f32, color));
 }
 
 fn draw_tiny_item_edges(
@@ -267,15 +275,15 @@ fn draw_tiny_item_edges(
     y: f64,
     color: Color,
 ) {
-    let mut segments = Vec::new();
-    for (column, edge) in edges.iter().copied().enumerate() {
-        if !edge {
-            continue;
-        }
-        let x = (timeline_x + column as f64) as f32;
-        segments.extend([vec2(x, y as f32), vec2(x, (y + TRACK_HEIGHT) as f32)]);
-    }
-    painter.line_segments(&segments, Stroke::new(ITEM_BORDER_STROKE_WIDTH, color));
+    let segments = edges
+        .iter()
+        .enumerate()
+        .filter(|(_, edge)| **edge)
+        .map(|(column, _)| {
+            let x = (timeline_x + column as f64) as f32;
+            [vec2(x, y as f32), vec2(x, (y + TRACK_HEIGHT) as f32)]
+        });
+    painter.stroke_segments(segments, Stroke::new(ITEM_BORDER_STROKE_WIDTH, color));
 }
 
 fn draw_tiny_item_horizontal_edges(
@@ -285,19 +293,14 @@ fn draw_tiny_item_horizontal_edges(
     y: f64,
     color: Color,
 ) {
-    let mut segments = Vec::new();
     let inset = ITEM_BORDER_STROKE_WIDTH * 0.5;
-    for span in filled_spans(columns.iter().copied()) {
+    let segments = filled_spans(columns.iter().copied()).flat_map(|span| {
         let left = (timeline_x + span.start as f64) as f32;
         let right = (timeline_x + span.end as f64) as f32;
-        segments.extend([
-            vec2(left, y as f32 + inset),
-            vec2(right, y as f32 + inset),
-            vec2(left, (y + TRACK_HEIGHT) as f32 - inset),
-            vec2(right, (y + TRACK_HEIGHT) as f32 - inset),
-        ]);
-    }
-    painter.line_segments(&segments, Stroke::new(ITEM_BORDER_STROKE_WIDTH, color));
+        [y as f32 + inset, (y + TRACK_HEIGHT) as f32 - inset]
+            .map(|y| [vec2(left, y), vec2(right, y)])
+    });
+    painter.stroke_segments(segments, Stroke::new(ITEM_BORDER_STROKE_WIDTH, color));
 }
 
 fn filled_spans(

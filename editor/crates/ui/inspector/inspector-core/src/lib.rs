@@ -45,7 +45,7 @@ pub mod transform;
 pub mod transition;
 pub mod tts;
 mod value;
-pub use edit_transaction::{InspectorEditTransaction, InspectorGraphEdit};
+pub use edit_transaction::{InspectorEditTransaction, InspectorGraphEdit, same_graph_control};
 pub mod video;
 pub mod video_generation;
 pub mod visual_modifiers;

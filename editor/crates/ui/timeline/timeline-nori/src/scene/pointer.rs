@@ -29,53 +29,25 @@ struct TimelinePointerInput {
     position: Option<Vec2>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_timeline_input(
     project: &Rc<RefCell<Project>>,
     player_state: &SharedPlayerState,
     selection_state: &SharedSelectionState,
     runtime: &mut Scene,
-    width: f64,
-    timeline_width: f64,
-    height: f64,
-    track_content_height: f64,
-    duration_seconds: f64,
+    viewport: TrackViewport,
     frame_step_seconds: f64,
 ) {
+    let TrackViewport {
+        timeline_width,
+        height,
+        track_content_height,
+        duration_seconds,
+    } = viewport;
     for scroll in std::mem::take(&mut runtime.pending_scrolls) {
         // Surface input already includes native momentum; only wheel input needs easing.
         if !scroll.ctrl && scroll.input == TimelineScrollInput::Wheel {
-            let scrollbar = horizontal_scrollbar(
-                runtime.view,
-                timeline_width,
-                height,
-                duration_seconds,
-                nori::slider::idle_state(),
-            );
-            let scrollbar_delta = if scroll.delta.x.abs() > f32::EPSILON {
-                scroll.delta.x as f64
-            } else {
-                scroll.delta.y as f64
-            };
-            let event = runtime.horizontal_scrollbar.scroll_pages_at(
-                scrollbar,
-                scroll.pointer,
-                crate::math::scrollbar_wheel_pages(scrollbar_delta),
-                |value| runtime.view.scroll_seconds = value,
-            );
-            if event.handled {
-                runtime.vertical_scrollbar.cancel_scroll();
-                runtime.overscroll = None;
-                continue;
-            }
-
-            if let Some(scrollbar) = vertical_scrollbar(
-                runtime.view,
-                width,
-                height,
-                track_content_height,
-                nori::slider::idle_state(),
-            ) {
+            let (horizontal, vertical) = viewport.scrollbars(runtime.view);
+            if let Some(scrollbar) = vertical {
                 let scrollbar_delta = if scroll.delta.y.abs() > f32::EPSILON {
                     scroll.delta.y as f64
                 } else {
@@ -93,27 +65,32 @@ pub(crate) fn handle_timeline_input(
                     continue;
                 }
             }
+            let scrollbar_delta = if scroll.delta.x.abs() > f32::EPSILON {
+                scroll.delta.x as f64
+            } else {
+                scroll.delta.y as f64
+            };
+            let event = runtime.horizontal_scrollbar.scroll_pages_at(
+                horizontal,
+                scroll.pointer,
+                crate::math::scrollbar_wheel_pages(scrollbar_delta),
+                |value| runtime.view.scroll_seconds = value,
+            );
+            if event.handled {
+                runtime.vertical_scrollbar.cancel_scroll();
+                runtime.overscroll = None;
+                continue;
+            }
         }
         runtime.horizontal_scrollbar.cancel_scroll();
         runtime.vertical_scrollbar.cancel_scroll();
         let previous_zoom = runtime.view.seconds_per_pixel;
-        runtime.overscroll = handle_scroll(
-            &mut runtime.view,
-            scroll.delta,
-            scroll.ctrl,
-            scroll.input,
-            scroll.pointer,
-            timeline_width,
-            height,
-            track_content_height,
-            duration_seconds,
-            frame_step_seconds,
-        )
-        .map(|(edge, distance)| TimelineOverscroll {
-            edge,
-            started_at: Instant::now(),
-            distance,
-        });
+        runtime.overscroll = handle_scroll(&mut runtime.view, scroll, viewport, frame_step_seconds)
+            .map(|(edge, distance)| TimelineOverscroll {
+                edge,
+                started_at: Instant::now(),
+                distance,
+            });
         if runtime.view.seconds_per_pixel != previous_zoom {
             runtime.save_zoom();
         }
@@ -158,7 +135,7 @@ pub(crate) fn handle_timeline_input(
     }
 
     let hovered = hover_pos.is_some_and(|pos| {
-        pos.x >= 0.0 && pos.y >= 0.0 && pos.x <= width as f32 && pos.y <= height as f32
+        pos.x >= 0.0 && pos.y >= 0.0 && pos.x <= runtime.viewport.width() && pos.y <= height as f32
     });
     if !hovered
         && matches!(runtime.view.drag_mode, DragMode::None)
@@ -198,11 +175,7 @@ pub(crate) fn handle_timeline_input(
             player_state,
             selection_state,
             runtime,
-            width,
-            timeline_width,
-            height,
-            track_content_height,
-            duration_seconds,
+            viewport,
         );
         if matches!(
             runtime.view.drag_mode,
@@ -216,18 +189,7 @@ pub(crate) fn handle_timeline_input(
         && let Some(pos) = pointer.release_pos.or(pointer.position)
     {
         let project = project.borrow();
-        update_pointer_action(
-            pos,
-            &project,
-            player_state,
-            selection_state,
-            runtime,
-            width,
-            timeline_width,
-            height,
-            track_content_height,
-            duration_seconds,
-        );
+        update_pointer_action(pos, &project, selection_state, runtime, viewport);
     }
 
     if pointer.released {

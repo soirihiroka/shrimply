@@ -1,3 +1,4 @@
+use async_channel::{Receiver, TryRecvError};
 use serde_json::{Value, json};
 use shrimply_components_core::presentation::format_bytes;
 use shrimply_i18n::{text, text_args};
@@ -7,7 +8,6 @@ use shrimply_preferences_core::{
 };
 use shrimply_project_service::discovery::DiscoveredServer;
 use shrimply_project_service::{self as service, ProjectClient, ServerVersion, StorageInfoReply};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 type SignIn = Result<(Option<String>, String), String>;
@@ -16,7 +16,7 @@ type StorageResult = Result<Option<StorageInfoReply>, String>;
 type DiscoveryResult = Result<Vec<DiscoveredServer>, String>;
 const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
-fn check_project_server_version(url: String) -> async_channel::Receiver<VersionResult> {
+fn check_project_server_version(url: String) -> Receiver<VersionResult> {
     let (sender, receiver) = async_channel::bounded(1);
     std::thread::spawn(move || {
         let result = ProjectClient::new(&url)
@@ -26,7 +26,7 @@ fn check_project_server_version(url: String) -> async_channel::Receiver<VersionR
     receiver
 }
 
-fn discover_project_servers() -> async_channel::Receiver<DiscoveryResult> {
+fn discover_project_servers() -> Receiver<DiscoveryResult> {
     let (sender, receiver) = async_channel::bounded(1);
     std::thread::spawn(move || {
         let _ = sender.send_blocking(service::discovery::discover());
@@ -34,10 +34,14 @@ fn discover_project_servers() -> async_channel::Receiver<DiscoveryResult> {
     receiver
 }
 
+fn ready<T>(rx: &Receiver<T>) -> bool {
+    !rx.is_empty() || rx.is_closed()
+}
+
 struct VersionCheck {
     url: String,
     result: Option<VersionResult>,
-    receiver: Option<Box<async_channel::Receiver<VersionResult>>>,
+    receiver: Option<Box<Receiver<VersionResult>>>,
     refresh_at: Instant,
 }
 
@@ -55,8 +59,8 @@ impl VersionCheck {
         if let Some(receiver) = &self.receiver {
             self.result = Some(match receiver.try_recv() {
                 Ok(result) => result,
-                Err(async_channel::TryRecvError::Closed) => Err(String::new()),
-                Err(async_channel::TryRecvError::Empty) => return,
+                Err(TryRecvError::Closed) => Err(String::new()),
+                Err(TryRecvError::Empty) => return,
             });
             self.receiver = None;
         }
@@ -76,18 +80,22 @@ pub(super) struct Config {
 
 impl Config {
     pub(super) fn new(url: String) -> Self {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = async_channel::bounded(1);
         let endpoint = url.clone();
         std::thread::spawn(move || {
             let result = ProjectClient::new(&endpoint)
                 .and_then(|client| client.storage_info().map_err(|error| error.to_string()));
-            let _ = sender.send(result);
+            let _ = sender.send_blocking(result);
         });
         Self {
             url,
             receiver,
             storage: None,
         }
+    }
+
+    pub(super) fn storage_ready(&self) -> bool {
+        self.storage_pending() && ready(&self.receiver)
     }
 
     pub(super) fn storage_pending(&self) -> bool {
@@ -100,13 +108,29 @@ pub(super) struct Settings {
     sign_in: Option<Receiver<SignIn>>,
     error: Option<String>,
     versions: Vec<VersionCheck>,
-    discovery: Option<Box<async_channel::Receiver<DiscoveryResult>>>,
+    discovery: Option<Box<Receiver<DiscoveryResult>>>,
     discoveries: Value,
 }
 
 impl Settings {
     pub(super) fn pending(&self) -> bool {
         self.sign_in.is_some()
+    }
+
+    pub(super) fn form_result_ready(&self, signing_in: bool, discovering: bool) -> bool {
+        // Another settings window may have already consumed the receiver.
+        (signing_in && self.sign_in.as_ref().is_none_or(ready))
+            || (discovering && self.discovery.as_deref().is_none_or(ready))
+    }
+
+    pub(super) fn versions_ready(&self) -> bool {
+        let now = Instant::now();
+        self.versions.iter().any(|check| {
+            check
+                .receiver
+                .as_deref()
+                .map_or(now >= check.refresh_at, ready)
+        })
     }
 
     pub fn decorate(
@@ -118,8 +142,8 @@ impl Settings {
         if let Some(receiver) = &self.discovery {
             let result = match receiver.try_recv() {
                 Ok(result) => Some(result),
-                Err(async_channel::TryRecvError::Empty) => None,
-                Err(async_channel::TryRecvError::Closed) => Some(Err(String::new())),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Closed) => Some(Err(String::new())),
             };
             if let Some(result) = result {
                 self.discovery = None;
@@ -137,9 +161,7 @@ impl Settings {
             let result = match receiver.try_recv() {
                 Ok(result) => Some(result),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => {
-                    Some(Err("Project server sign-in stopped".into()))
-                }
+                Err(TryRecvError::Closed) => Some(Err("Project server sign-in stopped".into())),
             };
             if let Some(result) = result {
                 self.sign_in = None;
@@ -241,7 +263,7 @@ impl Settings {
             config.storage = match config.receiver.try_recv() {
                 Ok(result) => Some(result),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(text(
+                Err(TryRecvError::Closed) => Some(Err(text(
                     "Could not read server storage information",
                 )
                 .into_owned())),
@@ -305,11 +327,11 @@ impl Settings {
                 let address = field(0).to_owned();
                 let username = field(1).to_owned();
                 let password = field(2).to_owned();
-                let (sender, receiver) = mpsc::channel();
+                let (sender, receiver) = async_channel::bounded(1);
                 std::thread::spawn(move || {
                     let result = ProjectClient::sign_in(&address, &username, &password)
                         .map(|url| (previous, url));
-                    let _ = sender.send(result);
+                    let _ = sender.send_blocking(result);
                 });
                 self.sign_in = Some(receiver);
                 Ok(())

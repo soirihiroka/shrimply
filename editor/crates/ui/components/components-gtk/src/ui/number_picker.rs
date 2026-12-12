@@ -260,7 +260,8 @@ impl NumberPickerBuilder {
 
         let display = gtk::Button::new();
         display.set_hexpand(true);
-        display.set_width_request(width_chars * 12);
+        display
+            .set_width_request(width_chars * shrimply_components_core::number::PICKER_COLUMN_WIDTH);
         display.set_tooltip_text(Some(
             crate::i18n::text("Click to type, drag horizontally to adjust").as_ref(),
         ));

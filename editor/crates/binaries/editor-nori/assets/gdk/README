@@ -1,0 +1,3 @@
+grabbing_cursor.png is the unmodified GTK cursor from gdk/cursors/grabbing_cursor.png.
+Source https://gitlab.gnome.org/GNOME/gtk/-/tree/98775b29819c967307feb346c32369ee69d0783b/gdk/cursors
+See COPYING for the GTK license.

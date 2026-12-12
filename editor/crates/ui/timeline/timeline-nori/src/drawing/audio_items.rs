@@ -9,7 +9,6 @@ pub(in crate::drawing) fn draw_audio_item(
     y: f64,
     selected: bool,
 ) {
-    let mut waveform_columns = vec![0.0; draw.timeline_width.ceil() as usize];
     draw_audio_item_into(
         &TimelineDraw {
             waveform_demand: None,
@@ -20,15 +19,8 @@ pub(in crate::drawing) fn draw_audio_item(
         y,
         selected,
         true,
-        &mut waveform_columns,
     );
-    draw_waveform_columns(
-        draw.painter,
-        &waveform_columns,
-        draw.timeline_x,
-        y,
-        Color::GREEN1,
-    );
+    draw_waveform_columns(draw, y, Color::GREEN1);
 }
 
 pub(in crate::drawing) fn draw_audio_item_into(
@@ -38,7 +30,6 @@ pub(in crate::drawing) fn draw_audio_item_into(
     y: f64,
     selected: bool,
     detailed: bool,
-    waveform_columns: &mut [f32],
 ) {
     let waveform = if waveform::supports(item) {
         match draw.waveforms.get(&item.id) {
@@ -73,7 +64,6 @@ pub(in crate::drawing) fn draw_audio_item_into(
         selected,
         border_color,
         detailed,
-        waveform_columns,
     );
     if detailed
         && let Some(progress) = shrimply_editor_state::live_state::recording_progress(item.id)
@@ -94,7 +84,6 @@ pub(in crate::drawing) fn draw_live_recording_item(
     recording: &LiveRecordingDraw,
     y: f64,
 ) {
-    let mut waveform_columns = vec![0.0; draw.timeline_width.ceil() as usize];
     draw_audio_item_with_waveform(
         draw,
         &recording.item,
@@ -106,15 +95,8 @@ pub(in crate::drawing) fn draw_live_recording_item(
         false,
         Color::RED1,
         true,
-        &mut waveform_columns,
     );
-    draw_waveform_columns(
-        draw.painter,
-        &waveform_columns,
-        draw.timeline_x,
-        y,
-        Color::RED1,
-    );
+    draw_waveform_columns(draw, y, Color::RED1);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -129,7 +111,6 @@ pub(in crate::drawing) fn draw_audio_item_with_waveform(
     selected: bool,
     selected_border_color: Color,
     detailed: bool,
-    waveform_columns: &mut [f32],
 ) {
     let (clip_x, clip_width) = item_rect(item.start, item.end, draw.timeline_x, draw.view);
     if clip_width <= 0.0 || draw.timeline_width <= 0.0 {
@@ -206,7 +187,7 @@ pub(in crate::drawing) fn draw_audio_item_with_waveform(
     }
 
     draw_audio_item_waveform(
-        draw.painter,
+        draw,
         waveform,
         item,
         waveform_start,
@@ -215,12 +196,8 @@ pub(in crate::drawing) fn draw_audio_item_with_waveform(
         visible_clip_x,
         visible_clip_width,
         y,
-        draw.waveform_chunks_per_second,
         waveform_color,
-        draw.animation_seconds,
         detailed,
-        draw.timeline_x,
-        waveform_columns,
     );
 }
 
@@ -245,8 +222,8 @@ pub(in crate::drawing) fn preview_audio_item(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::drawing) fn draw_audio_item_waveform(
-    painter: &TimelinePainter,
+fn draw_audio_item_waveform(
+    draw: &TimelineDraw<'_>,
     waveform: WaveformState<'_>,
     item: &crate::project::AudioItem,
     waveform_start: Time,
@@ -255,57 +232,59 @@ pub(in crate::drawing) fn draw_audio_item_waveform(
     clip_x: f64,
     clip_width: f64,
     y: f64,
-    waveform_chunks_per_second: u32,
     color: Color,
-    animation_seconds: f64,
     detailed: bool,
-    timeline_x: f64,
-    columns: &mut [f32],
 ) {
-    let baseline_y = waveform_baseline_y(y);
+    let mut batch = draw.batch.borrow_mut();
     let waveform = match waveform {
-        WaveformState::Loading if !detailed => {
-            fill_waveform_columns(columns, timeline_x, clip_x, clip_width, 1.0);
+        WaveformState::Loading if detailed => {
+            batch.animating = true;
+            draw_loading_waveform(draw.painter, clip_x, clip_width, y, draw.animation_seconds);
             return;
         }
-        WaveformState::Loading => {
-            draw_loading_waveform(painter, clip_x, clip_width, y, animation_seconds);
+        WaveformState::Loaded(Some(wave)) if !wave.peaks.is_empty() && wave.max_peak != 0 => {
+            Some(wave)
+        }
+        _ if detailed => {
+            draw_empty_waveform(
+                draw.painter,
+                clip_x,
+                clip_width,
+                waveform_baseline_y(y),
+                color,
+            );
             return;
         }
-        WaveformState::Loaded(Some(waveform)) => waveform,
-        WaveformState::Loaded(None) if !detailed => {
-            fill_waveform_columns(columns, timeline_x, clip_x, clip_width, 1.0);
-            return;
-        }
-        WaveformState::Loaded(None) => {
-            draw_empty_waveform(painter, clip_x, clip_width, baseline_y, color);
-            return;
-        }
+        _ => None,
     };
 
-    if waveform.peaks.is_empty() || waveform.max_peak == 0 {
-        if detailed {
-            draw_empty_waveform(painter, clip_x, clip_width, baseline_y, color);
-        } else {
-            fill_waveform_columns(columns, timeline_x, clip_x, clip_width, 1.0);
-        }
-        return;
+    // Only touch columns covered by visible clips. All rows and drag previews
+    // share one scratch slice, cleared as the painter consumes each batch.
+    let timeline_x = draw.timeline_x;
+    if batch.columns.is_empty() {
+        batch.columns = draw.scratch.slice(draw.timeline_width.ceil() as usize, 0.);
     }
-
-    let max_height = TRACK_HEIGHT - 6.0;
-    let first_column = ((clip_x - timeline_x).floor().max(0.0) as usize).min(columns.len());
+    let first_column = ((clip_x - timeline_x).floor().max(0.0) as usize).min(batch.columns.len());
     let end_column =
-        ((clip_x + clip_width - timeline_x).ceil().max(0.0) as usize).min(columns.len());
+        ((clip_x + clip_width - timeline_x).ceil().max(0.0) as usize).min(batch.columns.len());
     if first_column >= end_column {
         return;
     }
+    batch.touched = if batch.touched.is_empty() {
+        first_column..end_column
+    } else {
+        batch.touched.start.min(first_column)..batch.touched.end.max(end_column)
+    };
+    let columns = &mut batch.columns[first_column..end_column];
+    let Some(waveform) = waveform else {
+        for column in columns {
+            *column = (*column).max(1.0);
+        }
+        return;
+    };
+    let max_height = TRACK_HEIGHT - 6.0;
     let item_duration_nanos = item.end.as_nanos_i128() - item.start.as_nanos_i128();
-    for (column, height) in columns
-        .iter_mut()
-        .enumerate()
-        .take(end_column)
-        .skip(first_column)
-    {
+    for (column, height) in (first_column..end_column).zip(columns) {
         let bar_left = (timeline_x + column as f64).max(clip_x);
         let bar_right = (timeline_x + column as f64 + 1.0).min(clip_x + clip_width);
         let left_ratio = ((bar_left - item_clip_x) / item_clip_width).clamp(0.0, 1.0);
@@ -321,7 +300,7 @@ pub(in crate::drawing) fn draw_audio_item_waveform(
             waveform_start,
             left_time,
             right_time,
-            waveform_chunks_per_second,
+            draw.waveform_chunks_per_second,
         );
         let midpoint = Time::from_nanos_i128(
             left_time.as_nanos_i128()
@@ -335,37 +314,26 @@ pub(in crate::drawing) fn draw_audio_item_waveform(
     }
 }
 
-pub(in crate::drawing) fn fill_waveform_columns(
-    columns: &mut [f32],
-    timeline_x: f64,
-    clip_x: f64,
-    clip_width: f64,
-    height: f32,
-) {
-    let first = ((clip_x - timeline_x).floor().max(0.0) as usize).min(columns.len());
-    let end = ((clip_x + clip_width - timeline_x).ceil().max(0.0) as usize).min(columns.len());
-    for column in &mut columns[first..end] {
-        *column = (*column).max(height);
+pub(in crate::drawing) fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
+    let mut batch = draw.batch.borrow_mut();
+    let touched = std::mem::take(&mut batch.touched);
+    if touched.is_empty() {
+        return;
     }
-}
-
-pub(in crate::drawing) fn draw_waveform_columns(
-    painter: &TimelinePainter,
-    columns: &[f32],
-    timeline_x: f64,
-    y: f64,
-    color: Color,
-) {
-    let baseline_y = waveform_baseline_y(y) as f32;
-    let mut segments = Vec::with_capacity(columns.len() * 2);
-    for (column, height) in columns.iter().copied().enumerate() {
-        if height <= 0.0 {
-            continue;
-        }
-        let x = (timeline_x + column as f64 + 0.5) as f32;
-        segments.extend([vec2(x, baseline_y - height), vec2(x, baseline_y)]);
-    }
-    painter.line_segments(&segments, Stroke::new(1.0, color));
+    let baseline = waveform_baseline_y(y) as f32;
+    let segments = touched
+        .clone()
+        .zip(&batch.columns[touched.clone()])
+        .filter_map(|(column, &height)| {
+            if height <= 0.0 {
+                return None;
+            }
+            let x = (draw.timeline_x + column as f64 + 0.5) as f32;
+            Some([vec2(x, baseline - height), vec2(x, baseline)])
+        });
+    draw.painter
+        .stroke_segments(segments, Stroke::new(1.0, color));
+    batch.columns[touched].fill(0.);
 }
 
 pub(in crate::drawing) fn waveform_peak_for_timeline_range(

@@ -113,6 +113,10 @@ struct VideoImage {
 
 pub struct DisplayFrame(pub(super) Texture);
 
+/// Independent image lifetime for a second stream on the same composition device.
+#[derive(Default)]
+pub struct VideoStream(Option<VideoImage>);
+
 pub struct Composition {
     native: Renderer,
     device: wgpu::Device,
@@ -173,8 +177,18 @@ impl Composition {
         let Some((buffer, size)) = video else {
             return Ok(None);
         };
-        self.update_video(buffer, size, needs_mipmaps)?;
-        Ok(self.video.as_ref().map(|image| &image.view))
+        self.update_video(None, buffer, size, needs_mipmaps)
+            .map(Some)
+    }
+
+    pub fn stream_view<'a>(
+        &'a mut self,
+        stream: &'a mut VideoStream,
+        buffer: &Buffer,
+        size: [u32; 2],
+        needs_mipmaps: bool,
+    ) -> Result<&'a wgpu::TextureView, String> {
+        self.update_video(Some(stream), buffer, size, needs_mipmaps)
     }
 
     pub fn render_canvas(&mut self, canvas: &Canvas, clear: Color) -> Result<DisplayFrame, String> {
@@ -195,8 +209,18 @@ impl Composition {
         input: WaveformInput<'_>,
         mode: WaveformMode,
     ) -> Result<DisplayFrame, String> {
+        let recording = self.waveform_canvas(size, input, mode)?;
+        self.present_canvas(&recording, ika_wgpu::waveform::Waveform::BACKGROUND, true)
+    }
+
+    pub fn waveform_canvas(
+        &mut self,
+        size: [u32; 2],
+        input: WaveformInput<'_>,
+        mode: WaveformMode,
+    ) -> Result<Canvas, String> {
         if let WaveformInput::Composite(buffer, size) = input {
-            self.update_video(buffer, size, false)?;
+            self.update_video(None, buffer, size, false)?;
         }
         let waveform = self
             .waveform
@@ -224,7 +248,7 @@ impl Composition {
         };
         let recording = Canvas::new(size);
         waveform.draw(&self.device, &self.queue, &recording, sample, mode)?;
-        self.present_canvas(&recording, ika_wgpu::waveform::Waveform::BACKGROUND, true)
+        Ok(recording)
     }
 
     fn present_canvas(
@@ -265,12 +289,14 @@ impl Composition {
         result
     }
 
-    fn update_video(
-        &mut self,
+    fn update_video<'a>(
+        &'a mut self,
+        stream: Option<&'a mut VideoStream>,
         buffer: &Buffer,
         size: [u32; 2],
         needs_mipmaps: bool,
-    ) -> Result<(), String> {
+    ) -> Result<&'a wgpu::TextureView, String> {
+        let slot = stream.map_or(&mut self.video, |stream| &mut stream.0);
         let [width, height] = size;
         if width == 0
             || height == 0
@@ -284,11 +310,7 @@ impl Composition {
         let mipmaps = self
             .mipmaps
             .get_or_insert_with(|| Mipmaps::new(&self.device));
-        if self
-            .video
-            .as_ref()
-            .is_none_or(|image| image.bridge.size != size)
-        {
+        if slot.as_ref().is_none_or(|image| image.bridge.size != size) {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Ika preview video"),
                 size: wgpu::Extent3d {
@@ -308,7 +330,7 @@ impl Composition {
             let view = texture.create_view(&Default::default());
             let bridge = SharedImage::new_input(&self.device, &self.queue, size)?;
             let passes = mipmaps.prepare(&self.device, &bridge.webgpu.output, &texture);
-            self.video = Some(VideoImage {
+            *slot = Some(VideoImage {
                 bridge,
                 passes,
                 view,
@@ -316,15 +338,15 @@ impl Composition {
                 mipmaps_ready: false,
             });
         }
-        let video = self.video.as_mut().expect("initialized preview video");
+        let video = slot.as_mut().expect("initialized preview video");
         let unchanged = video
             .previous
             .as_ref()
             .is_some_and(|previous| previous.address() == buffer.address());
-        if unchanged && (!needs_mipmaps || video.mipmaps_ready) {
-            return Ok(());
-        }
         let result = (|| {
+            if unchanged && (!needs_mipmaps || video.mipmaps_ready) {
+                return Ok(());
+            }
             if !unchanged {
                 video
                     .bridge
@@ -349,10 +371,11 @@ impl Composition {
             video.previous = Some(buffer.clone());
             Ok(())
         })();
-        if result.is_err() {
-            self.video = None;
+        if let Err(error) = result {
+            *slot = None;
+            return Err(error);
         }
-        result
+        Ok(&slot.as_ref().expect("uploaded preview video").view)
     }
 }
 

@@ -191,8 +191,8 @@ where
     let spawn = thread::Builder::new()
         .name(format!("transparent-fill-analysis-{modifier_id}"))
         .spawn(move || {
-            let result = source()
-                .and_then(|mut source| analyze_inner(input, run_id, &cancelled, &mut source));
+            let result = crate::workers::begin_rendering()
+                .and_then(|_rendering| analyze_inner(input, run_id, &cancelled, &mut source()?));
             let mut jobs = JOBS
                 .lock()
                 .expect("transparent fill analysis job lock is poisoned");
@@ -234,6 +234,15 @@ pub fn active_run_prepared(prepared: &PreparedStatus) -> Option<RunId> {
         .get(&prepared.identity)
         .filter(|job| matches!(job.status, Status::Running { .. }))
         .map(|job| job.run_id)
+}
+
+pub(crate) fn cancel_all() {
+    let jobs = JOBS
+        .lock()
+        .expect("transparent fill analysis job lock is poisoned");
+    for job in jobs.active.values() {
+        job.cancelled.store(true, Ordering::Release);
+    }
 }
 
 pub fn cancel(run_id: RunId) -> bool {

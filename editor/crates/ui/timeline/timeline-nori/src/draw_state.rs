@@ -28,8 +28,17 @@ pub enum WaveformState<'a> {
 
 pub use crate::paint::{NaturalEndMarker, PreviewTimeMode, TimedItemBox};
 
+#[derive(Default)]
+pub(crate) struct WaveformBatch<'a> {
+    pub columns: &'a mut [f32],
+    pub touched: std::ops::Range<usize>,
+    pub animating: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct TimelineDraw<'a> {
+    pub scratch: nori_ui::frame::FrameScratch<'a>,
+    pub(crate) batch: &'a std::cell::RefCell<WaveformBatch<'a>>,
     pub painter: &'a TimelinePainter<'a>,
     pub waveforms: &'a WaveformMap,
     pub waveform_demand: Option<&'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>>,

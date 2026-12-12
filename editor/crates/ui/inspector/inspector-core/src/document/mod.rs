@@ -219,6 +219,11 @@ impl crate::InspectorController {
         snapshot
     }
 
+    /// Configure before the first document request when the host accepts raw artwork.
+    pub fn use_in_memory_artwork(&self) {
+        self.media_metadata.borrow_mut().in_memory = true;
+    }
+
     pub fn poll_metadata(&self) -> bool {
         self.media_metadata.borrow_mut().poll()
     }

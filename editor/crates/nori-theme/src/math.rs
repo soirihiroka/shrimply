@@ -1,6 +1,16 @@
 use super::Timing;
 use std::time::Duration;
 
+// AndroidX SwitchCompat ObjectAnimator and MaterialSwitch's pressed vector.
+pub(super) const SWITCH_SLIDE: Timing = Timing {
+    duration: Duration::from_millis(250),
+    easing: |t| (1. - (std::f64::consts::PI * t).cos()) * 0.5,
+};
+pub(super) const SWITCH_PRESS: Timing = Timing {
+    duration: Duration::from_millis(100),
+    easing: |t| f64::from(panko_interpolation::cubic_bezier(t as f32, 0.2, 0., 0., 1.)),
+};
+
 // Material 3 Expressive's Fast Spatial and Fast Effects springs. The time
 // window lets Nori retire the animation after the spring has settled.
 const SPATIAL_DURATION: Duration = Duration::from_millis(450);
@@ -28,10 +38,21 @@ pub(super) const FAST_EFFECTS: Timing = Timing {
 };
 // Floating sheet opening spring from libadwaita's adw-floating-sheet.c.
 pub(crate) fn adwaita_dialog_open(progress: f64) -> f64 {
-    let damping = 0.62;
-    let frequency = 500.0_f64.sqrt();
-    let damped_frequency = frequency * (1.0_f64 - damping * damping).sqrt();
-    let elapsed = 0.35 * progress;
+    damped_response(0.35 * progress, 500.0_f64.sqrt(), 0.62)
+}
+
+// SwiftUI's zero-bounce response. The perceptual duration sets the
+// frequency. Continue sampling the tail until subpixel displacement.
+pub(crate) const SHEET: Timing = Timing {
+    duration: Duration::from_millis(280),
+    easing: |t| {
+        let phase = std::f64::consts::TAU * t * 280. / 180.;
+        1. - (1. + phase) * (-phase).exp()
+    },
+};
+
+fn damped_response(elapsed: f64, frequency: f64, damping: f64) -> f64 {
+    let damped_frequency = frequency * (1.0 - damping * damping).sqrt();
     let phase = damped_frequency * elapsed;
     1.0 - (-damping * frequency * elapsed).exp()
         * (phase.cos() + damping * frequency / damped_frequency * phase.sin())

@@ -252,13 +252,13 @@ fn unavailable(label: &str) -> Value {
 }
 
 impl PreferencesUi {
-    /// Network calls run away from the editor/render thread. Hosts refresh this
-    /// schema while the dialog is visible; no host interprets server responses.
-    pub fn snapshot(&mut self, store: &SharedPreferences) -> Value {
+    pub fn poll_servers(&mut self) -> bool {
+        let mut changed = false;
         while let Ok((url, request, status)) = self.receiver.try_recv() {
             if let Some(&(active, device)) = self.requests.get(&url)
                 && active == request
             {
+                changed = true;
                 self.requests.remove(&url);
                 match status {
                     Err(error) if device => {
@@ -270,42 +270,23 @@ impl PreferencesUi {
                 }
             }
         }
+        changed
+    }
+
+    /// Network calls run away from the editor/render thread. Hosts refresh this
+    /// schema while the dialog is visible; no host interprets server responses.
+    pub fn snapshot(&mut self, store: &SharedPreferences) -> Value {
+        self.poll_servers();
         for endpoint in snapshot(store).compute_server_urls {
             if !self.servers.contains_key(&endpoint) && !self.requests.contains_key(&endpoint) {
                 self.request_server(endpoint, None);
             }
         }
-        let mut groups = HashMap::<_, Vec<_>>::new();
-        for id in Id::ALL {
-            let presentation = id.presentation();
-            if presentation.in_settings {
-                groups
-                    .entry((presentation.category.id(), presentation.group))
-                    .or_default()
-                    .push(preference(store, id));
-            }
-        }
-        #[cfg(target_os = "android")]
-        groups.extend([
-            ((PreferencePage::Integrations.id(), "Command Line"), vec![unavailable("CLI")]),
-            ((PreferencePage::Performance.id(), "Acceleration Device"), vec![json!({"widget":"text","label":text("Acceleration Device"),"display":"Vulkan","editable":false})]),
-        ]);
-        let mut groups = groups
-            .into_iter()
-            .map(|((category, label), controls)| ((category, label), group(label, controls).1))
-            .collect::<HashMap<_, _>>();
-        groups.insert(
-            (PreferencePage::Servers.id(), "Inference Servers"),
-            self.compute_servers(store),
+        let controls = preference_pages(
+            store,
+            PreferencePage::ALL,
+            Some(self.compute_servers(store)),
         );
-        let controls = PreferencePage::ALL.map(|id| {
-            let controls = id
-                .groups()
-                .iter()
-                .filter_map(|label| groups.remove(&(id.id(), *label)))
-                .collect();
-            page(id, controls)
-        });
         let mut document = category_document(SETTINGS_TITLE, controls);
         document["about"] =
             json!({"label":text("About Shrimply"),"icon":"help-about-symbolic","color":"#007184"});
@@ -571,4 +552,58 @@ fn set_preference(store: &SharedPreferences, request: &Value) -> Result<(), Stri
         }
     };
     set_value(store, id, value).map_err(str::to_owned)
+}
+
+/// Building the initial page must not start server probes, enumerate devices
+/// or inspect the media cache.
+pub fn appearance_document(store: &SharedPreferences) -> Value {
+    category_document(
+        SETTINGS_TITLE,
+        preference_pages(store, [PreferencePage::Appearance], None),
+    )
+}
+
+fn preference_pages<const N: usize>(
+    store: &SharedPreferences,
+    pages: [PreferencePage; N],
+    servers: Option<Value>,
+) -> [Value; N] {
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    for id in Id::ALL {
+        let presentation = id.presentation();
+        if presentation.in_settings
+            && pages
+                .iter()
+                .any(|page| page.id() == presentation.category.id())
+        {
+            groups
+                .entry((presentation.category.id(), presentation.group))
+                .or_default()
+                .push(preference(store, id));
+        }
+    }
+    #[cfg(target_os = "android")]
+        groups.extend([
+            ((PreferencePage::Integrations.id(), "Command Line"), vec![unavailable("CLI")]),
+            ((PreferencePage::Performance.id(), "Acceleration Device"), vec![json!({"widget":"text","label":text("Acceleration Device"),"display":"Vulkan","editable":false})]),
+        ]);
+    let mut groups = groups
+        .into_iter()
+        .map(|((category, label), controls)| ((category, label), group(label, controls).1))
+        .collect::<HashMap<_, _>>();
+
+    if let Some(server_group) = servers {
+        groups.insert(
+            (PreferencePage::Servers.id(), "Inference Servers"),
+            server_group,
+        );
+    }
+    pages.map(|id_page| {
+        let controls = id_page
+            .groups()
+            .iter()
+            .filter_map(|label| groups.remove(&(id_page.id(), *label)))
+            .collect();
+        page(id_page, controls)
+    })
 }

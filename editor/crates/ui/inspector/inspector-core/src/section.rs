@@ -45,6 +45,30 @@ pub enum ControlKind {
 }
 
 impl ControlKind {
+    pub const fn is_vector(self) -> bool {
+        matches!(
+            self,
+            Self::Vector2 | Self::Vector3 | Self::LayeredVector2 | Self::LayeredVector3
+        )
+    }
+
+    pub const fn is_modifier_menu(self) -> bool {
+        matches!(self, Self::AudioModifierMenu | Self::VisualModifierMenu)
+    }
+
+    pub const fn is_selector(self) -> bool {
+        matches!(
+            self,
+            Self::Selector
+                | Self::OptionalSelector
+                | Self::OptionalNumberSelector
+                | Self::VoiceModel
+                | Self::AudioCachePreset
+                | Self::VisualCacheQuality
+                | Self::LayeredSelector
+        )
+    }
+
     pub const fn default_expression(self) -> &'static str {
         match self {
             Self::LayeredVector2 => crate::timeline_value::VECTOR2_EXPRESSION_DEFAULT,
@@ -93,9 +117,9 @@ pub struct AnalysisControlPresentation {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct ProgressButtonPresentation {
-    pub label: String,
-    pub tooltip: AnalysisTooltip,
+pub struct ProgressButtonPresentation<'a> {
+    pub label: &'a str,
+    pub tooltip: &'a AnalysisTooltip,
     pub sensitive: bool,
     /// None means idle; a negative fraction means indeterminate.
     pub progress: Option<f64>,
@@ -123,15 +147,11 @@ impl AnalysisControlPresentation {
         self.running || self.cancelling
     }
 
-    pub fn button(&self, hovered: bool) -> ProgressButtonPresentation {
+    pub fn button(&self, hovered: bool) -> ProgressButtonPresentation<'_> {
         let destructive = self.running && hovered;
         ProgressButtonPresentation {
-            label: if destructive {
-                "Cancel".into()
-            } else {
-                self.label.clone()
-            },
-            tooltip: self.tooltip.clone(),
+            label: if destructive { "Cancel" } else { &self.label },
+            tooltip: &self.tooltip,
             sensitive: self.sensitive,
             progress: self.active().then_some(self.progress),
             suggested: self.suggested && !destructive,

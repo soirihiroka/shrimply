@@ -3,3 +3,6 @@ name = "nori-signals"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1"

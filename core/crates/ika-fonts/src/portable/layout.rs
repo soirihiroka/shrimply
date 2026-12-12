@@ -20,6 +20,31 @@ static FACES: Mutex<Faces> = Mutex::new(Vec::new());
 static DEFAULTS: OnceLock<(String, String)> = OnceLock::new();
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
+// Fontique clones the system font database by Arc. Keep queries, application
+// font registrations, generic overrides and source caches local to each thread.
+#[cfg(all(feature = "system", not(target_arch = "wasm32")))]
+static SYSTEM_FONTS: std::sync::LazyLock<Collection> =
+    std::sync::LazyLock::new(Collection::default);
+
+#[cfg(all(feature = "system", not(target_arch = "wasm32")))]
+pub fn preload_system_fonts() {
+    std::sync::LazyLock::force(&SYSTEM_FONTS);
+}
+
+pub(crate) fn font_context() -> FontContext {
+    #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
+    {
+        FontContext {
+            collection: SYSTEM_FONTS.clone(),
+            source_cache: Default::default(),
+        }
+    }
+    #[cfg(any(not(feature = "system"), target_arch = "wasm32"))]
+    {
+        FontContext::new()
+    }
+}
+
 struct Context {
     fonts: FontContext,
     faces: usize,
@@ -33,7 +58,7 @@ struct Context {
 thread_local! {
     static LAYOUT: RefCell<LayoutContext<()>> = RefCell::default();
     static CONTEXT: RefCell<Context> = RefCell::new(Context {
-        fonts: FontContext::new(),
+        fonts: font_context(),
         faces: 0,
         #[cfg(not(target_arch = "wasm32"))]
         files: 0,
@@ -326,7 +351,7 @@ pub fn system_outlines(
     max_bytes: usize,
 ) -> Result<Arc<crate::ShapedText>, String> {
     thread_local! {
-        static SYSTEM: RefCell<(FontContext, LayoutContext<()>)> = RefCell::default();
+        static SYSTEM: RefCell<(FontContext, LayoutContext<()>)> = RefCell::new((font_context(),LayoutContext::default()));
     }
     if !font_size.is_finite() || font_size <= 0. || text.len() > max_bytes {
         return Err("text size or source exceeds the glyph layout budget".into());

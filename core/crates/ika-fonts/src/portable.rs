@@ -3,15 +3,25 @@
 mod layout;
 #[cfg(target_arch = "wasm32")]
 pub use layout::configure_web_fonts;
-#[cfg(all(feature = "system", not(target_arch = "wasm32")))]
-pub use layout::system_outlines;
+#[cfg(feature = "catalog")]
+pub(crate) use layout::font_context;
 pub use layout::{
     LayoutOptions, epoch, family_available, layout, layout_with, register_font_faces,
 };
+#[cfg(all(feature = "system", not(target_arch = "wasm32")))]
+pub use layout::{preload_system_fonts, system_outlines};
 pub use parley::layout::{Affinity, Cursor, Selection};
 pub type Paragraph = parley::Layout<()>;
 
 pub fn ui_layout(text: &str, style: &crate::typography::TextStyle) -> Result<Paragraph, String> {
+    ui_paragraph(text, style, None)
+}
+
+pub fn ui_paragraph(
+    text: &str,
+    style: &crate::typography::TextStyle,
+    width: Option<f32>,
+) -> Result<Paragraph, String> {
     use crate::typography::{FontStyle, FontWeight};
     use parley::StyleProperty;
     let font = crate::Font::from(&style.families);
@@ -36,8 +46,8 @@ pub fn ui_layout(text: &str, style: &crate::typography::TextStyle) -> Result<Par
         text,
         LayoutOptions {
             size: style.size,
-            width: None,
-            overflow_wrap: None,
+            width,
+            overflow_wrap: width.map(|_| parley::style::OverflowWrap::Anywhere),
             max_bytes: 256 * 1024,
         },
         |builder| {

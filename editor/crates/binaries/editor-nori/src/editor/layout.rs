@@ -1,0 +1,236 @@
+use super::*;
+use nori::{
+    animation::{Instant, Timing, Transition, ease_out_cubic},
+    split::{Axis, Split},
+};
+use shrimply_components_core::layout::{
+    self, INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH, PANEL_ANIMATION_DURATION_MS,
+};
+use shrimply_components_nori::audio_meter;
+use shrimply_preview_render_core::playback::toolbar::SideRail;
+use std::time::Duration;
+
+const TIMELINE_MIN: f32 = 6.0 * 34.0 + 7.0 * 4.0 + 2.0 + 8.0;
+const PREVIEW_MIN: f32 = 140.0;
+pub use shrimply_timeline_nori::tools::{BUTTON, WIDTH as TOOL_WIDTH};
+pub const GAP: f32 = 8.0;
+
+pub struct Panels {
+    inspector: Transition,
+    timeline: Transition,
+    scopes: Transition,
+}
+
+impl Panels {
+    pub fn new(view: EditorLayout) -> Self {
+        Self {
+            inspector: Transition::new(f64::from(view.inspector_visible)),
+            timeline: Transition::new(f64::from(view.timeline_visible)),
+            scopes: Transition::default(),
+        }
+    }
+
+    pub fn advance(&mut self, view: EditorLayout, scopes: bool) -> bool {
+        let timing = Timing {
+            duration: Duration::from_millis(PANEL_ANIMATION_DURATION_MS.into()),
+            easing: ease_out_cubic,
+        };
+        let now = Instant::now();
+        self.inspector
+            .advance(now, f64::from(view.inspector_visible), timing)
+            | self
+                .timeline
+                .advance(now, f64::from(view.timeline_visible), timing)
+            | self.scopes.advance(now, f64::from(scopes), timing)
+    }
+}
+
+pub struct Layout {
+    pub body: Rect,
+    pub top: Rect,
+    pub inspector: Option<nori_ui::Panes>,
+    pub overlay: bool,
+    pub timeline: Option<Split>,
+    pub preview: Rect,
+    pub rail: Option<Rect>,
+    pub scopes: Option<Split>,
+    pub transport: Rect,
+    pub track_toolbar: Option<Rect>,
+    pub tracks: Option<Rect>,
+    pub meter: Option<Rect>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Inspector,
+    Timeline,
+    Scopes,
+}
+
+impl Layout {
+    pub fn handle(&self, panel: Panel) -> Option<&Split> {
+        match panel {
+            Panel::Inspector => self.inspector.as_ref()?.handle(),
+            Panel::Timeline => self.timeline.as_ref(),
+            Panel::Scopes => self.scopes.as_ref(),
+        }
+    }
+
+    pub fn handle_at(&self, point: Vec2) -> Option<(Panel, &Split)> {
+        [Panel::Timeline, Panel::Inspector, Panel::Scopes]
+            .into_iter()
+            .find_map(|panel| {
+                let split = self.handle(panel)?;
+                (split.hit_bounds().contains(point)
+                    && !(self.overlay
+                        && panel == Panel::Scopes
+                        && self.inspector.as_ref()?.split.leading.contains(point)))
+                .then_some((panel, split))
+            })
+    }
+
+    pub fn position(&self, axis: Axis, leading: f32) -> f32 {
+        match axis {
+            Axis::Horizontal => Axis::Horizontal
+                .split(self.top, leading, [INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH])
+                .leading
+                .width(),
+            Axis::Vertical => {
+                let leading = Axis::Vertical
+                    .split(self.body, leading, [PREVIEW_MIN, TIMELINE_MIN])
+                    .leading
+                    .height();
+                (1.0 - leading / Axis::Vertical.available(self.body).max(1.0)).clamp(0.05, 0.95)
+            }
+        }
+    }
+}
+
+pub fn rail_bounds(host: Rect) -> Rect {
+    Rect::from_xywh(
+        host.left(),
+        host.top(),
+        SideRail::GTK.width as f32,
+        host.height(),
+    )
+}
+
+pub fn transport_bounds(viewer: Rect) -> Rect {
+    let stacked = layout::transport_stacked(viewer.width());
+    let height =
+        (2.0 * GAP + BUTTON + if stacked { BUTTON + GAP } else { 0.0 }).min(viewer.height());
+    Rect::from_xywh(
+        viewer.left(),
+        viewer.bottom() - height,
+        viewer.width(),
+        height,
+    )
+}
+
+impl Editor {
+    pub fn layout(&self, size: Vec2) -> Layout {
+        let view = self.view;
+        let body = if self.fullscreen {
+            Rect::from_min_size(Vec2::ZERO, size)
+        } else {
+            crate::view::body(size)
+        };
+        let panels = &self.panels;
+        let timeline = (!self.fullscreen && panels.timeline.value() > 0.0).then(|| {
+            let available = Axis::Vertical.available(body);
+            let expanded = (view.timeline_fraction * available)
+                .max(TIMELINE_MIN)
+                .min((available - PREVIEW_MIN).max(0.0));
+            Axis::Vertical.split(
+                body,
+                available - (expanded * panels.timeline.value() as f32).round(),
+                [0.0; 2],
+            )
+        });
+        let top = timeline.as_ref().map_or(body, |split| split.leading);
+        let inspector = (!self.fullscreen && panels.inspector.value() > 0.).then(|| {
+            nori_ui::SplitView::new(INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH)
+                .width(view.inspector_width)
+                .reveal(panels.inspector.value() as f32)
+                .resolve(top)
+        });
+        let viewer = inspector.as_ref().map_or(top, |panes| panes.split.trailing);
+        let overlay = inspector.as_ref().is_some_and(|panes| panes.overlay);
+        let transport = transport_bounds(viewer);
+        let host = if self.fullscreen {
+            viewer
+        } else {
+            Rect::from_min_max(viewer.min, vec2(viewer.right(), transport.top()))
+        };
+        let scopes = (!self.fullscreen && panels.scopes.value() > 0.0).then(|| {
+            let stacked = layout::scopes_stacked(host.width());
+            let axis = if stacked {
+                Axis::Vertical
+            } else {
+                Axis::Horizontal
+            };
+            let extent = layout::scopes_extent(
+                axis.coordinate(host.size()),
+                stacked,
+                self.scope_extent[usize::from(stacked)],
+            );
+            axis.split(
+                host,
+                axis.available(host) - (extent * panels.scopes.value() as f32).round(),
+                [0.0; 2],
+            )
+        });
+        let host = scopes.as_ref().map_or(host, |split| split.leading);
+        let rail = (!self.fullscreen && self.rail_visible.get()).then(|| rail_bounds(host));
+        let preview = Rect::from_min_max(
+            vec2(rail.map_or(host.left(), |r| r.right()), host.top()),
+            host.max,
+        );
+        let track_toolbar = timeline
+            .as_ref()
+            .filter(|_| self.timeline.tools_progress() > 0.0)
+            .map(|split| {
+                let bounds = split.trailing;
+                Rect::from_xywh(
+                    bounds.left(),
+                    bounds.top(),
+                    (TOOL_WIDTH * self.timeline.tools_progress() as f32).round(),
+                    bounds.height(),
+                )
+            });
+        let meter = timeline
+            .as_ref()
+            .filter(|_| self.timeline.audio_monitor_progress() > 0.0)
+            .map(|split| {
+                let bounds = split.trailing;
+                let width = (audio_meter::DEFAULT_WIDTH as f32
+                    * self.timeline.audio_monitor_progress() as f32)
+                    .round();
+                Rect::from_xywh(bounds.right() - width, bounds.top(), width, bounds.height())
+            });
+        let tracks = timeline.as_ref().map(|split| {
+            let bounds = split.trailing;
+            Rect::from_min_max(
+                vec2(
+                    track_toolbar.map_or(bounds.left(), |r| r.right()),
+                    bounds.top(),
+                ),
+                vec2(meter.map_or(bounds.right(), |r| r.left()), bounds.bottom()),
+            )
+        });
+        Layout {
+            body,
+            top,
+            inspector,
+            overlay,
+            timeline,
+            preview,
+            transport,
+            rail,
+            scopes,
+            track_toolbar,
+            tracks,
+            meter,
+        }
+    }
+}

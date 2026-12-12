@@ -20,3 +20,7 @@
 	path = external/icon-development-kit
 	url = https://gitlab.gnome.org/Teams/Design/icon-development-kit.git
 	shallow = true
+[submodule "external/winit"]
+	path = external/winit
+	url = https://github.com/rust-windowing/winit.git
+	shallow = true

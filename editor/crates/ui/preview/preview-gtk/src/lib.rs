@@ -50,7 +50,7 @@ use crate::player_state::SharedPlayerState;
 use crate::preferences::store as preferences_store;
 use crate::preview_focus::SharedPreviewFocus;
 use crate::preview_surface::PreviewController;
-use crate::project::{Project, Time};
+use crate::project::Project;
 use crate::selection_state::SharedSelectionState;
 use crate::timeline::renderer::vec2;
 use adw::prelude::{AdwDialogExt, AlertDialogExt};

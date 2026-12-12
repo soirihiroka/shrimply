@@ -8,12 +8,13 @@ pub struct Clip {
     pub inverse: Affine2,
     pub bounds: Rect,
     pub corners: Corners,
+    pub exclude: bool,
 }
 
 impl Clip {
     pub fn contains(&self, point: Vec2) -> bool {
         let local = self.inverse.transform_point2(point);
-        box_contains(self.bounds, self.corners, local.to_array())
+        box_contains(self.bounds, self.corners, local.to_array()) != self.exclude
     }
 }
 
@@ -284,6 +285,10 @@ pub enum ImageSampling {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TileSampling {
+    /// A device-aligned immutable display list, composed premultiplied at 1:1.
+    Retained,
+    /// Immutable premultiplied display list, linearly sampled when scaled.
+    RetainedLinear,
     Repeat,
     Resolve2x,
     Resolve4x,
@@ -298,7 +303,7 @@ impl TileSampling {
 
     pub const fn scale(self) -> u32 {
         match self {
-            Self::Repeat => 1,
+            Self::Retained | Self::RetainedLinear | Self::Repeat => 1,
             Self::Resolve2x => 2,
             Self::Resolve4x | Self::CachedResolve4x | Self::CachedMask4x => 4,
         }

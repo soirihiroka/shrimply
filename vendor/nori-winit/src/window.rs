@@ -1,0 +1,581 @@
+use crate::ResizeBorder;
+use panko_geometry::Vec2;
+use std::{
+    cell::Cell,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use winit::{
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
+    error::OsError,
+    event::{TouchPhase, WindowEvent},
+    event_loop::ActiveEventLoop,
+    window::{CursorGrabMode, CursorIcon, ImePurpose, ResizeDirection, Window},
+};
+
+#[derive(Clone, Copy)]
+pub struct Titlebar {
+    pub double_click: Duration,
+    pub drag_threshold: f32,
+    pub action: TitleAction,
+}
+impl Titlebar {
+    pub fn continues_click(self, elapsed: Duration, delta: Vec2) -> bool {
+        elapsed <= self.double_click && delta.abs().max_element() <= self.drag_threshold
+    }
+}
+impl Default for Titlebar {
+    fn default() -> Self {
+        Self {
+            double_click: Duration::from_millis(400),
+            drag_threshold: 8.,
+            action: TitleAction::Maximize,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TitleAction {
+    Maximize,
+    Minimize,
+    Menu,
+    Lower,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Command {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Outcome {
+    Applied,
+    CloseRequested,
+}
+
+/// Builds a native window. Dimensions describe its content in logical pixels.
+#[must_use]
+pub struct WindowBuilder {
+    title: String,
+    size: LogicalSize<f32>,
+    minimum: Option<LogicalSize<f32>>,
+    resize_border: Option<ResizeBorder>,
+    transparent: bool,
+    application_id: Option<(String, String)>,
+    #[cfg(windows)]
+    parent: Option<Arc<Window>>,
+}
+
+impl WindowBuilder {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            size: LogicalSize::new(800.0, 600.0),
+            minimum: None,
+            resize_border: None,
+            transparent: false,
+            application_id: None,
+            #[cfg(windows)]
+            parent: None,
+        }
+    }
+
+    pub fn size(mut self, [width, height]: [u32; 2]) -> Self {
+        self.size = LogicalSize::new(width as f32, height as f32);
+        self
+    }
+
+    pub fn minimum_size(mut self, [width, height]: [u32; 2]) -> Self {
+        self.minimum = Some(LogicalSize::new(width as f32, height as f32));
+        self
+    }
+
+    pub fn client_decorations(mut self, resize_border: ResizeBorder) -> Self {
+        self.resize_border = Some(resize_border);
+        self
+    }
+
+    pub fn transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
+    }
+
+    pub fn application_id(
+        mut self,
+        application: impl Into<String>,
+        instance: impl Into<String>,
+    ) -> Self {
+        self.application_id = Some((application.into(), instance.into()));
+        self
+    }
+
+    /// A nonmodal, independently movable toplevel owned by another window.
+    #[cfg(windows)]
+    pub fn owned_by(mut self, owner: &WindowHost) -> Self {
+        self.parent = Some(owner.surface_handle());
+        self
+    }
+
+    pub fn build(self, event_loop: &ActiveEventLoop) -> Result<WindowHost, OsError> {
+        #[cfg(target_os = "linux")]
+        use winit::platform::wayland::ActiveEventLoopExtWayland;
+        let mut attributes = Window::default_attributes()
+            .with_title(self.title)
+            .with_decorations(self.resize_border.is_none())
+            .with_visible(false)
+            .with_transparent(self.transparent)
+            .with_inner_size(self.size);
+        #[cfg(target_os = "macos")]
+        if self.resize_border.is_some() {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes = attributes
+                .with_decorations(true)
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true)
+                .with_title_hidden(true);
+        }
+        if let Some(minimum) = self.minimum {
+            attributes = attributes.with_min_inner_size(minimum);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some((name, instance)) = self.application_id {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            attributes = if event_loop.is_wayland() {
+                WindowAttributesExtWayland::with_name(attributes, name, instance)
+            } else {
+                winit::platform::x11::WindowAttributesExtX11::with_name(attributes, name, instance)
+            };
+        }
+        #[cfg(windows)]
+        if let Some(parent) = &self.parent {
+            use winit::{
+                platform::windows::WindowAttributesExtWindows,
+                raw_window_handle::{HasWindowHandle, RawWindowHandle},
+            };
+            if let RawWindowHandle::Win32(handle) =
+                parent.window_handle().expect("live owner").as_raw()
+            {
+                attributes = attributes.with_owner_window(handle.hwnd.get());
+            }
+        }
+        let native = Arc::new(event_loop.create_window(attributes)?);
+        #[cfg(target_os = "linux")]
+        let compositor = if self.resize_border.is_some() && self.transparent {
+            crate::x11::Compositor::detect(&native)
+        } else {
+            None
+        };
+        Ok(WindowHost {
+            native,
+            native_drag: Cell::new(false),
+            #[cfg(target_os = "linux")]
+            size: self.size,
+            #[cfg(target_os = "linux")]
+            minimum: self.minimum,
+            resize_border: self.resize_border,
+            requested_transparency: self.transparent,
+            #[cfg(target_os = "linux")]
+            compositor,
+            client_gutter: 0.0,
+            last_title_press: Cell::new(None),
+            pending_move: Cell::new(None),
+            ime_purpose: Cell::new(None),
+            ime_rect: Cell::new(None),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DragSource {
+    Mouse,
+    Touch(u64),
+}
+
+pub struct WindowHost {
+    native: Arc<Window>,
+    #[cfg(target_os = "linux")]
+    size: LogicalSize<f32>,
+    #[cfg(target_os = "linux")]
+    minimum: Option<LogicalSize<f32>>,
+    resize_border: Option<ResizeBorder>,
+    requested_transparency: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) compositor: Option<crate::x11::Compositor>,
+    native_drag: Cell<bool>,
+    client_gutter: f32,
+    last_title_press: Cell<Option<(Instant, Vec2)>>,
+    pending_move: Cell<Option<(Vec2, f32, DragSource)>>,
+    ime_purpose: Cell<Option<ImePurpose>>,
+    ime_rect: Cell<Option<(Vec2, Vec2)>>,
+}
+
+/// A relative drag owns the native grab. Dropping it also handles cancellation
+/// and destruction of the active component.
+pub struct PointerLock {
+    window: Arc<Window>,
+    restore: LogicalPosition<f32>,
+    inset: f32,
+}
+
+impl PointerLock {
+    pub fn restore_at(&mut self, point: Vec2) {
+        self.restore = LogicalPosition::new(point.x + self.inset, point.y + self.inset);
+    }
+}
+
+impl Drop for PointerLock {
+    fn drop(&mut self) {
+        // Wayland accepts the position hint only while locked.
+        let _ = self.window.set_cursor_position(self.restore);
+        let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+        self.window.set_cursor_visible(true);
+    }
+}
+
+impl WindowHost {
+    pub fn lock_pointer(&self, point: Vec2) -> Option<PointerLock> {
+        // X11 supports confinement and raw XI2 motion, but not Locked.
+        self.native
+            .set_cursor_grab(CursorGrabMode::Locked)
+            .or_else(|_| self.native.set_cursor_grab(CursorGrabMode::Confined))
+            .ok()?;
+        self.native.set_cursor_visible(false);
+        let inset = self.inset();
+        Some(PointerLock {
+            window: self.native.clone(),
+            inset,
+            restore: LogicalPosition::new(point.x + inset, point.y + inset),
+        })
+    }
+
+    pub fn native(&self) -> &Window {
+        &self.native
+    }
+
+    pub fn surface_handle(&self) -> Arc<Window> {
+        self.native.clone()
+    }
+
+    /// Complete window setup once the renderer knows its surface alpha mode.
+    pub fn show(&mut self, transparent_surface: bool) {
+        if self.requested_transparency && !transparent_surface {
+            self.native.set_transparent(false);
+        }
+        #[cfg(target_os = "linux")]
+        if transparent_surface && self.has_exterior_frame() {
+            self.client_gutter = self.resize_border.map_or(0.0, ResizeBorder::width);
+            let margin = self.client_gutter * 2.0;
+            let outer = |size: LogicalSize<f32>| {
+                LogicalSize::new(size.width + margin, size.height + margin)
+            };
+            self.native.set_min_inner_size(self.minimum.map(outer));
+            let _ = self.native.request_inner_size(outer(self.size));
+        }
+        #[cfg(target_os = "linux")]
+        if transparent_surface && let Some(border) = self.resize_border {
+            use winit::platform::wayland::WindowExtWayland;
+            // Adwaita's outer shadow has 5px spread and 14px CSS blur radius.
+            self.native
+                .set_client_shadow(5 + 3 * 7, border.width().ceil() as u32);
+        }
+        self.sync_geometry();
+        self.native.set_visible(true);
+    }
+
+    /// Width occupied by native titlebar controls over the content, in logical units.
+    pub fn native_caption_inset(&self) -> Option<f32> {
+        #[cfg(target_os = "macos")]
+        {
+            self.resize_border?;
+            Some(if self.native.fullscreen().is_some() {
+                0.0
+            } else {
+                macos_caption_inset(&self.native).unwrap_or_default()
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_exterior_frame(&self) -> bool {
+        self.compositor
+            .as_ref()
+            .is_some_and(crate::x11::Compositor::supports_extents)
+    }
+
+    fn sync_geometry(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(compositor) = &self.compositor {
+            compositor.sync((f64::from(self.inset()) * self.native.scale_factor()).round() as u32);
+        }
+    }
+
+    /// A compositor can temporarily take keyboard focus for an interactive
+    /// move or resize. Keep the active chrome while it owns the pointer.
+    pub fn active(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::WindowExtWayland;
+            if let Some(active) = self.native.xdg_active() {
+                return active;
+            }
+        }
+        self.native_drag.get() || self.native.has_focus()
+    }
+
+    /// On Wayland every content-type update commits a text-input transaction.
+    /// Keep the active purpose per window, independent of paint and caret blink.
+    pub fn set_ime(&self, purpose: Option<ImePurpose>) {
+        let previous = self.ime_purpose.replace(purpose);
+        if previous == purpose {
+            return;
+        }
+        self.ime_rect.set(None);
+        if let Some(purpose) = purpose {
+            self.native.set_ime_purpose(purpose);
+        }
+        if previous.is_some() != purpose.is_some() {
+            self.native.set_ime_allowed(purpose.is_some());
+        }
+    }
+
+    pub fn ime_cursor(&self, origin: Vec2, size: Vec2) {
+        let rect = Some((origin, size));
+        if self.ime_rect.replace(rect) != rect {
+            self.native.set_ime_cursor_area(
+                LogicalPosition::new(origin.x, origin.y),
+                LogicalSize::new(size.x, size.y),
+            );
+        }
+    }
+
+    fn move_if_dragged(&self, source: DragSource, position: PhysicalPosition<f64>) {
+        if let Some((origin, threshold, owner)) = self.pending_move.get()
+            && owner == source
+            && (self.content_position(position) - origin)
+                .abs()
+                .max_element()
+                > threshold
+        {
+            self.pending_move.set(None);
+            self.last_title_press.set(None);
+            self.start_drag(source, None);
+        }
+    }
+
+    pub fn process_event(&self, event: &WindowEvent) {
+        match event {
+            WindowEvent::MouseInput { .. } => self.pending_move.set(None),
+            WindowEvent::Focused(false) | WindowEvent::Occluded(true) => {
+                self.pending_move.set(None);
+                self.last_title_press.set(None);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.move_if_dragged(DragSource::Mouse, *position)
+            }
+            WindowEvent::Touch(touch) => {
+                let source = DragSource::Touch(touch.id);
+                match touch.phase {
+                    TouchPhase::Moved => self.move_if_dragged(source, touch.location),
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        if self
+                            .pending_move
+                            .get()
+                            .is_some_and(|(_, _, owner)| owner == source)
+                        {
+                            self.pending_move.set(None);
+                        }
+                        self.native_drag.set(false);
+                    }
+                    TouchPhase::Started => {}
+                }
+            }
+            WindowEvent::Ime(winit::event::Ime::Enabled)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Focused(true) => self.ime_rect.set(None),
+            _ => {}
+        }
+        match event {
+            WindowEvent::Focused(true)
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::CursorEntered { .. }
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::Occluded(true) => self.native_drag.set(false),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.sync_geometry()
+            }
+            _ => {}
+        }
+    }
+
+    pub fn uses_client_shadow(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::WindowExtWayland;
+            self.has_exterior_frame() || self.native.client_shadow().is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    pub fn inset(&self) -> f32 {
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::WindowExtWayland;
+            if let Some(inset) = self.native.client_shadow() {
+                return inset as f32;
+            }
+        }
+        if self.native.is_maximized() || self.native.fullscreen().is_some() {
+            0.0
+        } else {
+            self.client_gutter
+        }
+    }
+
+    pub fn content_size(&self, surface_size: Vec2) -> Vec2 {
+        (surface_size - Vec2::splat(2.0 * self.inset())).max(Vec2::ZERO)
+    }
+
+    pub fn content_position(&self, point: PhysicalPosition<f64>) -> Vec2 {
+        let point = point.to_logical::<f32>(self.native.scale_factor());
+        Vec2::new(point.x, point.y) - Vec2::splat(self.inset())
+    }
+
+    pub fn apply(&self, command: Command) -> Outcome {
+        match command {
+            Command::Minimize => self.native.set_minimized(true),
+            Command::Maximize => self.native.set_maximized(!self.native.is_maximized()),
+            Command::Close => return Outcome::CloseRequested,
+        }
+        Outcome::Applied
+    }
+
+    fn resize_direction(&self, point: Vec2) -> Option<ResizeDirection> {
+        if cfg!(target_os = "macos")
+            || self.native.is_maximized()
+            || self.native.fullscreen().is_some()
+        {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::WindowExtWayland;
+            if self.requested_transparency && self.native.client_shadow() == Some(0) {
+                return None;
+            }
+        }
+        let size = self
+            .native
+            .inner_size()
+            .to_logical::<f32>(self.native.scale_factor());
+        let content = self.content_size(Vec2::new(size.width, size.height));
+        self.resize_border?.direction(point, content, self.inset())
+    }
+
+    fn start_drag(&self, source: DragSource, edge: Option<ResizeDirection>) -> bool {
+        let started = match source {
+            DragSource::Mouse => match edge {
+                Some(direction) => self.native.drag_resize_window(direction),
+                None => self.native.drag_window(),
+            }
+            .is_ok(),
+            #[cfg(target_os = "linux")]
+            DragSource::Touch(id) => {
+                use winit::platform::wayland::WindowExtWayland;
+                self.native.touch_drag(id, edge)
+            }
+            #[cfg(not(target_os = "linux"))]
+            DragSource::Touch(_) => false,
+        };
+        self.native_drag.set(started);
+        started
+    }
+
+    pub fn resize_from_edge(&self, point: Vec2, source: DragSource) -> bool {
+        self.resize_direction(point)
+            .is_some_and(|direction| self.start_drag(source, Some(direction)))
+    }
+
+    pub fn resize_cursor(&self, point: Vec2) -> Option<CursorIcon> {
+        use ResizeDirection::*;
+        Some(match self.resize_direction(point)? {
+            North | South => CursorIcon::NsResize,
+            West | East => CursorIcon::EwResize,
+            NorthWest | SouthEast => CursorIcon::NwseResize,
+            NorthEast | SouthWest => CursorIcon::NeswResize,
+        })
+    }
+
+    /// Starting the compositor grab on the first press swallows the release
+    /// on several window managers. Let clicks resolve before starting a move.
+    pub fn title_press(&self, point: Vec2, source: Option<DragSource>, config: Titlebar) {
+        let now = Instant::now();
+        if self.last_title_press.take().is_some_and(|(last, origin)| {
+            config.continues_click(now.duration_since(last), origin - point)
+        }) {
+            self.pending_move.set(None);
+            match config.action {
+                TitleAction::Maximize => {
+                    self.apply(Command::Maximize);
+                }
+                TitleAction::Minimize => {
+                    self.apply(Command::Minimize);
+                }
+                TitleAction::Menu => {
+                    self.native
+                        .show_window_menu(winit::dpi::LogicalPosition::new(
+                            point.x + self.inset(),
+                            point.y + self.inset(),
+                        ))
+                }
+                TitleAction::Lower => {
+                    #[cfg(target_os = "linux")]
+                    crate::x11::lower(&self.native);
+                }
+                TitleAction::None => {}
+            }
+        } else {
+            self.last_title_press.set(Some((now, point)));
+            self.arm_move(point, source, config);
+        }
+    }
+
+    pub fn arm_move(&self, point: Vec2, source: Option<DragSource>, config: Titlebar) {
+        self.pending_move
+            .set(source.map(|source| (point, config.drag_threshold, source)));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_caption_inset(window: &Window) -> Option<f32> {
+    use objc2_app_kit::{NSView, NSWindowButton};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // Winit lends the AppKit content view for the lifetime of the native window.
+    // Nori calls this from the window event thread.
+    let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
+    let window = view.window()?;
+    let right = [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ]
+    .into_iter()
+    .filter_map(|kind| window.standardWindowButton(kind))
+    .filter(|button| !button.isHidden())
+    .map(|button| {
+        let frame = view.convertRect_fromView(button.bounds(), Some(&button));
+        (frame.origin.x + frame.size.width) as f32
+    })
+    .fold(0.0, f32::max);
+    Some(right)
+}

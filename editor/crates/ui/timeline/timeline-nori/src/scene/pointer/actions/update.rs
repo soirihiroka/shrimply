@@ -1,18 +1,18 @@
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::scene::pointer) fn update_pointer_action(
     pos: Vec2,
     project: &Project,
-    _player_state: &SharedPlayerState,
     selection_state: &SharedSelectionState,
     runtime: &mut Scene,
-    width: f64,
-    timeline_width: f64,
-    height: f64,
-    track_content_height: f64,
-    duration_seconds: f64,
+    viewport: TrackViewport,
 ) {
+    let TrackViewport {
+        timeline_width,
+        height,
+        track_content_height,
+        duration_seconds,
+    } = viewport;
     let x = pos.x as f64;
     let y = pos.y as f64;
     let offset_x = x - runtime.view.drag_start_x;
@@ -96,15 +96,7 @@ pub(in crate::scene::pointer) fn update_pointer_action(
             );
         }
         DragMode::VerticalSliderMove => {
-            if vertical_scrollbar(
-                runtime.view,
-                width,
-                height,
-                track_content_height,
-                nori::slider::idle_state(),
-            )
-            .is_some()
-            {
+            if viewport.can_scroll_y() {
                 runtime.vertical_scrollbar.drag_by(offset_y, |value| {
                     runtime.view.scroll_y = value;
                 });

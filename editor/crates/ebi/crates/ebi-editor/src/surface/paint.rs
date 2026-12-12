@@ -251,8 +251,8 @@ fn draw_layout(
 }
 
 impl Editor {
-    fn palette(&self) -> Theme {
-        if self.dark { DARK } else { LIGHT }
+    pub fn set_caret_alpha(&mut self, alpha: f32) {
+        self.caret_alpha = alpha.clamp(0., 1.);
     }
 
     fn code_inset(&self) -> f32 {
@@ -265,12 +265,16 @@ impl Editor {
     }
 
     pub fn viewport(&mut self, width: f32, height: f32, dark: bool) {
+        self.themed_viewport(width, height, if dark { DARK } else { LIGHT });
+    }
+
+    pub fn themed_viewport(&mut self, width: f32, height: f32, palette: Theme) {
         self.surface_height = height;
         let height = (height - self.find_panel_height()).max(0.);
         let resized = self.width != width || self.height != height;
-        if self.width != width || self.dark != dark || (resized && self.is_script()) {
+        if self.width != width || self.palette != palette || (resized && self.is_script()) {
             self.width = width;
-            self.dark = dark;
+            self.palette = palette;
             self.layout = None;
         }
         self.height = height;
@@ -326,7 +330,7 @@ impl Editor {
     }
 
     fn draw_code(&mut self, canvas: &Canvas, ghost: Option<&str>) -> Result<(), String> {
-        let theme = self.palette();
+        let theme = self.palette;
         let inset = self.code_inset();
         if inset > 0.0 {
             fill(
@@ -458,7 +462,7 @@ impl Editor {
                     if text.is_empty() {
                         continue;
                     }
-                    let label = code_layout(text, &[], None, theme, self.dark);
+                    let label = code_layout(text, &[], None, theme, self.palette.dark);
                     canvas.save();
                     canvas.translate(offset);
                     inline_drawn = draw_layout(
@@ -473,7 +477,11 @@ impl Editor {
                     }
                 }
             }
-            fill(canvas, caret, theme.view_fg);
+            fill(
+                canvas,
+                caret,
+                theme.view_fg.alpha_multiply(self.caret_alpha),
+            );
         }
         canvas.restore();
         let gutter_drawn = self.draw_gutter(
@@ -522,7 +530,7 @@ impl Editor {
                         view_fg: foreground,
                         ..theme
                     },
-                    self.dark,
+                    self.palette.dark,
                 );
                 canvas.save();
                 canvas.translate(Vec2::new(
@@ -591,7 +599,7 @@ impl Editor {
                         ),
                         ..theme
                     },
-                    self.dark,
+                    self.palette.dark,
                 );
                 canvas.save();
                 canvas.translate(Vec2::new(
@@ -673,7 +681,7 @@ impl Editor {
         let field = self.buffer.find_input();
         let query = field.map_or("", |field| field.source());
         let caret = field.map_or(0, |field| field.caret_byte());
-        let layout = code_layout(query, &[], None, self.palette(), self.dark);
+        let layout = code_layout(query, &[], None, self.palette, self.palette.dark);
         let caret = Cursor::from_byte_index(&layout, caret, Affinity::Downstream);
         let scroll = (layout_rect(caret.geometry(&layout, CARET_WIDTH)).right()
             - (bounds.width() - 10.))
@@ -696,7 +704,7 @@ impl Editor {
     }
 
     fn draw_find(&mut self, canvas: &Canvas) -> Result<(), String> {
-        let theme = self.palette();
+        let theme = self.palette;
         let state = self.buffer.find_state();
         fill(
             canvas,
@@ -734,7 +742,7 @@ impl Editor {
                         fill(
                             canvas,
                             layout_rect(caret.geometry(&layout, CARET_WIDTH)),
-                            theme.view_fg,
+                            theme.view_fg.alpha_multiply(self.caret_alpha),
                         );
                     }
                 }
@@ -747,7 +755,7 @@ impl Editor {
                             view_fg: theme.view_fg.alpha_multiply(0.55),
                             ..theme
                         },
-                        self.dark,
+                        self.palette.dark,
                     );
                     draw_layout(canvas, &label, None, &mut self.glyphs)
                 } else {
@@ -802,7 +810,7 @@ impl Editor {
                     view_fg: color,
                     ..theme
                 },
-                self.dark,
+                self.palette.dark,
             );
             canvas.save();
             canvas.clip_rect(box_rect(bounds), rounded);
@@ -891,7 +899,7 @@ impl Editor {
     pub(super) fn layout(&mut self) -> &Layout<Color> {
         let revision = self.buffer.revision();
         if self.layout.is_none() || self.layout_revision != revision {
-            let palette = self.palette();
+            let palette = self.palette;
             let inset = (2.0 * self.code_inset()).max(CARET_WIDTH);
             let script = self.is_script();
             let wrap = self.word_wrap();
@@ -909,8 +917,9 @@ impl Editor {
                     .expect("source line")
                     .number;
                 let digits = "0".repeat(last.ilog10() as usize + 1);
-                self.gutter_width +=
-                    code_layout(&digits, &[], None, palette, self.dark).full_width() + INSET * 2.;
+                self.gutter_width += code_layout(&digits, &[], None, palette, self.palette.dark)
+                    .full_width()
+                    + INSET * 2.;
             }
             let width = self.width - self.gutter_width;
             let display = self.buffer.display();
@@ -921,7 +930,7 @@ impl Editor {
                     &display.highlights,
                     width,
                     palette,
-                    self.dark,
+                    self.palette.dark,
                 )
             };
             self.layout = Some(if script {
@@ -939,7 +948,8 @@ impl Editor {
         self.layout.as_ref().expect("editor layout")
     }
 
-    pub(super) fn scroll_extents(&mut self) -> ([f32; 2], [f32; 2]) {
+    /// Logical viewport and laid-out content sizes, accounting for scrollbar space.
+    pub fn scroll_extents(&mut self) -> ([f32; 2], [f32; 2]) {
         let width = self.width;
         let height = self.height;
         let script = self.is_script();
@@ -978,7 +988,7 @@ impl Editor {
 
     pub(super) fn scrollbars(&mut self) -> [Option<Scrollbar>; 2] {
         let (viewport, content) = self.scroll_extents();
-        let palette = self.palette();
+        let palette = self.palette;
         [Axis::Horizontal, Axis::Vertical].map(|axis| {
             let (index, width, height) = match axis {
                 Axis::Horizontal => (0, viewport[0], self.height),

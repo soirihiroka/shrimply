@@ -13,7 +13,7 @@ members = [
     "editor/crates/ika/crates/ika-wgpu",
     "editor/crates/nori",
     "editor/crates/nori-components",
-    "editor/crates/nori-desktop",
+    "vendor/nori-winit",
     "editor/crates/nori-frame",
     "editor/crates/nori-input",
     "editor/crates/nori-signals",
@@ -134,7 +134,7 @@ members = [
     "editor/crates/media/visual/3d/render-3d-metal",
 ]
 default-members = ["editor/crates/binaries/editor-gtk", "editor/crates/binaries/launcher-gtk"]
-exclude = ["core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
+exclude = ["external/winit", "target/winit", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
 version = "0.2.1"
@@ -144,7 +144,7 @@ shrimply-3dgs-shaders = { path = "editor/crates/media/visual/3d/3dgs/3dgs-shader
 ika = { path = "editor/crates/ika" }
 nori = { path = "editor/crates/nori" }
 nori-components = { path = "editor/crates/nori-components" }
-nori-desktop = { path = "editor/crates/nori-desktop" }
+nori-winit = { path = "vendor/nori-winit" }
 nori-frame = { path = "editor/crates/nori-frame" }
 nori-input = { path = "editor/crates/nori-input" }
 nori-signals = { path = "editor/crates/nori-signals" }
@@ -436,3 +436,6 @@ opt-level = 0
 
 [profile.dev.package.shrimply-launcher-gtk]
 opt-level = 0
+
+[patch.crates-io]
+winit = { path = "target/winit" }

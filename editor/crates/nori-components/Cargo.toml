@@ -12,6 +12,7 @@ lyon_path = "1"
 nori = { workspace = true, features = ["surface"] }
 nori-frame.workspace = true
 nori-input.workspace = true
+nori-signals.workspace = true
 nori-theme.workspace = true
 panko.workspace = true
 panko-geometry.workspace = true

@@ -312,7 +312,7 @@ gtk-components-showcase: native-deps
 	$(DEV_BUILD_ENV) $(CARGO) run -p $(GTK_COMPONENTS_DEMO_PACKAGE)
 
 ebi-check:
-	$(FFMPEG_RUNTIME_ENV) $(MAKE) -C editor/crates/ebi check CARGO="$(CARGO)"
+	$(HOST_MEDIA_ENV) $(MAKE) -C editor/crates/ebi check CARGO="$(CARGO)"
 
 ifeq ($(HOST_OS),Linux)
 ifeq ($(SHRIMPLY_FFMPEG_PREFIX),)
@@ -500,3 +500,10 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 .PHONY: gtk-components-showcase ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
 
 .PHONY: nori-build nori-release nori-check dev-nori nori-dev
+
+# The root workspace resolves the patched dependency even for metadata and fmt.
+.PHONY: prepare-winit
+prepare-winit:
+	@uv run --no-project --python 3.13 python packaging/winit.py
+
+build release fmt fmt-check lint test clean gtk-components-showcase appkit-check appkit-components-showcase appkit-release windows-package nori-check nori-build nori-release android-build android-check android-dependency-check: | prepare-winit

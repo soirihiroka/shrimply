@@ -93,13 +93,6 @@ impl InspectorHost for State {
     fn format_date(seconds: i64) -> Option<String> {
         info::format_date(seconds)
     }
-
-    fn analysis_backend() -> shrimply_inspector_core::InspectorAnalysisBackend {
-        shrimply_inspector_core::InspectorAnalysisBackend::default()
-            .camera(shrimply_preview_render_metal::camera_reconstruction::analyze)
-            .transparent_fill(shrimply_preview_render_metal::transparent_fill_analysis::analyze)
-            .visual_cache(shrimply_preview_render_metal::modifier_cache::bake)
-    }
 }
 
 struct CardBody {

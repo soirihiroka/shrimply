@@ -1,7 +1,6 @@
 use super::*;
 use crate::app::{LauncherScreen, ProjectRow, SourceRow, TextField};
 use nori::virtual_list::VirtualList;
-use nori_ui::text_entry::EntryStyle;
 use nori_ui::{
     ButtonColor, ButtonVariant, Label, ListItem, Theme as _,
     layout::{Item, row},
@@ -11,7 +10,7 @@ use std::sync::LazyLock;
 
 mod layout;
 
-use layout::{ACTION_SIZE, CARD_GAP, TOOL_GAP};
+use layout::{CARD_GAP, TOOL_GAP};
 pub use layout::{Layout, PROJECT_ROW, SOURCE_ROW};
 
 pub(super) struct Context {
@@ -25,37 +24,44 @@ pub(super) fn draw(
     Context { layout, title }: Context,
 ) {
     let LauncherScreen {
-        content,
+        project_rows,
+        source_rows,
         projects,
         sources,
         search,
         refresh_indicator,
+        toolbar_layer,
+        sidebar_layer,
+        project_layer,
         ..
     } = screen;
-    let refreshing = refresh_indicator.get();
-    content.with(|content| {
-        ui.draw(
-            |ui: &mut Ui<'_>, _| sidebar(ui, layout, sources, &content.sources),
-            layout.sidebar,
-        );
-        ui.draw(
-            |ui: &mut Ui<'_>, _| toolbar(ui, layout, title, search),
-            layout.search,
-        );
-        ui.draw(
-            |ui: &mut Ui<'_>, _| {
-                project_list(
-                    ui,
-                    layout.projects,
-                    projects,
-                    &content.projects,
-                    search.text().is_empty(),
-                    refreshing,
-                )
-            },
-            layout.projects,
-        );
+    let style = ui.theme.style;
+    sidebar_layer.draw(
+        ui,
+        layout.sidebar,
+        (style, layout.logo, sources.offset()),
+        |ui, _| source_rows.with(|rows| sidebar(ui, layout, sources, rows)),
+    );
+    let area = Rect::from_min_max(
+        title.min.min(layout.search.min),
+        title.max.max(layout.open.max),
+    );
+    toolbar_layer.draw(ui, area, (style, title, search.revision()), |ui, _| {
+        toolbar(ui, layout, title, search);
     });
+    projects.set_scroll_behavior(ui.theme.scroll_behavior());
+    ui.controls.animating |= projects.advance_overscroll();
+    let empty = search.text().is_empty();
+    project_layer.draw(
+        ui,
+        layout.projects,
+        (style, projects.offset(), projects.overscroll(), empty),
+        |ui, bounds| {
+            project_rows.with(|rows| {
+                project_list(ui, bounds, projects, rows, empty, refresh_indicator.get())
+            })
+        },
+    );
 }
 
 fn sidebar(
@@ -65,12 +71,6 @@ fn sidebar(
     sources: &[SourceRow],
 ) {
     let colors = ui.theme.colors;
-    let sidebar = layout.sidebar;
-    ui.painter.rect_filled(sidebar, 0.0, colors.sidebar_bg);
-    ui.painter.line_segment(
-        [vec2(sidebar.right(), 0.0), sidebar.max],
-        Stroke::new(1.0, colors.sidebar_border),
-    );
     static LOGO: LazyLock<ika::svg::Svg> = LazyLock::new(|| {
         ika::svg::Svg::parse(
             ika::icons::svg("dev.shrimply.Shrimply")
@@ -92,13 +92,11 @@ fn sidebar(
         );
     }
     if layout.compact {
-        icon_button(
-            ui,
+        ui.draw(
+            Button::new("Project Sources", Action::Sources)
+                .style(ButtonStyle::TEXT)
+                .child(Icon::new("view-grid-symbolic")),
             layout.source_picker,
-            "Project Sources",
-            "view-grid-symbolic",
-            Action::Sources,
-            ButtonStyle::TEXT,
         );
     } else {
         let cells = source_scroll.cells(layout.sources, sources.len(), SOURCE_ROW, 2.0, 0.0);
@@ -139,13 +137,11 @@ fn sidebar(
                 });
         }
     }
-    icon_button(
-        ui,
+    ui.draw(
+        Button::new("Settings", Action::Settings)
+            .style(ButtonStyle::TEXT)
+            .child(Icon::new("applications-system-symbolic")),
         layout.settings,
-        "Settings",
-        "applications-system-symbolic",
-        Action::Settings,
-        ButtonStyle::TEXT,
     );
 }
 
@@ -166,71 +162,29 @@ fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField)
     );
 
     let field = layout.search;
-    let has_text = !search.text().is_empty();
-    let foreground = colors.window_fg;
-    let dim = foreground.alpha_multiply(0.65);
-    let focused = ui.controls.focused() == Some(Action::Search);
-    let field_bg = if ui.theme.style == shrimply_components_nori::theme::Style::Adwaita {
-        foreground.alpha_multiply(0.10)
-    } else {
-        colors.card_bg
-    };
-    let field_radius = (ui.theme.radius * 2.0 / 3.0).min(ACTION_SIZE * 0.5);
-    ui.painter.rect_filled(field, field_radius, field_bg);
-    if !focused && ui.theme.bordered_surfaces {
-        ui.painter.rect_stroke(
-            field,
-            field_radius,
-            Stroke::new(1.0, colors.headerbar_border),
-            StrokeKind::Inside,
-        );
-    }
-    Button::new("Search Projects", Action::Search).draw_with(ui, field, |painter, _, _| {
-        icon(
-            painter,
-            "system-search-symbolic",
-            layout.search_icon.center(),
-            ICON_SIZE,
-            dim,
-        );
-        search.draw(
-            painter,
-            layout.search_text,
-            EntryStyle {
-                placeholder: "Search Projects",
-                focused,
-                foreground,
-                selection_bg: colors.accent_bg,
-                selection_fg: colors.accent_fg,
-            },
-        );
-    });
-    if has_text {
-        icon_button(
+    nori_ui::TextField::new(search)
+        .placeholder("Search Projects")
+        .show_search(
             ui,
-            layout.clear_search,
-            "Clear Search",
-            "edit-clear-symbolic",
+            field,
+            Action::Search,
             Action::ClearSearch,
-            ButtonStyle::TEXT,
+            "Search Projects",
         );
-    }
     ui.draw(
-        IconButton::new(
-            "list-add-symbolic",
-            Button::new("Create Project", Action::NewProject)
-                .variant(ButtonVariant::Contained)
-                .color(ButtonColor::Primary),
-        ),
+        Button::new("Create Project", Action::NewProject)
+            .radius(nori_ui::button::Radius::Full)
+            .variant(ButtonVariant::Contained)
+            .color(ButtonColor::Primary)
+            .child(Icon::new("list-add-symbolic")),
         layout.create,
     );
-    icon_button(
-        ui,
+    ui.draw(
+        Button::new("Open Project", Action::OpenProject)
+            .radius(nori_ui::button::Radius::Full)
+            .style(ButtonStyle::SURFACE)
+            .child(Icon::new("document-open-symbolic")),
         layout.open,
-        "Open Project",
-        "document-open-symbolic",
-        Action::OpenProject,
-        ButtonStyle::SURFACE,
     );
 }
 
@@ -242,13 +196,8 @@ fn project_list(
     search_empty: bool,
     refreshing: bool,
 ) {
-    let canvas = ui.painter.canvas();
-    canvas.save();
-    canvas.clip_rect(ika_rect(list), Corners::Round(0.0));
     let count = projects.len();
     let behavior = ui.theme.scroll_behavior();
-    scroll.set_scroll_behavior(behavior);
-    ui.controls.animating |= scroll.advance_overscroll();
     let pull = scroll.pull_progress();
     let overscroll = scroll.overscroll();
     let pull_space = if behavior.displace_content {
@@ -278,11 +227,11 @@ fn project_list(
         ui.draw(
             ListItem::new(&project.title, Action::Project(index))
                 .subtitle(&project.subtitle)
-                .start_icon(project.icon)
-                .trailing(IconButton::new(
-                    "view-more-symbolic",
-                    Button::new("Project Options", Action::ProjectOptions(index)),
-                ))
+                .leading(Icon::new(project.icon))
+                .trailing(
+                    Button::new("Project Options", Action::ProjectOptions(index))
+                        .child(Icon::new("view-more-symbolic")),
+                )
                 .clip_to(list),
             card,
         );
@@ -297,5 +246,4 @@ fn project_list(
             list,
         );
     }
-    canvas.restore();
 }

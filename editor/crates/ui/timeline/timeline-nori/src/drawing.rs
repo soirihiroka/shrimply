@@ -1,6 +1,6 @@
 use super::*;
 use ika::draw::Corners;
-use nori::{scrollbar::Scrollbar, surface::Background};
+use nori::surface::Background;
 
 #[path = "drawing/items.rs"]
 mod clip_items;
@@ -23,18 +23,15 @@ use track_controls::{draw_track_label_pane, track_kind_label_color};
 use tracks::draw_tracks;
 
 pub struct TimelineInput<'a, 'b> {
+    pub scratch: nori_ui::frame::FrameScratch<'a>,
     pub painter: &'a TimelinePainter<'a>,
     pub project: &'a Project,
-    pub playback_performance: &'a playback_performance::Snapshot,
-    pub current_time: Time,
-    pub collaborators: &'a [shrimply_player_core::Collaborator],
     pub waveforms: &'a WaveformMap,
     pub waveform_demand: &'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>,
     pub beats: &'a BeatMap,
     pub beat_grid_enabled: bool,
     pub selected_items: &'a [ItemKey],
     pub selected_nested_items: &'a [crate::project::ItemAddress],
-    pub selected_item_addresses: &'a [crate::project::ItemAddress],
     pub selected_tracks: &'a [crate::project::TrackAddress],
     pub selected_gap: Option<TrackGap>,
     pub ruler_backdrop: crate::scene::RulerBackdrop,
@@ -58,30 +55,21 @@ pub struct TimelineInput<'a, 'b> {
     pub width: f64,
     pub height: f64,
     pub timeline_width: f64,
-    pub frame_step_seconds: f64,
     pub animation_seconds: f64,
     pub waveform_chunks_per_second: u32,
-    pub accent_color: Color,
-    pub overscroll: Option<(TimelineOverscrollEdge, f64)>,
-    pub horizontal_scrollbar: Option<Scrollbar>,
-    pub vertical_scrollbar: Option<Scrollbar>,
-    pub software_cursor: Option<&'a TimelineSoftwareCursor>,
 }
 
-pub fn draw_timeline(input: TimelineInput<'_, '_>) {
+pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     let TimelineInput {
+        scratch,
         painter,
         project,
-        playback_performance,
-        current_time,
-        collaborators,
         waveforms,
         waveform_demand,
         beats,
         beat_grid_enabled,
         selected_items,
         selected_nested_items,
-        selected_item_addresses,
         selected_tracks,
         selected_gap,
         track_control_draw,
@@ -105,25 +93,11 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         width,
         height,
         timeline_width,
-        frame_step_seconds,
         animation_seconds,
         waveform_chunks_per_second,
-        accent_color,
-        overscroll,
-        horizontal_scrollbar,
-        vertical_scrollbar,
-        software_cursor,
     } = input;
     let timeline_x = timeline_x(view);
     let content_height = height.max(0.0);
-    let visible_track_height = (height - RULER_HEIGHT).max(0.0);
-    let track_clip = rect(
-        timeline_x,
-        RULER_HEIGHT,
-        timeline_width,
-        visible_track_height,
-    );
-
     let theme = crate::theme::current();
     use crate::scene::RulerBackdrop;
     let scrolled = view.scroll_y > 0.0;
@@ -174,7 +148,7 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         track_top..content_height,
     );
 
-    {
+    let waveform_animating = {
         let rows = visible_row_range(view, track_top..content_height);
         let track_painter = painter.with_clip_rect(rect(
             timeline_x,
@@ -182,7 +156,10 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
             timeline_width,
             content_height - track_top,
         ));
+        let batch = std::cell::RefCell::new(WaveformBatch::default());
         let draw = TimelineDraw {
+            scratch,
+            batch: &batch,
             painter: &track_painter,
             waveforms,
             waveform_demand: Some(waveform_demand),
@@ -286,7 +263,8 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         if let Some(cut) = cut_preview {
             draw_cut_preview(draw.painter, project, view, cut, timeline_x, timeline_width);
         }
-    }
+        batch.borrow().animating
+    };
 
     if blur_ruler {
         const BLUR_SIGMA: f32 = 9.0;
@@ -317,63 +295,10 @@ pub fn draw_timeline(input: TimelineInput<'_, '_>) {
         );
     }
     ruler.draw_labels(&painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, RULER_HEIGHT)));
-    draw_performance_ranges(
-        painter,
-        playback_performance,
-        view,
-        timeline_x,
-        timeline_width,
-    );
-
-    if scrolled && matches!(ruler_backdrop, RulerBackdrop::ScrollShadow) {
-        ruler::draw_scroll_shadow(painter, width, theme.shade);
-    }
-
-    let playhead_x = time_to_x(current_time.as_secs_f64(), timeline_x, view);
-    let playhead_clip = rect(timeline_x, 0.0, timeline_width, content_height);
-    {
-        let playhead_painter = painter.with_clip_rect(playhead_clip);
-        draw_collaborators(
-            &playhead_painter,
-            project,
-            collaborators,
-            selected_item_addresses,
-            selected_tracks,
-            view,
-            track_clip,
-        );
-        draw_playhead(
-            &playhead_painter,
-            playhead_x,
-            frame_width(view, frame_step_seconds),
-            content_height,
-            accent_color,
-        );
-    }
-    if let Some((edge, distance)) = overscroll {
-        draw_timeline_overscroll(
-            painter,
-            timeline_x,
-            timeline_width,
-            content_height,
-            edge,
-            distance,
-        );
-    }
-    for scrollbar in [vertical_scrollbar, horizontal_scrollbar]
-        .into_iter()
-        .flatten()
-    {
-        shrimply_components_nori::draw_scrollbar(painter.canvas(), scrollbar);
-    }
-    if let Some(software_cursor) = software_cursor {
-        software_cursor
-            .cursor
-            .draw(painter.canvas(), software_cursor.position);
-    }
+    waveform_animating
 }
 
-fn draw_performance_ranges(
+pub(crate) fn draw_performance_ranges(
     painter: &TimelinePainter,
     snapshot: &playback_performance::Snapshot,
     view: TimelineViewState,
@@ -382,52 +307,38 @@ fn draw_performance_ranges(
 ) {
     let painter = painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, RULER_HEIGHT));
     let y = RULER_HEIGHT - PERFORMANCE_MARKER_HEIGHT;
-    for range in &snapshot.visual_ranges {
-        draw_performance_range(
-            &painter,
-            range.start,
-            range.end,
-            view,
-            timeline_x,
-            y,
-            crate::theme::current()
-                .view_fg
-                .alpha_multiply(PERFORMANCE_VISUAL_ALPHA),
-        );
+    let draw = |start: Time, end: Time, color| {
+        let left = time_to_x(start.as_secs_f64(), timeline_x, view);
+        let right = time_to_x(end.as_secs_f64(), timeline_x, view);
+        if right > left {
+            painter.rect_filled(
+                rect(left, y, (right - left).max(1.0), PERFORMANCE_MARKER_HEIGHT),
+                0,
+                color,
+            );
+        }
+    };
+    let visual = crate::theme::current()
+        .view_fg
+        .alpha_multiply(PERFORMANCE_VISUAL_ALPHA);
+    for range in crate::math::visible_markers(&snapshot.visual_ranges, view, timeline_width, |r| {
+        (r.start, r.end)
+    }) {
+        draw(range.start, range.end, visual);
     }
+    let ranges =
+        crate::math::visible_markers(&snapshot.performance_ranges, view, timeline_width, |r| {
+            (r.start, r.end)
+        });
+    // Slower frames take precedence when subpixel ranges share a pixel.
     for (level, color) in [
         (playback_performance::PerformanceLevel::Fast, Color::GREEN3),
         (playback_performance::PerformanceLevel::Low, Color::YELLOW3),
         (playback_performance::PerformanceLevel::Slow, Color::RED3),
     ] {
-        for range in snapshot
-            .performance_ranges
-            .iter()
-            .filter(|range| range.level == level)
-        {
-            draw_performance_range(&painter, range.start, range.end, view, timeline_x, y, color);
+        for range in ranges.iter().filter(|range| range.level == level) {
+            draw(range.start, range.end, color);
         }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_performance_range(
-    painter: &TimelinePainter,
-    start: Time,
-    end: Time,
-    view: TimelineViewState,
-    timeline_x: f64,
-    y: f64,
-    color: Color,
-) {
-    let left = time_to_x(start.as_secs_f64(), timeline_x, view);
-    let right = time_to_x(end.as_secs_f64(), timeline_x, view);
-    if right > left {
-        painter.rect_filled(
-            rect(left, y, (right - left).max(1.0), PERFORMANCE_MARKER_HEIGHT),
-            0,
-            color,
-        );
     }
 }
 
@@ -463,7 +374,7 @@ fn draw_selected_gap(
     );
 }
 
-fn draw_timeline_overscroll(
+pub(crate) fn draw_timeline_overscroll(
     painter: &TimelinePainter,
     timeline_x: f64,
     timeline_width: f64,
@@ -518,7 +429,7 @@ fn draw_selection(
     );
 }
 
-fn draw_collaborators(
+pub(crate) fn draw_collaborators(
     painter: &TimelinePainter,
     project: &Project,
     collaborators: &[shrimply_player_core::Collaborator],
@@ -617,14 +528,4 @@ fn draw_collaborators(
         };
         crate::paint::draw_label(painter, name_bounds, &name, Color::BLACK);
     }
-}
-
-fn draw_playhead(
-    painter: &TimelinePainter,
-    playhead_x: f64,
-    frame_width: f64,
-    height: f64,
-    color: Color,
-) {
-    crate::paint::draw_playhead(painter, playhead_x, frame_width, height, color);
 }

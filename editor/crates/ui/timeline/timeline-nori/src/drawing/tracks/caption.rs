@@ -32,7 +32,7 @@ pub fn draw(input: TrackDrawInput<'_>, first_visible_row: usize, last_visible_ro
             y,
             timeline_width,
         );
-        let mut tiny_items = TinyItems::new(timeline_x, timeline_width);
+        let mut tiny_items = TinyItems::new(input.scratch, timeline_x, timeline_width);
         for (index, item) in timeline_search::overlapping_disjoint(
             &track.items,
             input.visible_times.0,

@@ -29,6 +29,10 @@ impl<'a> FrameScratch<'a> {
         self.0.alloc(value)
     }
 
+    pub fn slice<T: Copy>(self, len: usize, value: T) -> &'a mut [T] {
+        self.0.alloc_slice_fill_copy(len, value)
+    }
+
     pub fn text(self, value: &str) -> &'a str {
         self.0.alloc_str(value)
     }

@@ -30,6 +30,3 @@ panko-core.workspace = true
 shrimply-components-nori = { workspace = true }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-shrimply-preview-render-vulkan.workspace = true

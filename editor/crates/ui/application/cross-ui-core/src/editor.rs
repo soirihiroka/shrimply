@@ -116,6 +116,7 @@ pub struct SessionUpdate {
 }
 
 pub struct EditorSession {
+    history_supported: bool,
     editing: RefCell<Option<attached::Editor>>,
     pub project: Rc<RefCell<Project>>,
     pub player_state: player_state::SharedPlayerState,
@@ -136,7 +137,27 @@ pub struct EditorSession {
         RefCell<Option<shrimply_editing_runtime::live_recording::LiveRecordingCoordinator>>,
 }
 
+pub fn connect_audio(
+    project: &Rc<RefCell<Project>>,
+    player_state: &player_state::SharedPlayerState,
+    audio_levels: shrimply_audio_engine::SharedAudioLevels,
+) -> Result<Rc<shrimply_audio_engine::AudioPlayer>, String> {
+    let audio_player = Rc::new(shrimply_audio_engine::AudioPlayer::new(
+        &project.borrow(),
+        audio_levels,
+    )?);
+    player_state::connect_audio_playback(project, player_state, &audio_player);
+    Ok(audio_player)
+}
+
 impl EditorSession {
+    pub fn project_location(&self) -> (&'static str, Option<crate::history::SharedWorkspace>) {
+        match crate::history::SharedWorkspace::open(&project::active_project_path()) {
+            Ok(Some(workspace)) => ("Host", self.history_supported.then_some(workspace)),
+            _ => ("Project File", None),
+        }
+    }
+
     pub fn rename_project(&self, name: &str) -> Result<(), String> {
         self.project.borrow_mut().rename(name)
     }
@@ -232,11 +253,7 @@ impl EditorSession {
         shrimply_blender_core::set_binary(preference.blender_binary);
         shrimply_audio_engine::pneuma::set_server_url(&preference.compute_server_url);
         let audio_levels = Arc::new(shrimply_audio_engine::AudioLevels::default());
-        let audio_player = Rc::new(shrimply_audio_engine::AudioPlayer::new(
-            &project.borrow(),
-            audio_levels.clone(),
-        )?);
-        player_state::connect_audio_playback(&project, &player_state, &audio_player);
+        let audio_player = connect_audio(&project, &player_state, audio_levels.clone())?;
         let commit_status = Rc::new(RefCell::new(project::CommitStatus::Idle));
         let current_commit_status = commit_status.clone();
         let title_dirty = Rc::new(Cell::new(true));
@@ -258,6 +275,9 @@ impl EditorSession {
             forced,
         )?;
         Ok(Self {
+    history_supported: !forced.iter().any(|mismatch| {
+        matches!(mismatch, VersionMismatch::Remote { service, .. } if !service.supports_history())
+    }),
             editing: RefCell::new(Some(editing)),
             project,
             player_state,

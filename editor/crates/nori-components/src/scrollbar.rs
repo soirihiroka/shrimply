@@ -41,3 +41,39 @@ impl<A, T: Theme> Component<A, T> for ScrollViewBar {
         });
     }
 }
+
+impl<A, T: crate::Theme> crate::Component<A, T> for &crate::AutoScroll {
+    fn draw(self, frame: &mut crate::Frame<'_, A, T>, marker: crate::canvas::Rect) {
+        use crate::{
+            ScrollAxes,
+            canvas::{Rect, Stroke, StrokeKind, Vec2, vec2},
+        };
+        let colors = frame.colors();
+        let center = marker.center();
+        let radius = marker.size().min_element() / 2.;
+        frame.painter.rect_filled(marker, radius, colors.dialog);
+        frame.painter.rect_stroke(
+            marker,
+            radius,
+            Stroke::new(1., colors.border),
+            StrokeKind::Inside,
+        );
+        let arrow = |symbol, offset| {
+            crate::icon(
+                &frame.painter,
+                symbol,
+                Rect::from_center_size(center + offset, Vec2::splat(10.)),
+                colors.on_dialog,
+            )
+        };
+        if self.axes() != ScrollAxes::Horizontal {
+            arrow("pan-up-symbolic", vec2(0., -7.));
+            arrow("pan-down-symbolic", vec2(0., 7.));
+        }
+        if self.axes() != ScrollAxes::Vertical {
+            arrow("pan-start-symbolic", vec2(-7., 0.));
+            arrow("pan-end-symbolic", vec2(7., 0.));
+        }
+        frame.painter.circle_filled(center, 1.5, colors.on_dialog);
+    }
+}

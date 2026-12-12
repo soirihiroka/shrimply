@@ -546,9 +546,6 @@ impl Controller {
             );
         }
         let Some(prepared) = self.provider.as_mut() else {
-            if matches!(event, PointerEvent::Begin(_)) {
-                self.sequence = PointerSequence::Suppressed;
-            }
             return PreviewResponse::IGNORED;
         };
         if matches!(event, PointerEvent::Begin(_)) {
@@ -580,7 +577,8 @@ impl Controller {
             self.live_base_pending = false;
         }
         self.frame_pending |= response.redraw;
-        if terminal {
+        // An ignored press bubbles to the host and may never send us a release.
+        if terminal || matches!(event, PointerEvent::Begin(_)) && !response.handled {
             self.sequence = PointerSequence::Idle;
             self.pointer_input = None;
             self.pointer_moved = false;

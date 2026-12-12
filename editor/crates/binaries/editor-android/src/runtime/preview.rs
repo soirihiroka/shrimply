@@ -3,7 +3,7 @@ use super::Runtime;
 use serde_json::{Value, json};
 use shrimply_player_core as player;
 use shrimply_preview_interaction_nori::surface::{
-    Clock, Configuration, PointerEvent, PointerInput, PointerSample, PreviewResponse,
+    Clock, Configuration, Event, PointerEvent, PointerInput, PointerSample, PreviewResponse,
 };
 
 impl Runtime {
@@ -135,32 +135,21 @@ impl Runtime {
     }
 
     fn preview_paint_controls(&self) -> Value {
-        use shrimply_project_document::project::{VideoItemContent, generated_item_time};
         let Some(project) = self.backend.shared_project() else {
             return Value::Null;
         };
         let project = project.borrow();
-        let Some(address) = self
-            .timeline
-            .as_ref()
-            .and_then(|scene| scene.focused_video_address())
-        else {
+        let Some((item, paint, time)) = shrimply_preview_interaction_nori::surface::selected_paint(
+            &project,
+            self.timeline
+                .as_ref()
+                .and_then(|scene| scene.focused_video_address()),
+            player::current_time(&self.player),
+        ) else {
             return Value::Null;
         };
-        let Some(item) = project.video_item(&address) else {
-            return Value::Null;
-        };
-        let VideoItemContent::Paint(paint) = &item.content else {
-            return Value::Null;
-        };
-        let Some(sequence_time) =
-            project.timeline_time_to_sequence(&address.track(), player::current_time(&self.player))
-        else {
-            return Value::Null;
-        };
-        let time = generated_item_time(item, sequence_time).unwrap_or(panko_core::Time::ZERO);
         let model = self.preview_interaction.paint_toolbar(paint, time);
-        let buttons = model.buttons.into_iter().map(|button| {
+        let buttons = model.buttons.iter().map(|button| {
             let editor = (button.action == shrimply_preview_interaction_nori::surface::paint_toolbar::Action::Size).then(||json!({"label":model.size.label,"value":model.size.value,"minimum":model.size.minimum,"maximum":model.size.maximum,"step":model.size.step}));
             json!({"label":button.label,"icon":button.icon,"text":button.text,"color":button.color,"active":button.active,"separator":button.separator,"editor":editor,
                 "command":{"op":"preview_paint","project_path":self.backend.path(),"item":item.id.to_string(),"action":button.action.id()}})
@@ -317,49 +306,13 @@ impl Runtime {
         self.preview_size = size;
         let output = {
             let mut project = project.borrow_mut();
-            match event {
-                Event::Pointer(event) => {
-                    shrimply_preview_interaction_nori::surface::TouchResponse {
-                        response: self.preview_interaction.pointer(
-                            &mut project,
-                            selected.as_ref(),
-                            clock,
-                            configuration,
-                            event,
-                        )?,
-                        ..Default::default()
-                    }
-                }
-                Event::Keyboard(event) => {
-                    shrimply_preview_interaction_nori::surface::TouchResponse {
-                        response: self.preview_interaction.keyboard(
-                            &mut project,
-                            selected.as_ref(),
-                            clock,
-                            configuration,
-                            event,
-                        )?,
-                        ..Default::default()
-                    }
-                }
-                Event::Touch(changes) => self.preview_interaction.touch(
-                    &mut project,
-                    selected.as_ref(),
-                    clock,
-                    configuration,
-                    changes,
-                )?,
-                Event::Prepare => shrimply_preview_interaction_nori::surface::TouchResponse {
-                    response: self.preview_interaction.prepare_overlay(
-                        &mut project,
-                        selected.as_ref(),
-                        clock,
-                        configuration,
-                        self.preview_density,
-                    )?,
-                    ..Default::default()
-                },
-            }
+            self.preview_interaction.dispatch(
+                &mut project,
+                selected.as_ref(),
+                clock,
+                configuration,
+                event,
+            )?
         };
         let changed = self.apply_preview_response(output.response)?;
         if let Some(redo) = output.history {
@@ -420,7 +373,13 @@ impl Runtime {
         density: f32,
     ) -> Result<(), String> {
         self.preview_density = density;
-        self.dispatch_preview(size, Event::Prepare).map(|_| ())
+        self.dispatch_preview(
+            size,
+            Event::Prepare {
+                pixel_scale: self.preview_density,
+            },
+        )
+        .map(|_| ())
     }
 
     pub fn cancel_preview_edit(&mut self) -> Result<bool, String> {
@@ -430,13 +389,6 @@ impl Runtime {
         let response = self.preview_interaction.cancel(&mut project.borrow_mut());
         self.apply_preview_response(response)
     }
-}
-
-enum Event<'a> {
-    Pointer(PointerEvent<'a>),
-    Keyboard(shrimply_preview_interaction_nori::surface::KeyboardEvent),
-    Touch(&'a [shrimply_components_nori::input::TouchChange]),
-    Prepare,
 }
 
 pub(super) struct Menu {

@@ -58,7 +58,7 @@ pub fn image_sample_point(size: [u32; 2], position: [f64; 2], delta: [i32; 2]) -
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ColorSelection {
     Plane,
     Hue,

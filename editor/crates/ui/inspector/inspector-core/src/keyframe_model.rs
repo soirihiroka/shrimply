@@ -13,15 +13,7 @@ use crate::keyframe_graph::{KeyframeGraph, KeyframePoint, RawSegment};
 
 pub const KEYFRAME_CLIPBOARD_MARKER: &str = "shrimply keyframes";
 
-pub fn graph_snapping(
-    preferences: &shrimply_editor_state::preferences::SharedPreferences,
-) -> (bool, f64) {
-    let preferences = shrimply_editor_state::preferences::snapshot(preferences);
-    (
-        preferences.timeline_magnet == "true",
-        f64::from(preferences.timeline_snap_radius_px),
-    )
-}
+pub use shrimply_editor_state::preferences::timeline_snapping as graph_snapping;
 
 #[derive(Clone)]
 pub struct KeyframeClipboard {

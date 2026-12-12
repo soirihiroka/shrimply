@@ -8,16 +8,6 @@ pub struct EventSender<T> {
     wake: Option<Wake>,
 }
 
-impl<T> Clone for EventSender<T> {
-    fn clone(&self) -> Self {
-        Self {
-            sender: self.sender.clone(),
-            latest: self.latest.clone(),
-            wake: self.wake.clone(),
-        }
-    }
-}
-
 impl<T> EventSender<T> {
     pub(super) fn channel(capacity: usize, wake: Option<Wake>) -> (Self, EventReceiver<T>) {
         let (sender, receiver) = mpsc::sync_channel(capacity);

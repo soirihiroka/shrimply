@@ -32,6 +32,8 @@ pub enum Command {
         #[serde(default)]
         secondary: bool,
         #[serde(default)]
+        middle: bool,
+        #[serde(default)]
         clicks: u8,
     },
     Drag {
@@ -39,6 +41,8 @@ pub enum Command {
         delta: [f32; 2],
         #[serde(default)]
         touch: bool,
+        #[serde(default)]
+        middle: bool,
     },
     Scroll {
         target: Target,
@@ -46,6 +50,10 @@ pub enum Command {
     },
     Press {
         key: String,
+    },
+    Preedit {
+        text: String,
+        cursor: Option<(usize, usize)>,
     },
     Type {
         text: String,
@@ -61,10 +69,20 @@ fn wait_timeout() -> u64 {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(try_from = "Value")]
 pub enum Target {
     Selector(String),
     Point([f32; 2]),
+}
+
+impl TryFrom<Value> for Target {
+    type Error = serde_json::Error;
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::String(id) => Ok(Self::Selector(id)),
+            coordinates => serde_json::from_value(coordinates).map(Self::Point),
+        }
+    }
 }
 
 pub fn listen(proxy: EventLoopProxy<Event>) {

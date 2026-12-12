@@ -1,0 +1,160 @@
+use super::*;
+
+pub(super) struct Child {
+    id: WindowId,
+    ui: Box<WindowState>,
+    // A color picker edits its parent's screen. A revision owns its screen.
+    screen: Option<Screen>,
+}
+
+impl WindowState {
+    pub(super) fn is_picker(&self) -> bool {
+        self.dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.picker.is_some())
+    }
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.dialog
+            .as_ref()
+            .and_then(|dialog| dialog.settings_slider.fade_deadline())
+            .into_iter()
+            .chain(self.controls.next_redraw())
+            .min()
+    }
+}
+
+impl App {
+    pub(super) fn window_closed(&self) -> bool {
+        self.ui.closed
+            || self.ui.presenter.is_some()
+                && !self.ui.is_picker()
+                && !matches!(self.screen, Screen::Revision(_))
+    }
+
+    pub(super) fn attach_window(
+        &self,
+        event_loop: &ActiveEventLoop,
+        mut window: WindowHost,
+        transparent: bool,
+    ) -> Box<WindowState> {
+        let redraw = window.surface_handle();
+        let host = redraw.clone();
+        let adapter =
+            access::Adapter::with_event_loop_proxy(event_loop, window.native(), self.proxy.clone());
+        window.show(transparent);
+        Box::new(WindowState {
+            controls: Controls::mounted(nori_ui::Mount::new(&self.reactive, move || {
+                host.request_redraw()
+            })),
+            window: Some(window),
+            access_adapter: Some(adapter),
+            frame_reaction: Some(
+                self.reactive
+                    .create_reaction(move || redraw.request_redraw()),
+            ),
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn open_picker_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(), String> {
+        let dialog = self.ui.dialog.take().expect("picker");
+        if dialog.settings_return.is_some() {
+            self.ui.dialog = self.ui.modal_parents.pop();
+        }
+        // A normal toplevel keeps the editor usable during color sampling.
+        let mut child = self.child_window(event_loop, &dialog.title, [960, 480], [320, 350])?;
+        child.dialog = Some(dialog);
+        self.show_child(child, None);
+        Ok(())
+    }
+
+    pub(super) fn open_revision(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        workspace: shrimply_cross_ui_core::history::SharedWorkspace,
+        id: u64,
+    ) -> Result<(), String> {
+        let title = shrimply_cross_ui_core::history::revision_title(id);
+        let child = self.child_window(event_loop, &title, [800, 600], [320, 200])?;
+        let proxy = self.proxy.clone();
+        let task = self.reactive.task(
+            move || {
+                let _ = proxy.send_event(Event::Wake);
+            },
+            move || workspace.checkout_revision(id),
+        );
+        let editor = self.active_editor()?;
+        let revision = crate::editor::inspect::RevisionWindow::new(
+            title,
+            task,
+            editor,
+            child.controls.mount().expect("mounted revision"),
+        );
+        self.show_child(child, Some(Screen::Revision(Box::new(revision))));
+        Ok(())
+    }
+
+    fn child_window(
+        &self,
+        event_loop: &ActiveEventLoop,
+        title: &str,
+        size: [u32; 2],
+        minimum: [u32; 2],
+    ) -> Result<Box<WindowState>, String> {
+        let window = window::builder(title).size(size).minimum_size(minimum);
+        #[cfg(windows)]
+        let window = window.owned_by(self.window_host());
+        let window = window.build(event_loop).map_err(|e| e.to_string())?;
+        let gpu = self.gpu.as_ref().expect("active GPU");
+        let presenter = gpu.presenter_for(window.surface_handle())?;
+        let mut child = self.attach_window(event_loop, window, gpu.transparent_surface);
+        child.presenter = Some(presenter);
+        Ok(child)
+    }
+
+    fn show_child(&mut self, child: Box<WindowState>, screen: Option<Screen>) {
+        let native = child.window.as_ref().unwrap().native();
+        native.request_redraw();
+        self.children.push(Child {
+            id: native.id(),
+            ui: child,
+            screen,
+        });
+    }
+
+    pub(super) fn child_index(&self, id: WindowId) -> Option<usize> {
+        self.children.iter().position(|child| child.id == id)
+    }
+
+    // Select the target of this event without rebuilding the parent tree.
+    pub(super) fn in_child(&mut self, index: usize, dispatch: impl FnOnce(&mut Self)) {
+        let swap = |app: &mut Self| {
+            let child = &mut app.children[index];
+            std::mem::swap(&mut app.ui, &mut child.ui);
+            if let Some(screen) = &mut child.screen {
+                std::mem::swap(&mut app.screen, screen);
+            }
+        };
+        swap(self);
+        dispatch(self);
+        let closed = self.window_closed();
+        swap(self);
+        if closed {
+            let mut child = self.children.remove(index).ui;
+            if let Some(mut next) = child.dialog.take()
+                && let Some(parent) = &mut self.ui.dialog
+                && let (Some(new_page), Some(old_page)) = (&next.panel, &parent.panel)
+                && old_page.category == new_page.category
+                && old_page.server_config == new_page.server_config
+            {
+                // Keep the user's live search, scroll, focus and animation.
+                parent.panel = next.panel.take();
+                parent.choices = next.choices;
+            }
+            self.window().request_redraw();
+        }
+    }
+}

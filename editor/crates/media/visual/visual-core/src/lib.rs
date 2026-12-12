@@ -30,3 +30,6 @@ mod vector_effects;
 pub mod vector_modifiers;
 pub mod vector_morph;
 pub mod vectorize;
+mod workers;
+
+pub use workers::shutdown_visual_workers;

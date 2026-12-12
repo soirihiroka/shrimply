@@ -1,0 +1,19 @@
+[package]
+name = "nori-winit"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+accesskit = "0.25"
+accesskit_winit = "0.34"
+panko-geometry.workspace = true
+winit.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["shape"] }
+wayland-client = { workspace = true, features = ["system"] }
+wayland-protocols = { workspace = true, features = ["client", "staging"] }

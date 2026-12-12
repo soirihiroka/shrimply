@@ -282,8 +282,12 @@ impl Pane {
             && self.menu().1.rgb().is_none()
     }
 
+    pub fn can_scroll(&self, height: f32) -> bool {
+        self.menu() == (Some(Context::Ebi), Mode::Selection) && self.tree.limit(height) > 0.
+    }
+
     pub fn scroll(&mut self, delta: f32, height: f32) -> bool {
-        if self.menu() != (Some(Context::Ebi), Mode::Selection) {
+        if !self.can_scroll(height) {
             return false;
         }
         self.tree.scroll(delta, height)

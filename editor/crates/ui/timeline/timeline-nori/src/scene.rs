@@ -29,7 +29,6 @@ pub use input::{Event, PointerButton, PointerState, Requests};
 pub mod pointer;
 mod scrolling;
 mod waveforms;
-pub use frame::Frame;
 
 #[derive(Clone, Copy, Default)]
 pub struct Options {
@@ -104,7 +103,7 @@ pub struct Scene {
     pub(crate) active_transcription: Option<crate::transcription::Job>,
     pub(crate) transcription_updates: std::collections::VecDeque<crate::transcription::Update>,
     pending_pause_playback: bool,
-    playhead_visibility_requested: Rc<Cell<bool>>,
+    track_content_height: f64,
     last_playhead_position: Option<Time>,
     initial_center: Option<Time>,
     track_buttons: HashMap<TrackButtonId, nori::button::Button>,
@@ -124,6 +123,7 @@ pub struct Scene {
     import_preview: Option<TimelineImportPreview>,
     text_drop_preview: Option<crate::external_content::TextPreview>,
     cut_preview: Option<TimelineCut>,
+    scratch: nori_ui::frame::FrameArena,
     waveforms: waveforms::Waveforms,
     beats: BeatMap,
     pub snap_repository: crate::snapping::SnapRepo,
@@ -159,6 +159,7 @@ pub struct Scene {
 }
 #[derive(Default)]
 struct MediaRefresh {
+    overlay: Cell<bool>,
     redraw: Cell<bool>,
     waveforms: Cell<bool>,
     beats: Cell<bool>,
@@ -246,25 +247,10 @@ impl Scene {
         playback_performance: playback_performance::SharedCollector,
     ) -> Self {
         let (_, beat_updates) = mpsc::channel();
-        let playhead_visibility_requested = Rc::new(Cell::new(false));
-        let visibility_alive = Rc::downgrade(&playhead_visibility_requested);
-        let visibility_request = visibility_alive.clone();
-        player_state::connect_while_alive_named(
-            &player,
-            "timeline playhead visibility",
-            move || visibility_alive.strong_count() > 0,
-            move |event| {
-                if matches!(event, player_state::PlayerEvent::State(_))
-                    && let Some(request) = visibility_request.upgrade()
-                {
-                    request.set(true);
-                }
-            },
-        );
         let media_refresh = Rc::new(MediaRefresh {
             redraw: Cell::new(true),
-            waveforms: Cell::new(false),
             beats: Cell::new(true),
+            ..Default::default()
         });
         let refresh_alive = Rc::downgrade(&media_refresh);
         let refresh_request = refresh_alive.clone();
@@ -276,18 +262,20 @@ impl Scene {
                 let Some(request) = refresh_request.upgrade() else {
                     return;
                 };
+                let player_state::PlayerEvent::Project(change) = event else {
+                    request.overlay.set(true);
+                    return;
+                };
                 request.redraw.set(true);
-                if let player_state::PlayerEvent::Project(change) = event {
-                    if change.audio
-                        || change.audio_waveforms
-                        || change.frame_rate.is_some()
-                        || change.remote_media_reconnected
-                    {
-                        request.waveforms.set(true);
-                    }
-                    request
-                        .beats
-                        .set(request.beats.get() || change.audio || change.audio_beats);
+                if change.audio
+                    || change.audio_waveforms
+                    || change.frame_rate.is_some()
+                    || change.remote_media_reconnected
+                {
+                    request.waveforms.set(true);
+                }
+                if change.audio || change.audio_beats {
+                    request.beats.set(true);
                 }
             },
         );
@@ -392,7 +380,7 @@ impl Scene {
             active_transcription: None,
             transcription_updates: std::collections::VecDeque::new(),
             pending_pause_playback: false,
-            playhead_visibility_requested: playhead_visibility_requested.clone(),
+            track_content_height: 0.0,
             last_playhead_position: None,
             initial_center,
             track_buttons: HashMap::new(),
@@ -412,6 +400,7 @@ impl Scene {
             import_preview: None,
             text_drop_preview: None,
             cut_preview: None,
+            scratch: Default::default(),
             waveforms: waveforms::Waveforms::default(),
             beats: BeatMap::new(),
             snap_repository: crate::snapping::SnapRepo::default(),
@@ -463,8 +452,18 @@ impl Scene {
         self.wake = Some(wake);
     }
 
-    /// Whether an on-demand host should request another native display frame.
+    /// Native frame clocks also need to wake for overlay-only changes.
     pub fn wants_frame(&self) -> bool {
+        self.overlay_pending() || self.tracks_pending()
+    }
+
+    /// Check the retained track surface before compositing the moving overlay.
+    /// A seek only invalidates tracks when it moves the visible time range.
+    pub fn tracks_changed(&mut self) -> bool {
+        self.tracks_pending() || (self.media_refresh.overlay.get() && self.follow_playhead())
+    }
+
+    fn tracks_pending(&self) -> bool {
         self.redraw_pending()
             || self.media_refresh.beats.get()
             || self.source_events.pending()
@@ -479,7 +478,7 @@ impl Scene {
             || self.active_audio_recording.is_some()
             || self.active_video_recording.is_some()
             || shrimply_editor_state::live_state::is_recording()
-            || self.animating()
+            || self.tracks_animating()
     }
 
     fn update_snapping(&mut self, project: &Project, playhead: Time) {

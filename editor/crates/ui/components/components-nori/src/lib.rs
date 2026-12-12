@@ -9,10 +9,11 @@ pub use panko::Color;
 pub use panko_geometry::{Rect, Vec2};
 
 pub mod audio_meter;
+pub mod color_picker;
 pub use nori_ui::canvas;
 pub mod cursor;
 pub mod font_grid;
-pub mod spinner;
+pub use nori_ui::spinner;
 pub mod tree;
 
 pub const OVERSHOOT_MAX_DISTANCE: f64 = 100.0;

@@ -567,6 +567,7 @@ impl Context {
     fn clipped_box(&self, bounds: Rect, corners: Corners) -> Self {
         let mut context = self.clone();
         Arc::make_mut(&mut context.clips).push(Clip {
+            exclude: false,
             inverse: self.transform.inverse(),
             bounds,
             corners,

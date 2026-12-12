@@ -5,6 +5,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
+type Completion = Box<dyn FnMut() -> bool>;
 type Work = Box<dyn FnOnce()>;
 type Compute = Box<dyn FnMut() -> Option<Work>>;
 type Subscribers = RefCell<Vec<Weak<EffectNode>>>;
@@ -23,6 +24,8 @@ struct Scheduler {
     scheduled: Cell<bool>,
     flush_state: Cell<FlushState>,
     writes: RefCell<Vec<Work>>,
+    completions: RefCell<Vec<Completion>>,
+    derived: RefCell<Vec<Weak<EffectNode>>>,
     effects: RefCell<Vec<Weak<EffectNode>>>,
 }
 
@@ -41,6 +44,8 @@ impl Runtime {
             scheduled: Cell::new(false),
             flush_state: Cell::new(FlushState::Idle),
             writes: RefCell::default(),
+            completions: RefCell::default(),
+            derived: RefCell::default(),
             effects: RefCell::default(),
         }))
     }
@@ -54,6 +59,30 @@ impl Runtime {
         (ReadSignal(state.clone()), WriteSignal(state, self.clone()))
     }
 
+    /// Derive a read-only value. Dependencies are collected afresh on each run.
+    /// Settle all memo changes before notifying views or running user effects.
+    pub fn create_memo<T: PartialEq + 'static>(
+        &self,
+        mut compute: impl FnMut() -> T + 'static,
+    ) -> Memo<T> {
+        let (read, write) = self.create_signal(None);
+        let node = self.node(true, move || {
+            write.0.commit(Some(compute()));
+            None
+        });
+        node.run();
+        Memo { read, _owner: node }
+    }
+
+    /// A lifetime boundary for the effects and resources owned by one component.
+    pub fn scope(&self) -> Scope {
+        Scope {
+            runtime: self.clone(),
+            effects: Vec::new(),
+            cleanup: Vec::new(),
+        }
+    }
+
     /// Track reads in `compute` and apply its result after the batch settles.
     /// The first result and any unequal subsequent results are applied.
     /// Stage writes in the apply callback or in event handlers.
@@ -64,7 +93,7 @@ impl Runtime {
     ) -> Effect {
         let mut previous = None;
         let apply = Rc::new(apply);
-        let node = self.node(move || {
+        let node = self.node(false, move || {
             let next = compute();
             if previous.as_ref() == Some(&next) {
                 return None;
@@ -80,15 +109,20 @@ impl Runtime {
     /// Create a one-shot invalidation for a host that controls when to render.
     pub fn create_reaction(&self, invalidate: impl Fn() + 'static) -> Reaction {
         let invalidate = Rc::new(invalidate);
-        Reaction(self.node(move || {
+        Reaction(self.node(false, move || {
             let invalidate = invalidate.clone();
             Some(Box::new(move || invalidate()))
         }))
     }
 
-    fn node(&self, compute: impl FnMut() -> Option<Work> + 'static) -> Rc<EffectNode> {
+    fn node(
+        &self,
+        derived: bool,
+        compute: impl FnMut() -> Option<Work> + 'static,
+    ) -> Rc<EffectNode> {
         Rc::new(EffectNode {
             runtime: Rc::downgrade(&self.0),
+            derived,
             queued: Cell::new(false),
             sources: RefCell::default(),
             compute: RefCell::new(Box::new(compute)),
@@ -120,8 +154,16 @@ impl Runtime {
         }
         let _flushing = FlushGuard(&scheduler.flush_state);
         scheduler.scheduled.set(false);
+        let mut pending = scheduler.completions.take();
+        pending.retain_mut(|poll| !poll());
+        if !pending.is_empty() {
+            scheduler.completions.borrow_mut().extend(pending);
+        }
         let mut passes = 0;
-        while !scheduler.writes.borrow().is_empty() || !scheduler.effects.borrow().is_empty() {
+        while !scheduler.writes.borrow().is_empty()
+            || !scheduler.effects.borrow().is_empty()
+            || !scheduler.derived.borrow().is_empty()
+        {
             passes += 1;
             assert!(
                 passes <= MAX_FLUSH_PASSES,
@@ -130,15 +172,25 @@ impl Runtime {
             for write in scheduler.writes.take() {
                 write();
             }
+            for node in scheduler
+                .derived
+                .take()
+                .into_iter()
+                .filter_map(|n| n.upgrade())
+            {
+                if node.queued.get() {
+                    node.run();
+                }
+            }
+            if !scheduler.derived.borrow().is_empty() {
+                continue;
+            }
             let effects = scheduler.effects.take();
             let mut callbacks = Vec::with_capacity(effects.len());
             for node in effects.into_iter().filter_map(|node| node.upgrade()) {
-                if !node.queued.replace(false) {
-                    continue;
-                }
-                node.clear_sources();
-                let _tracking = TrackingScope::new(Some(node.clone()));
-                if let Some(apply) = (node.compute.borrow_mut())() {
+                if node.queued.get()
+                    && let Some(apply) = node.run()
+                {
                     callbacks.push((Rc::downgrade(&node), apply));
                 }
             }
@@ -182,6 +234,7 @@ impl Reaction {
 
 struct EffectNode {
     runtime: Weak<Scheduler>,
+    derived: bool,
     queued: Cell<bool>,
     sources: RefCell<Vec<Weak<Subscribers>>>,
     compute: RefCell<Compute>,
@@ -192,9 +245,21 @@ impl EffectNode {
         if let Some(runtime) = self.runtime.upgrade()
             && !self.queued.replace(true)
         {
-            runtime.effects.borrow_mut().push(Rc::downgrade(self));
+            let queue = if self.derived {
+                &runtime.derived
+            } else {
+                &runtime.effects
+            };
+            queue.borrow_mut().push(Rc::downgrade(self));
             runtime.schedule();
         }
+    }
+
+    fn run(self: &Rc<Self>) -> Option<Work> {
+        self.queued.set(false);
+        self.clear_sources();
+        let _tracking = TrackingScope::new(Some(self.clone()));
+        (self.compute.borrow_mut())()
     }
 
     fn clear_sources(&self) {
@@ -235,6 +300,78 @@ struct Signal<T> {
     committed: RefCell<T>,
     pending: RefCell<Option<T>>,
     subscribers: Rc<Subscribers>,
+}
+
+impl<T: PartialEq> Signal<T> {
+    fn commit(&self, next: T) {
+        if *self.committed.borrow() != next {
+            self.committed.replace(next);
+            for node in self.subscribers.borrow().iter().filter_map(Weak::upgrade) {
+                node.enqueue();
+            }
+        }
+    }
+}
+
+pub struct Memo<T> {
+    read: ReadSignal<Option<T>>,
+    _owner: Rc<EffectNode>,
+}
+
+impl<T> Clone for Memo<T> {
+    fn clone(&self) -> Self {
+        Self {
+            read: self.read.clone(),
+            _owner: self._owner.clone(),
+        }
+    }
+}
+
+impl<T> Memo<T> {
+    pub fn with<R>(&self, read: impl FnOnce(&T) -> R) -> R {
+        self.read
+            .with(|value| read(value.as_ref().expect("initialized memo")))
+    }
+    pub fn get(&self) -> T
+    where
+        T: Clone,
+    {
+        self.with(Clone::clone)
+    }
+}
+
+/// Drop a scope to unsubscribe all its effects, then release resources in
+/// reverse registration order. Queued work holds only weak subscriptions.
+pub struct Scope {
+    runtime: Runtime,
+    effects: Vec<Effect>,
+    cleanup: Vec<Work>,
+}
+impl Scope {
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+    pub fn effect<T: Clone + PartialEq + 'static>(
+        &mut self,
+        compute: impl FnMut() -> T + 'static,
+        apply: impl Fn(&T) + 'static,
+    ) {
+        self.effects
+            .push(self.runtime.create_effect(compute, apply));
+    }
+    pub fn on_cleanup(&mut self, cleanup: impl FnOnce() + 'static) {
+        self.cleanup.push(Box::new(cleanup));
+    }
+}
+impl Drop for Scope {
+    fn drop(&mut self) {
+        self.effects.clear();
+        untrack(|| {
+            while let Some(cleanup) = self.cleanup.pop() {
+                cleanup();
+            }
+        });
+    }
 }
 
 /// Reads the committed value and subscribes the active computation, if any.
@@ -301,13 +438,7 @@ impl<T: PartialEq + 'static> WriteSignal<T> {
             self.1.0.writes.borrow_mut().push(Box::new(move || {
                 let Some(state) = state.upgrade() else { return };
                 let next = state.pending.take().expect("queued Nori signal value");
-                if *state.committed.borrow() != next {
-                    state.committed.replace(next);
-                    let subscribers = state.subscribers.borrow().clone();
-                    for node in subscribers.into_iter().filter_map(|node| node.upgrade()) {
-                        node.enqueue();
-                    }
-                }
+                state.commit(next);
             }));
             self.1.0.schedule();
         }
@@ -332,4 +463,162 @@ fn assert_write_phase() {
         TRACKING.with_borrow(Option::is_none),
         "Nori effect computations may only read signals. Move the write to the apply callback."
     );
+}
+
+/// Run imperative work (for example, dispatch to an embedded canvas) outside
+/// the active dependency collector, restoring it even if the handler unwinds.
+pub fn untrack<R>(run: impl FnOnce() -> R) -> R {
+    let _scope = TrackingScope::new(None);
+    run()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// An asynchronous computation with a UI-thread signal. A first read returns
+/// None until the worker finishes. Reloads preserve the last settled value.
+/// Dropping the owner or reloading discards late results, even if a reader
+/// survives. Return a Result from the worker for recoverable errors.
+pub struct Resource<T> {
+    read: ReadSignal<Option<T>>,
+    runtime: Runtime,
+    wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    owner: std::sync::Arc<()>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Scope {
+    /// Bind a worker's lifetime to the mounted component.
+    pub fn resource<T: Send + PartialEq + 'static>(
+        &mut self,
+        wake: impl Fn() + Send + Sync + 'static,
+        compute: impl FnOnce() -> T + Send + 'static,
+    ) -> ReadSignal<Option<T>> {
+        let task = self.runtime.resource(wake, compute);
+        let value = task.read();
+        self.on_cleanup(move || drop(task));
+        value
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// A single-consumer worker for results that must move to the UI thread.
+/// Dropping the task discards an outstanding result just like a resource.
+pub struct Task<T> {
+    ready: Resource<()>,
+    result: Rc<Cell<Option<T>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T> Task<T> {
+    pub fn try_take(&self) -> Option<T> {
+        assert_write_phase();
+        self.ready.is_ready().then(|| self.result.take()).flatten()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Runtime {
+    pub fn task<T: Send + 'static>(
+        &self,
+        wake: impl Fn() + Send + Sync + 'static,
+        compute: impl FnOnce() -> T + Send + 'static,
+    ) -> Task<T> {
+        let result = Rc::new(Cell::new(None));
+        let target = result.clone();
+        let ready = self.resource_with(wake, compute, move |value| target.set(Some(value)));
+        Task { ready, result }
+    }
+
+    pub fn resource<T: Send + PartialEq + 'static>(
+        &self,
+        wake: impl Fn() + Send + Sync + 'static,
+        compute: impl FnOnce() -> T + Send + 'static,
+    ) -> Resource<T> {
+        self.resource_with(wake, compute, std::convert::identity)
+    }
+
+    /// Compute transferable data on a worker, then settle the result on the
+    /// UI thread before memo evaluation, only if this request is still current.
+    pub fn resource_with<U: Send + 'static, T: PartialEq + 'static>(
+        &self,
+        wake: impl Fn() + Send + Sync + 'static,
+        compute: impl FnOnce() -> U + Send + 'static,
+        settle: impl FnOnce(U) -> T + 'static,
+    ) -> Resource<T> {
+        let mut resource = Resource {
+            read: self.create_signal(None).0,
+            runtime: self.clone(),
+            wake: std::sync::Arc::new(wake),
+            owner: std::sync::Arc::new(()),
+        };
+        resource.reload_with(compute, settle);
+        resource
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: PartialEq + 'static> Resource<T> {
+    pub fn is_ready(&self) -> bool {
+        self.read.with(Option::is_some)
+    }
+
+    pub fn read(&self) -> ReadSignal<Option<T>> {
+        self.read.clone()
+    }
+
+    pub fn reload(&mut self, compute: impl FnOnce() -> T + Send + 'static)
+    where
+        T: Send,
+    {
+        self.reload_with(compute, std::convert::identity)
+    }
+
+    pub fn reload_with<U: Send + 'static>(
+        &mut self,
+        compute: impl FnOnce() -> U + Send + 'static,
+        settle: impl FnOnce(U) -> T + 'static,
+    ) {
+        let mut settle = Some(settle);
+        use std::{panic, sync::mpsc};
+        assert_write_phase();
+        self.owner = std::sync::Arc::new(());
+        let owner = std::sync::Arc::downgrade(&self.owner);
+        let current = owner.clone();
+        let signal = Rc::downgrade(&self.read.0);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let wake = self.wake.clone();
+        rayon::spawn(move || {
+            if current.strong_count() == 0 {
+                return;
+            }
+            let result = panic::catch_unwind(panic::AssertUnwindSafe(compute));
+            if current.strong_count() > 0 && sender.send(result).is_ok() {
+                wake();
+            }
+        });
+        self.runtime
+            .0
+            .completions
+            .borrow_mut()
+            .push(Box::new(move || {
+                if owner.upgrade().is_none() {
+                    return true;
+                }
+                match receiver.try_recv() {
+                    Ok(Ok(value)) => {
+                        if let Some(signal) = signal.upgrade() {
+                            let next = settle.take().expect("pending resource")(value);
+                            if owner.strong_count() > 0 {
+                                signal.commit(Some(next));
+                            }
+                        }
+                        true
+                    }
+                    Ok(Err(error)) => panic::resume_unwind(error),
+                    Err(mpsc::TryRecvError::Empty) => false,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        panic!("Nori worker stopped before sending its result")
+                    }
+                }
+            }));
+    }
 }

@@ -4,7 +4,7 @@ use adw::prelude::*;
 use gtk::glib;
 use shrimply_components_gtk::{
     tr,
-    ui::{SearchMenuItem, search_rank, searchable_menu},
+    ui::{SearchMenuItem, searchable_menu},
 };
 use shrimply_inspector_core::{ControlKind, InspectorControl};
 
@@ -101,26 +101,11 @@ fn modifier_menu(control: &InspectorControl, context: &InspectorContext) -> gtk:
         tr!(&control.label).as_ref(),
         tr!(&control.tooltip).as_ref(),
         move |query| {
-            let mut choices = menu
-                .values
-                .iter()
-                .zip(&menu.labels)
-                .zip(&menu.search_terms)
-                .filter_map(|((value, label), search)| {
-                    (value != "__paste__").then_some((
-                        search_rank(label, [search.as_str()], query)?,
-                        value,
-                        label,
-                    ))
-                })
-                .collect::<Vec<_>>();
-            choices.sort_by_key(|(rank, _, _)| *rank);
-            choices
-                .into_iter()
-                .map(|(_, value, label)| {
+            shrimply_inspector_ffi::control::modifier_choices(&menu, query)
+                .map(|(value, label)| {
                     let controller = menu_controller.clone();
                     let target = menu_target.clone();
-                    let value = value.clone();
+                    let value = value.to_owned();
                     SearchMenuItem::new(tr!(label).as_ref(), move || {
                         if let Err(error) = controller.add_control_modifier(&target, kind, &value) {
                             tracing::warn!(%error, "Could not add audio modifier");

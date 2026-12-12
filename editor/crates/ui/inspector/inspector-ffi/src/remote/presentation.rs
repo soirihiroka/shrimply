@@ -155,10 +155,7 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
             let selected = choices
                 .iter()
                 .position(|choice| choice.value == control.value);
-            let button = matches!(
-                control.kind,
-                ControlKind::AudioModifierMenu | ControlKind::VisualModifierMenu
-            );
+            let button = control.kind.is_modifier_menu();
             result["choice_style"] = json!(if button { "button" } else { "row" });
             result["selected_index"] = json!(selected.map_or(-1, |index| index as i64));
             if button {
@@ -193,14 +190,14 @@ pub(super) fn control(control: &InspectorControl, item: &str, id: &str) -> Value
                 .as_ref()
                 .expect("background control requires shared progress");
             let button = status.button(false);
-            result["label"] = json!(text(&button.label));
+            result["label"] = json!(text(button.label));
             result["tooltip"] = json!(text(button.tooltip.as_str()));
             result["enabled"] = json!(button.sensitive);
             result["progress"] = json!(button.progress);
             result["suggested"] = json!(button.suggested);
             result["command"] = command("activate");
             if status.running {
-                result["cancel_label"] = json!(text(&status.button(true).label));
+                result["cancel_label"] = json!(text(status.button(true).label));
             }
         }
         "button" => {

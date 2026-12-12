@@ -1,0 +1,290 @@
+//! Native, parented xdg popups. Winit's seat continues to own all input.
+use panko_geometry::Rect;
+use std::sync::{Arc, Mutex};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
+    protocol::{wl_compositor, wl_surface},
+};
+use wayland_protocols::{
+    wp::viewporter::client::{wp_viewport, wp_viewporter},
+    xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_wm_base},
+};
+use winit::{
+    platform::wayland::{PopupData, WindowExtWayland},
+    raw_window_handle::{
+        HandleError, HasWindowHandle, RawWindowHandle, WaylandWindowHandle, WindowHandle,
+    },
+    window::Window,
+};
+
+#[derive(Default)]
+struct State {
+    blur: bool,
+    configured: Option<(i32, i32)>,
+    ready: bool,
+    closed: bool,
+}
+
+delegate_noop!(State: ignore wp_viewporter::WpViewporter);
+delegate_noop!(State: ignore wp_viewport::WpViewport);
+delegate_noop!(State: ignore xdg_positioner::XdgPositioner);
+
+impl Dispatch<wl_surface::WlSurface, PopupData> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_surface::WlSurface,
+        _: wl_surface::Event,
+        _: &PopupData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
+    fn event(
+        _: &mut Self,
+        shell: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            shell.pong(serial);
+        }
+    }
+}
+impl Dispatch<xdg_popup::XdgPopup, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &xdg_popup::XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_popup::Event::Configure { x, y, .. } => state.configured = Some((x, y)),
+            xdg_popup::Event::PopupDone => state.closed = true,
+            _ => {}
+        }
+    }
+}
+impl Dispatch<xdg_surface::XdgSurface, ()> for State {
+    fn event(
+        state: &mut Self,
+        surface: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+            state.ready = true;
+        }
+    }
+}
+
+pub(crate) struct Popup {
+    pub parent: Arc<Window>,
+    surface: wl_surface::WlSurface,
+    shell: xdg_wm_base::XdgWmBase,
+    xdg: xdg_surface::XdgSurface,
+    popup: xdg_popup::XdgPopup,
+    viewport: wp_viewport::WpViewport,
+    dispatch: Mutex<(EventQueue<State>, State)>,
+}
+
+impl Popup {
+    pub fn create(
+        parent: Arc<Window>,
+        panel: Rect,
+        anchor: Rect,
+        margin: i32,
+    ) -> Result<(Self, Rect), String> {
+        let objects = parent.xdg_surface().ok_or("Missing xdg parent")?;
+        let globals = objects.globals;
+        let mut queue = objects.connection.new_event_queue::<State>();
+        let qh = queue.handle();
+        let bind_error = |e: wayland_client::globals::BindError| e.to_string();
+        let compositor = objects.compositor;
+        let viewporter: wp_viewporter::WpViewporter =
+            globals.bind(&qh, 1..=1, ()).map_err(bind_error)?;
+        let shell: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=3, ()).map_err(bind_error)?;
+        let surface = compositor.create_surface(
+            &qh,
+            PopupData {
+                parent: objects.surface,
+                offset: Mutex::default(),
+            },
+        );
+        let viewport = viewporter.get_viewport(&surface, &qh, ());
+        viewporter.destroy();
+        let xdg = shell.get_xdg_surface(&surface, &qh, ());
+        let positioner = shell.create_positioner(&qh, ());
+        let width = panel.width().ceil() as i32;
+        let height = panel.height().ceil() as i32;
+        let inset = parent.client_shadow().unwrap_or(0) as i32;
+        let size = parent.inner_size().to_logical::<i32>(parent.scale_factor());
+        let max_x = (size.width - 2 * inset).max(1);
+        let max_y = (size.height - 2 * inset).max(1);
+        let left = (anchor.left().floor() as i32).clamp(0, max_x - 1);
+        let right = (anchor.right().ceil() as i32).clamp(left + 1, max_x);
+        let top = (anchor.top().floor() as i32).clamp(0, max_y - 1);
+        let bottom = (anchor.bottom().ceil() as i32).clamp(top + 1, max_y);
+        // Reserve the arrow inside the popup geometry. An offset alone
+        // is not reflected when the compositor flips the anchor.
+        let gap = (panel.top() - anchor.bottom()).round().max(0.) as i32;
+        positioner.set_size(width, height + gap);
+        positioner.set_anchor_rect(left, top, right - left, bottom - top);
+        positioner.set_anchor(xdg_positioner::Anchor::Bottom);
+        positioner.set_gravity(xdg_positioner::Gravity::Bottom);
+        positioner.set_offset(panel.center().x.round() as i32 - (right + left) / 2, 0);
+        use xdg_positioner::ConstraintAdjustment as Adjust;
+        positioner.set_constraint_adjustment(Adjust::SlideX | Adjust::FlipY | Adjust::SlideY);
+        let popup = xdg.get_popup(Some(&objects.xdg), &positioner, &qh, ());
+        positioner.destroy();
+        surface.commit();
+        let mut state = State::default();
+        let configured = queue.roundtrip(&mut state);
+        let position = state.configured.filter(|_| state.ready && !state.closed);
+        let host = Self {
+            parent,
+            surface,
+            shell,
+            xdg,
+            popup,
+            viewport,
+            dispatch: Mutex::new((queue, state)),
+        };
+        configured.map_err(|e| e.to_string())?;
+        let (x, y) = position.ok_or("No initial xdg popup configure")?;
+        let below = y >= bottom;
+        let y = if below { y + gap } else { y };
+        let margin2 = margin * 2;
+        host.viewport
+            .set_destination(width + margin2, height + margin2);
+        host.xdg.set_window_geometry(
+            margin,
+            if below { margin - gap } else { margin },
+            width,
+            height + gap,
+        );
+        let region = compositor.create_region(&qh, ());
+        region.add(margin, margin, width, height);
+        host.surface.set_input_region(Some(&region));
+        region.destroy();
+        let data = host.surface.data::<PopupData>().expect("popup surface");
+        *data.offset.lock().unwrap() = ((x + inset - margin) as f64, (y + inset - margin) as f64);
+        Ok((
+            host,
+            Rect::from_xywh(x as f32, y as f32, width as f32, height as f32),
+        ))
+    }
+    pub fn closed(&self) -> bool {
+        let mut dispatch = self.dispatch.lock().unwrap();
+        let (queue, state) = &mut *dispatch;
+        queue.dispatch_pending(state).is_err() || state.closed
+    }
+}
+
+impl HasWindowHandle for Popup {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let raw = WaylandWindowHandle::new(
+            std::ptr::NonNull::new(self.surface.id().as_ptr().cast())
+                .ok_or(HandleError::Unavailable)?,
+        );
+        // The drawable and its display are owned for the lifetime of this host.
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Wayland(raw)) })
+    }
+}
+
+impl Drop for Popup {
+    fn drop(&mut self) {
+        self.popup.destroy();
+        self.xdg.destroy();
+        self.viewport.destroy();
+        self.surface.destroy();
+        self.shell.destroy();
+    }
+}
+
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1 as manager, ext_background_effect_surface_v1 as effect,
+};
+delegate_noop!(State: ignore wayland_client::protocol::wl_region::WlRegion);
+delegate_noop!(State: ignore effect::ExtBackgroundEffectSurfaceV1);
+impl Dispatch<manager::ExtBackgroundEffectManagerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &manager::ExtBackgroundEffectManagerV1,
+        event: manager::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let manager::Event::Capabilities { flags } = event {
+            state.blur = matches!(flags,wayland_client::WEnum::Value(bits) if bits.contains(manager::Capability::Blur));
+        }
+    }
+}
+
+pub(crate) struct Blur {
+    queue: EventQueue<State>,
+    state: State,
+    compositor: wl_compositor::WlCompositor,
+    manager: manager::ExtBackgroundEffectManagerV1,
+    effect: effect::ExtBackgroundEffectSurfaceV1,
+    previous: Option<Rect>,
+}
+
+impl Blur {
+    pub fn connect(window: &Window) -> Option<Self> {
+        let objects = window.xdg_surface()?;
+        let globals = objects.globals;
+        let mut queue = objects.connection.new_event_queue::<State>();
+        let qh = queue.handle();
+        let manager: manager::ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, ()).ok()?;
+        let effect = manager.get_background_effect(&objects.surface, &qh, ());
+        let mut state = State::default();
+        queue.roundtrip(&mut state).ok()?;
+        Some(Self {
+            queue,
+            state,
+            compositor: objects.compositor,
+            manager,
+            effect,
+            previous: None,
+        })
+    }
+
+    pub fn update(&mut self, area: Option<Rect>) -> bool {
+        if self.queue.dispatch_pending(&mut self.state).is_err() {
+            return false;
+        }
+        if area != self.previous {
+            self.previous = area;
+            if let Some(rect) = area {
+                let region = self.compositor.create_region(&self.queue.handle(), ());
+                region.add(
+                    rect.left().round() as i32,
+                    rect.top().round() as i32,
+                    rect.width().round() as i32,
+                    rect.height().round() as i32,
+                );
+                self.effect.set_blur_region(Some(&region));
+                region.destroy();
+            } else {
+                self.effect.set_blur_region(None);
+            }
+        }
+        self.state.blur && area.is_some()
+    }
+}
+impl Drop for Blur {
+    fn drop(&mut self) {
+        self.effect.destroy();
+        self.manager.destroy();
+    }
+}

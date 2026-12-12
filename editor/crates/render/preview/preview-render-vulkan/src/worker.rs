@@ -178,11 +178,11 @@ fn spawn(
     config: RenderResourceConfig,
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
-    live_inputs: bool,
+    editable: bool,
     target: Option<CaptureTarget>,
 ) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
     let (sender, events, mut channels) = channels(observer, wake);
-    channels.live_inputs = live_inputs;
+    channels.editable = editable;
     std::thread::spawn(move || run(project, config, channels, target));
     (sender, events)
 }

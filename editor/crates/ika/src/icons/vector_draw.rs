@@ -78,11 +78,7 @@ pub fn draw_with_stylesheet(
         return Ok(());
     }
 
-    let commands = prepare_commands(name, bounds, color, stylesheet, || Region {
-        origin: [0, 0],
-        size: canvas.size(),
-    })?;
-    record(canvas, commands);
+    record_icon(canvas, name, bounds, color, stylesheet)?;
     Ok(())
 }
 
@@ -116,13 +112,61 @@ fn icon_tile(
             return Ok(tile);
         }
         let bounds = draw::rect([0., 0., size[0] as f32, size[1] as f32]);
-        let commands = prepare_commands(name, bounds, color, stylesheet, || Region::full(size))?;
         let canvas = Canvas::new(size);
-        record(&canvas, commands);
+        record_icon(&canvas, name, bounds, color, stylesheet)?;
         let tile = canvas.into_tile();
         cache.insert(key, tile.clone(), tile.retained_bytes());
         Ok(tile)
     })
+}
+
+// Cache the final vector tile for both the simple path and the full SVG pipeline.
+// Symbolic tint applies to the final coverage, including mask luminance, filter
+// results, embedded images and gradient alpha. Never recolor the mask itself.
+fn record_icon(
+    canvas: &Canvas,
+    name: &str,
+    bounds: Rect,
+    color: Color,
+    stylesheet: Option<&str>,
+) -> Result<(), String> {
+    let tree = icon_tree(name, stylesheet)?;
+    let (transform, fitted) = fit(&tree, bounds, color)?;
+    match prepare_commands(&tree, transform, color, Region::full(canvas.size())) {
+        Ok(commands) => {
+            canvas.save();
+            canvas.clip_rect(fitted, draw::Corners::Round(0.));
+            record(canvas, commands);
+            canvas.restore();
+            Ok(())
+        }
+        #[cfg(feature = "svg")]
+        Err(IconError::Complex(_)) => {
+            let svg = crate::svg::Svg::from_tree(Arc::new(tree), usize::MAX)?;
+            let mut result = Ok(());
+            canvas.mask(
+                || canvas.rect(fitted, draw::Corners::Round(0.), color),
+                || {
+                    result = svg.draw(canvas, fitted, 1.);
+                },
+            );
+            result
+        }
+        Err(e) => Err(e.message()),
+    }
+}
+
+enum IconError {
+    Complex(&'static str),
+    Invalid(String),
+}
+impl IconError {
+    fn message(self) -> String {
+        match self {
+            Self::Complex(reason) => reason.into(),
+            Self::Invalid(reason) => reason,
+        }
+    }
 }
 
 fn record(canvas: &Canvas, commands: Vec<IconDraw>) {
@@ -164,7 +208,9 @@ pub fn draw_commands(
     color: Color,
     target: [u32; 2],
 ) -> Result<Vec<IconDraw>, String> {
-    prepare_commands(name, bounds, color, None, || {
+    let tree = icon_tree(name, None)?;
+    let (transform, _) = fit(&tree, bounds, color)?;
+    prepare_commands(&tree, transform, color, {
         let first = [bounds.min.x, bounds.min.y];
         let last = [bounds.max.x, bounds.max.y];
         let origin = std::array::from_fn(|axis| (first[axis].floor() as u32).min(target[axis]));
@@ -175,26 +221,23 @@ pub fn draw_commands(
             size: std::array::from_fn(|axis| end[axis].saturating_sub(origin[axis])),
         }
     })
+    .map_err(IconError::message)
 }
 
-fn prepare_commands(
-    name: &str,
-    bounds: Rect,
-    color: Color,
-    stylesheet: Option<&str>,
-    region: impl FnOnce() -> Region,
-) -> Result<Vec<IconDraw>, String> {
-    if !color.is_finite() {
-        return Err("icon tint must have finite channels".into());
-    }
-    let color = color.map(|channel| channel.clamp(0., 1.));
+fn icon_tree(name: &str, stylesheet: Option<&str>) -> Result<usvg::Tree, String> {
     let source = super::svg(name).ok_or_else(|| format!("unknown symbolic icon: {name}"))?;
     let options = usvg::Options {
         style_sheet: stylesheet.map(str::to_owned),
         ..Default::default()
     };
-    let tree = usvg::Tree::from_str(source, &options)
-        .map_err(|error| format!("parse symbolic icon {name}: {error}"))?;
+    usvg::Tree::from_str(source, &options)
+        .map_err(|error| format!("parse symbolic icon {name}: {error}"))
+}
+
+fn fit(tree: &usvg::Tree, bounds: Rect, color: Color) -> Result<(Affine2, Rect), String> {
+    if !color.is_finite() {
+        return Err("icon tint must have finite channels".into());
+    }
     let art = Vec2::new(tree.size().width(), tree.size().height());
     let size = Vec2::new(bounds.width(), bounds.height());
     let min = Vec2::new(bounds.min.x, bounds.min.y);
@@ -204,13 +247,29 @@ fn prepare_commands(
     let scale = (size / art).min_element();
     let inset = (size - art * scale) / 2.;
     let transform = Affine2::from_scale_angle_translation(Vec2::splat(scale), 0., min + inset);
-    let region = region();
+    let fitted = draw::rect([
+        min.x + inset.x,
+        min.y + inset.y,
+        bounds.max.x - inset.x,
+        bounds.max.y - inset.y,
+    ]);
+    Ok((transform, fitted))
+}
+
+fn prepare_commands(
+    tree: &usvg::Tree,
+    transform: Affine2,
+    color: Color,
+    region: Region,
+) -> Result<Vec<IconDraw>, IconError> {
+    let color = color.map(|channel| channel.clamp(0., 1.));
+    let art = Vec2::new(tree.size().width(), tree.size().height());
     if region.size.contains(&0) {
         return Ok(Vec::new());
     }
 
     let mut work = ICON_WORK;
-    let commands = group(tree.root(), transform, color, region, &mut work)?;
+    let commands = group(tree.root(), art, transform, color, region, &mut work)?;
     Ok(vec![IconDraw::Group {
         commands,
         opacity: color.a * tree.root().opacity().get(),
@@ -220,23 +279,32 @@ fn prepare_commands(
 
 fn group(
     group: &usvg::Group,
+    art: Vec2,
     transform: Affine2,
     color: Color,
     region: Region,
     work: &mut usize,
-) -> Result<Vec<IconDraw>, String> {
+) -> Result<Vec<IconDraw>, IconError> {
     if group.clip_path().is_some()
         || group.mask().is_some()
         || !group.filters().is_empty()
         || group.blend_mode() != usvg::BlendMode::Normal
     {
-        return Err("this icon contains SVG effects that require native SVG painting".into());
+        return Err(IconError::Complex(
+            "this icon contains SVG effects that require native SVG painting",
+        ));
     }
     let mut commands = Vec::new();
     for node in group.children() {
+        // Icon sheets may leave masked groups outside this symbol’s viewport.
+        if node.abs_layer_bounding_box().is_some_and(|b| {
+            b.right() <= 0.0 || b.bottom() <= 0.0 || b.left() >= art.x || b.top() >= art.y
+        }) {
+            continue;
+        }
         match node {
             usvg::Node::Group(child) => {
-                let paths = self::group(child, transform, color, region, work)?;
+                let paths = self::group(child, art, transform, color, region, work)?;
                 if child.opacity().get() < 1. {
                     commands.push(IconDraw::Group {
                         commands: paths,
@@ -251,7 +319,11 @@ fn group(
                 paths(&mut commands, path, transform, color, work)?;
             }
             usvg::Node::Path(_) => {}
-            _ => return Err("this icon contains artwork that requires native SVG painting".into()),
+            _ => {
+                return Err(IconError::Complex(
+                    "this icon contains artwork that requires native SVG painting",
+                ));
+            }
         }
     }
     Ok(commands)
@@ -263,7 +335,7 @@ fn paths(
     transform: Affine2,
     color: Color,
     work: &mut usize,
-) -> Result<(), String> {
+) -> Result<(), IconError> {
     let transform = transform * draw::svg::transform(path.abs_transform());
     let tolerance = (0.25
         / transform
@@ -278,7 +350,9 @@ fn paths(
             usvg::Paint::Color(_) => None,
             usvg::Paint::LinearGradient(gradient) => Some(gradient.stops()),
             usvg::Paint::RadialGradient(gradient) => Some(gradient.stops()),
-            usvg::Paint::Pattern(_) => return Err("this icon contains a textured paint".into()),
+            usvg::Paint::Pattern(_) => {
+                return Err(IconError::Complex("this icon contains a textured paint"));
+            }
         };
         let paint_alpha = match stops {
             None => 1.,
@@ -287,7 +361,11 @@ fn paths(
             {
                 first.opacity().get()
             }
-            Some(_) => return Err("this icon contains a gradient with varying opacity".into()),
+            Some(_) => {
+                return Err(IconError::Complex(
+                    "this icon contains a gradient with varying opacity",
+                ));
+            }
         };
         let mesh = draw::tessellate(
             &draw::svg::path(&paint.path),
@@ -295,7 +373,8 @@ fn paths(
             paint.fill_rule,
             tolerance,
             work,
-        )?;
+        )
+        .map_err(IconError::Invalid)?;
         if !mesh.indices.is_empty() {
             let bounds = paint.path.bounds();
             commands.push(IconDraw::Path(Box::new(Geometry {

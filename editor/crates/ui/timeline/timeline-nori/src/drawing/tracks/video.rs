@@ -42,7 +42,7 @@ pub fn draw(draw: &TimelineDraw<'_>, input: TrackDrawInput<'_>, rows: (usize, us
             y,
             timeline_width,
         );
-        let mut tiny_items = TinyItems::new(timeline_x, timeline_width);
+        let mut tiny_items = TinyItems::new(input.scratch, timeline_x, timeline_width);
         let mut clip_transitions = Vec::new();
         for (index, item) in timeline_search::overlapping_disjoint(
             &track.items,

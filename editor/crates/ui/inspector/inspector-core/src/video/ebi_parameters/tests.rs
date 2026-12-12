@@ -132,7 +132,6 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.controller.ebi_reflection.borrow_mut().clear();
-        shrimply_project_document::project::shutdown_history().unwrap();
     }
 }
 
@@ -187,6 +186,21 @@ fn ebi_inspector_always_exposes_a_card_and_refreshes_off_playhead_controls() {
 
 #[test]
 fn ebi_inspector_control_edits_update_live_preview_without_changing_source() {
+    // Activating history sets the process-wide project path. Other inspector
+    // tests also start autosave workers and must never target this document.
+    const CHILD: &str = "SHRIMPLY_EBI_INSPECTOR_HISTORY_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let config = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .env("XDG_CONFIG_HOME", config.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
     let fixture = Fixture::new(SOURCE);
     fixture.activate_history();
     let mut source = Source::new(&fixture.item()).unwrap();
@@ -229,6 +243,7 @@ fn ebi_inspector_control_edits_update_live_preview_without_changing_source() {
     let blue_channels = source::ebi_lang::core::Color::parse("blue3")
         .unwrap()
         .0
+        .to_array()
         .map(|channel| (source::math::to_f64(channel).unwrap() * 255.).round());
     fixture
         .controller
@@ -261,6 +276,7 @@ fn ebi_inspector_control_edits_update_live_preview_without_changing_source() {
         "reflected input preparation must wake a paused preview"
     );
     assert_eq!(std::fs::read_to_string(item.file.path()).unwrap(), SOURCE);
+    shrimply_project_document::project::shutdown_history().unwrap();
 }
 
 #[test]

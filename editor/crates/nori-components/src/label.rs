@@ -42,7 +42,7 @@ impl<'a> Label<'a> {
         self
     }
 
-    pub fn paint(self, painter: &TimelinePainter<'_>, bounds: Rect, fallback: Color) {
+    pub fn paint(&self, painter: &TimelinePainter<'_>, bounds: Rect, fallback: Color) {
         let color = self.color.unwrap_or(fallback);
         if self.subtitle.is_empty() {
             painter.system_text_ellipsized(bounds, self.text, self.font, color);
@@ -70,6 +70,6 @@ impl<'a> Label<'a> {
 
 impl<A, T: Theme> Component<A, T> for Label<'_> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        self.paint(&frame.painter, bounds, frame.theme.palette().foreground);
+        self.paint(&frame.painter, bounds, frame.foreground());
     }
 }

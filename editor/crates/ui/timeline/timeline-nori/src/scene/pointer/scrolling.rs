@@ -1,19 +1,23 @@
 use super::*;
-use nori::slider;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_scroll(
     view: &mut TimelineViewState,
-    delta: Vec2,
-    ctrl: bool,
-    input: TimelineScrollInput,
-    pointer: Option<Vec2>,
-    timeline_width: f64,
-    height: f64,
-    track_content_height: f64,
-    duration_seconds: f64,
+    event: TimelineScrollEvent,
+    viewport: TrackViewport,
     frame_step_seconds: f64,
 ) -> Option<(TimelineOverscrollEdge, f64)> {
+    let TimelineScrollEvent {
+        delta,
+        ctrl,
+        input,
+        pointer,
+    } = event;
+    let TrackViewport {
+        timeline_width,
+        height,
+        track_content_height,
+        duration_seconds,
+    } = viewport;
     if delta.x.abs().max(delta.y.abs()) <= f32::EPSILON {
         return None;
     }
@@ -66,8 +70,11 @@ pub(super) fn handle_scroll(
             TimelineScrollInput::Surface => (delta.x as f64, delta.y as f64),
         };
         let target = view.scroll_seconds + horizontal_delta * view.seconds_per_pixel;
-        let max_scroll =
-            max_horizontal_scroll_seconds(duration_seconds, timeline_width, view.seconds_per_pixel);
+        let max_scroll = crate::math::max_horizontal_scroll_seconds(
+            duration_seconds,
+            timeline_width,
+            view.seconds_per_pixel,
+        );
         let overscroll = if horizontal_delta.abs() <= f64::EPSILON {
             None
         } else if target < 0.0 {
@@ -95,73 +102,5 @@ pub(super) fn handle_scroll(
             height,
         );
         overscroll
-    }
-}
-
-pub(super) fn max_horizontal_scroll_seconds(
-    duration_seconds: f64,
-    timeline_width: f64,
-    seconds_per_pixel: f64,
-) -> f64 {
-    let visible_seconds = timeline_width * seconds_per_pixel;
-    duration_seconds.max(visible_seconds) + visible_seconds
-}
-
-pub(super) fn begin_slider_action(
-    view: &mut TimelineViewState,
-    scrollbar_lifecycle: &mut slider::Lifecycle,
-    x: f64,
-    y: f64,
-    timeline_width: f64,
-    height: f64,
-    duration_seconds: f64,
-) -> (DragMode, bool) {
-    let scrollbar = horizontal_scrollbar(
-        *view,
-        timeline_width,
-        height,
-        duration_seconds,
-        slider::idle_state(),
-    );
-    let mut scroll_seconds = view.scroll_seconds;
-    match scrollbar_lifecycle.begin(scrollbar, Vec2::new(x as f32, y as f32), |value| {
-        scroll_seconds = value;
-    }) {
-        slider::Begin::Drag => {
-            view.scroll_seconds = scroll_seconds;
-            (DragMode::SliderMove, false)
-        }
-        slider::Begin::None => (DragMode::None, false),
-    }
-}
-
-pub(super) fn begin_vertical_slider_action(
-    view: &mut TimelineViewState,
-    scrollbar_lifecycle: &mut slider::Lifecycle,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    track_content_height: f64,
-) -> (DragMode, bool) {
-    let Some(scrollbar) = vertical_scrollbar(
-        *view,
-        width,
-        height,
-        track_content_height,
-        slider::idle_state(),
-    ) else {
-        return (DragMode::None, false);
-    };
-
-    let mut scroll_y = view.scroll_y;
-    match scrollbar_lifecycle.begin(scrollbar, Vec2::new(x as f32, y as f32), |value| {
-        scroll_y = value;
-    }) {
-        slider::Begin::Drag => {
-            view.scroll_y = scroll_y;
-            (DragMode::VerticalSliderMove, false)
-        }
-        slider::Begin::None => (DragMode::None, false),
     }
 }

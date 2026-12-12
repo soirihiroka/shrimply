@@ -67,11 +67,14 @@ pub fn cards(
     canvas_size: CanvasSize,
     runtime: InspectorRuntime,
 ) -> Vec<VideoCard> {
-    vec![
+    [
         palette_card(paint, runtime),
         stroke_card(paint, runtime),
         stroke_transform_card(paint, canvas_size, runtime),
     ]
+    .into_iter()
+    .map(|card| card.preview_facet(shrimply_project_document::project::PAINT_PREVIEW_FACET))
+    .collect()
 }
 
 fn palette_card(paint: &PaintItem, runtime: InspectorRuntime) -> VideoCard {
@@ -198,6 +201,16 @@ fn texture_controls(
     }
 }
 
+fn drawing_summary(drawing: &PaintDrawing) -> String {
+    shrimply_i18n::text_args(
+        "%{strokes} strokes, %{fills} fills",
+        &[
+            ("strokes", drawing.strokes.len().to_string()),
+            ("fills", drawing.fills.len().to_string()),
+        ],
+    )
+}
+
 fn stroke_card(paint: &PaintItem, runtime: InspectorRuntime) -> VideoCard {
     let value = &paint.stroke;
     let mut section = InspectorSection::default();
@@ -206,11 +219,7 @@ fn stroke_card(paint: &PaintItem, runtime: InspectorRuntime) -> VideoCard {
         .value_at(runtime.local_time.unwrap_or(Time::ZERO));
     section.add(
         InspectorControl::new(ControlKind::LayeredDrawing, DRAWING_PATH, "Drawing")
-            .value(format!(
-                "{} strokes, {} fills",
-                drawing.strokes.len(),
-                drawing.fills.len()
-            ))
+            .value(drawing_summary(&drawing))
             .layered(DRAWING_PATH, LayeredState::from(&paint.drawing))
             .timeline(paint.drawing.id, drawing_graph(&paint.drawing, runtime))
             .live_commit(DRAWING_LIVE_COMMIT)
@@ -638,11 +647,7 @@ impl InspectorController {
         self.ensure_timeline(target, DRAWING_PATH, timeline_id)?;
         let outcome = self.video_expression_output::<PaintDrawing>(target, DRAWING_PATH)?;
         Ok(crate::InspectorExpressionOutput {
-            value: format!(
-                "{} strokes, {} fills",
-                outcome.value.strokes.len(),
-                outcome.value.fills.len()
-            ),
+            value: drawing_summary(&outcome.value),
             error: outcome.error,
         })
     }

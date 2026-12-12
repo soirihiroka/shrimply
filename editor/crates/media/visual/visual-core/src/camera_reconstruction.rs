@@ -4,7 +4,6 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
     time::Duration,
 };
 
@@ -317,7 +316,7 @@ pub fn analyze(
         renderer_factory,
     };
     let state = service.state.clone();
-    if let Err(error) = thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name(format!("camera-reconstruction-{analysis_id}"))
         .spawn(move || process_job(job, state))
         && let Some(current) = service
@@ -331,6 +330,18 @@ pub fn analyze(
         current.status = AnalysisStatus::Failed {
             error: format!("could not start camera analysis: {error}"),
         };
+    }
+}
+
+pub(crate) fn cancel_all() {
+    let Some(service) = SERVICE.get() else { return };
+    let state = service
+        .state
+        .lock()
+        .expect("camera reconstruction state poisoned");
+    for job in state.jobs.values() {
+        job.cancellation.store(true, Ordering::Release);
+        job.compute_cancellation.cancel();
     }
 }
 
@@ -693,6 +704,7 @@ fn run_analysis(job: &Job, state: &Mutex<State>) -> Result<CachedTrack, String> 
     let mut archive = tempfile::NamedTempFile::new()
         .map_err(|error| format!("could not create 3D tracking archive: {error}"))?;
     shrimply_compute_client::write_tracking_3d_archive_header(archive.as_file_mut(), &request)?;
+    let rendering = crate::workers::begin_rendering()?;
     let mut renderer = (job.renderer_factory)()
         .map_err(|error| format!("could not create source-track renderer: {error}"))?;
     let mut visible_frames = 0_u64;
@@ -731,6 +743,8 @@ fn run_analysis(job: &Job, state: &Mutex<State>) -> Result<CachedTrack, String> 
             };
         }
     }
+    drop(renderer);
+    drop(rendering);
     if visible_frames < 2 {
         return Err("source visual track rendered fewer than two visible frames".to_string());
     }

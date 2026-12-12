@@ -8,6 +8,7 @@ use winit::{
 };
 
 pub(super) struct Waiter {
+    window: WindowId,
     id: Value,
     selector: String,
     deadline: Instant,
@@ -21,6 +22,7 @@ impl App {
         } = request.command
         {
             self.waiters.push(Waiter {
+                window: self.window().id(),
                 id: request.id,
                 selector,
                 deadline: Instant::now() + Duration::from_millis(timeout_ms.min(60_000)),
@@ -38,7 +40,10 @@ impl App {
         }
         let now = Instant::now();
         for waiter in std::mem::take(&mut self.waiters) {
-            if rendered && let Some(bounds) = self.selector_bounds(&waiter.selector) {
+            if rendered
+                && waiter.window == self.window().id()
+                && let Some(bounds) = self.selector_bounds(&waiter.selector)
+            {
                 inspect::respond(
                     waiter.id,
                     Ok(json!({"id": waiter.selector, "bounds": rect(bounds)})),
@@ -59,36 +64,40 @@ impl App {
         event_loop: &ActiveEventLoop,
         request: Request,
     ) -> Result<Value, String> {
-        if self.last_canvas.is_none() {
-            self.redraw();
+        if self.ui.last_canvas.is_none() {
+            self.redraw(event_loop);
         }
         match request {
             Request::WaitFor { .. } => unreachable!("waits are serviced by the event loop"),
             Request::Snapshot => {
-                let mut nodes = self.nodes.iter().map(|(id, role, bounds)| {
+                let mut nodes = self.ui.nodes.iter().map(|(id, role, bounds)| {
                     json!({"id": id, "role": role, "bounds": rect(*bounds)})
                 }).collect::<Vec<_>>();
-                nodes.extend(self.controls.targets().iter().map(|target| {
+                nodes.extend(self.ui.controls.targets().iter().map(|target| {
                     json!({
                         "id": self.selector(target.action),
-                        "role": match target.action { Action::Search => "textbox", Action::DropdownOption(_) => "option", _ => "button" },
-                        "name": target.label,
+                        "role": match target.role { nori_ui::Role::GraphicsObject=>"canvas", nori_ui::Role::PasswordInput|nori_ui::Role::SearchInput|nori_ui::Role::MultilineTextInput|nori_ui::Role::TextInput => "textbox", nori_ui::Role::ListBoxOption => "option",nori_ui::Role::Tab=>"tab",nori_ui::Role::ComboBox=>"combobox",nori_ui::Role::Slider=>"slider",nori_ui::Role::Switch=>"switch",nori_ui::Role::RadioButton=>"radio",nori_ui::Role::CheckBox=>"checkbox", _ => "button" },
+                        "name": target.label.as_ref(),
+                        "busy": target.progress.is_some(),
+                        "progress": match target.progress { Some(nori_ui::Progress::Fraction(value)) => Some(value), _ => None },
+                        "tooltip": target.tooltip.as_deref(),
                         "selected": target.selected,
                         "disabled": target.disabled,
-                        "focused": self.controls.focused() == Some(target.action),
+                        "focused": self.ui.controls.focused() == Some(target.action),
                         "bounds": rect(target.bounds),
                     })
                 }));
-                let dialog_message = self.dialog.as_ref().map(|dialog| &dialog.message);
+                let dialog_message = self.ui.dialog.as_ref().map(|dialog| &dialog.message);
                 let state = match &self.screen {
                     Screen::Launcher(_) => "launcher",
                     Screen::Loading(_) => "loading",
                     Screen::Editor(_) => "editor",
+                    Screen::Revision(_) => "revision",
                 };
                 let size = self.logical_size();
-                let player = match &self.screen {
-                    Screen::Editor(editor) => {
-                        let snapshot = player_state::snapshot(&editor.session.player_state);
+                let player = match self.transport(Player::Main) {
+                    Some(transport) => {
+                        let snapshot = player_state::snapshot(transport.state);
                         Some(json!({
                             "playing": snapshot.playing,
                             "frame": snapshot.position.as_frame(snapshot.frame_rate),
@@ -104,44 +113,59 @@ impl App {
                         "device_type": format!("{:?}", gpu.adapter.device_type),
                     })
                 });
-                let text_entry = self.dialog.as_ref().and_then(|dialog| dialog.input.as_ref())
-                    .or_else(|| match &self.screen {
-                        Screen::Launcher(launcher) if self.dialog.is_none() => Some(&launcher.search),
-                        _ => None,
-                    })
+                let text_entry = self.text_field()
                     .map(|input| {
-                        let selection = input.selection();
-                        json!({"text": input.text(), "selection_bytes": [selection.start, selection.end]})
-                    });
+                        let selection = input.display_selection();
+                        json!({"text": input.display_text(),"composing":input.composing(),"caret":input.caret_bounds().map(rect), "selection_bytes": [selection.start, selection.end]})
+                    }).or_else(||self.focused_code().filter(|_|self.code_focused()).map(|draft| {
+                        let editor = &draft.editor;
+                        let text = editor.input_text();
+                        let selection = editor.selection_utf16();
+                        let bytes = [selection.start, selection.end].map(|index|shrimply_code_editor_ffi::byte_at_utf16(text,index));
+                        json!({"text":text,"composing":editor.composition_utf16().is_some(),"caret":rect(draft.caret),"selection_bytes":bytes})
+                    }));
+                let preview_focus = if let Screen::Editor(editor) = &self.screen {
+                    shrimply_editor_state::preview_focus::snapshot(&editor.session.preview_focus)
+                        .map(|f| json!({"section":f.card_key,"facet":f.target.facet().as_str()}))
+                } else {
+                    None
+                };
+                let layers = self.ui.controls.layer_stats();
                 Ok(json!({
-                    "screen": state, "gpu": gpu, "theme": self.appearance().style.label(), "dark": self.appearance().dark(), "size": [size.x, size.y],
+                    "layers": {"recorded":layers.recorded, "reused":layers.reused},
+                    "screen": state,"auto_scroll":self.ui.auto_scroll.is_some(), "gpu": gpu, "theme": self.appearance().style.label(), "dark": self.appearance().dark(), "size": [size.x, size.y],
+                    "pointer_locked":self.ui.pointer_lock.is_some(),
+                    "software_cursor": match &self.screen {Screen::Editor(editor)=>editor.timeline.pointer_state().software_position.map(|p|p.to_array()), _=>None},
                     "window_inset": self.window_host().inset(),
-                    "frame_size": self.last_canvas.as_ref().map(ika::gpu::canvas::Canvas::size),
-                    "dialog": self.dialog.as_ref().map(|dialog| &dialog.title), "dialog_message": dialog_message, "status": self.status,
-                    "player": player, "nodes": nodes, "text_entry": text_entry,
+                    "frame_size": self.ui.last_canvas.as_ref().map(ika::gpu::canvas::Canvas::size),
+                    "dialog": self.ui.dialog.as_ref().map(|dialog| &dialog.title), "dialog_message": dialog_message, "status": self.status,
+                    "player": player, "preview_focus":preview_focus, "nodes": nodes, "text_entry": text_entry,
                 }))
             }
             Request::Move { target } => {
                 self.motion(self.target(target)?);
-                self.redraw();
+                self.redraw(event_loop);
                 Ok(Value::Null)
             }
             Request::Click {
                 target,
                 secondary,
+                middle,
                 clicks,
             } => {
                 self.motion(self.target(target)?);
-                let button = if secondary {
+                let button = if middle {
+                    MouseButton::Middle
+                } else if secondary {
                     MouseButton::Right
                 } else {
                     MouseButton::Left
                 };
                 for _ in 0..clicks.clamp(1, 3) {
                     self.mouse(event_loop, button, true, false);
-                    self.redraw();
+                    self.redraw(event_loop);
                     self.mouse(event_loop, button, false, false);
-                    self.redraw();
+                    self.redraw(event_loop);
                 }
                 Ok(Value::Null)
             }
@@ -149,6 +173,7 @@ impl App {
                 target,
                 delta,
                 touch,
+                middle,
             } => {
                 let start = self.target(target)?;
                 let delta = Vec2::from_array(delta);
@@ -166,26 +191,31 @@ impl App {
                         id: 0,
                     };
                     self.touch(event(start, TouchPhase::Started), event_loop);
-                    self.redraw();
+                    self.redraw(event_loop);
                     for index in 1..=4 {
                         self.touch(
                             event(start + delta * (index as f32 / 4.0), TouchPhase::Moved),
                             event_loop,
                         );
-                        self.redraw();
+                        self.redraw(event_loop);
                     }
                     self.touch(event(start + delta, TouchPhase::Ended), event_loop);
                 } else {
+                    let button = if middle {
+                        MouseButton::Middle
+                    } else {
+                        MouseButton::Left
+                    };
                     self.motion(start);
-                    self.mouse(event_loop, MouseButton::Left, true, false);
-                    self.redraw();
+                    self.mouse(event_loop, button, true, false);
+                    self.redraw(event_loop);
                     for index in 1..=4 {
                         self.motion(start + delta * (index as f32 / 4.0));
-                        self.redraw();
+                        self.redraw(event_loop);
                     }
-                    self.mouse(event_loop, MouseButton::Left, false, false);
+                    self.mouse(event_loop, button, false, false);
                 }
-                self.redraw();
+                self.redraw(event_loop);
                 Ok(Value::Null)
             }
             Request::Scroll { target, delta } => {
@@ -195,27 +225,36 @@ impl App {
                     f64::from(delta[0]) * scale,
                     f64::from(delta[1]) * scale,
                 )));
-                self.redraw();
+                self.redraw(event_loop);
                 Ok(Value::Null)
             }
             Request::Press { key } => {
                 let (key, modifiers) = parse_key(&key)?;
-                let previous = std::mem::replace(&mut self.modifiers, modifiers);
+                let previous = std::mem::replace(&mut self.ui.modifiers, modifiers);
                 self.key(event_loop, key, None, false);
-                self.modifiers = previous;
-                self.redraw();
+                self.ui.modifiers = previous;
+                self.redraw(event_loop);
+                Ok(Value::Null)
+            }
+            Request::Preedit { text, cursor } => {
+                if !self.accepts_text() {
+                    return Err("No active text input".into());
+                }
+                self.ime(winit::event::Ime::Preedit(text, cursor));
+                self.redraw(event_loop);
                 Ok(Value::Null)
             }
             Request::Type { text } => {
                 if !self.accepts_text() {
                     return Err("No active text input".into());
                 }
-                self.text(&text);
-                self.redraw();
+                self.ime(winit::event::Ime::Commit(text));
+                self.redraw(event_loop);
                 Ok(Value::Null)
             }
             Request::Screenshot { path } => {
                 let canvas = self
+                    .ui
                     .last_canvas
                     .as_ref()
                     .ok_or("No frame has been rendered")?;
@@ -243,7 +282,13 @@ impl App {
                 .center(),
         };
         if !position.is_finite()
-            || !Rect::from_min_size(Vec2::ZERO, self.logical_size()).contains(position)
+            || !(Rect::from_min_size(Vec2::ZERO, self.logical_size()).contains(position)
+                || self
+                    .ui
+                    .dropdown
+                    .as_ref()
+                    .and_then(|popup| popup.state.bounds)
+                    .is_some_and(|bounds| bounds.contains(position)))
         {
             return Err("Point is outside the Nori window".into());
         }
@@ -251,7 +296,8 @@ impl App {
     }
 
     fn selector_bounds(&self, selector: &str) -> Option<Rect> {
-        self.controls
+        self.ui
+            .controls
             .targets()
             .iter()
             .find_map(|target| {
@@ -259,8 +305,8 @@ impl App {
                     .then_some(target.bounds)
             })
             .or_else(|| {
-                self.nodes.iter().find_map(|(id, _, bounds)| {
-                    (*id == selector && (self.dialog.is_none() || id.starts_with("dialog.")))
+                self.ui.nodes.iter().find_map(|(id, _, bounds)| {
+                    (*id == selector && (self.ui.dialog.is_none() || id.starts_with("dialog.")))
                         .then_some(*bounds)
                 })
             })
@@ -285,13 +331,97 @@ impl App {
                 format!("{prefix}.{index}")
             }
             Action::Source(index) => format!("source.{index}"),
+            Action::Picker(PickerAction::Palette(i)) => format!("picker.palette.{i}"),
+            Action::Picker(PickerAction::Recent(i)) => format!("picker.recent.{i}"),
+            Action::Picker(PickerAction::Adjust(axis)) => format!("picker.{axis:?}").to_lowercase(),
+            Action::SampleScreen => "picker.screen".into(),
+            Action::ResetColor => "picker.reset".into(),
+            Action::Entry if self.ui.dialog.is_some() => "dialog.input".into(),
+            Action::Entry => "project.rename".into(),
             Action::Search => "search.projects".into(),
-            Action::Property(index) => self.properties.get(index).map_or_else(
+            Action::InspectorText(index) => self.inspector_control(index).map_or_else(
                 || format!("property.{index}"),
-                |property| format!("property.{}", property.control.path),
+                |control| format!("property.{}", control.path),
             ),
-            Action::InspectorTab(tab) => {
-                format!("inspector.{}", format!("{tab:?}").to_ascii_lowercase())
+            Action::Property(index, axis) => self.inspector_control(index).map_or_else(
+                || format!("property.{index}.{axis}"),
+                |control| {
+                    if control.kind.is_modifier_menu() {
+                        if axis == 0 {
+                            "inspector.add-modifier"
+                        } else {
+                            "inspector.paste-modifiers"
+                        }
+                        .into()
+                    } else if control.path.is_empty() {
+                        format!("property.{index}.{axis}")
+                    } else if control.kind.is_vector() || !control.icons.is_empty() {
+                        format!("property.{}.{axis}", control.path)
+                    } else {
+                        format!("property.{}", control.path)
+                    }
+                },
+            ),
+            Action::Animation(i, _)
+            | Action::Graph(i)
+            | Action::GraphCommand(i, _)
+            | Action::Code(CodeId::Expression(i))
+            | Action::ExpandExpression(i)
+            | Action::ExpressionText(i, _) => {
+                use shrimply_framegraph_nori::FrameGraphCommand::*;
+                let part = match action {
+                    Action::Animation(_, toggle) => toggle.action(),
+                    Action::GraphCommand(_, PreviousKey) => "previous",
+                    Action::GraphCommand(_, ToggleKey) => "toggle",
+                    Action::GraphCommand(_, NextKey) => "next",
+                    Action::Code(_) => "source",
+                    Action::ExpandExpression(_) => "expand",
+                    Action::ExpressionText(_, ResultText::Output) => "output",
+                    Action::ExpressionText(_, ResultText::Diagnostic) => "diagnostic",
+                    _ => "plot",
+                };
+                self.inspector_control(i).map_or_else(
+                    || format!("graph.{i}.{part}"),
+                    |c| format!("graph.{}.{part}", c.path),
+                )
+            }
+            Action::InspectNode(i) => format!("inspector.tree.{i}"),
+            Action::ExpandSection(i) => format!("inspector.section.{i}"),
+            Action::Section(i, command) => {
+                use shrimply_inspector_ffi::HeaderCommand::*;
+                match command {
+                    Reset => format!("inspector.reset.{i}"),
+                    Toggle => format!("inspector.toggle.{i}"),
+                    ButtonToggle => format!("inspector.mask.{i}"),
+                    Action(j) => format!("inspector.action.{i}.{j}"),
+                }
+            }
+            Action::LockComponents(i) => format!("inspector.lock.{i}"),
+            Action::Paint(tool) => format!("paint.{}", tool.id()),
+            Action::PaintSize => "paint.scale".into(),
+            Action::Seek(Player::Waveform) => "inspector.waveform".into(),
+            Action::Play(player)
+            | Action::Next(player)
+            | Action::Previous(player)
+            | Action::Seek(player) => {
+                let prefix = if player == Player::Main {
+                    "button"
+                } else {
+                    "inspector"
+                };
+                let verb = match action {
+                    Action::Play(_) => "play",
+                    Action::Previous(_) => "previous",
+                    Action::Next(_) => "next",
+                    _ => "seek",
+                };
+                format!("{prefix}.{verb}")
+            }
+            Action::InspectInfo => "inspector.info".into(),
+            Action::Code(CodeId::Script) => "inspector.code".into(),
+            Action::DiscardScript => "inspector.code.discard".into(),
+            Action::Category(tab) => {
+                format!("inspector.category.{tab}")
             }
             Action::Tool(index) => format!(
                 "timeline.{}",
@@ -299,8 +429,14 @@ impl App {
                     .description()
                     .id
             ),
+            Action::Field(index) => format!("dialog.field.{index}"),
+            Action::SubmitForm => "dialog.submit".into(),
+            Action::Nearby => "dialog.nearby".into(),
+            Action::FontFamily(i, action) => format!("font-family.{i}.{action:?}").to_lowercase(),
+            Action::Font(index) => format!("font.{index}"),
             Action::Choice(index) => {
                 if let Some(choice) = self
+                    .ui
                     .dialog
                     .as_ref()
                     .and_then(|dialog| dialog.choices.get(index))
@@ -321,7 +457,9 @@ impl App {
                 }
             }
             Action::Dismiss => "dialog.dismiss".into(),
+            Action::DropdownSearch => "dropdown.search".into(),
             Action::DropdownOption(index) => self
+                .ui
                 .dropdown
                 .as_ref()
                 .and_then(|popup| popup.choices.get(index))
@@ -371,6 +509,10 @@ fn parse_key(value: &str) -> Result<(Key, ModifiersState), String> {
             "Space" => NamedKey::Space,
             "Backspace" => NamedKey::Backspace,
             "Delete" => NamedKey::Delete,
+            "PageDown" => NamedKey::PageDown,
+            "PageUp" => NamedKey::PageUp,
+            "Up" => NamedKey::ArrowUp,
+            "Down" => NamedKey::ArrowDown,
             "Left" => NamedKey::ArrowLeft,
             "Right" => NamedKey::ArrowRight,
             "Home" => NamedKey::Home,

@@ -11,8 +11,8 @@ use std::{
 fn update(button: &ProgressButton, status: &AnalysisControlPresentation, hovered: bool) {
     let status = status.button(hovered);
     button.widget().set_sensitive(status.sensitive);
-    button.set_label(&status.label);
-    match &status.tooltip {
+    button.set_label(status.label);
+    match status.tooltip {
         AnalysisTooltip::MessageKey(message) => button.widget().set_tooltip_i18n(message),
         AnalysisTooltip::RawError(error) => button
             .widget()

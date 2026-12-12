@@ -15,9 +15,9 @@ use ika_fonts::{
         FontStyle, FontWeight, HeadingLevel, SubpixelOrder, TextRole, TextStyle, Typography,
     },
 };
-use lyon_path::{Winding, math::point};
+use lyon_path::math::point;
 
-use panko::Affine2;
+pub use panko::Affine2;
 pub use panko::Color;
 pub use panko_geometry::{Rect, UVec2, Vec2, vec2};
 
@@ -134,6 +134,12 @@ impl FontId {
         text_layout(text, self, None).size.x
     }
 
+    pub fn wrapped_height(self, text: &str, width: f32) -> f32 {
+        text_layout_with_style(text, &self.resolve(), Some(width.max(1.)), true)
+            .size
+            .y
+    }
+
     pub fn line_height(self) -> f32 {
         text_layout("", self, None).size.y
     }
@@ -180,27 +186,94 @@ impl TextRun {
 
 pub(crate) struct CachedText {
     pub(crate) paragraph: portable::Paragraph,
-    runs: Vec<TextRun>,
+    runs: std::cell::OnceCell<Vec<TextRun>>,
     pub(crate) size: Vec2,
     ink: Rect,
 }
 
-type TextCache = LruCache<
-    (
-        String,
-        u32,
-        FontWeight,
-        FontStyle,
-        u32,
-        Option<u32>,
-        Arc<str>,
-    ),
-    Rc<CachedText>,
->;
+type TextKey = (
+    String,
+    u32,
+    FontWeight,
+    FontStyle,
+    u32,
+    Option<u32>,
+    bool,
+    Arc<str>,
+);
+type TextCache = LruCache<TextKey, Rc<CachedText>>;
+thread_local! {
+    static TEXT: RefCell<(Option<ika_fonts::FontEpoch>, TextCache, String)> = RefCell::new((
+        None,
+        LruCache::builder().max_size(256).build().expect("valid Nori text cache"),String::new(),
+    ));
+}
+
+/// Text measurements, paths and GPU-ready fills prepared during a worker
+/// layout pass. The UI thread only takes ownership of completed entries.
+pub struct PreparedText {
+    epoch: Option<ika_fonts::FontEpoch>,
+    entries: Vec<(TextKey, CachedText)>,
+}
+
+impl PreparedText {
+    pub(crate) fn collect(draw: impl FnOnce()) -> Self {
+        draw();
+        TEXT.with_borrow_mut(|(epoch, cache, _)| {
+            let entries = cache
+                .key_order()
+                .into_iter()
+                .filter_map(|key| {
+                    let layout = Rc::try_unwrap(cache.cache_remove(&key)?).ok()?;
+                    Some((key, layout))
+                })
+                .collect();
+            Self {
+                epoch: *epoch,
+                entries,
+            }
+        })
+    }
+
+    pub fn install(self) {
+        if self.epoch != Some(portable::epoch()) {
+            return;
+        }
+        TEXT.with_borrow_mut(|(epoch, cache, _)| {
+            if *epoch != self.epoch {
+                cache.cache_clear();
+                *epoch = self.epoch;
+            }
+            for (key, layout) in self.entries.into_iter().rev() {
+                cache.cache_get_or_set_with(key, || Rc::new(layout));
+            }
+        })
+    }
+}
 
 thread_local! {
-    static TYPOGRAPHY: RefCell<Typography> = RefCell::new(Typography::default());
+    static TYPOGRAPHY: RefCell<Arc<Typography>> = RefCell::default();
     static SUBPIXEL_ORDER: Cell<Option<SubpixelOrder>> = const { Cell::new(None) };
+}
+
+#[derive(PartialEq)]
+pub struct TextEnvironment {
+    typography: Arc<Typography>,
+    epoch: ika_fonts::FontEpoch,
+    subpixel: Option<SubpixelOrder>,
+}
+
+impl TextEnvironment {
+    pub(crate) fn new(typography: Arc<Typography>) -> Self {
+        Self {
+            typography,
+            epoch: portable::epoch(),
+            subpixel: SUBPIXEL_ORDER.get(),
+        }
+    }
+    pub fn current() -> Self {
+        Self::new(TYPOGRAPHY.with_borrow(Arc::clone))
+    }
 }
 
 pub fn with_subpixel_order<R>(order: Option<SubpixelOrder>, draw: impl FnOnce() -> R) -> R {
@@ -215,60 +288,63 @@ pub fn with_subpixel_order<R>(order: Option<SubpixelOrder>, draw: impl FnOnce() 
 }
 
 /// Apply the provider's typography during text measurement and drawing.
-pub fn with_typography<R>(typography: Typography, draw: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Typography>);
+pub fn with_typography<R>(typography: impl Into<Arc<Typography>>, draw: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Arc<Typography>>);
     impl Drop for Restore {
         fn drop(&mut self) {
             drop(TYPOGRAPHY.replace(self.0.take().expect("saved typography")));
         }
     }
-    let _restore = Restore(Some(TYPOGRAPHY.replace(typography)));
+    let _restore = Restore(Some(TYPOGRAPHY.replace(typography.into())));
     draw()
 }
 
 pub(crate) fn text_layout(text: &str, font: FontId, width: Option<f32>) -> Rc<CachedText> {
-    text_layout_with_style(text, &font.resolve(), width)
+    text_layout_with_style(text, &font.resolve(), width, false)
 }
 
 pub(crate) fn text_layout_with_style(
     text: &str,
     font: &TextStyle,
     width: Option<f32>,
+    wrap: bool,
 ) -> Rc<CachedText> {
-    thread_local! {
-        static TEXT: RefCell<(Option<ika_fonts::FontEpoch>, TextCache)> = RefCell::new((
-            None,
-            LruCache::builder().max_size(256).build().expect("valid Nori text cache"),
-        ));
-    }
     let epoch = Some(portable::epoch());
     let width = width.map(f32::floor);
-    TEXT.with_borrow_mut(|(cached_epoch, cache)| {
+    TEXT.with_borrow_mut(|(cached_epoch, cache, scratch)| {
         if *cached_epoch != epoch {
             cache.cache_clear();
             *cached_epoch = epoch;
         }
-        cache
-            .cache_get_or_set_with(
-                (
-                    text.to_owned(),
-                    font.size.to_bits(),
-                    font.weight,
-                    font.style,
-                    font.tracking.to_bits(),
-                    width.map(f32::to_bits),
-                    font.families.native_names().clone(),
-                ),
-                || Rc::new(prepare_text(text, font, width)),
-            )
-            .clone()
+        // The LRU owns keys on misses. On hits reuse one per-thread buffer
+        // across measurement, painting, selection and cursor movement.
+        scratch.clear();
+        scratch.push_str(text);
+        let key = (
+            std::mem::take(scratch),
+            font.size.to_bits(),
+            font.weight,
+            font.style,
+            font.tracking.to_bits(),
+            width.map(f32::to_bits),
+            wrap,
+            font.families.native_names().clone(),
+        );
+        if let Some(layout) = cache.cache_get(&key) {
+            *scratch = key.0;
+            return layout.clone();
+        }
+        let layout = Rc::new(prepare_text(text, font, width, wrap));
+        cache.cache_set(key, layout.clone());
+        layout
     })
 }
 
-fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>) -> CachedText {
+fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>, wrap: bool) -> CachedText {
     let shape = |text: &str| portable::ui_layout(text, font).expect("shape Nori UI text");
-    let mut paragraph = shape(text);
-    if let Some(width) = width.filter(|width| paragraph.full_width() > *width) {
+    let mut paragraph =
+        portable::ui_paragraph(text, font, width.filter(|_| wrap)).expect("shape Nori UI text");
+    if let Some(width) = width.filter(|width| !wrap && paragraph.full_width() > *width) {
         let ellipsis = "…";
         let ellipsis_width = shape(ellipsis).full_width();
         let fit = (width - ellipsis_width).max(0.0);
@@ -294,8 +370,17 @@ fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>) -> CachedText 
         }
     }
     let size = vec2(paragraph.full_width(), paragraph.height());
+    CachedText {
+        paragraph,
+        size,
+        runs: Default::default(),
+        ink: Rect::from_min_size(Vec2::ZERO, size),
+    }
+}
+
+fn prepare_runs(paragraph: &portable::Paragraph) -> Vec<TextRun> {
     let mut runs = Vec::new();
-    portable::visit_runs(&paragraph, None, 4 * 1024 * 1024, |_, glyphs| {
+    portable::visit_runs(paragraph, None, 4 * 1024 * 1024, |_, glyphs| {
         match glyphs {
             portable::GlyphDrawing::Outline(outline) => {
                 runs.push(TextRun::outline(draw::outline(outline)))
@@ -324,18 +409,14 @@ fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>) -> CachedText 
         Ok(())
     })
     .expect("draw Nori UI text");
-    CachedText {
-        paragraph,
-        runs,
-        size,
-        ink: Rect::from_min_size(Vec2::ZERO, size),
-    }
+    runs
 }
 
 pub struct TimelinePainter<'a> {
     canvas: &'a Canvas,
     restore_clip: bool,
     text_background: Option<Color>,
+    continuous: bool,
 }
 
 pub trait CornerRadius {
@@ -360,6 +441,7 @@ impl Clone for TimelinePainter<'_> {
             canvas: self.canvas,
             restore_clip: false,
             text_background: self.text_background,
+            continuous: self.continuous,
         }
     }
 }
@@ -370,6 +452,22 @@ impl<'a> TimelinePainter<'a> {
             canvas,
             restore_clip: false,
             text_background: None,
+            continuous: false,
+        }
+    }
+
+    pub fn themed(canvas: &'a Canvas, theme: &impl crate::Theme) -> Self {
+        let mut painter = Self::new(canvas);
+        painter.continuous = theme.continuous_corners();
+        painter
+    }
+
+    /// Fully rounded controls keep circular ends regardless of the theme.
+    pub fn corners(&self, rect: Rect, radius: f32) -> Corners {
+        if self.continuous {
+            Corners::smooth(radius, rect.size().min_element())
+        } else {
+            Corners::Round(radius)
         }
     }
 
@@ -387,7 +485,7 @@ impl<'a> TimelinePainter<'a> {
     pub fn rect_filled(&self, rect: Rect, corner_radius: impl CornerRadius, fill: Color) {
         self.canvas.rect(
             ika_rect(rect),
-            Corners::Round(corner_radius.into_f32()),
+            self.corners(rect, corner_radius.into_f32()),
             fill,
         );
     }
@@ -402,9 +500,11 @@ impl<'a> TimelinePainter<'a> {
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
-        self.path_stroke(
-            &draw::rounded_rect(ika_rect(rect), corner_radius.into_f32()),
-            stroke,
+        self.canvas.border(
+            ika_rect(rect),
+            self.corners(rect, corner_radius.into_f32()),
+            stroke.width,
+            stroke.color,
         );
     }
 
@@ -467,7 +567,9 @@ impl<'a> TimelinePainter<'a> {
             return;
         }
         let natural = text_layout(text, font, None);
-        let layout = if natural.size.x <= bounds.width().floor() {
+        // Compare logical advances before quantizing the cache key. Subtracting a
+        // measured run from a right edge can lose a fraction of a pixel.
+        let layout = if natural.size.x <= bounds.width() + 1. / 64. {
             natural
         } else {
             text_layout(text, font, Some(bounds.width()))
@@ -489,16 +591,18 @@ impl<'a> TimelinePainter<'a> {
             .get()
             .zip(self.text_background)
             .filter(|_| aligned && scale.x.fract() == 0.0 && scale.y.fract() == 0.0);
-        for run in &layout.runs {
+        for run in layout.runs.get_or_init(|| prepare_runs(&layout.paragraph)) {
             match run {
                 TextRun::Outline(outline) => {
-                    let required_scale = scale.max_element();
+                    // The mask resolve filter spans four texels per device pixel.
+                    // Never keep a 2x mask after a spring overshoots 1x by a few percent.
+                    let required_scale = (scale.max_element().max(1.) * 4.).round() / 4.;
                     let mut mesh = outline.mesh.borrow_mut();
                     if mesh
                         .as_ref()
-                        .is_none_or(|prepared| prepared.scale < required_scale)
+                        .is_none_or(|prepared| prepared.scale != required_scale)
                     {
-                        let scale = required_scale.max(1.0).ceil();
+                        let scale = required_scale;
                         let fill = PreparedFill::new(&outline.path, FillRule::NonZero, scale)
                             .expect("tessellate UI text");
                         let coverage = fill.coverage_tile(scale);
@@ -539,11 +643,20 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn line_segments(&self, segments: &[Vec2], stroke: Stroke) {
-        if segments.len() < 2 || stroke.width <= 0.0 || stroke.color.is_transparent() {
+        self.stroke_segments(segments.as_chunks::<2>().0.iter().copied(), stroke);
+    }
+
+    /// Batch independent lines without materializing a second vertex buffer.
+    pub fn stroke_segments(&self, segments: impl IntoIterator<Item = [Vec2; 2]>, stroke: Stroke) {
+        if stroke.width <= 0.0 || stroke.color.is_transparent() {
+            return;
+        }
+        let mut segments = segments.into_iter().peekable();
+        if segments.peek().is_none() {
             return;
         }
         let mut path = Path::builder();
-        for [start, end] in segments.as_chunks::<2>().0 {
+        for [start, end] in segments {
             path.begin(point(start.x, start.y));
             path.line_to(point(end.x, end.y));
             path.end(false);
@@ -559,9 +672,17 @@ impl<'a> TimelinePainter<'a> {
         if radius <= 0.0 {
             return;
         }
-        let mut path = Path::builder();
-        path.add_circle(point(center.x, center.y), radius, Winding::Positive);
-        self.path_stroke(&path.build(), stroke);
+        let outer = radius + stroke.width * 0.5;
+        self.canvas.border(
+            ika_rect(Rect::from_center_size(center, Vec2::splat(outer * 2.))),
+            outer,
+            stroke.width,
+            stroke.color,
+        );
+    }
+
+    pub fn polygon_filled(&self, points: &[Vec2], fill: Color) {
+        self.convex_polygon(points, fill, Stroke::none());
     }
 
     pub fn convex_polygon(&self, points: &[Vec2], fill: Color, stroke: Stroke) {
@@ -576,7 +697,9 @@ impl<'a> TimelinePainter<'a> {
         path.end(true);
         let path = path.build();
         self.path_filled(&path, fill);
-        self.path_stroke(&path, stroke);
+        if stroke.width > 0. {
+            self.path_stroke(&path, stroke);
+        }
     }
 
     pub fn layout_no_wrap(&self, text: &str, font: FontId, _color: Color) -> TimelineTextLayout {

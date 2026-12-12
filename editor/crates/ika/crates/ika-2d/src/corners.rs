@@ -16,7 +16,32 @@ pub enum Corners {
     Continuous(f32),
 }
 
+impl From<f32> for Corners {
+    fn from(radius: f32) -> Self {
+        Self::Round(radius)
+    }
+}
+
 impl Corners {
+    /// Convert a design radius to the extent of a continuous curve.
+    /// Match the diagonal inset of a circular corner: r(1−2⁻¹ᐟ²)
+    /// equals extent(1−2⁻¹ᐟ⁴). Retain true circles and capsules.
+    pub fn smooth(radius: f32, short_side: f32) -> Self {
+        let limit = short_side * 0.5;
+        if radius <= 0. || radius >= limit {
+            return Self::Round(radius);
+        }
+        let extent = radius * (1. + std::f32::consts::FRAC_1_SQRT_2.sqrt());
+        Self::Continuous(extent.min(limit))
+    }
+
+    pub fn with_radius(self, radius: f32) -> Self {
+        match self {
+            Self::Round(_) => Self::Round(radius),
+            Self::Continuous(_) => Self::Continuous(radius),
+        }
+    }
+
     pub const fn radius(self) -> f32 {
         match self {
             Self::Round(radius) | Self::Continuous(radius) => radius,

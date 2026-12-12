@@ -138,6 +138,7 @@ pub fn run(project_path: PathBuf) -> glib::ExitCode {
         begin_project_load(app, project_path.clone());
     });
     let status = app.run_with_args(&["shrimply"]);
+    shrimply_preview_render_core::shutdown_visual_workers();
     let save_result = project::shutdown_history();
     project::clear_project_file_locks();
     if let Err(error) = save_result {
@@ -255,10 +256,7 @@ fn build_ui(
     layout.set_shrink_start_child(false);
     layout.set_shrink_end_child(false);
 
-    let history_supported = !forced.iter().any(|mismatch| {
-        matches!(mismatch, VersionMismatch::Remote { service, .. } if !service.supports_history())
-    });
-    let (header_bar, title) = header_bar(window, &session, history_supported);
+    let (header_bar, title) = header_bar(window, &session);
     let [inspector_toggle, timeline_toggle, scopes_toggle] = [
         (
             "sidebar-show-symbolic",
@@ -1034,7 +1032,6 @@ impl TitleStatus {
 fn header_bar(
     window: &adw::ApplicationWindow,
     session: &Rc<EditorSession>,
-    history_supported: bool,
 ) -> (adw::HeaderBar, TitleStatus) {
     let title = gtk::Label::builder()
         .label(session.title().name.as_str())
@@ -1130,16 +1127,8 @@ fn header_bar(
             let info = inspector::project_info(session.project.clone(), &session.player_state);
             pages.add_named(&content.widget, Some(inspector::SETTINGS_PAGE.0));
             pages.add_named(&info, Some(inspector::INFO_PAGE.0));
-            let workspace =
-                shrimply_project_service::SharedWorkspace::open(&project::active_project_path())
-                    .ok()
-                    .flatten();
-            let location = if workspace.is_some() {
-                "Host"
-            } else {
-                "Project File"
-            };
-            let history = workspace.filter(|_| history_supported).map(|workspace| {
+            let (location, workspace) = session.project_location();
+            let history = workspace.map(|workspace| {
                 project_history::page(workspace, &window, session.preferences.clone())
             });
             if let Some(history) = &history {

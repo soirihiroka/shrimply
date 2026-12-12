@@ -42,8 +42,7 @@ pub fn draw(draw: &TimelineDraw<'_>, input: TrackDrawInput<'_>, rows: (usize, us
             y,
             timeline_width,
         );
-        let mut tiny_items = TinyItems::new(timeline_x, timeline_width);
-        let mut waveform_columns = vec![0.0; timeline_width.ceil() as usize];
+        let mut tiny_items = TinyItems::new(input.scratch, timeline_x, timeline_width);
         let mut clip_transitions = Vec::new();
         for (index, item) in timeline_search::overlapping_disjoint(
             &track.items,
@@ -88,7 +87,6 @@ pub fn draw(draw: &TimelineDraw<'_>, input: TrackDrawInput<'_>, rows: (usize, us
                             selected,
                             Color::GREEN1,
                             detailed,
-                            &mut waveform_columns,
                         );
                         draw_item_icon(
                             painter,
@@ -114,18 +112,9 @@ pub fn draw(draw: &TimelineDraw<'_>, input: TrackDrawInput<'_>, rows: (usize, us
                             selected,
                             Color::GREEN1,
                             detailed,
-                            &mut waveform_columns,
                         );
                     } else {
-                        draw_audio_item_into(
-                            draw,
-                            item,
-                            item.start,
-                            y,
-                            selected,
-                            detailed,
-                            &mut waveform_columns,
-                        );
+                        draw_audio_item_into(draw, item, item.start, y, selected, detailed);
                     }
                     if matches!(&item.source, crate::project::AudioSource::Tts(_)) {
                         draw_item_icon(
@@ -165,7 +154,7 @@ pub fn draw(draw: &TimelineDraw<'_>, input: TrackDrawInput<'_>, rows: (usize, us
             }
         }
         tiny_items.draw_fill(painter, y, Color::GREEN5.alpha_multiply(0.55));
-        draw_waveform_columns(painter, &waveform_columns, timeline_x, y, Color::GREEN1);
+        draw_waveform_columns(draw, y, Color::GREEN1);
         tiny_items.draw_borders(painter, y, Color::GREEN1);
         for (address, cut, duration) in clip_transitions {
             draw_clip_transition(

@@ -347,12 +347,12 @@ pub fn channels<F>(
         source_waker,
         command_rx,
         sam2_scheduler,
-        event_tx,
+        event_tx: Arc::new(event_tx),
         cancel_generation,
         pending_project,
         project_notification_pending,
         playback_observer,
-        live_inputs: true,
+        editable: true,
     };
     (sender, event_rx, channels)
 }
@@ -361,12 +361,14 @@ pub struct VideoWorkerChannels<F> {
     pub source_waker: shrimply_visual_core::generated::SourceWake,
     pub command_rx: Receiver<WorkerCommand>,
     pub sam2_scheduler: shrimply_visual_core::sam2::analysis::Scheduler,
-    pub event_tx: EventSender<VideoEvent<F>>,
+    pub event_tx: Arc<EventSender<VideoEvent<F>>>,
     pub cancel_generation: Arc<AtomicU64>,
     pub pending_project: PendingProject,
     pub project_notification_pending: Arc<AtomicBool>,
     pub playback_observer: Option<PlaybackRenderObserver>,
-    pub live_inputs: bool,
+    /// Only the editable project may start live sources or publish edits
+    /// from analysis and generated content. Inspection and history are readers.
+    pub editable: bool,
 }
 
 pub fn take_pending_project(
@@ -448,11 +450,15 @@ pub fn schedule_sam2_analysis<F, S, Build>(
     S: shrimply_visual_core::sam2::analysis::ProxyFrameSource + 'static,
     Build: FnOnce() -> Result<S, String> + Send + 'static,
 {
-    let event_tx = channels.event_tx.clone();
+    // Analysis can outlive its preview. Only the compositor owns the
+    // channel that signals completion of graphics teardown.
+    let event_tx = Arc::downgrade(&channels.event_tx);
     if let Err(error) = channels
         .sam2_scheduler
         .schedule_next_with(project, build, move |error| {
-            let _ = event_tx.try_send(VideoEvent::Error(error));
+            if let Some(events) = event_tx.upgrade() {
+                let _ = events.try_send(VideoEvent::Error(error));
+            }
         })
     {
         let _ = channels.event_tx.try_send(VideoEvent::Error(error));
@@ -494,7 +500,7 @@ pub fn run_gpu_worker<C, F>(
         project: channels.pending_project.clone(),
         notification: channels.project_notification_pending.clone(),
     };
-    if channels.live_inputs {
+    if channels.editable {
         compositor.scene().enable_live_recording();
     }
     compositor.scene().media.reduced_raw = true;
@@ -508,7 +514,9 @@ pub fn run_gpu_worker<C, F>(
     let mut request: Option<GpuRequest> = None;
     let mut last_request: Option<GpuRequest> = None;
     let mut pending: VecDeque<PendingSubmission<C::Pending>> = VecDeque::new();
-    compositor.schedule_analysis(&project, &mut channels);
+    if channels.editable {
+        compositor.schedule_analysis(&project, &mut channels);
+    }
     loop {
         let next = if pending
             .front()
@@ -589,7 +597,7 @@ pub fn run_gpu_worker<C, F>(
                 }
             }
         }
-        if needs_analysis {
+        if channels.editable && needs_analysis {
             compositor.schedule_analysis(&project, &mut channels);
         }
         if let Err(error) = compositor.poll_deferred() {
@@ -716,7 +724,7 @@ pub fn run_gpu_worker<C, F>(
             });
         }
         for update in compositor.take_manim_updates() {
-            if !channels.event_tx.send(VideoEvent::Manim(update)) {
+            if channels.editable && !channels.event_tx.send(VideoEvent::Manim(update)) {
                 return;
             }
         }
@@ -828,6 +836,7 @@ mod cancellation_tests {
             _: &Project,
             _: &mut VideoWorkerChannels<F>,
         ) {
+            panic!("Read-only playback must not start analysis");
         }
 
         fn render(
@@ -849,7 +858,7 @@ mod cancellation_tests {
     #[test]
     fn playback_moves_between_sources_and_retries_loading_frames() {
         let (commands, events, mut channels) = channels::<(Time, usize)>(None, None);
-        channels.live_inputs = false;
+        channels.editable = false;
         let source_wake = channels.source_waker.clone();
         let source = Arc::new(AtomicUsize::new(1));
         let (configured, acknowledged) = mpsc::channel();

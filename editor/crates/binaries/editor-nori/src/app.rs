@@ -1,16 +1,28 @@
+mod accessibility;
+pub(crate) use shrimply_preview_interaction_nori::surface::paint_toolbar::Action as PaintAction;
+mod code;
+mod drag;
+mod dropdown;
+pub(crate) mod fonts;
+mod graph;
+pub(crate) mod property;
+mod windows;
+use nori_winit::accessibility as access;
 mod commands;
 mod input;
 mod launcher_screen;
+pub(crate) mod picker;
+use shrimply_components_nori::color_picker::{ColorPicker, ColorSelection, PickerAction};
 
 pub(crate) use launcher_screen::{LauncherScreen, ProjectRow, SourceRow};
 pub(crate) mod settings;
 mod text_input;
 
 use crate::{
-    editor::{Editor, Layout},
+    editor::{Editor, Layout, Player, code::CodeId, expression::ResultText},
     gpu::Gpu,
     inspect, view,
-    window::{self, DesktopWindow},
+    window::{self, WindowHost},
 };
 use ika::gpu::canvas::Canvas;
 use nori::split::{Axis, Drag};
@@ -40,7 +52,7 @@ use std::{
 };
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, Ime, WindowEvent},
+    event::{ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::ModifiersState,
     window::{Theme, Window, WindowId},
@@ -50,17 +62,19 @@ const FRAME: Duration = Duration::from_micros(16_667);
 const IDLE_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum InspectorTab {
-    Inspect,
-    Files,
-    Settings,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     Window(window::Command),
     NewProject,
     OpenProject,
+    Entry,
+    Picker(PickerAction),
+    Font(usize),
+    FontFamily(usize, fonts::FamilyAction),
+    Field(usize),
+    SubmitForm,
+    Nearby,
+    SampleScreen,
+    ResetColor,
     Search,
     ClearSearch,
     Settings,
@@ -72,19 +86,43 @@ pub enum Action {
     Inspector,
     Timeline,
     Export,
-    Play,
-    Previous,
-    Next,
+    Play(Player),
+    Previous(Player),
+    Next(Player),
+    InspectInfo,
     Fullscreen,
-    InspectorTab(InspectorTab),
+    MediaSearch,
+    Category(usize),
+    Code(CodeId),
+    ExpandExpression(usize),
+    InspectorText(usize),
+    ExpressionText(usize, ResultText),
+    DiscardScript,
+    Rename,
+    SaveError,
+    Scopes,
+    Guides,
+    Paint(PaintAction),
+    PaintSize,
+    TextSelection,
+    Performance,
+    Seek(Player),
+    FileProperties(usize),
     ProjectSettings,
-    ImportBin,
     MediaFile(usize),
-    Property(usize),
-    AddTrack,
+    Property(usize, usize),
+    Animation(usize, shrimply_inspector_ffi::control::TimelineToggle),
+    Graph(usize),
+    GraphCommand(usize, shrimply_framegraph_nori::FrameGraphCommand),
+    InspectNode(usize),
+    ExpandSection(usize),
+    Section(usize, shrimply_inspector_ffi::HeaderCommand),
+    LockComponents(usize),
+    BinMenu,
     Tool(usize),
     Choice(usize),
     DropdownOption(usize),
+    DropdownSearch,
     SettingsSearchResult(usize),
     Dismiss,
 }
@@ -100,28 +138,35 @@ pub enum Screen {
     Launcher(Box<LauncherScreen>),
     Loading(Box<ProjectLoader>),
     Editor(Box<Editor>),
+    Revision(Box<crate::editor::inspect::RevisionWindow>),
 }
 
 pub enum Event {
+    Accessibility(access::Event),
     Wake,
     FlushSignals,
-    SettingsError(String),
-    SettingsFontResolved(u64, Result<preferences::FontFamily, String>),
+    ReportError(String),
     Catalog(u64, Result<launcher::ProjectCatalog, String>),
     EditorClosed(Result<launcher::EditorExit, String>),
     Inspect(inspect::Request),
     #[cfg(target_os = "linux")]
-    DesktopPreferences,
+    WindowPreferences,
 }
 
 #[derive(Clone)]
 enum Command {
     Project(project_menu::Action),
+    CreateEbi,
+    RecoverScript(PathBuf, bool),
+    Scope(shrimply_preview_render_core::scopes::Mode),
     Settings(settings::Page),
     ThemeColor(settings::Accent),
     SelectSource(usize),
     SettingsApply(serde_json::Value),
     SettingsInput(serde_json::Value, settings::Input),
+    OpenFonts(String, bool),
+    SettingsForm(serde_json::Value),
+    UseServer(String),
     SettingsEditor(String, String, serde_json::Value, settings::Input),
     SettingsChoices(String, serde_json::Value),
     Trust(shrimply_trust_core::Kind),
@@ -139,8 +184,12 @@ enum Command {
     MediaSyncLocation(Rc<shrimply_inspector_core::MediaFileSync>),
     Timeline(ContextMenuAction),
     Add(TrackAddAction),
-    Preset(usize),
-    PropertyValue(Option<String>),
+    History(Option<u64>),
+    ProjectSetting(settings::ProjectSetting),
+    PropertyValue(Rc<Property>, Option<String>),
+    PropertyOptions(Rc<Property>),
+    Graph(usize, Rc<Property>, graph::Menu),
+    ShowFolder(PathBuf),
     DeleteTracks,
     DeleteFoldedTrack,
     CancelExport,
@@ -156,7 +205,6 @@ enum PathAction {
     ImportProject,
     ImportBin,
     ImportTrack,
-    Rename,
     Export,
     Speed,
 }
@@ -240,31 +288,53 @@ impl Choice {
     }
 }
 
+pub(crate) struct FocusTarget {
+    pub action: Action,
+    pub range: Option<std::ops::Range<f32>>,
+    pub tab_stop: bool,
+}
+
+fn invalidate_code(editor: &Editor, dialog: Option<&Dialog>) {
+    if let Some(view) = dialog.and_then(|d| d.expression.as_ref()) {
+        view.layer.invalidate();
+    } else {
+        editor.layers.inspector.invalidate();
+    }
+}
+
 pub struct Dialog {
     pub title: String,
     pub message: String,
     pub input: Option<TextField>,
+    pub(crate) picker: Option<picker::Session>,
     pub choices: Vec<Choice>,
     pub offset: usize,
+    pub choice_limit: usize,
     pub message_offset: usize,
     pub hidden_message_lines: usize,
     pub(crate) panel: Option<settings::Panel>,
     pub(crate) settings_scroll: f32,
+    pub(crate) focus_order: Vec<FocusTarget>,
     pub(crate) settings_scroll_limit: f32,
-    pub(crate) settings_section: Option<usize>,
+    pub(crate) settings_section: Option<(usize, Option<usize>)>,
     pub(crate) settings_bar: Option<nori::scrollbar::Scrollbar>,
     pub(crate) settings_bar_transform: panko::Affine2,
     pub(crate) settings_slider: nori::slider::Lifecycle,
     settings_drag_origin: Option<f32>,
-    pub(crate) modal_header: Option<nori_ui::canvas::Rect>,
     pub(crate) modal_bounds: Option<nori_ui::canvas::Rect>,
     pub(crate) opened_at: Instant,
     pub(crate) closed_at: Option<Instant>,
-    pub(crate) input_geometry: Option<view::InputGeometry>,
+    pub(crate) form: Option<Box<settings::form::Form>>,
+    pub(crate) fonts: Option<Box<fonts::Fonts>>,
+    pub(crate) expression: Option<crate::editor::expression::Expanded>,
+    pub(crate) number_edit: Option<(usize, TextField)>,
+    pub(crate) search_expanded: bool,
+    pub(crate) search_reveal: nori_ui::layout::Revealer,
     pub(crate) search_results: Vec<settings::SettingsSearchResult>,
     pub(crate) search_query: String,
-    pub(crate) search_scroll: usize,
-    pub(crate) search_region: Option<(nori_ui::canvas::Rect, usize)>,
+    pub(crate) search_scroll: nori::virtual_list::VirtualList,
+    scroll_remainder: f32,
+    pub(crate) search_region: Option<(nori_ui::canvas::Rect, f32)>,
     settings_return: Option<preferences::PreferencePage>,
     cancel: bool,
 }
@@ -275,26 +345,34 @@ impl Dialog {
             title: title.into(),
             message: String::new(),
             input: None,
+            picker: None,
             choices,
             offset: 0,
+            choice_limit: 0,
             message_offset: 0,
             hidden_message_lines: 0,
             panel: None,
             settings_scroll: 0.0,
+            focus_order: Vec::new(),
             settings_scroll_limit: 0.0,
             settings_section: None,
             settings_bar: None,
             settings_bar_transform: panko::Affine2::IDENTITY,
             settings_slider: nori::slider::Lifecycle::default(),
             settings_drag_origin: None,
-            modal_header: None,
             modal_bounds: None,
             opened_at: Instant::now(),
             closed_at: None,
-            input_geometry: None,
+            form: None,
+            fonts: None,
+            expression: None,
+            number_edit: None,
+            search_expanded: false,
+            search_reveal: Default::default(),
             search_results: Vec::new(),
             search_query: String::new(),
-            search_scroll: 0,
+            search_scroll: Default::default(),
+            scroll_remainder: 0.,
             search_region: None,
             settings_return: None,
             cancel: false,
@@ -340,7 +418,7 @@ pub(crate) struct Appearance {
 }
 
 impl Appearance {
-    fn dark(self) -> bool {
+    pub(crate) fn dark(self) -> bool {
         self.dark_override.unwrap_or(self.system_dark)
     }
 
@@ -354,9 +432,21 @@ impl Appearance {
 }
 
 struct Divider {
+    panel: crate::editor::Panel,
     axis: Axis,
     drag: Drag,
     original: f32,
+}
+
+impl Divider {
+    fn value<'a>(&self, editor: &'a mut Editor) -> &'a mut f32 {
+        use crate::editor::Panel;
+        match self.panel {
+            Panel::Inspector => &mut editor.view.inspector_width,
+            Panel::Timeline => &mut editor.view.timeline_fraction,
+            Panel::Scopes => &mut editor.scope_extent[usize::from(self.axis == Axis::Vertical)],
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -365,56 +455,75 @@ pub struct Property {
     pub control: shrimply_inspector_core::InspectorControl,
 }
 
-pub struct App {
-    pub(crate) window: Option<DesktopWindow>,
-    pub(crate) desktop_preferences: Option<window::Preferences>,
-    gpu: Option<Gpu>,
+/// Input, focus, retained controls and accessibility belong to one native
+/// window. Documents, signals and the GPU device belong to the application.
+#[derive(Default)]
+pub(crate) struct WindowState {
+    pub(crate) presenter: Option<ika::gpu::scene::SurfacePresenter>,
+    closed: bool,
+    seeking: Option<Player>,
+    step_repeat: Option<(Player, i32, Instant)>,
+    access_adapter: Option<access::Adapter>,
+    access_tree: access::Tree<accessibility::Key>,
+    pub(crate) window: Option<WindowHost>,
     pub controls: Controls<Action>,
     pub pointer: Pointer,
     text_cursor: bool,
     pub(crate) auto_scroll: Option<nori_ui::AutoScroll>,
     pub nodes: Vec<(&'static str, &'static str, Rect)>,
-    pub screen: Screen,
-    launcher_layout: Cell<Option<(Vec2, bool, view::LauncherLayout)>>,
     pub dialog: Option<Dialog>,
     pub(crate) modal_parents: Vec<Dialog>,
     pub(crate) exiting_dialog: Option<Dialog>,
-    pub(crate) dropdown: Option<settings::SettingsDropdown>,
+    pub(crate) dropdown: Option<dropdown::Popup>,
     pub(crate) restore_dropdown_focus: Option<Action>,
+    pointer_lock: Option<nori_winit::PointerLock>,
+    scrub: Option<property::Scrub>,
+    drag: nori_ui::drag::DragDrop<String, String, Pane>,
+    touch_scroll: nori::input::scroll::TouchScroll,
+    trackpad_origin: Option<Vec2>,
+    canvas_contacts: Vec<(u64, Pane)>,
+    cursor_hidden: bool,
+    touch_pointer: Option<u64>,
+    frame_reaction: Option<Reaction>,
+    retry_present: bool,
+    last_canvas: Option<Canvas>,
+    modifiers: ModifiersState,
+    divider: Option<Divider>,
+    timeline_capture: Option<shrimply_timeline_nori::scene::PointerButton>,
+    preview_capture: Option<shrimply_preview_interaction_nori::surface::PointerButton>,
+    last_press: Option<(Instant, Vec2)>,
+    entry_press: Option<(Instant, Vec2, u8)>,
+}
+
+pub struct App {
+    pub(crate) ui: Box<WindowState>,
+    children: Vec<windows::Child>,
+    pub(crate) window_preferences: Option<window::Preferences>,
+    gpu: Option<Gpu>,
+    pub(crate) overlays: Option<nori_signals::Resource<()>>,
+    pub(crate) settings_text: Option<nori_signals::Resource<()>>,
+    pub screen: Screen,
+    launcher_layout: Cell<Option<(Vec2, bool, view::LauncherLayout)>>,
     pub status: String,
-    pub inspector_tab: InspectorTab,
+    pub inspector_tab: usize,
     pub pane_focus: Option<Pane>,
-    pub inspector_scroll: usize,
-    touch_scroll: Option<(u64, Vec2, Vec2)>,
+    pub inspector_scroll: nori::virtual_list::VirtualList,
     reactive: Runtime,
     appearance: ReadSignal<Appearance>,
     set_appearance: WriteSignal<Appearance>,
-    frame_reaction: Option<Reaction>,
     frame_arena: FrameArena,
-    resize_pending: bool,
-    last_frame: Option<Instant>,
     preferences: preferences::SharedPreferences,
     settings: settings::Settings,
-    retry_present: bool,
     proxy: EventLoopProxy<Event>,
-    last_canvas: Option<Canvas>,
     path: Option<PathBuf>,
-    pub properties: Vec<Property>,
-    pending_property: Option<Property>,
     trust_requests: Option<std::sync::mpsc::Receiver<shrimply_trust_core::Request>>,
     pending_trust: Option<shrimply_trust_core::Request>,
-    pub inspector_limit: usize,
+    pub inspector_limit: f32,
     pending_add: Option<TrackAddMenuRequest>,
     pending_delete: Option<shrimply_timeline_nori::scene::TrackDeletion>,
     export: Option<Job<PathBuf>>,
     error: Option<String>,
     exit_status: u8,
-    modifiers: ModifiersState,
-    divider: Option<Divider>,
-    timeline_capture: Option<shrimply_timeline_nori::scene::PointerButton>,
-    preview_capture: bool,
-    last_press: Option<(Instant, Vec2)>,
-    entry_press: Option<(Instant, Vec2, u8)>,
     inspector_backend: bool,
     waiters: Vec<automation::Waiter>,
 }
@@ -425,6 +534,7 @@ pub fn run() -> Result<u8, String> {
     let editing = path.is_some() && (launcher::is_editor_child() || inspect);
     shrimply_process_reporting::diagnostics::init();
     shrimply_i18n::init_system_locale();
+    std::thread::spawn(ika::fonts::portable::preload_system_fonts);
     if editing {
         shrimply_process_reporting::crash::install();
         ffmpeg_next::init().map_err(|error| format!("Initialize FFmpeg: {error}"))?;
@@ -453,7 +563,7 @@ pub fn run() -> Result<u8, String> {
         })
         .unwrap_or_else(|| {
             if cfg!(target_os = "macos") {
-                Style::MacOs
+                Style::LiquidGlass
             } else {
                 Style::default()
             }
@@ -491,61 +601,43 @@ pub fn run() -> Result<u8, String> {
         system_accent: None,
     });
     let mut app = App {
+        ui: Box::default(),
+        children: Vec::new(),
         screen: if editing {
             Screen::Loading(Box::new(ProjectLoader::new(
                 path.clone().expect("editor project"),
             )))
         } else {
-            Screen::Launcher(Box::new(LauncherScreen::new(&reactive)))
+            let wake = proxy.clone();
+            Screen::Launcher(Box::new(LauncherScreen::new(&reactive, move || {
+                let _ = wake.send_event(Event::Wake);
+            })))
         },
         launcher_layout: Cell::new(None),
         path,
         reactive,
         appearance,
         set_appearance,
-        frame_reaction: None,
         frame_arena: FrameArena::default(),
-        resize_pending: false,
-        last_frame: None,
         preferences,
         settings: settings::Settings::default(),
         proxy,
-        retry_present: false,
-        window: None,
-        desktop_preferences: None,
+        window_preferences: None,
         gpu: None,
-        controls: Controls::default(),
-        pointer: Pointer::default(),
-        text_cursor: false,
-        auto_scroll: None,
-        nodes: Vec::new(),
-        dialog: None,
-        modal_parents: Vec::new(),
-        exiting_dialog: None,
-        dropdown: None,
-        restore_dropdown_focus: None,
+        overlays: None,
+        settings_text: None,
         status: String::new(),
-        last_canvas: None,
-        inspector_tab: InspectorTab::Inspect,
+        inspector_tab: 0,
         pane_focus: None,
-        inspector_scroll: 0,
-        touch_scroll: None,
-        properties: Vec::new(),
-        pending_property: None,
+        inspector_scroll: Default::default(),
         trust_requests: editing.then(shrimply_trust_core::interactive_requests),
         pending_trust: None,
-        inspector_limit: 0,
+        inspector_limit: 0.,
         pending_add: None,
         pending_delete: None,
         export: None,
         error: None,
         exit_status: 0,
-        modifiers: ModifiersState::empty(),
-        divider: None,
-        timeline_capture: None,
-        preview_capture: false,
-        last_press: None,
-        entry_press: None,
         inspector_backend: inspect,
         waiters: Vec::new(),
     };
@@ -562,7 +654,7 @@ impl App {
 
     fn set_system_dark(&self, system_dark: bool) {
         let system_accent = self
-            .desktop_preferences
+            .window_preferences
             .as_ref()
             .and_then(window::Preferences::accent_color);
         self.set_appearance.update(|current| Appearance {
@@ -576,29 +668,32 @@ impl App {
         self.window_host().native()
     }
 
-    pub(crate) fn window_host(&self) -> &DesktopWindow {
-        self.window.as_ref().expect("active Nori window")
+    pub(crate) fn window_host(&self) -> &WindowHost {
+        self.ui.window.as_ref().expect("active Nori window")
     }
 
-    pub(crate) fn window_buttons(&self, style: Style) -> &window::WindowButtons {
-        self.desktop_preferences
+    fn click_settings(&self) -> nori_winit::Titlebar {
+        self.window_preferences
+            .as_ref()
+            .expect("active preferences")
+            .titlebar
+    }
+
+    pub(crate) fn window_buttons(&self) -> &window::WindowButtons {
+        self.window_preferences
             .as_ref()
             .expect("active Nori preferences")
-            .buttons(style)
+            .buttons(self.appearance().style)
     }
 
-    fn desktop_dark(&self) -> Option<bool> {
-        self.desktop_preferences
+    fn system_dark(&self) -> Option<bool> {
+        self.window_preferences
             .as_ref()
             .and_then(window::Preferences::prefer_dark)
     }
 
     pub fn maximized(&self) -> bool {
         self.window().is_maximized()
-    }
-
-    pub fn divider_axis(&self) -> Option<Axis> {
-        self.divider.as_ref().map(|divider| divider.axis)
     }
 
     fn logical_size(&self) -> Vec2 {
@@ -610,10 +705,7 @@ impl App {
 
     pub(crate) fn launcher_layout(&self, size: Vec2) -> view::LauncherLayout {
         let leading = self.window_host().native_caption_inset().is_some()
-            || !self
-                .window_buttons(self.appearance().style)
-                .leading
-                .is_empty();
+            || !self.window_buttons().leading.is_empty();
         if let Some((cached_size, cached_leading, layout)) = self.launcher_layout.get()
             && size == cached_size
             && leading == cached_leading
@@ -626,14 +718,13 @@ impl App {
     }
 
     fn layout(&self) -> Option<Layout> {
+        if self.ui.presenter.is_some() {
+            return None;
+        }
         let Screen::Editor(editor) = &self.screen else {
             return None;
         };
-        Some(Layout::new(
-            view::body(self.logical_size()),
-            editor.view,
-            editor.fullscreen,
-        ))
+        Some(editor.layout(self.logical_size()))
     }
 
     fn report(&mut self, error: impl Into<String>) {
@@ -642,40 +733,63 @@ impl App {
         if self.pending_trust.is_some() {
             self.status = error;
         } else {
-            self.dialog = Some(Dialog::new("Shrimply", Vec::new()).message(error));
+            self.ui.dialog = Some(Dialog::new("Shrimply", Vec::new()).message(error));
         }
     }
 
-    fn redraw(&mut self) {
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         self.reactive.flush();
-        self.resize_pending = false;
+        if self.window_closed() {
+            return;
+        }
+        if let Some(dialog) = &mut self.ui.dialog {
+            dialog.sync_picker();
+        }
         let size = self.window().inner_size();
         if size.width == 0 || size.height == 0 {
             return;
         }
         let frame_start = Instant::now();
-        self.last_frame = Some(frame_start);
         let scale = self.window().scale_factor() as f32;
         let mut gpu = self.gpu.take().expect("active Nori GPU");
         let mut arena = std::mem::take(&mut self.frame_arena);
         let reaction = self
+            .ui
             .frame_reaction
             .as_ref()
             .expect("active Nori render reaction")
             .clone();
+        // Starting or replacing a worker resource writes pending state.
+        // Complete that phase before tracking the frame's signal reads.
+        if self.ui.presenter.is_none() {
+            self.prepare_inspector();
+            let pane = (matches!(self.screen, Screen::Launcher(_))
+                && matches!(self.appearance().style, Style::LiquidGlass | Style::Fluent))
+            .then(|| self.launcher_layout(self.logical_size()).sidebar);
+            gpu.backdrop.update(
+                self.window_host(),
+                &self.reactive,
+                pane,
+                gpu.transparent_surface,
+                self.window_preferences
+                    .as_ref()
+                    .and_then(|prefs| prefs.wallpaper.as_ref()),
+            );
+        }
         let canvas = reaction.track(|| {
             let theme = self
                 .appearance()
                 .theme()
-                .window_active(self.window().has_focus());
+                .window_active(self.window_host().active());
             let subpixel = self
-                .desktop_preferences
+                .window_preferences
                 .as_ref()
                 .and_then(window::Preferences::subpixel_order);
             nori_ui::canvas::with_subpixel_order(subpixel, || {
                 nori_ui::canvas::with_typography(nori_ui::Theme::typography(&theme), || {
                     arena.frame(|scratch| {
                         view::draw(
+                            event_loop,
                             self,
                             &mut gpu,
                             [size.width, size.height],
@@ -688,12 +802,39 @@ impl App {
             })
         });
         self.frame_arena = arena;
+        if self.ui.presenter.is_none()
+            && self.ui.dialog.is_none()
+            && let Screen::Editor(editor) = &self.screen
+            && editor
+                .property_edit
+                .as_ref()
+                .is_some_and(|edit| self.ui.controls.focused() != Some(edit.action))
+        {
+            self.finish_edit(true);
+            self.window().request_redraw();
+        }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .and_then(|d| d.number_edit.as_ref())
+            .is_some_and(|(i, _)| self.ui.controls.focused() != Some(Action::Choice(*i)))
+        {
+            self.finish_number_edit(0);
+            self.window().request_redraw();
+        }
+
+        self.update_accessibility(scale);
         let recording_time = frame_start.elapsed();
-        let presented = gpu.present(&canvas, Color::TRANSPARENT, || {
-            self.window().pre_present_notify();
-        });
+        let native = self.window_host().surface_handle();
+        let notify = || native.pre_present_notify();
+        let presented = if let Some(presenter) = &mut self.ui.presenter {
+            presenter.present_with(&mut gpu.renderer, &canvas, Color::TRANSPARENT, notify)
+        } else {
+            gpu.present(&canvas, Color::TRANSPARENT, notify)
+        };
         self.gpu = Some(gpu);
-        self.retry_present = matches!(presented, Ok(false));
+        self.ui.retry_present = matches!(presented, Ok(false));
         tracing::trace!(
             width = size.width,
             height = size.height,
@@ -705,23 +846,26 @@ impl App {
             self.error = Some(error);
         }
         if self.inspector_backend {
-            self.last_canvas = Some(canvas);
+            self.ui.last_canvas = Some(canvas);
         }
-        if self.take_timeline_requests() {
+        if self.ui.presenter.is_none() && self.take_timeline_requests() {
             self.window().request_redraw();
         }
-        self.window().set_ime_allowed(self.accepts_text());
-        let text_cursor = self.auto_scroll.is_none()
+        self.update_ime();
+        let text_cursor = self.ui.auto_scroll.is_none()
             && self
+                .ui
                 .dropdown
                 .as_ref()
                 .is_none_or(|popup| popup.closed.is_some())
             && self
+                .ui
                 .pointer
                 .position
-                .is_some_and(|position| self.text_hover(position));
-        if text_cursor != self.text_cursor {
-            self.text_cursor = text_cursor;
+                .and_then(|position| self.text_hit(position))
+                .is_some();
+        if text_cursor != self.ui.text_cursor {
+            self.ui.text_cursor = text_cursor;
             self.window().set_cursor(if text_cursor {
                 winit::window::CursorIcon::Text
             } else {
@@ -732,7 +876,29 @@ impl App {
     }
 
     fn close(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        if self.ui.presenter.is_some() {
+            self.ui.dialog = None;
+            self.ui.closed = true;
+            return Ok(());
+        }
         if let Screen::Editor(editor) = &mut self.screen {
+            editor.finish_text(true)?;
+            if let Err((path, error)) = editor.code.close(&editor.inspector) {
+                self.ui.dialog = Some(
+                    Dialog::new(
+                        "Save failed",
+                        vec![
+                            Choice::new("Copy draft", Command::RecoverScript(path.clone(), false)),
+                            Choice::new(
+                                "Discard draft and close",
+                                Command::RecoverScript(path.clone(), true),
+                            ),
+                        ],
+                    )
+                    .message(format!("{}: {error}", path.display())),
+                );
+                return Ok(());
+            }
             editor.session.close()?;
         }
         event_loop.exit();
@@ -740,9 +906,8 @@ impl App {
     }
 
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
-        let resize_deadline = self.resize_deadline();
-        let scrolling = self.advance_auto_scroll();
-        let mut redraw = self.controls.animating || self.retry_present || scrolling;
+        let mut redraw = self.advance_scroll();
+        redraw |= self.repeat_step() || self.ui.controls.animating || self.ui.retry_present;
         if let Screen::Launcher(launcher) = &mut self.screen
             && launcher.poll_search()
         {
@@ -757,6 +922,28 @@ impl App {
         }
         let layout = self.layout();
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref()) {
+            if editor
+                .code
+                .current_mut()
+                .is_some_and(|draft| draft.poll(&editor.inspector))
+            {
+                editor.layers.inspector.invalidate();
+                redraw = true;
+            }
+            let mut updated = false;
+            for expr in editor
+                .inspector_state
+                .graphs
+                .expressions
+                .active
+                .values_mut()
+            {
+                updated |= expr.field.poll();
+            }
+            if updated {
+                invalidate_code(editor, self.ui.dialog.as_ref());
+                redraw = true;
+            }
             let (changed, error) = editor.poll(layout);
             redraw |= changed;
             if let Some(error) = error {
@@ -765,15 +952,18 @@ impl App {
                 redraw = true;
             }
         }
+        redraw |= self.poll_graph();
         redraw |= self.poll_export();
         redraw |= self.poll_settings();
-        if self.dialog.is_none()
+        redraw |= self.poll_fonts();
+        redraw |= self.poll_form();
+        if self.ui.dialog.is_none()
             && let Some(request) = self
                 .trust_requests
                 .as_ref()
                 .and_then(|requests| requests.try_recv().ok())
         {
-            self.dialog = Some(trust_dialog(&request.review));
+            self.ui.dialog = Some(trust_dialog(&request.review));
             self.pending_trust = Some(request);
             redraw = true;
         }
@@ -783,50 +973,81 @@ impl App {
         }
         self.poll_waiters(false);
         let now = Instant::now();
-        let scrollbar_deadline = self
-            .dialog
-            .as_ref()
-            .and_then(|dialog| dialog.settings_slider.fade_deadline());
-        redraw |= scrollbar_deadline.is_some_and(|deadline| now >= deadline);
-        if resize_deadline.map_or(redraw, |deadline| now >= deadline) {
+        let mut deadline = self.ui.deadline();
+        if let Screen::Editor(editor) = &mut self.screen
+            && let Some((_, at)) = &editor.inspector_state.pending_text
+        {
+            if now >= *at {
+                if let Err(error) = editor.finish_text(true) {
+                    self.report(error);
+                }
+                redraw = true;
+            } else {
+                deadline = deadline.into_iter().chain(Some(*at)).min();
+            }
+        }
+        redraw |= deadline.is_some_and(|at| now >= at);
+        let mut child_deadline = None;
+        let mut child_active = false;
+        for index in 0..self.children.len() {
+            self.in_child(index, |app| {
+                let next = app.ui.deadline();
+                child_deadline = child_deadline.into_iter().chain(next).min();
+                let revision = if let Screen::Revision(view) = &mut app.screen {
+                    view.poll(app.ui.window.as_ref().unwrap().native())
+                } else {
+                    false
+                };
+                let mut active = app.advance_scroll();
+                active |= app.repeat_step()
+                    || revision
+                    || app.ui.controls.animating
+                    || app.ui.retry_present;
+                child_active |= active;
+                if active || next.is_some_and(|at| now >= at) {
+                    app.window().request_redraw();
+                }
+            });
+        }
+        if redraw {
             self.window().request_redraw();
         }
         let playing = matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing);
-        let interval = if self.controls.animating || playing || self.auto_scroll.is_some() {
+        let interval = if child_active
+            || self.ui.controls.animating
+            || self.ui.step_repeat.is_some()
+            || playing
+            || self.ui.auto_scroll.is_some()
+            || self.ui.touch_scroll.animating()
+        {
             FRAME
         } else {
             IDLE_POLL
         };
-        let next = [resize_deadline, scrollbar_deadline]
+        let next = [deadline, child_deadline]
             .into_iter()
             .flatten()
             .filter(|deadline| *deadline > now)
             .fold(now + interval, Instant::min);
         event_loop.set_control_flow(ControlFlow::WaitUntil(next));
     }
-
-    fn resize_deadline(&self) -> Option<Instant> {
-        if !self.resize_pending {
-            return None;
-        }
-        let last = self.last_frame?;
-        let interval = self
-            .window()
-            .current_monitor()
-            .and_then(|monitor| monitor.refresh_rate_millihertz())
-            .filter(|&rate| rate != 0)
-            .map_or(FRAME, |rate| Duration::from_secs(1_000) / rate);
-        Some(last + interval)
-    }
 }
 
 impl ApplicationHandler<Event> for App {
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.children.clear();
+        if let Screen::Editor(editor) = &mut self.screen {
+            editor.stop_previews();
+        }
+        shrimply_preview_render_core::shutdown_visual_workers();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if self.ui.window.is_some() {
             return;
         }
         let editing = matches!(self.screen, Screen::Loading(_));
-        let mut window = match window::create(event_loop, editing) {
+        let window = match window::create(event_loop, editing) {
             Ok(window) => window,
             Err(error) => {
                 self.error = Some(error.to_string());
@@ -835,19 +1056,19 @@ impl ApplicationHandler<Event> for App {
             }
         };
         let surface = window.surface_handle();
-        self.desktop_preferences = Some(window::Preferences::watch(&self.proxy));
+        self.window_preferences = Some(window::Preferences::watch(&self.proxy));
         self.set_system_dark(
-            self.desktop_dark()
+            self.system_dark()
                 .unwrap_or(window.native().theme() == Some(Theme::Dark)),
-        );
-        let redraw_window = surface.clone();
-        self.frame_reaction = Some(
-            self.reactive
-                .create_reaction(move || redraw_window.request_redraw()),
         );
         match Gpu::new(surface, editing) {
             Ok(gpu) => {
-                window.show(gpu.transparent_surface);
+                let wake = window.surface_handle();
+                self.overlays = Some(self.reactive.resource(
+                    move || wake.request_redraw(),
+                    gpu.renderer.prepare_layer_pipeline(),
+                ));
+                self.ui = self.attach_window(event_loop, window, gpu.transparent_surface);
                 self.gpu = Some(gpu);
             }
             Err(error) => {
@@ -856,14 +1077,32 @@ impl ApplicationHandler<Event> for App {
                 return;
             }
         }
-        self.window = Some(window);
+
+        self.reactive.flush();
+        let wake = self.window_host().surface_handle();
+        let size = self.logical_size();
+        let scale = self.window().scale_factor() as f32;
+        let appearance = self.appearance();
+        let theme = appearance.theme();
+        let document = preferences::remote::appearance_document(&self.preferences);
+        self.settings_text = Some(self.reactive.resource_with(
+            move || wake.request_redraw(),
+            move || {
+                let mut dialog =
+                    settings::model::dialog(preferences::PreferencePage::Appearance, &document);
+                nori_ui::Frame::prepare_text(theme, size, scale, |ui, bounds| {
+                    view::settings::draw(&mut dialog, ui, bounds, Default::default(), appearance);
+                })
+            },
+            nori_ui::canvas::PreparedText::install,
+        ));
         match &mut self.screen {
             Screen::Loading(loader) => {
                 let event = loader.begin();
                 self.load_event(event, event_loop);
             }
             Screen::Launcher(launcher) => {
-                self.controls.focus(Some(Action::Search));
+                self.ui.controls.focus(Some(Action::Search));
                 if let Ok(catalog) = launcher::local_catalog() {
                     launcher.set_catalog(catalog);
                 }
@@ -882,13 +1121,17 @@ impl ApplicationHandler<Event> for App {
                     self.activate(action, event_loop);
                 }
             }
-            Screen::Editor(_) => unreachable!(),
+            Screen::Editor(_) | Screen::Revision(_) => unreachable!(),
         }
         self.window().request_redraw();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.gpu.is_some() && self.error.is_none() {
+            if self.gpu.as_ref().is_some_and(Gpu::popup_closed) && self.close_dropdown() {
+                self.ui.dropdown = None;
+                self.window().request_redraw();
+            }
             self.tick(event_loop);
         }
     }
@@ -902,11 +1145,21 @@ impl ApplicationHandler<Event> for App {
                 self.reactive.flush();
                 return;
             }
-            Event::Wake => self.tick(event_loop),
-            Event::SettingsError(error) => self.report(error),
-            Event::SettingsFontResolved(request, result) => {
-                self.finish_settings_font(request, result)
+            Event::Accessibility(event) => {
+                if let Some(index) = self.child_index(event.window_id) {
+                    self.in_child(index, |app| {
+                        app.accessibility(event, event_loop);
+                        app.window().request_redraw();
+                    });
+                    return;
+                }
+                self.accessibility(event, event_loop)
             }
+            Event::Wake => {
+                self.reactive.flush();
+                self.tick(event_loop)
+            }
+            Event::ReportError(error) => self.report(error),
             Event::Catalog(load, result) => self.finish_catalog(load, result),
             Event::EditorClosed(result) => {
                 match result {
@@ -914,7 +1167,7 @@ impl ApplicationHandler<Event> for App {
                         let message = dump.map_or(message.clone(), |path| {
                             format!("{message}\n{}", path.display())
                         });
-                        self.dialog = Some(
+                        self.ui.dialog = Some(
                             Dialog::new(launcher::EDITOR_STOPPED_HEADING, Vec::new())
                                 .message(message),
                         );
@@ -925,17 +1178,24 @@ impl ApplicationHandler<Event> for App {
                 self.refresh_catalog();
             }
             Event::Inspect(request) => {
-                self.inspect(event_loop, request);
+                if let Some(index) = self.children.len().checked_sub(1) {
+                    self.in_child(index, |app| app.inspect(event_loop, request));
+                    if self.children.is_empty() {
+                        self.redraw(event_loop);
+                    }
+                } else {
+                    self.inspect(event_loop, request);
+                }
                 return;
             }
             #[cfg(target_os = "linux")]
-            Event::DesktopPreferences => {
-                self.desktop_preferences
+            Event::WindowPreferences => {
+                self.window_preferences
                     .as_mut()
                     .expect("active Nori preferences")
                     .reload();
                 self.set_system_dark(
-                    self.desktop_dark()
+                    self.system_dark()
                         .unwrap_or(self.window().theme() == Some(Theme::Dark)),
                 );
             }
@@ -943,35 +1203,92 @@ impl ApplicationHandler<Event> for App {
         self.window().request_redraw();
     }
 
+    fn device_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        _: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if self.ui.pointer_lock.is_some()
+            && let winit::event::DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+        {
+            self.relative_motion(
+                Vec2::new(dx as f32, dy as f32) / self.window().scale_factor() as f32,
+            );
+            self.window().request_redraw();
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if self.gpu.is_none() || self.window().id() != id || self.error.is_some() {
+        if self.gpu.is_none() || self.error.is_some() {
             return;
+        }
+        if let Some(index) = self.child_index(id) {
+            self.in_child(index, |app| app.dispatch_window_event(event_loop, event));
+            return;
+        }
+        let event = if self.window().id() != id {
+            let Some(offset) = self.gpu.as_ref().and_then(|gpu| gpu.popup_offset(id)) else {
+                return;
+            };
+            let translate = |point: &mut winit::dpi::PhysicalPosition<f64>| {
+                point.x += f64::from(offset.x);
+                point.y += f64::from(offset.y);
+            };
+            let mut event = event;
+            match &mut event {
+                WindowEvent::CursorMoved { position, .. } => translate(position),
+                WindowEvent::Touch(touch) => translate(&mut touch.location),
+                WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorLeft { .. } => {}
+                WindowEvent::RedrawRequested => {
+                    self.window().request_redraw();
+                    return;
+                }
+                _ => return,
+            }
+            event
+        } else {
+            event
+        };
+        self.dispatch_window_event(event_loop, event);
+    }
+}
+
+impl App {
+    fn dispatch_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        self.window_host().process_event(&event);
+        if let (Some(adapter), Some(window)) = (&mut self.ui.access_adapter, &self.ui.window) {
+            adapter.process_event(window.native(), &event);
         }
         match event {
             WindowEvent::CloseRequested => {
                 self.activate(Action::Window(window::Command::Close), event_loop)
             }
             WindowEvent::RedrawRequested => {
-                if self
-                    .resize_deadline()
-                    .is_some_and(|deadline| Instant::now() < deadline)
-                {
-                    return;
-                }
-                self.redraw();
+                self.redraw(event_loop);
                 if self.error.is_some() {
                     event_loop.exit();
                 }
                 return;
             }
+            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }
+                if self.ui.pointer_lock.is_some() =>
+            {
+                return;
+            }
             WindowEvent::CursorMoved { position, .. } => {
-                self.motion(self.window_host().content_position(position));
+                let point = self.window_host().content_position(position);
+                self.motion(point);
+                self.capture_relative_drag(point);
             }
             WindowEvent::CursorLeft { .. } => self.leave(),
             WindowEvent::MouseInput { state, button, .. } => {
                 self.mouse(event_loop, button, state == ElementState::Pressed, true);
             }
             WindowEvent::MouseWheel { delta, phase, .. } => self.scroll_gesture(delta, phase),
+            WindowEvent::PinchGesture { delta, .. } => self.graph_magnify(delta),
             WindowEvent::Touch(touch) => self.touch(touch, event_loop),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.key(
@@ -981,25 +1298,28 @@ impl ApplicationHandler<Event> for App {
                     event.repeat,
                 );
             }
-            WindowEvent::Ime(Ime::Commit(text)) => self.text(&text),
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::DroppedFile(path) => self.drop_path(path),
-            WindowEvent::Focused(false) => self.cancel_input(),
-            WindowEvent::Focused(true) => {}
-            WindowEvent::ThemeChanged(theme) => {
-                self.set_system_dark(self.desktop_dark().unwrap_or(theme == Theme::Dark));
-                return;
+            WindowEvent::KeyboardInput { event, .. } if self.ui.presenter.is_none() => {
+                self.preview_key(&event.logical_key, false, event.repeat);
             }
-            WindowEvent::Resized(_) => {
-                self.resize_pending = true;
-                if self
-                    .resize_deadline()
-                    .is_some_and(|deadline| Instant::now() < deadline)
-                {
-                    return;
+            WindowEvent::Ime(event) => self.ime(event),
+            WindowEvent::ModifiersChanged(modifiers) => self.ui.modifiers = modifiers.state(),
+            WindowEvent::DroppedFile(path) if self.ui.presenter.is_none() => self.drop_path(path),
+            WindowEvent::Focused(false) => {
+                self.cancel_input();
+                if self.ui.dropdown.is_some() {
+                    self.close_dropdown();
                 }
             }
-            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(false) => {}
+            WindowEvent::Moved(_)
+                if self.ui.dropdown.is_some() || matches!(self.screen, Screen::Launcher(_)) => {}
+            WindowEvent::Focused(true) => {}
+            WindowEvent::ThemeChanged(theme) => {
+                self.set_system_dark(self.system_dark().unwrap_or(theme == Theme::Dark));
+                return;
+            }
+            WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Occluded(false) => {}
             _ => return,
         }
         self.window().request_redraw();
@@ -1012,7 +1332,7 @@ impl App {
         let dialog = match event {
             LoadEvent::Progress(message) => {
                 self.status = message.into();
-                self.dialog = None;
+                self.ui.dialog = None;
                 return;
             }
             LoadEvent::ConfirmTrust(review) => trust_dialog(&review),
@@ -1074,8 +1394,13 @@ impl App {
                     let _ = proxy.send_event(Event::Wake);
                 });
                 self.status.clear();
-                self.dialog = None;
-                self.screen = Screen::Editor(Box::new(Editor::new(session, wake)));
+                self.ui.dialog = None;
+                self.screen = Screen::Editor(Box::new(Editor::new(
+                    session,
+                    wake,
+                    &self.reactive,
+                    self.window_host().surface_handle(),
+                )));
                 return;
             }
             LoadEvent::Canceled => {
@@ -1092,7 +1417,7 @@ impl App {
                 Dialog::new(heading, Vec::new()).message(body)
             }
         };
-        self.dialog = Some(dialog);
+        self.ui.dialog = Some(dialog);
     }
 }
 

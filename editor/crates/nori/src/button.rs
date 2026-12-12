@@ -266,13 +266,14 @@ impl Button {
 #[cfg(feature = "surface")]
 impl Draw {
     pub fn paint(&self, canvas: &ika::gpu::canvas::Canvas) {
-        canvas.rounded_rect(self.background);
+        self.paint_with(canvas, ika::draw::Corners::Round(self.background.radius));
+    }
+
+    pub fn paint_with(&self, canvas: &ika::gpu::canvas::Canvas, corners: ika::draw::Corners) {
+        canvas.rect(self.background.bounds, corners, self.background.color);
         if let Some(ripple) = self.ripple {
             canvas.save();
-            canvas.clip_rect(
-                self.background.bounds,
-                ika::draw::Corners::Round(self.background.radius),
-            );
+            canvas.clip_rect(self.background.bounds, corners);
             canvas.circle(ripple.center, ripple.radius, ripple.color);
             canvas.restore();
         }

@@ -2,12 +2,38 @@ use crate::{
     Button, Frame, Theme,
     button::Radius,
     canvas::{FontId, Rect, Stroke, StrokeKind, Vec2, ika_rect, vec2},
-    desktop::icon,
+    icon,
     layout::{Item, row},
 };
 use nori_theme::{DropdownIndicator, DropdownPlacement};
 use panko::{Affine2, Color};
 use std::{hash::Hash, time::Duration};
+
+impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
+    pub fn popover_surface(&self, panel: Rect, elevated: bool, native: bool) {
+        let style = self.theme.dropdown_style();
+        let canvas = self.painter.canvas();
+        canvas.outer_shadow(
+            ika_rect(panel),
+            style.radius,
+            if elevated { 6. } else { 2. },
+            if elevated { 12. } else { 5. },
+            Color::<f32>::BLACK.alpha_multiply(0.24),
+        );
+        if native {
+            // A separate swapchain has no parent pixels to sample.
+            self.painter.rect_filled(panel, style.radius, style.surface);
+        } else {
+            self.overlay_surface(panel, style.radius, style.surface);
+        }
+        self.painter.rect_stroke(
+            panel.outset(Vec2::splat(-0.5)),
+            style.radius,
+            Stroke::new(1.0, style.border),
+            StrokeKind::Inside,
+        );
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct DropdownOption<'a, A> {
@@ -20,55 +46,96 @@ pub struct DropdownOption<'a, A> {
 #[derive(Default)]
 pub struct DropdownState {
     pub highlighted: Option<usize>,
+    pub search: Option<Box<crate::text_entry::TextEntry>>,
     pub bounds: Option<Rect>,
-    first: usize,
+    label_width: f32,
+    offset: f32,
+    row_height: f32,
     rows: usize,
-    selected_anchor_row: Option<usize>,
 }
 
 impl DropdownState {
+    pub fn reset_results(&mut self) {
+        self.offset = 0.;
+        self.highlighted = None;
+    }
+
     pub fn highlight(&mut self, index: usize) {
         self.highlighted = Some(index);
         if self.rows == 0 {
             return;
         }
-        if index < self.first {
-            self.first = index;
-        } else if index - self.first >= self.rows {
-            self.first = (index + 1).saturating_sub(self.rows);
-        }
+        let bottom = (index + 1).saturating_sub(self.rows) as f32 * self.row_height;
+        self.offset = self.offset.clamp(bottom, index as f32 * self.row_height);
     }
 
     pub fn can_scroll(&self, count: usize) -> bool {
         self.rows > 0 && count > self.rows
     }
 
-    pub fn scroll(&mut self, rows: isize, count: usize) {
-        self.first = self
-            .first
-            .saturating_add_signed(rows)
-            .min(count.saturating_sub(self.rows));
+    pub fn scroll(&mut self, pixels: f32, count: usize) {
+        self.offset = (self.offset + pixels)
+            .clamp(0., count.saturating_sub(self.rows) as f32 * self.row_height);
     }
 }
 
+#[derive(Clone, Copy)]
+enum Options<'a, A> {
+    Slice(&'a [DropdownOption<'a, A>]),
+    Indexed(&'a dyn Fn(usize) -> DropdownOption<'a, A>),
+}
+
+#[derive(Clone, Copy)]
 #[must_use]
 pub struct Dropdown<'a, A> {
-    options: &'a [DropdownOption<'a, A>],
+    options: Options<'a, A>,
+    count: usize,
+    selected: Option<usize>,
     anchor: Rect,
     arrow: Option<Rect>,
     elapsed: Duration,
     exit_elapsed: Option<Duration>,
+    search: Option<(&'a str, A, A)>,
 }
 
 impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
     pub fn new(options: &'a [DropdownOption<'a, A>], anchor: Rect) -> Self {
+        Self::build(
+            Options::Slice(options),
+            options.len(),
+            options.iter().position(|item| item.selected),
+            anchor,
+        )
+    }
+
+    /// Only request rows near the viewport. Pass the selected index so a menu
+    /// can align it with the trigger without walking the entire model.
+    pub fn indexed(
+        count: usize,
+        selected: Option<usize>,
+        anchor: Rect,
+        option: &'a dyn Fn(usize) -> DropdownOption<'a, A>,
+    ) -> Self {
+        Self::build(Options::Indexed(option), count, selected, anchor)
+    }
+
+    fn build(options: Options<'a, A>, count: usize, selected: Option<usize>, anchor: Rect) -> Self {
         Self {
             options,
+            count,
+            selected: selected.filter(|i| *i < count),
             anchor,
             arrow: None,
             elapsed: Duration::MAX,
             exit_elapsed: None,
+            search: None,
         }
+    }
+
+    /// Keep a search entry mounted even when its result list is empty.
+    pub fn searchable(mut self, placeholder: &'a str, action: A, clear: A) -> Self {
+        self.search = Some((placeholder, action, clear));
+        self
     }
 
     pub fn arrow_anchor(mut self, bounds: Rect) -> Self {
@@ -86,58 +153,81 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         self
     }
 
-    pub fn show<T: Theme>(
+    pub fn show<T: Theme + Copy>(
         self,
         frame: &mut Frame<'_, A, T>,
         parent: Rect,
         state: &mut DropdownState,
     ) {
+        self.show_on(frame, parent, state, |_, _, _| {
+            Ok::<_, std::convert::Infallible>(None)
+        })
+        .unwrap();
+    }
+
+    /// A host may supply a separate surface for the resolved panel. Its canvas
+    /// must be transformed from the same logical coordinates as the parent.
+    pub fn show_on<'s, T: Theme + Copy, E>(
+        self,
+        frame: &mut Frame<'_, A, T>,
+        parent: Rect,
+        state: &mut DropdownState,
+        surface: impl FnOnce(
+            Rect,
+            Rect,
+            Option<Rect>,
+        ) -> Result<Option<(&'s ika::gpu::canvas::Canvas, Rect)>, E>,
+    ) -> Result<(), E> {
         const SYMBOL: f32 = 16.0;
         const LABEL_GAP: f32 = 8.0;
-        let style = frame.theme.dropdown_style();
+        let mut style = frame.theme.dropdown_style();
+        const SEARCH_HEIGHT: f32 = 34.;
+        const SEARCH_GAP: f32 = 6.;
+        let header = if self.search.is_some() {
+            // GTK searchable menus have no pointer or pointer gap. The
+            // search field stays above the scrollable 280 × 240–360 list.
+            style.gap = 0.;
+            style.minimum_width = 280. + style.padding * 2.;
+            style.max_content_height = 360.;
+            SEARCH_HEIGHT + SEARCH_GAP
+        } else {
+            0.
+        };
         let available = parent.outset(Vec2::splat(-style.padding));
-        if available.width() <= 0.0 || available.height() <= 0.0 || self.options.is_empty() {
+        if available.width() <= 0.0
+            || available.height() <= 0.0
+            || (self.count == 0 && self.search.is_none())
+        {
             state.bounds = None;
-            return;
+            return Ok(());
         }
-        let font = FontId::body();
-        let label_width = self
-            .options
-            .iter()
-            .map(|item| font.width(item.label))
-            .fold(0.0, f32::max);
-        let pointing = matches!(style.placement, DropdownPlacement::BelowCenter);
-        let aligns_selection = matches!(style.placement, DropdownPlacement::AlignSelection);
+        let font = if self.search.is_some() {
+            FontId::body().semibold()
+        } else {
+            FontId::body()
+        };
+        let option = |index: usize| match self.options {
+            Options::Slice(options) => options[index],
+            Options::Indexed(get) => get(index),
+        };
+        let selected = self.selected.filter(|_| {
+            self.search.is_none() && matches!(style.placement, DropdownPlacement::OverSelected)
+        });
+        let pointing =
+            self.search.is_none() && matches!(style.placement, DropdownPlacement::BelowCenter);
         let anchor = if pointing {
             self.arrow.unwrap_or(self.anchor)
         } else {
             self.anchor
         };
-        let natural_width = label_width
-            + SYMBOL
-            + LABEL_GAP
-            + 2.0 * (style.padding + nori::button::HORIZONTAL_PADDING);
-        let width = if style.match_trigger_width {
-            anchor.width()
-        } else if pointing {
-            natural_width
-        } else {
-            natural_width.max(anchor.width())
-        }
-        .max(style.minimum_width)
-        .min(available.width());
         let below = (available.bottom() - anchor.bottom() - style.gap).max(0.0);
         let above = (anchor.top() - available.top() - style.gap).max(0.0);
-        let cap = style.max_content_height + style.padding * 2.0;
-        let wanted = (style.row_height * self.options.len() as f32 + style.padding * 2.0).min(cap);
-        let opens_below = if matches!(style.placement, DropdownPlacement::AboveEnd) {
-            above < wanted && below > above
-        } else if pointing {
-            below >= wanted || (above < wanted && below >= style.row_height)
-        } else {
-            below >= wanted || below >= above
-        };
-        let room = if aligns_selection {
+        let cap = style.max_content_height + header + style.padding * 2.0;
+        // A dropdown scrolls below the trigger while a whole row fits.
+        // Only a real edge should require flipping it.
+        let minimum = style.row_height + header + 2. * style.padding;
+        let opens_below = below >= minimum || below >= above;
+        let room = if selected.is_some() {
             available.height()
         } else if opens_below {
             below
@@ -146,41 +236,71 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         }
         .min(cap);
         let previous_rows = state.rows;
-        state.rows = (((room - style.padding * 2.0) / style.row_height).floor() as usize)
+        state.rows = (((room - header - style.padding * 2.0) / style.row_height).floor() as usize)
             .max(1)
-            .min(self.options.len());
-        state.first = state.first.min(self.options.len() - state.rows);
-        if previous_rows != state.rows
-            && let Some(index) = state.highlighted
+            .min(self.count);
+        state.row_height = style.row_height;
+        state.scroll(0., self.count);
+        if self.count > 0
+            && previous_rows != state.rows
+            && let Some(index) = state.highlighted.or(self.selected)
         {
-            state.highlight(index.min(self.options.len() - 1));
+            state.highlight(index.min(self.count - 1));
         }
-        let visible = state.first..state.first + state.rows;
-        if state
-            .highlighted
-            .is_none_or(|index| !visible.contains(&index) || self.options[index].disabled)
+        let first = (state.offset / style.row_height).floor() as usize;
+        let partial = state.offset - first as f32 * style.row_height;
+        let visible = first..(first + state.rows + usize::from(partial > 0.)).min(self.count);
+        if (self.search.is_none() || state.highlighted.is_some())
+            && state
+                .highlighted
+                .is_none_or(|index| !visible.contains(&index) || option(index).disabled)
         {
-            state.highlighted = visible.clone().find(|&index| !self.options[index].disabled);
+            state.highlighted = visible.clone().find(|&index| !option(index).disabled);
         }
-        let height =
-            (style.row_height * state.rows as f32 + style.padding * 2.0).min(available.height());
+        // Like GtkListView, measure the realized rows. Include a page on
+        // either side and keep the widest measurement while scrolling so
+        // moving past a long label does not shrink the popup under the pointer.
+        let start = visible.start.saturating_sub(state.rows);
+        let end = (visible.end + state.rows).min(self.count);
+        state.label_width = (start..end)
+            .map(|index| font.width(option(index).label))
+            .fold(state.label_width, f32::max)
+            .ceil();
+        let natural_width = state.label_width
+            + SYMBOL
+            + LABEL_GAP
+            + 2.0 * (style.padding + nori::button::HORIZONTAL_PADDING);
+        let width = if (pointing || selected.is_some()) && !style.match_trigger_width {
+            natural_width
+        } else {
+            natural_width.max(anchor.width())
+        }
+        .max(style.minimum_width)
+        .min(available.width());
+        let mut list_height = style.row_height * state.rows as f32;
+        if self.search.is_some() {
+            list_height = list_height.max(240_f32.min(room - header - style.padding * 2.));
+        }
+        let height = (header + list_height + style.padding * 2.).min(available.height());
         let x = match style.placement {
             DropdownPlacement::BelowCenter => anchor.center().x - width * 0.5,
-            DropdownPlacement::BelowStart | DropdownPlacement::AlignSelection => anchor.left(),
-            DropdownPlacement::BelowEnd | DropdownPlacement::AboveEnd => anchor.right() - width,
+            DropdownPlacement::BelowStart => anchor.left(),
+            DropdownPlacement::BelowEnd => anchor.right() - width,
+            DropdownPlacement::OverSelected if selected.is_some() => {
+                // Align the first glyph, independent of the widest option.
+                anchor.left()
+                    - style.padding
+                    - nori::button::HORIZONTAL_PADDING
+                    - SYMBOL
+                    - LABEL_GAP
+            }
+            DropdownPlacement::OverSelected => anchor.right() - width,
         }
         .clamp(available.left(), available.right() - width);
-        let y = if aligns_selection {
-            let selected = self
-                .options
-                .iter()
-                .position(|option| option.selected)
-                .unwrap_or_default();
-            let row = *state
-                .selected_anchor_row
-                .get_or_insert_with(|| selected.saturating_sub(state.first).min(state.rows - 1));
-            let row = row.min(state.rows - 1);
-            anchor.center().y - style.padding - (row as f32 + 0.5) * style.row_height
+        let y = if let Some(index) = selected {
+            // Keep the popup fixed while the list scrolls away from its initial selection.
+            let slot = index.min(state.rows - 1);
+            anchor.center().y - style.padding - style.row_height * (slot as f32 + 0.5)
         } else if opens_below {
             anchor.bottom() + style.gap
         } else {
@@ -188,21 +308,43 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         }
         .clamp(available.top(), available.bottom() - height);
         let panel = Rect::from_xywh(x, y, width, height);
-        let (progress, animating) = self.exit_elapsed.map_or_else(
-            || style.motion.sample(0.0, 1.0, self.elapsed),
-            |exit| {
-                let opened = style
-                    .motion
-                    .sample(0.0, 1.0, self.elapsed.saturating_sub(exit))
-                    .0;
-                style.exit.sample(opened, 0.0, exit)
-            },
+        // Placement can change after xdg_popup.configure. Resolve the pointer
+        // again against the actual edge, including horizontal sliding.
+        let arrow = |panel: Rect| {
+            pointing.then(|| {
+                let half = (style.arrow_width * 0.5).min(panel.width() * 0.25);
+                let inset = (style.radius + half).min(panel.width() * 0.5);
+                let x = anchor
+                    .center()
+                    .x
+                    .clamp(panel.left() + inset, panel.right() - inset);
+                let y = if panel.center().y >= anchor.center().y {
+                    panel.top() - style.gap
+                } else {
+                    panel.bottom()
+                };
+                Rect::from_xywh(x - half, y, 2. * half, style.gap)
+            })
+        };
+        let native = surface(panel, anchor, arrow(panel))?;
+        let panel = native.map_or(panel, |(_, actual)| actual);
+        let opens_below = panel.center().y >= anchor.center().y;
+        let (opened, opening) = style.motion.sample(
+            0.,
+            1.,
+            self.elapsed
+                .saturating_sub(self.exit_elapsed.unwrap_or_default()),
         );
-        let progress = (progress as f32).clamp(0.0, 1.0);
-        let scale = style.opening_scale + (1.0 - style.opening_scale) * progress;
+        let (progress, animating) = self.exit_elapsed.map_or((opened, opening), |exit| {
+            style.exit.sample(opened, 0., exit)
+        });
+        let progress = (progress as f32).clamp(0., 1.);
+        let scale = style.opening_scale + (1. - style.opening_scale) * progress;
         let pivot = vec2(
             anchor.center().x.clamp(panel.left(), panel.right()),
-            if opens_below {
+            if selected.is_some() {
+                anchor.center().y.clamp(panel.top(), panel.bottom())
+            } else if opens_below {
                 panel.top()
             } else {
                 panel.bottom()
@@ -211,73 +353,71 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let transform =
             Affine2::from_scale_angle_translation(Vec2::splat(scale), 0.0, pivot * (1.0 - scale));
         frame.controls.animating |= animating;
-        let mut paint = |frame: &mut Frame<'_, A, T>| {
+        let paint = |frame: &mut Frame<'_, A, T>| {
             frame.controls.modal();
             let canvas = frame.painter.canvas();
             canvas.save();
-            canvas.clip_rect(ika_rect(parent), ika::draw::Corners::Round(0.0));
+            if native.is_none() {
+                canvas.clip_rect(ika_rect(parent), ika::draw::Corners::Round(0.0));
+            }
             if progress < 1.0 {
                 canvas.save_layer(progress);
             }
             frame.with_modal_transform(transform, |frame| {
                 state.bounds = Some(frame.surface_bounds(panel));
-                canvas.blur(5.0, || {
-                    frame.painter.rect_filled(
-                        panel.translated(vec2(0.0, 2.0)),
-                        style.radius,
-                        Color::<f32>::BLACK.alpha_multiply(0.24),
+                frame.popover_surface(panel, selected.is_some(), native.is_some());
+                if let Some(arrow) = arrow(panel) {
+                    let (base, tip) = if opens_below {
+                        (arrow.bottom() + 1., arrow.top())
+                    } else {
+                        (arrow.top() - 1., arrow.bottom())
+                    };
+                    frame.painter.convex_polygon(
+                        &[
+                            vec2(arrow.left(), base),
+                            vec2(arrow.center().x, tip),
+                            vec2(arrow.right(), base),
+                        ],
+                        style.surface,
+                        Stroke::new(0., Color::TRANSPARENT),
                     );
-                });
-                frame.overlay_surface(panel, style.radius, style.surface);
-                frame.painter.rect_stroke(
-                    panel.outset(Vec2::splat(-0.5)),
-                    style.radius,
-                    Stroke::new(1.0, style.border),
-                    StrokeKind::Inside,
-                );
-                if pointing {
-                    let y = if opens_below {
-                        panel.top() + 0.5
-                    } else {
-                        panel.bottom() - 0.5
-                    };
-                    let half = (style.arrow_width * 0.5).min(panel.width() * 0.25);
-                    let inset = (style.radius + half).min(panel.width() * 0.5);
-                    let x = anchor
-                        .center()
-                        .x
-                        .clamp(panel.left() + inset, panel.right() - inset);
-                    let tip = if opens_below {
-                        anchor.bottom()
-                    } else {
-                        anchor.top()
-                    };
-                    if (tip - y).abs() <= style.gap + 1.0 {
-                        frame.painter.convex_polygon(
-                            &[vec2(x - half, y), vec2(x, tip), vec2(x + half, y)],
-                            style.surface,
-                            Stroke::new(0.0, Color::TRANSPARENT),
-                        );
-                    }
                 }
-                let viewport = panel.outset(Vec2::splat(-style.padding));
-                frame.with_clip(viewport, |frame| {
-                    let mut rows = frame.scratch.vec();
-                    rows.resize(
-                        state.rows,
-                        Item::fixed(vec2(viewport.width(), style.row_height)),
+                let mut viewport = panel.outset(Vec2::splat(-style.padding));
+                if let Some((hint, action, clear)) = self.search {
+                    let search = state.search.get_or_insert_with(|| {
+                        Box::new(crate::text_entry::TextEntry::new(String::new()))
+                    });
+                    let field = Rect::from_min_size(
+                        viewport.min,
+                        vec2(viewport.width(), SEARCH_HEIGHT.min(viewport.height())),
                     );
-                    for (item, slot) in self.options[state.first..][..state.rows]
-                        .iter()
-                        .zip(crate::layout::stack(viewport, 0.0, &rows))
-                    {
+                    crate::TextField::new(search)
+                        .autofocus()
+                        .placeholder(hint)
+                        .show_search(frame, field, action, clear, hint);
+                    viewport.min.y = (viewport.top() + header).min(viewport.bottom());
+                }
+                frame.with_clip(viewport, |frame| {
+                    for (index, row_index) in visible.enumerate() {
+                        let item = option(row_index);
+                        let slot = Rect::from_xywh(
+                            viewport.left(),
+                            viewport.top() + index as f32 * style.row_height - partial,
+                            viewport.width(),
+                            style.row_height,
+                        );
                         Button::new(item.label, item.action)
-                            .selected(item.selected)
+                            .role(crate::Role::ListBoxOption)
+                            .selected(
+                                item.selected
+                                    || self.search.is_some()
+                                        && state.highlighted == Some(row_index),
+                            )
                             .disabled(item.disabled)
                             .radius(Radius::Fixed(style.row_radius))
                             .draw_with(frame, slot, |painter, bounds, _| {
                                 let mark = Item::square(SYMBOL);
-                                let label = Item::stretch(bounds.size());
+                                let label = Item::stretch(vec2(0., bounds.height()));
                                 let (label, check) = match style.indicator {
                                     DropdownIndicator::Leading => {
                                         let [check, label] = row(bounds, LABEL_GAP, [mark, label]);
@@ -316,10 +456,24 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             }
             canvas.restore();
         };
-        if self.exit_elapsed.is_some() {
-            frame.without_input(paint);
+        let draw = |frame: &mut Frame<'_, A, T>| {
+            if self.exit_elapsed.is_some() {
+                frame.without_input(paint);
+            } else {
+                paint(frame);
+            }
+        };
+        if let Some((canvas, _)) = native {
+            draw(&mut Frame {
+                painter: crate::canvas::TimelinePainter::themed(canvas, &frame.theme),
+                scratch: frame.scratch,
+                theme: frame.theme,
+                pointer: frame.pointer,
+                controls: frame.controls,
+            });
         } else {
-            paint(frame);
+            draw(frame);
         }
+        Ok(())
     }
 }

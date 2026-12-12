@@ -195,12 +195,18 @@ impl<F> Clone for PreviewMedia<F> {
     }
 }
 
-impl<F> Drop for State<F> {
-    fn drop(&mut self) {
-        self.pipeline.borrow_mut().clear();
+impl<F> State<F> {
+    fn stop(&self) {
         if !self.stopped.replace(true) {
+            self.pipeline.borrow_mut().clear();
             send(&self.video_tx, VideoCommand::Stop);
         }
+    }
+}
+
+impl<F> Drop for State<F> {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -249,28 +255,30 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
                 text_selection_enabled: Cell::new(!read_only && preference.preview_ocr_enabled),
                 text_toolbar: Cell::new(toolbar::TextSelection::default()),
                 compute_server: RefCell::new(OcrServer {
-                    url: preference.compute_server_url.clone(),
+                    url: if read_only {
+                        String::new()
+                    } else {
+                        preference.compute_server_url.clone()
+                    },
                     ..OcrServer::default()
                 }),
             }),
         };
         let configured_resources = Cell::new(resource_config);
-        let preference_media = Rc::downgrade(&media.inner);
-        preferences_store::connect(&preferences, move |preference| {
-            let Some(media) = preference_media
-                .upgrade()
-                .filter(|state| !state.stopped.get())
-            else {
+        preferences_store::connect_weak(&preferences, &media.inner, move |media, preference| {
+            if media.stopped.get() {
                 return;
-            };
-            shrimply_audio_engine::pneuma::set_server_url(&preference.compute_server_url);
-            media
-                .text_selection_enabled
-                .set(!read_only && preference.preview_ocr_enabled);
-            media
-                .compute_server
-                .borrow_mut()
-                .set_url(&preference.compute_server_url);
+            }
+            if !read_only {
+                shrimply_audio_engine::pneuma::set_server_url(&preference.compute_server_url);
+                media
+                    .text_selection_enabled
+                    .set(preference.preview_ocr_enabled);
+                media
+                    .compute_server
+                    .borrow_mut()
+                    .set_url(&preference.compute_server_url);
+            }
             let config = RenderResourceConfig {
                 maximum_temporal_decoders: preference.temporal_decoder_pool_size as usize,
                 gpu_host_memory_gib: preference.gpu_host_memory_gib,
@@ -689,10 +697,29 @@ impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
     }
 
     pub fn stop(&self) {
-        self.inner.pipeline.borrow_mut().clear();
-        if !self.inner.stopped.replace(true) {
-            send(&self.inner.video_tx, VideoCommand::Stop);
+        self.inner.stop();
+    }
+
+    /// Drain a retiring compositor without blocking the UI between frames.
+    pub fn poll_stopped(&self) -> bool {
+        self.stop();
+        let events = self.inner.video_rx.borrow();
+        loop {
+            match events.try_recv() {
+                Ok(_) => continue,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => return true,
+            }
         }
+    }
+
+    /// Stop the compositor before the host tears down its graphics runtime.
+    /// Drain the bounded mailbox so a producer blocked on a final frame can
+    /// reach Stop. run_gpu_worker drops its backend before closing the channel.
+    pub fn stop_and_wait(&self) {
+        self.stop();
+        let events = self.inner.video_rx.borrow();
+        while events.recv().is_ok() {}
     }
 
     pub fn set_preview_extent(&self, extent: Option<[u32; 2]>) {

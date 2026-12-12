@@ -38,6 +38,12 @@ pub(crate) fn resolve(project: &Project, selection: &SharedSelectionState) -> In
 }
 
 impl InspectorTarget {
+    pub fn from_context(item: Option<&ItemAddress>, track: Option<&TrackAddress>) -> Option<Self> {
+        item.cloned()
+            .map(Self::Item)
+            .or_else(|| track.cloned().map(Self::Track))
+    }
+
     pub fn available(&self, project: &Project) -> bool {
         match self {
             InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {

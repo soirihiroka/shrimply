@@ -2,7 +2,6 @@
 
 use crate::{
     Rect, Vec2,
-    adaptive::{Item, stack},
     animation::{Instant, Transition},
 };
 use nori_theme::ScrollBehavior;
@@ -105,20 +104,18 @@ impl VirtualList {
         row_height: f32,
         gap: f32,
         leading_space: f32,
-    ) -> impl Iterator<Item = (usize, Rect)> {
+    ) -> impl Iterator<Item = (usize, Rect)> + use<> {
         let rows = self.visible_shifted(count, row_height, viewport.height(), leading_space);
-        let content = Rect::from_min_size(
-            viewport.min
-                + Vec2::new(
-                    0.0,
-                    rows.start as f32 * row_height - self.offset + leading_space,
+        let offset = self.offset;
+        rows.map(move |row| {
+            let top = row as f32 * row_height - offset + leading_space;
+            (
+                row,
+                Rect::from_min_size(
+                    viewport.min + Vec2::new(0.0, top),
+                    Vec2::new(viewport.width(), (row_height - gap).max(0.0)),
                 ),
-            Vec2::new(
-                viewport.width(),
-                (rows.len() as f32 * row_height - gap).max(0.0),
-            ),
-        );
-        let items = vec![Item::fixed(Vec2::new(content.width(), row_height - gap)); rows.len()];
-        rows.zip(stack(content, gap, &items))
+            )
+        })
     }
 }

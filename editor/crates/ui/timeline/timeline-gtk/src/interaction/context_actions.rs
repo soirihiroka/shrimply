@@ -49,18 +49,10 @@ pub(crate) fn show_timeline_item_context_menu(
                     use shrimply_inspector_core::InspectorTarget;
                     let (target, menu) = {
                         let mut runtime = runtime.borrow_mut();
-                        let target = runtime
-                            .scene
-                            .context_item()
-                            .cloned()
-                            .map(InspectorTarget::Item)
-                            .or_else(|| {
-                                runtime
-                                    .scene
-                                    .context_track()
-                                    .cloned()
-                                    .map(InspectorTarget::Track)
-                            });
+                        let target = InspectorTarget::from_context(
+                            runtime.scene.context_item(),
+                            runtime.scene.context_track(),
+                        );
                         (target, runtime.active_context_menu.take())
                     };
                     if let Some(menu) = menu {

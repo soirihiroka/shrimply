@@ -22,3 +22,22 @@ pub(crate) fn touch_geometry(contacts: &[(u64, crate::Vec2)]) -> (crate::Vec2, f
         * 2.0;
     (center, span)
 }
+
+/// Integrate exponential deceleration with GtkScrolledWindow's friction.
+pub(crate) fn fling(velocity: &mut crate::Vec2, elapsed: std::time::Duration) -> crate::Vec2 {
+    const FRICTION: f32 = 4.;
+    let previous = *velocity;
+    *velocity *= (-FRICTION * elapsed.as_secs_f32()).exp();
+    (previous - *velocity) / FRICTION
+}
+
+/// AdwClamp's cubic curve has unit slope where tightening begins.
+pub fn clamp_size(size: f32, threshold: f32, maximum: f32) -> f32 {
+    let lower = threshold.min(maximum);
+    if size <= lower || maximum == lower {
+        return size.min(maximum);
+    }
+    let span = maximum - lower;
+    let t = ((size - lower) / (3. * span)).min(1.);
+    (lower + span * panko_interpolation::ease_out_cubic(f64::from(t)) as f32).floor()
+}

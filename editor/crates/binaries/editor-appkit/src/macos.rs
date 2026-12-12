@@ -119,6 +119,7 @@ define_class!(
     unsafe impl NSApplicationDelegate for Editor {
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
+            shrimply_preview_render_core::shutdown_visual_workers();
             if let Err(error) = shrimply_project_document::project::shutdown_history() {
                 tracing::error!(%error, "Could not save project during shutdown");
             }

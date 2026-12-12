@@ -5,4 +5,5 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+accesskit = "0.25"
 panko-geometry.workspace = true

@@ -2,6 +2,9 @@
 use serde_json::{Value, json};
 use shrimply_i18n::{text, text_args};
 
+/// Longer property values are displayed as a selectable subtitle.
+pub const INLINE_VALUE_MAX_CHARS: usize = 24;
+
 pub fn format_bytes(bytes: u64) -> String {
     for (index, unit) in ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
         .into_iter()

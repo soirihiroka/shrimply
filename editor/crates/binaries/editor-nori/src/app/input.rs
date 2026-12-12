@@ -1,7 +1,9 @@
 use super::*;
-use nori_ui::{ControlEvent, Dispatch};
+use nori_ui::{ControlEvent, Dispatch, ScrollAxes};
 use shrimply_editor_state::preferences::shortcuts::{self, Chord, Command, Focus, Platform};
+use shrimply_preview_interaction_nori::surface::Event as PreviewInput;
 use shrimply_preview_interaction_nori::surface::{
+    Cursor as PreviewCursor, Key as PreviewKey, KeyState, KeyboardEvent,
     Modifiers as PreviewModifiers, PointerButton as PreviewButton, PointerEvent, PointerInput,
     PointerSample,
 };
@@ -16,64 +18,214 @@ use winit::{
 };
 
 const SCROLL_LINE: f32 = 32.0;
-const DOUBLE_CLICK: Duration = Duration::from_millis(450);
-const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+
+impl Dialog {
+    fn reveal_focus(&mut self, next: Option<Action>) {
+        if let Some(range) = self
+            .focus_order
+            .iter()
+            .find(|target| Some(target.action) == next)
+            .and_then(|target| target.range.as_ref())
+            && let Some(bar) = self.settings_bar
+        {
+            let first = (range.end - bar.bounds.height() + 4.).min(range.start);
+            self.settings_scroll = self
+                .settings_scroll
+                .clamp(first, (range.start - 4.).max(first))
+                .clamp(0., self.settings_scroll_limit);
+        }
+    }
+}
 
 impl App {
     fn timeline_modifiers(&self) -> TimelineModifiers {
         TimelineModifiers {
             ctrl: self.primary(),
-            shift: self.modifiers.shift_key(),
+            shift: self.ui.modifiers.shift_key(),
         }
     }
 
-    fn primary(&self) -> bool {
+    pub(super) fn primary(&self) -> bool {
         if cfg!(target_os = "macos") {
-            self.modifiers.super_key()
+            self.ui.modifiers.super_key()
         } else {
-            self.modifiers.control_key()
+            self.ui.modifiers.control_key()
         }
     }
 
-    fn preview_input(&self, position: Vec2, button: PreviewButton, clicks: u32) -> PointerInput {
-        let modifiers = [
-            (self.modifiers.shift_key(), PreviewModifiers::SHIFT),
-            (self.modifiers.control_key(), PreviewModifiers::CONTROL),
-            (self.modifiers.alt_key(), PreviewModifiers::ALT),
-            (self.modifiers.super_key(), PreviewModifiers::META),
+    fn preview_modifiers(&self) -> PreviewModifiers {
+        [
+            (self.ui.modifiers.shift_key(), PreviewModifiers::SHIFT),
+            (self.ui.modifiers.control_key(), PreviewModifiers::CONTROL),
+            (self.ui.modifiers.alt_key(), PreviewModifiers::ALT),
+            (self.ui.modifiers.super_key(), PreviewModifiers::META),
         ]
         .into_iter()
         .filter(|(active, _)| *active)
         .fold(PreviewModifiers::NONE, |result, (_, modifier)| {
             result | modifier
-        });
+        })
+    }
+
+    fn preview_input(&self, position: Vec2, button: PreviewButton, clicks: u32) -> PointerInput {
         PointerInput {
             sample: PointerSample {
                 position,
                 ..Default::default()
             },
             button,
-            modifiers,
+            modifiers: self.preview_modifiers(),
             click_count: clicks,
             ..Default::default()
         }
     }
 
+    pub(super) fn capture_relative_drag(&mut self, point: Vec2) {
+        if self.ui.touch_pointer.is_some()
+            || self.ui.presenter.is_some()
+            || self.ui.pointer_lock.is_some()
+        {
+            return;
+        }
+        if self.ui.scrub.as_ref().is_some_and(property::Scrub::moved) {
+            self.ui.pointer_lock = self.window_host().lock_pointer(point);
+            return;
+        }
+        if !matches!(self.ui.timeline_capture, Some(PointerButton::Middle)) {
+            return;
+        }
+        let Some(tracks) = self.layout().and_then(|layout| layout.tracks) else {
+            return;
+        };
+        let Screen::Editor(editor) = &mut self.screen else {
+            return;
+        };
+        if !editor.timeline.pointer_state().capture_requested {
+            return;
+        }
+        let Some(lock) = self
+            .ui
+            .window
+            .as_ref()
+            .and_then(|window| window.lock_pointer(point))
+        else {
+            return;
+        };
+        // Same GDK asset and hotspot as components-gtk::cursor. The bitmap
+        // keeps a single GPU identity across grabs.
+        static HAND: std::sync::LazyLock<ika::gpu::canvas::Bitmap> =
+            std::sync::LazyLock::new(|| {
+                let image = ika::image::decode_png(
+                    include_bytes!("../../assets/gdk/grabbing_cursor.png"),
+                    32 * 32,
+                )
+                .expect("GDK grabbing cursor");
+                ika::gpu::canvas::Bitmap::new(image.size(), image.rgba8().expect("cursor pixels"))
+                    .expect("cursor bitmap")
+            });
+        let size = self
+            .window_preferences
+            .as_ref()
+            .map_or(24., |p| p.cursor_size);
+        let hand = shrimply_components_nori::cursor::SoftwareCursor::new(
+            HAND.clone(),
+            (Vec2::new(15., 14.) * (size / 32.)).round(),
+            Vec2::splat(size),
+        );
+        editor
+            .timeline
+            .begin_relative_pointer(point - tracks.min, hand);
+        self.ui.pointer_lock = Some(lock);
+    }
+
+    pub(super) fn relative_motion(&mut self, delta: Vec2) {
+        if self.ui.scrub.is_some() {
+            self.scrub_property(delta.x);
+        } else if let Screen::Editor(editor) = &mut self.screen {
+            editor
+                .timeline
+                .event(TimelineEvent::RelativeMotion { delta });
+        }
+    }
+
+    fn release_timeline_pointer(&mut self) {
+        if self.ui.scrub.is_some() {
+            return;
+        }
+        if let Some(mut lock) = self.ui.pointer_lock.take()
+            && let Some(tracks) = self.layout().and_then(|l| l.tracks)
+            && let Screen::Editor(editor) = &mut self.screen
+            && let Some(point) = editor.timeline.end_relative_pointer()
+        {
+            let position = tracks.min + point;
+            lock.restore_at(position);
+            self.ui.pointer.position = Some(position);
+        }
+    }
+
     pub(super) fn motion(&mut self, position: Vec2) {
-        self.pointer.position = Some(position);
-        if self.auto_scroll.is_some() {
+        let previous = self.ui.pointer.position.replace(position);
+        let layout = self.layout();
+        if self.ui.preview_capture.is_none()
+            && self.ui.dialog.is_none()
+            && let Some(layout) = &layout
+            && previous.is_some_and(|p| layout.preview.contains(p))
+            && !layout.preview.contains(position)
+        {
+            self.leave_preview();
+        }
+        if self.ui.divider.is_none()
+            && self.ui.controls.captured().is_none()
+            && self.ui.timeline_capture.is_none()
+            && self.ui.preview_capture.is_none()
+            && self.ui.auto_scroll.is_none()
+            && self.ui.scrub.is_none()
+            && self.graph_motion(position)
+        {
+            return;
+        }
+        if self.ui.controls.captured() == Some(Action::PaintSize) {
+            self.drag_paint_size(position);
+            return;
+        }
+        if self.drag_picker(position) {
+            return;
+        }
+        if self.scrub_property(position.x) || self.drag_media(position, false) {
+            return;
+        }
+        if let Screen::Editor(editor) = &mut self.screen
+            && editor.fullscreen
+        {
+            editor.reveal_controls();
+        }
+        if let Some(player) = self.ui.seeking {
+            self.seek_at(player, position.x);
+            return;
+        }
+        if matches!(self.screen, Screen::Revision(_)) {
+            return;
+        }
+        if let Some(scroll) = &mut self.ui.auto_scroll {
+            scroll.motion(position);
             self.window().set_cursor(CursorIcon::AllScroll);
             return;
         }
         if self
+            .ui
             .dropdown
             .as_ref()
             .is_some_and(|popup| popup.closed.is_none())
         {
-            self.window().set_cursor(CursorIcon::Default);
+            let cursor = if self.text_motion(position) {
+                CursorIcon::Text
+            } else {
+                CursorIcon::Default
+            };
+            self.window().set_cursor(cursor);
             return;
         }
-        if let Some(dialog) = &mut self.dialog
+        if let Some(dialog) = &mut self.ui.dialog
             && let Some(origin) = dialog.settings_drag_origin
         {
             let position = dialog
@@ -87,37 +239,63 @@ impl App {
                 });
             return;
         }
-        if self.text_motion(position) {
-            self.text_cursor = true;
+        if self.ui.divider.is_none()
+            && self.ui.preview_capture.is_none()
+            && self.ui.timeline_capture.is_none()
+            && self.text_motion(position)
+        {
+            self.ui.text_cursor = true;
             self.window().set_cursor(CursorIcon::Text);
             return;
         }
-        self.text_cursor = false;
-        let mut cursor = if self.controls.hit(position).is_none() {
+        let code = self
+            .ui
+            .controls
+            .captured()
+            .or_else(|| self.ui.controls.hit(position));
+        if let Some(Action::Code(id)) = previous.and_then(|p| self.ui.controls.hit(p))
+            && code != Some(Action::Code(id))
+        {
+            self.leave_code(id);
+        }
+        if self.ui.auto_scroll.is_none()
+            && self.ui.divider.is_none()
+            && self.ui.preview_capture.is_none()
+            && self.ui.timeline_capture.is_none()
+            && let Some(Action::Code(id)) = code
+        {
+            self.code_pointer(id, position, TouchPhase::Moved);
+            self.window().set_cursor(CursorIcon::Text);
+            return;
+        }
+        self.ui.text_cursor = false;
+        let mut cursor = if self.ui.controls.hit(position).is_none() {
             self.window_host()
                 .resize_cursor(position)
                 .unwrap_or(CursorIcon::Default)
         } else {
             CursorIcon::Default
         };
-        if self.dialog.is_some() {
+        if self.ui.dialog.is_some() {
             self.window().set_cursor(cursor);
             return;
         }
-        let layout = self.layout();
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref())
-            && let Some(drag) = &self.divider
+            && let Some(drag) = &self.ui.divider
         {
-            let bounds = if drag.axis == Axis::Horizontal {
-                layout.top
-            } else {
-                layout.body
-            };
-            let leading = drag.drag.position(bounds, position);
-            let position = layout.position(drag.axis, leading);
-            match drag.axis {
-                Axis::Horizontal => editor.view.inspector_width = position,
-                Axis::Vertical => editor.view.timeline_fraction = position,
+            if let Some(split) = layout.handle(drag.panel).filter(|s| s.axis == drag.axis) {
+                let bounds = split.bounds();
+                let leading = drag.drag.position(bounds, position);
+                *drag.value(editor) = if drag.panel == crate::editor::Panel::Scopes {
+                    let total = drag.axis.coordinate(bounds.size());
+                    shrimply_components_core::layout::scopes_extent(
+                        total,
+                        drag.axis == Axis::Vertical,
+                        (drag.axis.available(bounds) - leading).max(1.),
+                    )
+                } else {
+                    layout.position(drag.axis, leading)
+                };
             }
             return;
         }
@@ -127,16 +305,19 @@ impl App {
                 - layout
                     .as_ref()
                     .map_or(Vec2::ZERO, |layout| layout.preview.min),
-            if self.preview_capture {
-                PreviewButton::Primary
-            } else {
-                PreviewButton::Other(0)
-            },
+            self.ui.preview_capture.unwrap_or(PreviewButton::Other(0)),
             0,
         );
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref()) {
+            if let Some(split) = &layout.scopes {
+                let rect = split.trailing;
+                editor.scope.hover(
+                    rect.contains(position).then_some(position.y - rect.top()),
+                    rect.height(),
+                );
+            }
             if let Some(tracks) = layout.tracks {
-                if tracks.contains(position) || self.timeline_capture.is_some() {
+                if tracks.contains(position) || self.ui.timeline_capture.is_some() {
                     let point = position - tracks.min;
                     editor
                         .timeline
@@ -148,12 +329,15 @@ impl App {
                         TimelineCursor::Crosshair => CursorIcon::Crosshair,
                         _ => cursor,
                     };
-                } else {
+                } else if editor.timeline.pointer_state().position.is_some() {
                     editor.timeline.event(TimelineEvent::Leave);
                 }
             }
-            if layout.preview.contains(position) || self.preview_capture {
-                let event = if self.preview_capture {
+            if (layout.preview.contains(position)
+                && !(layout.overlay && layout.inspector.is_some()))
+                || self.ui.preview_capture.is_some()
+            {
+                let event = if self.ui.preview_capture.is_some() {
                     PointerEvent::Samples {
                         input,
                         samples: &[input.sample],
@@ -164,67 +348,132 @@ impl App {
                 if let Err(error) = editor.preview_event(layout.preview.size(), event) {
                     self.status = error;
                 }
+                cursor = self.preview_cursor(cursor);
             }
-            if layout
-                .inspector
-                .as_ref()
-                .is_some_and(|split| split.divider.contains(position))
-            {
-                cursor = CursorIcon::EwResize;
-            } else if layout
-                .timeline
-                .as_ref()
-                .is_some_and(|split| split.divider.contains(position))
-            {
-                cursor = CursorIcon::NsResize;
+            if let Some((_, split)) = layout.handle_at(position) {
+                cursor = match split.axis {
+                    Axis::Horizontal => CursorIcon::EwResize,
+                    Axis::Vertical => CursorIcon::NsResize,
+                };
             }
         }
         self.window().set_cursor(cursor);
     }
 
+    fn leave_code(&mut self, id: CodeId) {
+        if let Screen::Editor(editor) = &mut self.screen
+            && let Some(draft) = editor.field_mut(id)
+            && draft.editor.pointer_leave()
+        {
+            invalidate_code(editor, self.ui.dialog.as_ref());
+        }
+    }
+
     pub(super) fn leave(&mut self) {
-        self.pointer.position = None;
-        let size = self.layout().map(|layout| layout.preview.size());
-        if let Screen::Editor(editor) = &mut self.screen {
-            if self.timeline_capture.is_none() {
-                editor.timeline.event(TimelineEvent::Leave);
-            }
-            if !self.preview_capture
-                && let Some(size) = size
-            {
-                let _ = editor.preview_event(size, PointerEvent::Leave);
-            }
+        self.leave_graph();
+        if let Some(Action::Code(id)) = self
+            .ui
+            .pointer
+            .position
+            .and_then(|p| self.ui.controls.hit(p))
+        {
+            self.leave_code(id);
+        }
+        self.ui.pointer.position = None;
+        if self.ui.presenter.is_some() {
+            return;
+        }
+        if self.ui.timeline_capture.is_none()
+            && let Screen::Editor(editor) = &mut self.screen
+        {
+            editor.timeline.event(TimelineEvent::Leave);
+        }
+        if self.ui.preview_capture.is_none() {
+            self.leave_preview();
+        }
+    }
+
+    fn sync_preview_cursor(&mut self) {
+        let cursor = self.preview_cursor(CursorIcon::Default);
+        self.window().set_cursor(cursor);
+    }
+
+    fn preview_cursor(&mut self, fallback: CursorIcon) -> CursorIcon {
+        let Screen::Editor(editor) = &self.screen else {
+            return fallback;
+        };
+        let preview_cursor = editor.surface.cursor();
+        let hidden = preview_cursor == PreviewCursor::Hidden;
+        if self.ui.cursor_hidden != hidden {
+            self.ui.cursor_hidden = hidden;
+            self.window().set_cursor_visible(!hidden);
+        }
+        match preview_cursor {
+            PreviewCursor::Pointer => CursorIcon::Pointer,
+            PreviewCursor::Crosshair => CursorIcon::Crosshair,
+            PreviewCursor::Move => CursorIcon::Move,
+            PreviewCursor::Grab => CursorIcon::Grab,
+            PreviewCursor::Grabbing => CursorIcon::Grabbing,
+            PreviewCursor::Text => CursorIcon::Text,
+            PreviewCursor::ResizeHorizontal => CursorIcon::EwResize,
+            PreviewCursor::ResizeVertical => CursorIcon::NsResize,
+            PreviewCursor::ResizeDiagonalDown => CursorIcon::NwseResize,
+            PreviewCursor::ResizeDiagonalUp => CursorIcon::NeswResize,
+            PreviewCursor::Default | PreviewCursor::Hidden => fallback,
+        }
+    }
+
+    fn leave_preview(&mut self) {
+        self.window().set_cursor(CursorIcon::Default);
+        if std::mem::take(&mut self.ui.cursor_hidden) {
+            self.window().set_cursor_visible(true);
+        }
+        if let Some(layout) = self.layout()
+            && let Screen::Editor(editor) = &mut self.screen
+        {
+            let _ = editor.preview_event(layout.preview.size(), PointerEvent::Leave);
         }
     }
 
     pub(super) fn cancel_input(&mut self) {
-        self.controls.dispatch(ControlEvent::Cancel);
+        self.release_timeline_pointer();
+        self.cancel_graph();
+        if let Some(Action::Code(id)) = self.ui.controls.captured() {
+            self.code_pointer(id, Vec2::ZERO, TouchPhase::Cancelled);
+        }
+        self.finish_scrub(false);
+        self.ime(winit::event::Ime::Disabled);
+        self.cancel_drag();
+        self.ui.controls.dispatch(ControlEvent::Cancel);
         self.end_pull(true);
-        self.auto_scroll = None;
+        self.ui.touch_scroll = Default::default();
+        self.ui.trackpad_origin = None;
+        self.ui.canvas_contacts.clear();
+        self.ui.touch_pointer = None;
+        self.ui.auto_scroll = None;
         self.text_release();
-        self.pointer.pressed = false;
-        self.pointer.position = None;
-        if let Some(dialog) = &mut self.dialog {
+        self.ui.pointer.pressed = false;
+        self.ui.pointer.position = None;
+        if let Some(dialog) = &mut self.ui.dialog {
             dialog.settings_drag_origin = None;
             dialog.settings_slider.end_drag();
         }
-        let size = self.layout().map(|layout| layout.preview.size());
-        if let Screen::Editor(editor) = &mut self.screen {
-            if let Some(divider) = self.divider.take() {
-                match divider.axis {
-                    Axis::Horizontal => editor.view.inspector_width = divider.original,
-                    Axis::Vertical => editor.view.timeline_fraction = divider.original,
-                }
-            }
-            self.timeline_capture = None;
-            editor.timeline.event(TimelineEvent::Cancel);
-            if self.preview_capture
-                && let Some(size) = size
-            {
-                let _ = editor.preview_event(size, PointerEvent::Cancel);
-            }
+        self.end_transport();
+        if self.ui.presenter.is_some() {
+            return;
         }
-        self.preview_capture = false;
+        if std::mem::take(&mut self.ui.cursor_hidden) {
+            self.window().set_cursor_visible(true);
+        }
+        if let Screen::Editor(editor) = &mut self.screen {
+            if let Some(divider) = self.ui.divider.take() {
+                *divider.value(editor) = divider.original;
+            }
+            self.ui.timeline_capture = None;
+            editor.timeline.event(TimelineEvent::Cancel);
+            editor.cancel_preview();
+        }
+        self.ui.preview_capture = None;
     }
 
     pub(super) fn mouse(
@@ -234,37 +483,91 @@ impl App {
         press: bool,
         native: bool,
     ) {
+        if press {
+            self.ui.touch_scroll = Default::default();
+            self.ui.trackpad_origin = None;
+        }
+        if !press && button == MouseButton::Middle {
+            self.release_timeline_pointer();
+        }
         let primary = button == MouseButton::Left;
         if primary {
-            self.pointer.pressed = press;
-            if press {
+            self.ui.pointer.pressed = press;
+            if press && self.ui.presenter.is_none() {
                 self.pane_focus = None;
             }
+        }
+        if primary && !press && (self.ui.seeking.is_some() || self.ui.step_repeat.is_some()) {
+            self.end_transport();
+            self.ui.controls.dispatch(ControlEvent::Cancel);
+            return;
         }
         if primary && !press && self.text_release() {
             return;
         }
-        if primary && !press && self.divider.take().is_some() {
-            if let Screen::Editor(editor) = &mut self.screen
+        if primary
+            && !press
+            && let Some(divider) = self.ui.divider.take()
+        {
+            if divider.panel != crate::editor::Panel::Scopes
+                && let Screen::Editor(editor) = &mut self.screen
                 && let Err(error) = editor.save_view()
             {
                 self.report(error);
             }
             return;
         }
-        let Some(position) = self.pointer.position else {
+        let Some(position) = self.ui.pointer.position else {
             if !press {
                 self.cancel_input();
             }
             return;
         };
-        if press && self.auto_scroll.take().is_some() {
+        if primary && !press && (self.finish_scrub(true) || self.drag_media(position, true)) {
+            return;
+        }
+        if button == MouseButton::Middle
+            && !press
+            && let Some(scroll) = &self.ui.auto_scroll
+        {
+            if scroll.stop_on_release() {
+                self.ui.auto_scroll = None;
+                self.motion(position);
+            }
+            return;
+        }
+        if press && self.ui.auto_scroll.take().is_some() {
             self.motion(position);
             return;
         }
-        if button == MouseButton::Middle && press && self.can_auto_scroll(position) {
-            self.auto_scroll = Some(nori_ui::AutoScroll::new(position, Instant::now()));
-            self.window().set_cursor(CursorIcon::AllScroll);
+        if press
+            && self.ui.dialog.is_none()
+            && self.ui.dropdown.is_none()
+            && let Screen::Editor(editor) = &mut self.screen
+            && editor.focus_inspector_at(position)
+        {
+            self.pane_focus = Some(Pane::Inspector);
+        }
+        if button == MouseButton::Right
+            && press
+            && self.ui.controls.hit(position) == Some(Action::Paint(PaintAction::Size))
+        {
+            self.step_paint_size(-1);
+            return;
+        }
+        if self.graph_mouse(position, button, press) {
+            return;
+        }
+        if button == MouseButton::Middle && press {
+            let result = self
+                .ui
+                .controls
+                .dispatch(ControlEvent::MiddlePress(position))
+                .or_else(|| self.canvas_press(position, button, true, false));
+            self.ui.auto_scroll = result.auto_scroll(position, || self.scroll_axes(position));
+            if self.ui.auto_scroll.is_some() {
+                self.window().set_cursor(CursorIcon::AllScroll);
+            }
             return;
         }
         let control_event = if press {
@@ -273,6 +576,7 @@ impl App {
             ControlEvent::Release(position)
         };
         if let Some(popup) = self
+            .ui
             .dropdown
             .as_ref()
             .filter(|popup| popup.closed.is_none())
@@ -283,24 +587,61 @@ impl App {
                     .bounds
                     .is_some_and(|bounds| bounds.contains(position))
             {
-                self.close_settings_dropdown();
+                self.close_dropdown();
+            } else if primary && popup.anchor == Action::Paint(PaintAction::Size) {
+                self.ui.controls.dispatch(control_event);
+                if press {
+                    self.drag_paint_size(position);
+                }
+            } else if primary && press && self.text_press(position) {
+                return;
             } else if primary
-                && let Dispatch::Activate(action @ Action::DropdownOption(_)) =
-                    self.controls.dispatch(control_event)
+                && let Dispatch::Activate(
+                    action @ (Action::DropdownOption(_) | Action::ClearSearch),
+                ) = self.ui.controls.dispatch(control_event)
             {
                 self.activate(action, event_loop);
             }
             return;
         }
         if primary
+            && let Some(Action::Code(id)) = (if press {
+                self.ui.controls.hit(position)
+            } else {
+                self.ui.controls.captured()
+            })
+        {
+            if press {
+                self.finish_edit(true);
+            }
+            self.ui.controls.dispatch(control_event);
+            self.ui.controls.focus(Some(Action::Code(id)));
+            self.pane_focus = Some(Pane::Inspector);
+            self.code_pointer(
+                id,
+                position,
+                if press {
+                    TouchPhase::Started
+                } else {
+                    TouchPhase::Ended
+                },
+            );
+            return;
+        }
+        let source = if native {
+            Some(nori_winit::DragSource::Mouse)
+        } else {
+            self.ui.touch_pointer.map(nori_winit::DragSource::Touch)
+        };
+        if primary
             && press
-            && native
-            && self.controls.hit(position).is_none()
-            && self.window_host().resize_from_edge(position)
+            && let Some(source) = source
+            && self.ui.controls.hit(position).is_none()
+            && self.window_host().resize_from_edge(position, source)
         {
             return;
         }
-        if primary && let Some(dialog) = &mut self.dialog {
+        if primary && let Some(dialog) = &mut self.ui.dialog {
             if !press && dialog.settings_drag_origin.take().is_some() {
                 dialog.settings_slider.end_drag();
                 return;
@@ -322,138 +663,270 @@ impl App {
         }
         if press
             && button == MouseButton::Right
-            && self.dialog.is_none()
-            && let Some(action @ Action::MediaFile(_)) = self.controls.hit(position)
+            && self.ui.dialog.is_none()
+            && let Some(Action::MediaFile(index)) = self.ui.controls.hit(position)
         {
-            self.activate(action, event_loop);
+            self.activate(Action::FileProperties(index), event_loop);
             return;
         }
+        if press
+            && self.ui.dialog.is_none()
+            && let Some(layout) = self.layout()
+        {
+            if self
+                .text_hit(position)
+                .is_none_or(|hit| Some(hit) != self.ui.controls.focused())
+            {
+                self.finish_edit(true);
+            }
+            if primary
+                && let Some((panel, split)) = layout.handle_at(position)
+                && let Screen::Editor(editor) = &mut self.screen
+            {
+                let mut divider = Divider {
+                    panel,
+                    axis: split.axis,
+                    drag: split.begin_drag(position),
+                    original: 0.,
+                };
+                divider.original = *divider.value(editor);
+                self.ui.divider = Some(divider);
+                return;
+            }
+            if let Some(split) = &layout.inspector {
+                if split.dismiss_at(position) {
+                    self.activate(Action::Inspector, event_loop);
+                    return;
+                }
+                if button == MouseButton::Right
+                    && split.split.leading.contains(position)
+                    && matches!(&self.screen,Screen::Editor(editor) if editor.document.media_bin().is_some())
+                {
+                    self.activate(Action::BinMenu, event_loop);
+                    return;
+                }
+            }
+            if let Some(split) = &layout.scopes
+                && split.trailing.contains(position)
+                && let Screen::Editor(editor) = &mut self.screen
+            {
+                if primary {
+                    editor
+                        .scope
+                        .toggle(position.y - split.trailing.top(), split.trailing.height());
+                }
+                if button == MouseButton::Right {
+                    let (context, active) = editor.scope.menu();
+                    let choices = shrimply_preview_render_core::scopes::Mode::ALL
+                        .into_iter()
+                        .filter_map(|mode| {
+                            Some(Choice {
+                                selected: mode == active,
+                                ..Choice::new(
+                                    mode.menu_label(context)?,
+                                    super::Command::Scope(mode),
+                                )
+                            })
+                        })
+                        .collect();
+                    self.present_dropdown(Action::Scopes, choices);
+                }
+                return;
+            }
+        }
         if primary {
+            if press
+                && self
+                    .ui
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|d| d.number_edit.is_some())
+                && self.text_hit(position).is_none()
+            {
+                self.finish_number_edit(0);
+            }
             if press && self.text_press(position) {
                 return;
             }
-            match self.controls.dispatch(control_event) {
+            if !press {
+                self.drag_picker(position);
+            }
+            match self.ui.controls.dispatch(control_event) {
                 Dispatch::Activate(action) => {
                     self.activate(action, event_loop);
                     return;
                 }
-                Dispatch::Handled => return,
+                Dispatch::Handled => {
+                    if press && self.drag_picker(position) {
+                        return;
+                    }
+                    if press {
+                        match self.ui.controls.captured() {
+                            Some(Action::Property(index, axis))
+                                if let Screen::Editor(editor) = &mut self.screen =>
+                            {
+                                self.ui.scrub = property::Scrub::begin(
+                                    editor,
+                                    self.inspector_tab,
+                                    index,
+                                    axis,
+                                    position.x,
+                                );
+                            }
+                            Some(Action::MediaFile(index))
+                                if let Screen::Editor(editor) = &mut self.screen =>
+                            {
+                                self.ui.drag.cancel();
+                                if let Some((_, files)) = editor.document.media_bin()
+                                    && let Some(file) = files.get(index)
+                                {
+                                    self.ui.drag.arm(file.path.clone(), position);
+                                }
+                            }
+                            Some(action @ (Action::Previous(player) | Action::Next(player))) => {
+                                let delta = if action == Action::Next(player) {
+                                    1
+                                } else {
+                                    -1
+                                };
+                                self.ui.step_repeat=Some((player,delta,Instant::now()+shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK));
+                                self.activate(action, event_loop);
+                            }
+                            Some(Action::Seek(player)) => {
+                                self.ui.controls.focus(Some(Action::Seek(player)));
+                                self.ui.seeking = Some(player);
+                                if let Some(transport) = self.transport(player) {
+                                    player_state::set_scrubbing(transport.state, true);
+                                    self.seek_at(player, position.x);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    return;
+                }
                 Dispatch::Ignored => {}
             }
         }
-        if let Some(dialog) = &self.dialog {
+        if primary && press && self.ui.controls.window_handle_at(position) {
+            self.window_host()
+                .title_press(position, source, self.click_settings());
+            return;
+        }
+        if let Some(dialog) = &self.ui.dialog {
             if primary
                 && press
-                && (dialog
-                    .modal_header
-                    .is_some_and(|header| header.contains(position))
-                    || self.appearance().style == Style::Adwaita
-                        && dialog
-                            .modal_bounds
-                            .is_some_and(|surface| !surface.contains(position)))
+                && self.appearance().style == Style::Adwaita
+                && dialog
+                    .modal_bounds
+                    .is_some_and(|surface| !surface.contains(position))
             {
-                self.window_host().drag(native);
+                self.window_host()
+                    .arm_move(position, source, self.click_settings());
             }
             return;
         }
-        if primary
-            && press
-            && self
-                .nodes
-                .iter()
-                .any(|(id, _, bounds)| *id == "window.title" && bounds.contains(position))
-        {
-            self.window
-                .as_mut()
-                .expect("active Nori window")
-                .start_title_drag(position, native);
+        if self.ui.presenter.is_some() {
             return;
         }
         let double = if primary && press {
             let now = Instant::now();
-            let double = self.last_press.is_some_and(|(last, point)| {
-                now.duration_since(last) <= DOUBLE_CLICK
-                    && point.distance(position) <= DOUBLE_CLICK_DISTANCE
+            let double = self.ui.last_press.is_some_and(|(last, point)| {
+                self.click_settings()
+                    .continues_click(now.duration_since(last), point - position)
             });
-            self.last_press = if double { None } else { Some((now, position)) };
+            self.ui.last_press = if double { None } else { Some((now, position)) };
             double
         } else {
             false
         };
-        let Some(layout) = self.layout() else { return };
+        self.canvas_press(position, button, press, double);
+    }
+
+    fn canvas_press(
+        &mut self,
+        position: Vec2,
+        button: MouseButton,
+        press: bool,
+        double: bool,
+    ) -> Dispatch<Action> {
+        if self.ui.dialog.is_some()
+            || self
+                .ui
+                .dropdown
+                .as_ref()
+                .is_some_and(|p| p.closed.is_none())
+        {
+            return Dispatch::Ignored;
+        }
+        let primary = button == MouseButton::Left;
+        let Some(layout) = self.layout() else {
+            return Dispatch::Ignored;
+        };
+        let preview_button = match button {
+            MouseButton::Middle => PreviewButton::Middle,
+            MouseButton::Left => PreviewButton::Primary,
+            _ => PreviewButton::Other(0),
+        };
         let modifiers = self.timeline_modifiers();
         let preview_input = self.preview_input(
             position - layout.preview.min,
-            PreviewButton::Primary,
+            preview_button,
             if double { 2 } else { 1 },
         );
         let Screen::Editor(editor) = &mut self.screen else {
-            return;
+            return Dispatch::Ignored;
         };
-        if primary && press {
-            for (axis, split, original) in [
-                (
-                    Axis::Horizontal,
-                    layout.inspector.as_ref(),
-                    editor.view.inspector_width,
-                ),
-                (
-                    Axis::Vertical,
-                    layout.timeline.as_ref(),
-                    editor.view.timeline_fraction,
-                ),
-            ] {
-                if let Some(split) = split.filter(|split| split.divider.contains(position)) {
-                    self.divider = Some(Divider {
-                        axis,
-                        drag: Drag::begin(axis, split, position),
-                        original,
-                    });
-                    return;
-                }
-            }
-        }
-        if self.preview_capture {
-            if primary && !press {
-                self.preview_capture = false;
+        if self.ui.preview_capture.is_some() {
+            if !press && self.ui.preview_capture == Some(preview_button) {
+                self.ui.preview_capture = None;
                 if let Err(error) =
                     editor.preview_event(layout.preview.size(), PointerEvent::End(preview_input))
                 {
                     self.status = error;
                 }
+                if layout.preview.contains(position) {
+                    self.sync_preview_cursor();
+                } else {
+                    self.leave_preview();
+                }
             }
-            return;
+            return Dispatch::Handled;
         }
         let timeline_button = match button {
             MouseButton::Left => Some(PointerButton::Primary),
             MouseButton::Middle => Some(PointerButton::Middle),
             _ => None,
         };
-        if let Some(captured) = self.timeline_capture {
+        if let Some(captured) = self.ui.timeline_capture {
             if let Some(tracks) = layout.tracks
                 && !press
                 && timeline_button.is_some_and(|button| {
                     std::mem::discriminant(&button) == std::mem::discriminant(&captured)
                 })
             {
-                self.timeline_capture = None;
+                self.ui.timeline_capture = None;
                 editor.timeline.event(TimelineEvent::Release {
                     point: position - tracks.min,
                     button: captured,
                     modifiers,
                 });
             }
-            return;
+            return Dispatch::Handled;
         }
         if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
             let point = position - tracks.min;
+            if press {
+                editor.surface.clear_text_selection();
+                self.pane_focus = Some(Pane::Timeline);
+            }
             if press && button == MouseButton::Right {
                 editor.timeline.event(TimelineEvent::ContextMenu {
                     point,
                     touch: false,
                 });
             } else if press && let Some(button) = timeline_button {
-                self.timeline_capture = Some(button);
+                self.ui.timeline_capture = Some(button);
                 editor.timeline.event(TimelineEvent::Press {
                     point,
                     button,
@@ -461,20 +934,31 @@ impl App {
                     modifiers,
                 });
             }
-        } else if primary && press && layout.preview.contains(position) {
-            self.preview_capture = true;
-            if let Err(error) =
-                editor.preview_event(layout.preview.size(), PointerEvent::Begin(preview_input))
-            {
-                self.status = error;
+        } else if (primary || button == MouseButton::Middle)
+            && press
+            && layout.preview.contains(position)
+            && !(layout.overlay && layout.inspector.is_some())
+        {
+            self.pane_focus = Some(Pane::Preview);
+            match editor.preview_event(layout.preview.size(), PointerEvent::Begin(preview_input)) {
+                Ok(result) if result.response.handled => {
+                    self.ui.preview_capture = Some(preview_button);
+                    self.sync_preview_cursor();
+                }
+                Ok(_) => return Dispatch::Ignored,
+                Err(error) => self.status = error,
             }
+        } else {
+            return Dispatch::Ignored;
         }
+        Dispatch::Handled
     }
 
     pub(super) fn scroll(&mut self, delta: MouseScrollDelta) {
-        let Some(position) = self.pointer.position else {
+        let Some(position) = self.ui.pointer.position else {
             return;
         };
+        let position = self.ui.trackpad_origin.unwrap_or(position);
         let (delta, input) = match delta {
             MouseScrollDelta::LineDelta(x, y) => {
                 (Vec2::new(x, y) * SCROLL_LINE, TimelineScrollInput::Wheel)
@@ -487,63 +971,114 @@ impl App {
         self.scroll_at(position, delta, input);
     }
 
-    fn can_auto_scroll(&self, position: Vec2) -> bool {
+    fn scroll_axes(&self, position: Vec2) -> Option<ScrollAxes> {
+        let vertical = |available: bool| available.then_some(ScrollAxes::Vertical);
         if let Some(popup) = self
+            .ui
             .dropdown
             .as_ref()
             .filter(|popup| popup.closed.is_none())
         {
-            return popup
-                .state
-                .bounds
-                .is_some_and(|bounds| bounds.contains(position))
-                && popup.state.can_scroll(popup.choices.len());
+            return vertical(
+                popup.state.bounds?.contains(position)
+                    && popup.state.can_scroll(popup.choices.len()),
+            );
         }
-        if let Some(dialog) = &self.dialog {
-            return dialog.settings_bar.is_some_and(|bar| {
-                bar.bounds.contains(
-                    dialog
-                        .settings_bar_transform
-                        .inverse()
-                        .transform_point2(position),
-                )
-            }) || dialog.hidden_message_lines > 0
-                && self
-                    .nodes
-                    .iter()
-                    .any(|(id, _, bounds)| *id == "dialog.message" && bounds.contains(position));
+        if let Some(dialog) = &self.ui.dialog {
+            return vertical(
+                dialog.settings_bar.is_some_and(|bar| {
+                    bar.bounds.contains(
+                        dialog
+                            .settings_bar_transform
+                            .inverse()
+                            .transform_point2(position),
+                    )
+                }) || dialog.choice_limit > 0
+                    && dialog.modal_bounds.is_some_and(|b| b.contains(position))
+                    || dialog
+                        .search_region
+                        .is_some_and(|(bounds, limit)| limit > 0. && bounds.contains(position))
+                    || dialog.hidden_message_lines > 0
+                        && self.ui.nodes.iter().any(|(id, _, bounds)| {
+                            *id == "dialog.message" && bounds.contains(position)
+                        }),
+            );
         }
         if let Screen::Launcher(launcher) = &self.screen {
             let layout = self.launcher_layout(self.logical_size());
-            return (layout.projects.contains(position)
-                && launcher.model.project_count() as f32 * view::PROJECT_ROW
-                    > layout.projects.height())
-                || layout.sources.contains(position);
+            return vertical(
+                layout.projects.contains(position)
+                    && launcher.model.project_count() as f32 * view::PROJECT_ROW
+                        > layout.projects.height()
+                    || !layout.compact
+                        && layout.sources.contains(position)
+                        && launcher.model.sources().count() as f32 * view::SOURCE_ROW
+                            > layout.sources.height(),
+            );
         }
-        self.layout().is_some_and(|layout| {
-            layout
-                .tracks
-                .is_some_and(|bounds| bounds.contains(position))
-                || layout
-                    .inspector
-                    .is_some_and(|pane| pane.leading.contains(position))
-        })
+        if self
+            .text_hit(position)
+            .and_then(|a| self.named_field(a))
+            .is_some_and(TextField::can_scroll)
+        {
+            return Some(ScrollAxes::Vertical);
+        }
+        if let Some(Action::Code(id)) = self.ui.controls.hit(position) {
+            return self.code_field(id)?.axes;
+        }
+        if let Screen::Revision(revision) = &self.screen {
+            return vertical(revision.controls.scrollable_at(position));
+        }
+        let layout = self.layout()?;
+        if layout
+            .inspector
+            .is_some_and(|split| split.split.leading.contains(position))
+        {
+            return vertical(self.inspector_limit > 0.);
+        }
+        if layout.rail.is_some_and(|rail| rail.contains(position))
+            && let Screen::Editor(editor) = &self.screen
+        {
+            return vertical(editor.layers.playback.scrollable_at(position));
+        }
+        if !layout.overlay
+            && let Some(split) = layout.scopes
+            && split.trailing.contains(position)
+            && let Screen::Editor(editor) = &self.screen
+        {
+            return vertical(editor.scope.can_scroll(split.trailing.height()));
+        }
+        None
     }
 
-    pub(super) fn advance_auto_scroll(&mut self) -> bool {
-        let Some(origin) = self.auto_scroll.as_ref().map(nori_ui::AutoScroll::origin) else {
+    pub(super) fn advance_scroll(&mut self) -> bool {
+        if let Some((origin, delta)) = self.ui.touch_scroll.advance(Instant::now()) {
+            if self.scroll_axes(origin).is_none() {
+                self.ui.touch_scroll = Default::default();
+                return false;
+            }
+            self.scroll_at(origin, delta, TimelineScrollInput::Surface);
+            return true;
+        }
+        let Some(origin) = self
+            .ui
+            .auto_scroll
+            .as_ref()
+            .map(nori_ui::AutoScroll::origin)
+        else {
             return false;
         };
-        if !self.can_auto_scroll(origin) {
-            self.auto_scroll = None;
+        if self.scroll_axes(origin).is_none() {
+            self.ui.auto_scroll = None;
             self.window().set_cursor(CursorIcon::Default);
             return true;
         }
         let delta = self
+            .ui
             .auto_scroll
             .as_mut()
             .expect("active autoscroll")
-            .advance(self.pointer.position, Instant::now());
+            .advance(self.ui.pointer.position, Instant::now());
         if delta == Vec2::ZERO {
             return false;
         }
@@ -552,7 +1087,25 @@ impl App {
     }
 
     fn scroll_at(&mut self, position: Vec2, delta: Vec2, input: TimelineScrollInput) {
+        let graph_delta = if matches!(input, TimelineScrollInput::Wheel) {
+            delta / SCROLL_LINE
+        } else {
+            delta
+        };
+        if self.graph_scroll(position, graph_delta, input) {
+            return;
+        }
+        if let Some(Action::Code(id)) = self.ui.controls.hit(position)
+            && let Screen::Editor(editor) = &mut self.screen
+            && let Some(draft) = editor.field_mut(id)
+        {
+            if draft.editor.scroll(-delta.x, -delta.y) {
+                invalidate_code(editor, self.ui.dialog.as_ref());
+            }
+            return;
+        }
         if let Some(popup) = self
+            .ui
             .dropdown
             .as_mut()
             .filter(|popup| popup.closed.is_none())
@@ -562,30 +1115,27 @@ impl App {
                 .bounds
                 .is_some_and(|bounds| bounds.contains(position))
             {
-                let rows = (delta.y.abs() / SCROLL_LINE).ceil() as isize;
-                popup.state.scroll(
-                    if delta.y > 0.0 { -rows } else { rows },
-                    popup.choices.len(),
-                );
+                if popup.anchor == Action::Paint(PaintAction::Size) {
+                    popup.scale_scroll -= delta.y / SCROLL_LINE;
+                    let steps = popup.scale_scroll.trunc();
+                    popup.scale_scroll -= steps;
+                    if steps != 0. {
+                        self.step_paint_size(steps as i32);
+                    }
+                } else {
+                    popup.state.scroll(-delta.y, popup.choices.len());
+                }
             }
             return;
         }
-        let rows = (delta.y.abs() / SCROLL_LINE).ceil() as usize;
-        let scroll_rows = |offset: &mut usize, max: usize| {
-            *offset = if delta.y < 0.0 {
-                offset.saturating_add(rows).min(max)
-            } else {
-                offset.saturating_sub(rows)
-            };
-        };
-        if let Some(dialog) = &mut self.dialog {
+        if let Some(dialog) = &mut self.ui.dialog {
             if let Some((bounds, maximum)) = dialog.search_region
                 && bounds.contains(position)
             {
-                scroll_rows(&mut dialog.search_scroll, maximum);
+                dialog.search_scroll.scroll(-delta.y, maximum, false);
                 return;
             }
-            if dialog.panel.is_some() {
+            if dialog.panel.is_some() || dialog.picker.is_some() || dialog.fonts.is_some() {
                 let inverse = dialog.settings_bar_transform.inverse();
                 if dialog
                     .settings_bar
@@ -596,15 +1146,30 @@ impl App {
                 }
                 return;
             }
+            dialog.scroll_remainder -= delta.y;
+            let rows = (dialog.scroll_remainder / SCROLL_LINE).trunc() as isize;
+            dialog.scroll_remainder -= rows as f32 * SCROLL_LINE;
+            let scroll_rows = |offset: &mut usize, max: usize| {
+                *offset = offset.saturating_add_signed(rows).min(max)
+            };
             let message = self
+                .ui
                 .nodes
                 .iter()
                 .any(|(id, _, bounds)| *id == "dialog.message" && bounds.contains(position));
             if message || dialog.choices.is_empty() {
                 scroll_rows(&mut dialog.message_offset, dialog.hidden_message_lines);
             } else {
-                scroll_rows(&mut dialog.offset, dialog.choices.len().saturating_sub(1));
+                scroll_rows(&mut dialog.offset, dialog.choice_limit);
             }
+            return;
+        }
+        if let Some(Action::InspectorText(i)) = self.ui.controls.hit(position)
+            && let Screen::Editor(editor) = &mut self.screen
+            && let Some(text) = editor.inspector_state.fields.get_mut(&i)
+            && text.field.scroll_by(-delta.y)
+        {
+            editor.layers.inspector.invalidate();
             return;
         }
         if matches!(self.screen, Screen::Launcher(_)) {
@@ -624,13 +1189,23 @@ impl App {
             }
             return;
         }
-        let Some(layout) = self.layout() else { return };
+        if self.scroll_panel(position, -delta.y) {
+            return;
+        }
+        let Some(layout) = self.layout() else {
+            return;
+        };
         let ctrl = self.primary();
         let sample = self.preview_input(position - layout.preview.min, PreviewButton::Other(0), 0);
         let Screen::Editor(editor) = &mut self.screen else {
             return;
         };
-        if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
+        if !(layout.overlay && layout.inspector.is_some())
+            && let Some(split) = &layout.scopes
+            && split.trailing.contains(position)
+        {
+            editor.scope.scroll(-delta.y, split.trailing.height());
+        } else if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
             editor
                 .timeline
                 .event(TimelineEvent::Scroll(TimelineScrollEvent {
@@ -639,13 +1214,8 @@ impl App {
                     pointer: Some(position - tracks.min),
                     input,
                 }));
-        } else if layout
-            .inspector
-            .as_ref()
-            .is_some_and(|split| split.leading.contains(position))
-        {
-            scroll_rows(&mut self.inspector_scroll, self.inspector_limit);
-        } else if layout.preview.contains(position)
+        } else if !(layout.overlay && layout.inspector.is_some())
+            && layout.preview.contains(position)
             && let Err(error) = editor.preview_event(
                 layout.preview.size(),
                 PointerEvent::Scroll {
@@ -658,73 +1228,227 @@ impl App {
         }
     }
 
-    pub(super) fn scroll_gesture(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
-        if matches!(delta, MouseScrollDelta::PixelDelta(_))
-            && matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)
-        {
-            self.end_pull(phase == TouchPhase::Cancelled || self.dialog.is_some());
-            return;
-        }
-        if self.dialog.is_none()
+    fn projects_at(&self, point: Vec2) -> bool {
+        self.ui.dialog.is_none()
+            && self.ui.dropdown.is_none()
             && matches!(self.screen, Screen::Launcher(_))
-            && self.pointer.position.is_some_and(|point| {
-                self.launcher_layout(self.logical_size())
-                    .projects
-                    .contains(point)
-            })
-            && let MouseScrollDelta::PixelDelta(delta) = delta
-        {
-            self.scroll_projects(
-                -delta.to_logical::<f32>(self.window().scale_factor()).y,
-                true,
-            );
+            && self
+                .launcher_layout(self.logical_size())
+                .projects
+                .contains(point)
+    }
+
+    fn pan(&mut self, origin: Vec2, delta: Vec2) {
+        if self.projects_at(origin) {
+            self.scroll_projects(-delta.y, true);
         } else {
+            self.scroll_at(origin, delta, TimelineScrollInput::Surface);
+        }
+    }
+
+    pub(super) fn scroll_gesture(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
+        self.ui.touch_scroll = Default::default();
+        if let MouseScrollDelta::PixelDelta(pixels) = delta {
+            if phase == TouchPhase::Started {
+                self.ui.trackpad_origin = self.ui.pointer.position;
+            }
+            if phase != TouchPhase::Cancelled
+                && let Some(origin) = self.ui.trackpad_origin.or(self.ui.pointer.position)
+            {
+                let delta = pixels.to_logical::<f32>(self.window().scale_factor());
+                if delta.x != 0. || delta.y != 0. {
+                    self.pan(origin, Vec2::new(delta.x, delta.y));
+                }
+            }
+            if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                self.ui.trackpad_origin = None;
+                self.end_pull(phase == TouchPhase::Cancelled || self.ui.dialog.is_some());
+            }
+        } else {
+            self.ui.trackpad_origin = None;
             self.scroll(delta);
         }
     }
 
     pub(super) fn touch(&mut self, touch: Touch, event_loop: &ActiveEventLoop) {
+        use nori::input::{TouchChange, TouchPhase as Phase};
         let point = self.window_host().content_position(touch.location);
-        if self.dialog.is_none() && matches!(self.screen, Screen::Launcher(_)) {
-            let in_list = self
-                .launcher_layout(self.logical_size())
-                .projects
-                .contains(point);
-            match (&mut self.touch_scroll, touch.phase) {
-                (None, TouchPhase::Started) if in_list => {
-                    self.touch_scroll = Some((touch.id, point, point));
-                    return;
-                }
-                (Some((id, origin, previous)), TouchPhase::Moved) if *id == touch.id => {
-                    let delta = previous.y - point.y;
-                    if origin.distance(point) > DOUBLE_CLICK_DISTANCE {
-                        *previous = point;
-                        self.scroll_projects(delta, true);
-                    }
-                    return;
-                }
-                (
-                    Some((id, origin, previous)),
-                    phase @ (TouchPhase::Ended | TouchPhase::Cancelled),
-                ) if *id == touch.id => {
-                    let tap = *origin == *previous && phase == TouchPhase::Ended;
-                    self.touch_scroll = None;
-                    self.end_pull(phase == TouchPhase::Cancelled);
-                    if tap {
+        let phase = match touch.phase {
+            TouchPhase::Started => Phase::Begin,
+            TouchPhase::Moved => Phase::Move,
+            TouchPhase::Ended => Phase::End,
+            TouchPhase::Cancelled => Phase::Cancel,
+        };
+        if self.ui.touch_pointer.is_none()
+            && self.ui.touch_scroll.owner().is_none()
+            && self.ui.canvas_contacts.is_empty()
+            && self.graph_touch(TouchChange {
+                id: touch.id,
+                point,
+                phase,
+            })
+        {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(id) = self.ui.touch_scroll.owner() {
+            if touch.id != id {
+                return;
+            }
+            match touch.phase {
+                TouchPhase::Moved => {
+                    if let Some(origin) = self.ui.touch_scroll.horizontal_start(point)
+                        && let Some(Action::Property(index, _)) = self.ui.controls.hit(origin)
+                        && self.inspector_control(index).is_some_and(|control| {
+                            property::numeric(control.kind) && control.value_editable()
+                        })
+                    {
+                        self.ui.touch_pointer = Some(id);
+                        self.motion(origin);
+                        self.mouse(event_loop, MouseButton::Left, true, false);
                         self.motion(point);
+                    } else if let Some((origin, delta)) = self.ui.touch_scroll.motion(point, now) {
+                        self.pan(origin, delta);
+                    }
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    let cancelled = touch.phase == TouchPhase::Cancelled;
+                    let tap = self.ui.touch_scroll.end(cancelled, now);
+                    self.end_pull(cancelled);
+                    if let Some(origin) = tap {
+                        self.motion(origin);
                         self.mouse(event_loop, MouseButton::Left, true, false);
                         self.mouse(event_loop, MouseButton::Left, false, false);
+                        self.leave();
                     }
+                }
+                TouchPhase::Started => {}
+            }
+            return;
+        }
+        if touch.phase == TouchPhase::Started {
+            if self.ui.touch_pointer.is_some() {
+                return;
+            }
+            self.ui.touch_scroll = Default::default();
+            let canvas = self.layout().and_then(|layout| {
+                if self.ui.dialog.is_some()
+                    || self.ui.dropdown.is_some()
+                    || self.ui.controls.hit(point).is_some()
+                {
+                    None
+                } else if layout.tracks.is_some_and(|bounds| bounds.contains(point)) {
+                    Some(Pane::Timeline)
+                } else if layout.preview.contains(point)
+                    && !(layout.overlay && layout.inspector.is_some())
+                {
+                    Some(Pane::Preview)
+                } else {
+                    None
+                }
+            });
+            if let Some(pane) = canvas {
+                if self
+                    .ui
+                    .canvas_contacts
+                    .first()
+                    .is_some_and(|&(_, owner)| owner != pane)
+                {
                     return;
                 }
-                (Some(_), _) => return,
-                _ => {}
+                if self.ui.canvas_contacts.is_empty() {
+                    self.finish_edit(true);
+                    self.ui.controls.focus(None);
+                }
+                self.ui.canvas_contacts.push((touch.id, pane));
+                self.pane_focus = Some(pane);
+            } else if !self.ui.canvas_contacts.is_empty() {
+                return;
+            } else if (self.projects_at(point) || self.scroll_axes(point).is_some())
+                && !matches!(
+                    self.ui.controls.hit(point),
+                    Some(
+                        Action::Code(_)
+                            | Action::Seek(_)
+                            | Action::PaintSize
+                            | Action::Picker(PickerAction::Adjust(_))
+                    )
+                )
+                && self.text_hit(point).is_none_or(|action| {
+                    self.named_field(action)
+                        .is_some_and(|field| field.is_read_only() || field.is_multiline())
+                })
+                && !self.ui.dialog.as_ref().is_some_and(|d| {
+                    d.settings_bar.is_some_and(|b| {
+                        nori::slider::hit_test(
+                            b,
+                            d.settings_bar_transform.inverse().transform_point2(point),
+                        )
+                    })
+                })
+            {
+                self.ui.touch_scroll.begin(touch.id, point, now);
+                return;
+            } else {
+                self.ui.touch_pointer = Some(touch.id);
             }
+        }
+        if let Some(index) = self
+            .ui
+            .canvas_contacts
+            .iter()
+            .position(|&(id, _)| id == touch.id)
+        {
+            let pane = self.ui.canvas_contacts[index].1;
+            if matches!(phase, Phase::End | Phase::Cancel) {
+                self.ui.canvas_contacts.swap_remove(index);
+            }
+            if let Some(layout) = self.layout()
+                && let Screen::Editor(editor) = &mut self.screen
+            {
+                let local = |bounds: Rect| TouchChange {
+                    id: touch.id,
+                    point: point - bounds.min,
+                    phase,
+                };
+                if pane == Pane::Preview {
+                    match editor.preview_event(
+                        layout.preview.size(),
+                        PreviewInput::Touch(&[local(layout.preview)]),
+                    ) {
+                        Ok(output) => {
+                            if let Some(redo) = output.history {
+                                self.project_action(
+                                    if redo {
+                                        project_menu::Action::Redo
+                                    } else {
+                                        project_menu::Action::Undo
+                                    },
+                                    event_loop,
+                                );
+                            }
+                        }
+                        Err(error) => self.status = error,
+                    }
+                } else if let Some(bounds) = layout.tracks {
+                    editor
+                        .timeline
+                        .event(TimelineEvent::Touch(vec![local(bounds)]));
+                }
+            }
+            return;
+        }
+        if self.ui.touch_pointer != Some(touch.id) {
+            return;
         }
         self.motion(point);
         match touch.phase {
             TouchPhase::Started => self.mouse(event_loop, MouseButton::Left, true, false),
-            TouchPhase::Ended => self.mouse(event_loop, MouseButton::Left, false, false),
+            TouchPhase::Ended => {
+                self.mouse(event_loop, MouseButton::Left, false, false);
+                self.ui.touch_pointer = None;
+                self.leave();
+            }
             TouchPhase::Cancelled => self.cancel_input(),
             TouchPhase::Moved => {}
         }
@@ -754,6 +1478,76 @@ impl App {
         }
     }
 
+    pub(super) fn preview_key(&mut self, key: &Key, pressed: bool, repeat: bool) -> bool {
+        if self.pane_focus != Some(Pane::Preview)
+            || self.ui.dialog.is_some()
+            || self.ui.dropdown.is_some()
+            || self
+                .ui
+                .controls
+                .focused()
+                .is_some_and(|a| !matches!(a, Action::Paint(_)))
+        {
+            return false;
+        }
+        let key = match key {
+            Key::Named(NamedKey::Backspace) => PreviewKey::Backspace,
+            Key::Named(NamedKey::Delete) => PreviewKey::Delete,
+            Key::Named(NamedKey::Escape) => PreviewKey::Escape,
+            Key::Named(NamedKey::Enter) => PreviewKey::Enter,
+            Key::Named(NamedKey::Space) => PreviewKey::Space,
+            Key::Named(NamedKey::Tab) => PreviewKey::Tab,
+            Key::Named(NamedKey::Control) => PreviewKey::Control,
+            Key::Named(NamedKey::Shift) => PreviewKey::Shift,
+            Key::Named(NamedKey::Alt) => PreviewKey::Alt,
+            Key::Character(text) if text.chars().count() == 1 => {
+                PreviewKey::Character(text.chars().next().unwrap())
+            }
+            _ => return false,
+        };
+        let event = KeyboardEvent {
+            key,
+            modifiers: self.preview_modifiers(),
+            repeat,
+            state: if pressed {
+                KeyState::Pressed
+            } else {
+                KeyState::Released
+            },
+        };
+        let Some(layout) = self.layout() else {
+            return false;
+        };
+        let Screen::Editor(editor) = &mut self.screen else {
+            return false;
+        };
+        match editor.preview_event(layout.preview.size(), PreviewInput::Keyboard(event)) {
+            Ok(output) => {
+                if pressed
+                    && output.response.handled
+                    && key == PreviewKey::Escape
+                    && editor.surface.is_idle()
+                {
+                    self.ui.preview_capture = None;
+                    self.leave_preview();
+                } else if output.response.handled
+                    && self
+                        .ui
+                        .pointer
+                        .position
+                        .is_some_and(|p| layout.preview.contains(p))
+                {
+                    self.sync_preview_cursor();
+                }
+                output.response.handled
+            }
+            Err(error) => {
+                self.status = error;
+                true
+            }
+        }
+    }
+
     pub(super) fn key(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -761,53 +1555,242 @@ impl App {
         text: Option<&str>,
         repeat: bool,
     ) {
-        if self.auto_scroll.is_some() && key == Key::Named(NamedKey::Escape) {
-            self.auto_scroll = None;
-            if let Some(position) = self.pointer.position {
+        if matches!(self.screen, Screen::Revision(_)) {
+            self.revision_key(event_loop, key, repeat);
+            return;
+        }
+        if self.graph_key(&key) || self.code_key(&key, text) || self.preview_key(&key, true, repeat)
+        {
+            return;
+        }
+        if key == Key::Named(NamedKey::Escape)
+            && (self.ui.timeline_capture.is_some() || self.ui.divider.is_some())
+        {
+            self.cancel_input();
+            return;
+        }
+        if key == Key::Named(NamedKey::Escape) && self.finish_scrub(false) {
+            return;
+        }
+        if self.accepts_text() && self.text_field().is_some_and(|field| field.composing()) {
+            return;
+        }
+        if let Some((index, _)) = self.ui.dialog.as_ref().and_then(|d| d.number_edit.as_ref()) {
+            let action = Action::Choice(*index);
+            match key {
+                Key::Named(NamedKey::Escape) => {
+                    self.ui.dialog.as_mut().unwrap().number_edit = None;
+                    return;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    self.finish_number_edit(0);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
+                    self.finish_number_edit(if key == Key::Named(NamedKey::ArrowUp) {
+                        1
+                    } else {
+                        -1
+                    });
+                    self.begin_number_edit(action);
+                    return;
+                }
+                Key::Named(NamedKey::Tab) => self.finish_number_edit(0),
+                Key::Character(ref k) if self.primary() && k.eq_ignore_ascii_case("f") => {
+                    self.finish_number_edit(0)
+                }
+                _ => {
+                    self.edit_text(&key, text);
+                    return;
+                }
+            }
+        }
+        if let Some(Action::Field(i)) = self.ui.controls.focused()
+            && key == Key::Named(NamedKey::Enter)
+            && !repeat
+            && self.submit_tag(i)
+        {
+            return;
+        }
+        if matches!(self.ui.controls.focused(), Some(Action::Field(_)))
+            && self.ui.dialog.as_ref().is_some_and(|d| d.form.is_some())
+            && key == Key::Named(NamedKey::Enter)
+        {
+            if !repeat {
+                self.submit_form();
+            }
+            return;
+        }
+        if self.font_key(&key) {
+            return;
+        }
+        if !matches!(self.ui.drag, nori_ui::drag::DragDrop::Idle)
+            && key == Key::Named(NamedKey::Escape)
+        {
+            self.cancel_drag();
+            self.ui.controls.dispatch(ControlEvent::Cancel);
+            self.window().set_cursor(CursorIcon::Default);
+            return;
+        }
+        if self.ui.auto_scroll.is_some() && key == Key::Named(NamedKey::Escape) {
+            self.ui.auto_scroll = None;
+            if let Some(position) = self.ui.pointer.position {
                 self.motion(position);
             }
             return;
         }
         if self
+            .ui
             .dropdown
             .as_ref()
             .is_some_and(|popup| popup.closed.is_none())
         {
-            self.dropdown_key(&key, event_loop);
+            if self.accepts_text()
+                && !matches!(
+                    key,
+                    Key::Named(
+                        NamedKey::Escape
+                            | NamedKey::Tab
+                            | NamedKey::ArrowUp
+                            | NamedKey::ArrowDown
+                            | NamedKey::Enter
+                    )
+                )
+            {
+                self.edit_text(&key, text);
+            } else {
+                self.dropdown_key(&key, event_loop);
+            }
             return;
         }
-        if self
-            .dialog
-            .as_ref()
-            .is_some_and(|dialog| dialog.panel.is_some())
+        if let Some(dialog) = &mut self.ui.dialog
+            && let Some(panel) = &dialog.panel
         {
-            let searching = self
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| dialog.input.is_some());
-            if self.primary()
-                && matches!(&key, Key::Character(key) if key.eq_ignore_ascii_case("f"))
-                || searching && key == Key::Named(NamedKey::Escape)
+            if let Key::Named(
+                direction @ (NamedKey::ArrowLeft
+                | NamedKey::ArrowUp
+                | NamedKey::ArrowRight
+                | NamedKey::ArrowDown),
+            ) = key
+                && let Some(Action::Choice(current)) = self.ui.controls.focused()
+                && let Some(group) = panel
+                    .groups
+                    .iter()
+                    .find(|g| g.radios().any(|i| i == current))
+            {
+                let next = self.ui.controls.focus_next_in(
+                    group
+                        .radios()
+                        .filter(|&i| dialog.choices[i].enabled)
+                        .map(Action::Choice),
+                    matches!(direction, NamedKey::ArrowLeft | NamedKey::ArrowUp),
+                );
+                dialog.reveal_focus(next);
+                if let Some(Action::Choice(i)) = next
+                    && !dialog.choices[i].selected
+                {
+                    self.activate(Action::Choice(i), event_loop);
+                }
+                return;
+            }
+            let searching = dialog.input.is_some();
+            let find = self.primary()
+                && matches!(&key, Key::Character(key) if key.eq_ignore_ascii_case("f"));
+            if find && searching {
+                self.ui.controls.focus(Some(Action::Entry));
+                if let Some(field) = self.input_field() {
+                    field.select_all();
+                }
+                return;
+            }
+            if find
+                || searching
+                    && key == Key::Named(NamedKey::Escape)
+                    && (self.appearance().style != Style::LiquidGlass
+                        || self.accepts_text()
+                        || self
+                            .ui
+                            .dialog
+                            .as_ref()
+                            .is_some_and(|d| !d.search_query.is_empty()))
             {
                 self.toggle_settings_search();
                 return;
             }
-            if searching && key == Key::Named(NamedKey::Enter) {
+            if searching
+                && self.ui.controls.focused() == Some(Action::Entry)
+                && key == Key::Named(NamedKey::Enter)
+            {
                 self.select_settings_search_result(0);
                 return;
             }
         }
+        if self.ui.dialog.is_none()
+            && self.accepts_text()
+            && !self.code_focused()
+            && matches!(self.screen, Screen::Editor(_))
+        {
+            match key {
+                Key::Named(NamedKey::Escape)
+                    if self.ui.controls.focused() == Some(Action::MediaSearch)
+                        && self
+                            .text_field()
+                            .is_some_and(|field| !field.text().is_empty()) =>
+                {
+                    self.clear_search();
+                    return;
+                }
+                Key::Named(NamedKey::Escape) => {
+                    self.finish_edit(false);
+                    self.ui.controls.focus(None);
+                    return;
+                }
+                Key::Named(NamedKey::Enter)
+                    if !self.primary()
+                        && self.text_field().is_some_and(TextField::is_multiline) =>
+                {
+                    self.edit_text(&key, text);
+                    return;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    self.finish_edit(true);
+                    self.ui.controls.focus(None);
+                    return;
+                }
+                Key::Named(NamedKey::Tab) => self.finish_edit(true),
+                _ => {
+                    if matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown))
+                        && let Screen::Editor(editor) = &mut self.screen
+                        && let Some(edit) = &mut editor.property_edit
+                        && edit.step(key == Key::Named(NamedKey::ArrowUp))
+                    {
+                        return;
+                    }
+                    self.edit_text(&key, text);
+                    return;
+                }
+            }
+        }
         if key == Key::Named(NamedKey::Escape) {
-            if self.dialog.is_some() {
+            if self.ui.dialog.is_some() {
                 self.dismiss(event_loop);
             } else if self.search_focused() {
                 self.clear_search();
             } else if let Screen::Editor(editor) = &mut self.screen {
-                editor.fullscreen = false;
+                if editor.fullscreen {
+                    self.activate(Action::Fullscreen, event_loop);
+                } else if let Some(layout) = self.layout()
+                    && layout.overlay
+                    && layout.inspector.is_some()
+                {
+                    self.activate(Action::Inspector, event_loop);
+                } else {
+                    self.ui.controls.focus(None);
+                }
             }
             return;
         }
-        if self.dialog.is_none() && matches!(self.screen, Screen::Launcher(_)) {
+        if self.ui.dialog.is_none() && matches!(self.screen, Screen::Launcher(_)) {
             if key == Key::Named(NamedKey::F5) {
                 self.refresh_catalog();
                 return;
@@ -815,7 +1798,7 @@ impl App {
             if self.primary()
                 && matches!(&key, Key::Character(value) if value.eq_ignore_ascii_case("f"))
             {
-                self.controls.focus(Some(Action::Search));
+                self.ui.controls.focus(Some(Action::Search));
                 return;
             }
             if self.search_focused() && !matches!(key, Key::Named(NamedKey::Tab | NamedKey::Enter))
@@ -824,7 +1807,7 @@ impl App {
                 return;
             }
         }
-        if self.dialog.is_none()
+        if self.ui.dialog.is_none()
             && key == Key::Named(NamedKey::F6)
             && let Some(layout) = self.layout()
         {
@@ -837,60 +1820,150 @@ impl App {
             .flatten()
             .collect::<Vec<_>>();
             self.pane_focus =
-                nori::navigation::cycle(&panes, self.pane_focus, self.modifiers.shift_key());
-            self.controls.focus(None);
+                nori::navigation::cycle(&panes, self.pane_focus, self.ui.modifiers.shift_key());
+            self.ui.controls.focus(None);
             return;
         }
-        if self.dialog.is_none()
+        if self.ui.dialog.is_none()
             && key == Key::Named(NamedKey::Tab)
             && self.primary()
             && self
                 .layout()
                 .is_some_and(|layout| layout.inspector.is_some())
         {
-            self.inspector_tab = nori::navigation::cycle(
-                &[
-                    InspectorTab::Inspect,
-                    InspectorTab::Files,
-                    InspectorTab::Settings,
-                ],
-                Some(self.inspector_tab),
-                self.modifiers.shift_key(),
-            )
-            .expect("inspector tabs");
-            self.inspector_scroll = 0;
+            if let Screen::Editor(editor) = &self.screen {
+                let count = editor.document.categories.len().max(1);
+                let next = (self.inspector_tab
+                    + if self.ui.modifiers.shift_key() {
+                        count - 1
+                    } else {
+                        1
+                    })
+                    % count;
+                self.activate(Action::Category(next), event_loop);
+            }
             self.pane_focus = Some(Pane::Inspector);
             return;
         }
+        if let Some(dialog) = &mut self.ui.dialog
+            && let Some(bar) = dialog.settings_bar
+            && matches!(key, Key::Named(NamedKey::PageDown | NamedKey::PageUp))
+        {
+            let direction = if key == Key::Named(NamedKey::PageDown) {
+                1.
+            } else {
+                -1.
+            };
+            dialog.settings_scroll = (dialog.settings_scroll
+                + bar.bounds.height() * direction * 0.9)
+                .clamp(0., dialog.settings_scroll_limit);
+            return;
+        }
         if key == Key::Named(NamedKey::Tab) {
-            self.controls.dispatch(ControlEvent::FocusNext {
-                reverse: self.modifiers.shift_key(),
+            if let Some(dialog) = &mut self.ui.dialog
+                && !dialog.focus_order.is_empty()
+            {
+                let next = self.ui.controls.focus_next_in(
+                    dialog
+                        .focus_order
+                        .iter()
+                        .filter(|t| t.tab_stop)
+                        .map(|t| t.action),
+                    self.ui.modifiers.shift_key(),
+                );
+                dialog.reveal_focus(next);
+                if let Some(action) = next {
+                    self.begin_number_edit(action);
+                }
+                return;
+            }
+            self.ui.controls.dispatch(ControlEvent::FocusNext {
+                reverse: self.ui.modifiers.shift_key(),
             });
+            if let Some(action) = self.ui.controls.focused() {
+                self.reveal_control(action);
+                if action == Action::MediaSearch
+                    && let Screen::Editor(editor) = &mut self.screen
+                {
+                    editor.search.select_all();
+                } else {
+                    self.focus_inline(action, event_loop);
+                }
+            }
+            return;
+        }
+        if self.ui.dialog.is_none()
+            && matches!(
+                key,
+                Key::Named(
+                    NamedKey::ArrowLeft
+                        | NamedKey::ArrowRight
+                        | NamedKey::ArrowUp
+                        | NamedKey::ArrowDown
+                )
+            )
+        {
+            let reverse = matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp));
+            match self
+                .ui
+                .controls
+                .dispatch(ControlEvent::GroupNext { reverse })
+            {
+                Dispatch::Activate(action) => {
+                    self.activate(action, event_loop);
+                    return;
+                }
+                Dispatch::Handled => return,
+                Dispatch::Ignored => {}
+            }
+        }
+        if let Some(Action::Picker(PickerAction::Adjust(axis))) = self.ui.controls.focused()
+            && let Some(dialog) = &mut self.ui.dialog
+        {
+            let direction = match key {
+                Key::Named(NamedKey::ArrowLeft) => Some("left"),
+                Key::Named(NamedKey::ArrowRight) => Some("right"),
+                Key::Named(NamedKey::ArrowUp) => Some("up"),
+                Key::Named(NamedKey::ArrowDown) => Some("down"),
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                dialog.update_color(|p| p.arrow(axis, direction));
+                return;
+            }
+        }
+        if let Some(Action::Seek(player)) = self.ui.controls.focused()
+            && self.seek_key(player, &key)
+        {
             return;
         }
         if !repeat
             && (key == Key::Named(NamedKey::Enter)
                 || key == Key::Named(NamedKey::Space) && !self.accepts_text())
-            && let Some(action) = self.controls.focused().or_else(|| {
-                self.dialog
-                    .as_ref()
-                    .filter(|dialog| dialog.input.is_some() && !dialog.choices.is_empty())
-                    .map(|_| Action::Choice(0))
-            })
+            && let Some(action) = self
+                .ui
+                .controls
+                .focused()
+                .filter(|a| *a != Action::Entry)
+                .or_else(|| {
+                    self.ui
+                        .dialog
+                        .as_ref()
+                        .filter(|dialog| dialog.input.is_some() && !dialog.choices.is_empty())
+                        .map(|_| Action::Choice(0))
+                })
         {
-            if let Dispatch::Activate(action) =
-                self.controls.dispatch(ControlEvent::Activate(action))
-            {
-                self.activate(action, event_loop);
-            }
+            self.activate_control(action, event_loop);
             return;
         }
         let primary = self.primary();
-        if self.dialog.is_some() {
-            self.edit_text(&key, text);
+        if self.ui.dialog.is_some() {
+            if self.accepts_text() {
+                self.edit_text(&key, text);
+            }
             return;
         }
-        let pos = self.pointer.position;
+        let pos = self.ui.pointer.position;
         let layout = self.layout();
         let focus = match self.pane_focus {
             Some(Pane::Inspector) => Focus::Editor,
@@ -907,7 +1980,7 @@ impl App {
         let Screen::Editor(editor) = &mut self.screen else {
             return;
         };
-        let Some(chord) = shortcut(&key, self.modifiers, primary) else {
+        let Some(chord) = shortcut(&key, self.ui.modifiers, primary) else {
             return;
         };
         let platform = if cfg!(target_os = "macos") {
@@ -952,9 +2025,14 @@ impl App {
             Command::Timeline => Action::Timeline,
             Command::Fullscreen => Action::Fullscreen,
             Command::Close | Command::Quit => Action::Window(window::Command::Close),
-            Command::PlayPause if !repeat => Action::Play,
-            Command::PreviousFrame => Action::Previous,
-            Command::NextFrame | Command::StepPlayback => Action::Next,
+            Command::PlayPause if repeat => return,
+            Command::PlayPause
+            | Command::PreviousFrame
+            | Command::NextFrame
+            | Command::StepPlayback => {
+                shrimply_editor_state::shortcuts::playback(&editor.session.player_state, command);
+                return;
+            }
             Command::Copy
             | Command::Cut
             | Command::Paste
@@ -980,6 +2058,7 @@ impl App {
 
     pub(super) fn drop_path(&mut self, path: PathBuf) {
         if let Some(field) = self
+            .ui
             .dialog
             .as_mut()
             .and_then(|dialog| dialog.input.as_mut())
@@ -988,7 +2067,7 @@ impl App {
             return;
         }
         let layout = self.layout();
-        let point = self.pointer.position;
+        let point = self.ui.pointer.position;
         let result = match &mut self.screen {
             Screen::Launcher(_) => {
                 launcher::launch_editor(&path).map(|process| self.watch_child(process))
@@ -1007,28 +2086,142 @@ impl App {
                     editor.add_bin_files(vec![path])
                 }
             }
-            Screen::Loading(_) => return,
+            Screen::Loading(_) | Screen::Revision(_) => return,
         };
         if let Err(error) = result {
             self.report(error);
         }
     }
+    pub(super) fn reveal_control(&mut self, action: Action) {
+        let Some(target) = self
+            .ui
+            .controls
+            .targets()
+            .iter()
+            .find(|t| t.action == action)
+        else {
+            return;
+        };
+        if target.reveal_y != 0. {
+            self.scroll_panel(target.bounds.center(), target.reveal_y);
+        }
+    }
+
+    fn scroll_panel(&mut self, position: Vec2, delta: f32) -> bool {
+        if let Screen::Revision(revision) = &mut self.screen {
+            return revision.controls.scroll_at(position, delta);
+        }
+        let Some(layout) = self.layout() else {
+            return false;
+        };
+        if layout
+            .inspector
+            .as_ref()
+            .is_some_and(|split| split.split.leading.contains(position))
+        {
+            self.inspector_scroll
+                .scroll(delta, self.inspector_limit, false);
+            return true;
+        }
+        if let Screen::Editor(editor) = &mut self.screen {
+            return editor.layers.playback.scroll_at(position, delta);
+        }
+        false
+    }
+
+    fn drag_paint_size(&mut self, position: Vec2) {
+        if let Some(panel) = self
+            .ui
+            .dropdown
+            .as_ref()
+            .and_then(|popup| popup.state.bounds)
+            && let Some(size) = self.paint_size()
+        {
+            let t = nori_ui::scale::fraction_at(panel, Axis::Vertical, position.y);
+            self.set_paint_size(size.minimum + (size.maximum - size.minimum) * t);
+        }
+    }
+
+    pub(super) fn paint_size(
+        &self,
+    ) -> Option<&shrimply_preview_interaction_nori::surface::paint_toolbar::Size> {
+        let Screen::Editor(editor) = &self.screen else {
+            return None;
+        };
+        Some(&editor.paint.as_ref()?.size)
+    }
+
+    pub(super) fn step_paint_size(&mut self, steps: i32) {
+        use shrimply_project_document::project::{PAINT_PREVIEW_STATE, PaintPreviewState};
+        if let Screen::Editor(editor) = &self.screen
+            && let Some(state) = editor
+                .surface
+                .extension::<PaintPreviewState>(PAINT_PREVIEW_STATE)
+        {
+            self.set_paint_size(state.stepped_size(steps));
+        }
+    }
+
+    pub(super) fn set_paint_size(&mut self, value: f32) {
+        if let Some(size) = self.paint_size() {
+            let value = value.clamp(size.minimum, size.maximum);
+            if let Err(error) = self
+                .active_editor()
+                .and_then(|editor| editor.paint_action(PaintAction::Size, Some(value)))
+            {
+                self.report(error);
+            }
+        }
+    }
+
     fn dropdown_key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
         if matches!(key, Key::Named(NamedKey::Escape | NamedKey::Tab)) {
-            self.close_settings_dropdown();
+            self.close_dropdown();
             return;
         }
-        let popup = self.dropdown.as_mut().expect("open settings dropdown");
+        if self.ui.controls.focused() == Some(Action::PaintSize)
+            && let Some(size) = self.paint_size()
+        {
+            let value = match key {
+                Key::Named(NamedKey::Home) => size.minimum,
+                Key::Named(NamedKey::End) => size.maximum,
+                Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => {
+                    return self.step_paint_size(1);
+                }
+                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => {
+                    return self.step_paint_size(-1);
+                }
+                Key::Named(NamedKey::PageDown) => size.value + size.page,
+                Key::Named(NamedKey::PageUp) => size.value - size.page,
+                Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                    self.close_dropdown();
+                    return;
+                }
+                _ => return,
+            };
+            self.set_paint_size(value);
+            return;
+        }
+        let popup = self.ui.dropdown.as_mut().expect("open dropdown");
+        if popup.choices.is_empty() {
+            return;
+        }
         let count = popup.choices.len();
         let current = popup.state.highlighted.unwrap_or(0);
         let enabled = |index: &usize| popup.choices[*index].enabled;
         let next = match key {
-            Key::Named(NamedKey::ArrowDown) => (current + 1..count).find(enabled),
-            Key::Named(NamedKey::ArrowUp) => (0..current).rev().find(enabled),
+            Key::Named(NamedKey::ArrowDown) => {
+                (popup.state.highlighted.map_or(0, |i| i + 1)..count).find(enabled)
+            }
+            Key::Named(NamedKey::ArrowUp) => (0..popup.state.highlighted.unwrap_or(count))
+                .rev()
+                .find(enabled),
             Key::Named(NamedKey::Home) => (0..count).find(enabled),
             Key::Named(NamedKey::End) => (0..count).rev().find(enabled),
             Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                self.activate(Action::DropdownOption(current), event_loop);
+                if let Some(index) = popup.state.highlighted.or_else(|| (0..count).find(enabled)) {
+                    self.activate(Action::DropdownOption(index), event_loop);
+                }
                 return;
             }
             Key::Character(prefix) => {
@@ -1075,4 +2268,126 @@ fn shortcut(key: &Key, modifiers: ModifiersState, primary: bool) -> Option<Chord
             shift: modifiers.shift_key(),
         },
     )
+}
+
+impl App {
+    pub(super) fn transport(
+        &self,
+        player: Player,
+    ) -> Option<crate::editor::inspect::Transport<'_>> {
+        use crate::editor::inspect::Transport;
+        if let Screen::Revision(revision) = &self.screen {
+            return Some(Transport {
+                state: &revision.playback.as_ref()?.state,
+                range: None,
+            });
+        }
+        let Screen::Editor(editor) = &self.screen else {
+            return None;
+        };
+        Some(Transport {
+            state: &editor.session.player_state,
+            range: editor.playback_range(player),
+        })
+    }
+
+    fn end_transport(&mut self) {
+        self.ui.step_repeat = None;
+        if let Some(player) = self.ui.seeking.take()
+            && let Some(transport) = self.transport(player)
+        {
+            player_state::set_scrubbing(transport.state, false);
+        }
+    }
+
+    pub(super) fn repeat_step(&mut self) -> bool {
+        let Some((player, delta, next)) = self.ui.step_repeat else {
+            return false;
+        };
+        let now = Instant::now();
+        if now >= next
+            && let Some(transport) = self.transport(player)
+        {
+            shrimply_preview_render_core::playback::step_in_range(
+                transport.state,
+                delta,
+                transport.range,
+            );
+            self.ui.step_repeat = Some((
+                player,
+                delta,
+                now + shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK,
+            ));
+        }
+        true
+    }
+
+    fn seek_at(&self, player: Player, x: f32) {
+        if let Some(transport) = self.transport(player)
+            && let Some(target) = self
+                .ui
+                .controls
+                .targets()
+                .iter()
+                .find(|t| t.action == Action::Seek(player))
+        {
+            transport.seek(player, target.bounds, x);
+        }
+    }
+
+    fn seek_key(&self, player: Player, key: &Key) -> bool {
+        let Some(transport) = self.transport(player) else {
+            return false;
+        };
+        let (frame, end) = transport.frames();
+        let next = match key {
+            Key::Named(NamedKey::Home) => 0,
+            Key::Named(NamedKey::End) => end,
+            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => frame.saturating_sub(1),
+            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => {
+                frame.saturating_add(1).min(end)
+            }
+            _ => return false,
+        };
+        transport.seek_frame(next);
+        true
+    }
+
+    pub(super) fn activate_control(&mut self, action: Action, event_loop: &ActiveEventLoop) {
+        if let Dispatch::Activate(action) =
+            self.ui.controls.dispatch(ControlEvent::Activate(action))
+        {
+            self.activate(action, event_loop);
+        }
+    }
+
+    fn revision_key(&mut self, event_loop: &ActiveEventLoop, key: Key, repeat: bool) {
+        if self.seek_key(Player::Main, &key) {
+            return;
+        }
+        let action = match key {
+            Key::Named(NamedKey::Tab) => {
+                self.ui.controls.dispatch(ControlEvent::FocusNext {
+                    reverse: self.ui.modifiers.shift_key(),
+                });
+                if let Some(action) = self.ui.controls.focused() {
+                    self.reveal_control(action);
+                }
+                return;
+            }
+            _ if repeat => return,
+            Key::Character(ref c) if self.primary() && c.eq_ignore_ascii_case("w") => {
+                self.activate(Action::Window(window::Command::Close), event_loop);
+                return;
+            }
+            Key::Named(NamedKey::Space | NamedKey::Enter) => self
+                .ui
+                .controls
+                .focused()
+                .filter(|a| !matches!(a, Action::Seek(_)))
+                .unwrap_or(Action::Play(Player::Main)),
+            _ => return,
+        };
+        self.activate_control(action, event_loop);
+    }
 }

@@ -601,10 +601,10 @@ fn encode_proxy(rgba: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("Encode SAM2 proxy: {error}"))
 }
 
-fn analyze_clip(
+fn analyze_clip<S: ProxyFrameSource>(
     project: &Project,
     job: &AnalysisJob,
-    source: &mut impl ProxyFrameSource,
+    source: impl FnOnce() -> Result<S, String>,
     mask_cache: &Sam2MaskCache,
 ) -> Result<bool, String> {
     let total_frames = u64::try_from(job.frames.len()).map_err(|_| "too many SAM2 frames")?;
@@ -664,6 +664,8 @@ fn analyze_clip(
     if !update_progress(job, "Preparing frames…", 0, progress_total) {
         return Ok(false);
     }
+    let rendering = crate::workers::begin_rendering()?;
+    let mut source = source()?;
     for (completed, frame) in job.frames.iter().enumerate() {
         if !is_current(&job.target, job.run_id) {
             return Ok(false);
@@ -693,6 +695,8 @@ fn analyze_clip(
             return Ok(false);
         }
     }
+    drop(source);
+    drop(rendering);
     archive
         .as_file_mut()
         .flush()
@@ -819,12 +823,7 @@ where
                 );
                 return;
             }
-            let result = source().and_then(|mut source| {
-                if !is_current(&job.target, job.run_id) {
-                    return Ok(false);
-                }
-                analyze_clip(&project, &job, &mut source, &mask_cache)
-            });
+            let result = analyze_clip(&project, &job, source, &mask_cache);
             match result {
                 Ok(true) => {
                     mask_cache.complete_analysis(&job.cache_key);

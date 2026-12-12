@@ -232,12 +232,20 @@ pub(super) fn slang_shader(
 }
 
 #[derive(Default)]
+struct LayerOptions {
+    inherited: bool,
+    depth: Option<[u32; 2]>,
+    retain: bool,
+}
+
+#[derive(Default)]
 struct FrameData {
     #[cfg(target_arch = "wasm32")]
     video_images: HashMap<u32, Arc<wgpu::BindGroup>>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
     tiles: HashMap<TileKey, Arc<wgpu::BindGroup>>,
     tile_pixels: usize,
+    retained_pixels: usize,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     paints: Vec<Paint>,
@@ -255,6 +263,7 @@ impl FrameData {
         self.shader_images.clear();
         self.tiles.clear();
         self.tile_pixels = 0;
+        self.retained_pixels = 0;
         self.vertices.clear();
         self.indices.clear();
         self.paints.clear();
@@ -329,6 +338,7 @@ pub struct GpuRenderer {
     white: Arc<wgpu::BindGroup>,
     images: Cache<(u64, wgpu::TextureFormat), CachedImage>,
     sampled_tiles: Cache<TileKey, wgpu::BindGroup>,
+    retained_layers: Cache<TileKey, wgpu::BindGroup>,
     input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
     video_uploads: Cache<([u32; 2], usize), VideoUpload, std::rc::Rc<VideoUpload>>,
@@ -452,6 +462,9 @@ impl GpuRenderer {
             white,
             images: Cache::new(128 * 1024 * 1024, 256),
             sampled_tiles: Cache::new(16 * 1024 * 1024, 128),
+            // Independent of glyph/icon eviction. Bounded even when a scrolling
+            // view generates a new display list on every frame.
+            retained_layers: Cache::new(64 * 1024 * 1024, 512),
             input_textures: HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             video_uploads: Cache::new(128 * 1024 * 1024, 16),
@@ -587,6 +600,7 @@ impl GpuRenderer {
     fn discard_encoded_resources(&mut self) {
         self.shader_targets.clear();
         self.sampled_tiles.clear();
+        self.retained_layers.clear();
         self.meshes.discard_generated();
     }
 
@@ -1184,16 +1198,30 @@ impl GpuRenderer {
                     sampling,
                 } => {
                     let key = (identity, sampling);
-                    let image = if let Some(image) = frame
-                        .tiles
-                        .get(&key)
-                        .cloned()
-                        .or_else(|| self.sampled_tiles.get(&key))
-                    {
+                    let retained = matches!(
+                        sampling,
+                        TileSampling::Retained | TileSampling::RetainedLinear
+                    );
+                    let image = if let Some(image) = frame.tiles.get(&key).cloned().or_else(|| {
+                        if retained {
+                            self.retained_layers.get(&key)
+                        } else {
+                            self.sampled_tiles.get(&key)
+                        }
+                    }) {
                         image
                     } else {
                         let area = (size[0] as usize).saturating_mul(size[1] as usize);
-                        frame.tile_pixels = frame.tile_pixels.saturating_add(area);
+                        if retained {
+                            frame.retained_pixels = frame.retained_pixels.saturating_add(area);
+                            // Allow one full-screen layer and one overlapping sheet,
+                            // including on high-DPI windows.
+                            if frame.retained_pixels > 2 * TileSampling::FRAME_PIXEL_LIMIT {
+                                return Err("Ika retained surfaces exceed the frame budget".into());
+                            }
+                        } else {
+                            frame.tile_pixels = frame.tile_pixels.saturating_add(area);
+                        }
                         if frame.tile_pixels > TileSampling::FRAME_PIXEL_LIMIT {
                             return Err(
                                 "Ika vector tiles exceed the 16-megapixel frame budget".into()
@@ -1203,26 +1231,24 @@ impl GpuRenderer {
                             origin: [0; 2],
                             size,
                         };
-                        let (pass, mut view) =
-                            self.collect_layer(commands, tile, false, None, frame, encoder)?;
-                        let retain = matches!(
-                            sampling,
-                            TileSampling::CachedResolve4x | TileSampling::CachedMask4x
-                        ) && area <= TileSampling::CACHE_PIXEL_LIMIT;
-                        if retain {
-                            view = texture_2d(
-                                &self.device,
-                                "Ika cached vector raster",
-                                size,
-                                self.format,
-                                1,
-                                wgpu::TextureUsages::RENDER_ATTACHMENT
-                                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                            )
-                            .create_view(&Default::default());
-                            frame.passes[pass].target = view.clone();
-                        }
-                        let sampler = if sampling == TileSampling::Repeat {
+                        let retain = retained
+                            || matches!(
+                                sampling,
+                                TileSampling::CachedResolve4x | TileSampling::CachedMask4x
+                            ) && area <= TileSampling::CACHE_PIXEL_LIMIT;
+                        let (_, view) = self.collect_layer(
+                            commands,
+                            tile,
+                            LayerOptions {
+                                retain,
+                                ..Default::default()
+                            },
+                            frame,
+                            encoder,
+                        )?;
+                        let sampler = if sampling == TileSampling::Retained {
+                            &self.sampler
+                        } else if sampling == TileSampling::Repeat {
                             &self.repeat_sampler
                         } else {
                             &self.linear_sampler
@@ -1231,16 +1257,19 @@ impl GpuRenderer {
                             Arc::new(bind_image(&self.device, &self.image_layout, sampler, &view));
                         if retain {
                             let pixel_bytes = self.format.block_copy_size(None).unwrap_or(4);
-                            self.sampled_tiles.insert(
-                                key,
-                                image.clone(),
-                                area * pixel_bytes as usize,
-                            );
+                            let cache = if retained {
+                                &mut self.retained_layers
+                            } else {
+                                &mut self.sampled_tiles
+                            };
+                            cache.insert(key, image.clone(), area * pixel_bytes as usize);
                         }
                         frame.tiles.insert(key, image.clone());
                         image
                     };
                     let mode = match sampling {
+                        TileSampling::Retained => ImageSampling::Nearest.mode() | (1 << 8),
+                        TileSampling::RetainedLinear => ImageSampling::Linear.mode() | (1 << 8),
                         TileSampling::CachedMask4x => 7,
                         TileSampling::Resolve4x | TileSampling::CachedResolve4x => 6,
                         TileSampling::Repeat | TileSampling::Resolve2x => 2,
@@ -1295,8 +1324,11 @@ impl GpuRenderer {
                     let (pass, mut view) = self.collect_layer(
                         commands,
                         child_target,
-                        inherited,
-                        depth.then_some(child_region.size),
+                        LayerOptions {
+                            inherited,
+                            depth: depth.then_some(child_region.size),
+                            retain: false,
+                        },
                         frame,
                         encoder,
                     )?;
@@ -1363,8 +1395,11 @@ impl GpuRenderer {
         &mut self,
         commands: &[impl DrawCommand],
         target: Region,
-        inherited: bool,
-        depth: Option<[u32; 2]>,
+        LayerOptions {
+            inherited,
+            depth,
+            retain,
+        }: LayerOptions,
         frame: &mut FrameData,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(usize, wgpu::TextureView), String> {
@@ -1382,17 +1417,28 @@ impl GpuRenderer {
             return Err("surface materials require a 2D layer".into());
         }
         let pass = frame.passes.len();
-        let view = self
-            .scratch
-            .target(
+        let view = if retain {
+            texture_2d(
                 &self.device,
-                self.format,
-                scratch::Kind::ResolvedLayer,
+                "Ika retained display list",
                 target.size,
-                pass,
+                self.format,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             )
-            .view
-            .clone();
+            .create_view(&Default::default())
+        } else {
+            self.scratch
+                .target(
+                    &self.device,
+                    self.format,
+                    scratch::Kind::ResolvedLayer,
+                    target.size,
+                    pass,
+                )
+                .view
+                .clone()
+        };
         frame.passes.push(Pass {
             depth,
             inherited,
@@ -1881,7 +1927,12 @@ impl FrameData {
                     clip.bounds.max.x,
                     clip.bounds.max.y,
                 ],
-                x_axis: [xx, yx, translation.x, radius],
+                x_axis: [
+                    xx,
+                    yx,
+                    translation.x,
+                    if clip.exclude { -radius } else { radius },
+                ],
                 y_axis: [xy, yy, translation.y, pixels_per_local],
             }
         }));

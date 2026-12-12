@@ -81,9 +81,8 @@ pub fn category_search(mut document: Value, query: &str) -> Value {
     document
 }
 
-pub fn probe_compute_server(
-    input: &str,
-) -> Result<async_channel::Receiver<Result<String, String>>, String> {
+pub type ComputeProbe = async_channel::Receiver<Result<String, String>>;
+pub fn probe_compute_server(input: &str) -> Result<ComputeProbe, String> {
     let url = preferences::normalize_server_url(input).map_err(str::to_owned)?;
     let (sender, receiver) = async_channel::bounded(1);
     std::thread::spawn(move || {
@@ -129,6 +128,12 @@ impl Preferences {
         self.desktop.acceleration = Some(desktop::Acceleration::Loading(cached_devices));
     }
 
+    pub fn poll_servers(&mut self) -> bool {
+        self.preferences.poll_servers()
+            || self.servers.versions_ready()
+            || matches!(&self.server_config, Some(ServerConfig::Project(config)) if config.storage_ready())
+    }
+
     pub fn has_pending_changes(&self) -> bool {
         #[cfg(not(target_os = "android"))]
         if self.desktop.pending() {
@@ -141,6 +146,18 @@ impl Preferences {
         for family in self.fonts.poll().1 {
             preferences::set_default_text_font_family(store, family);
         }
+    }
+
+    /// Build the form snapshot only when a discovery or sign-in result is ready.
+    pub fn poll_server_form(
+        &mut self,
+        store: &SharedPreferences,
+        signing_in: bool,
+        discovering: bool,
+    ) -> Option<Value> {
+        self.servers
+            .form_result_ready(signing_in, discovering)
+            .then(|| self.snapshot(store))
     }
 
     pub fn snapshot(&mut self, store: &SharedPreferences) -> Value {

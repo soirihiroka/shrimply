@@ -165,7 +165,7 @@ pub struct FrameGraphComponentAction {
     pub action: FrameGraphAction,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum FrameGraphCommand {
     PreviousKey,
     ToggleKey,

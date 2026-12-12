@@ -78,3 +78,57 @@ pub async fn pick() -> Result<[f64; 3], String> {
 pub fn pick_blocking() -> Result<[f64; 3], String> {
     glib::MainContext::new().block_on(pick())
 }
+
+// Share GTK's MRU across windows and frontends. Systems without the GTK
+// schema keep a session history instead of instantiating a missing schema.
+use gio::prelude::SettingsExt;
+use panko::Color;
+use shrimply_components_core::color::RECENT_LIMIT;
+use std::sync::Mutex;
+static SESSION: Mutex<Vec<Color<u8>>> = Mutex::new(Vec::new());
+const CUSTOM_COLORS: &str = "custom-colors";
+
+fn chooser() -> Option<gio::Settings> {
+    let schema =
+        gio::SettingsSchemaSource::default()?.lookup("org.gtk.gtk4.Settings.ColorChooser", true)?;
+    schema
+        .has_key(CUSTOM_COLORS)
+        .then(|| gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None))
+}
+
+pub fn recent_colors() -> Vec<Color<u8>> {
+    let Some(settings) = chooser() else {
+        return SESSION.lock().unwrap().clone();
+    };
+    read_colors(&settings)
+}
+
+fn read_colors(settings: &gio::Settings) -> Vec<Color<u8>> {
+    settings
+        .value(CUSTOM_COLORS)
+        .iter()
+        .filter_map(|v| v.get::<(f64, f64, f64, f64)>())
+        .map(|(r, g, b, a)| Color::from_srgba([r as f32, g as f32, b as f32, a as f32]))
+        .take(RECENT_LIMIT)
+        .collect()
+}
+
+pub fn remember_color(color: Color<u8>) {
+    use shrimply_components_core::color::remember_color;
+    let Some(settings) = chooser() else {
+        return remember_color(&mut SESSION.lock().unwrap(), color);
+    };
+    let mut colors = read_colors(&settings);
+    remember_color(&mut colors, color);
+    let values = colors
+        .into_iter()
+        .map(|c| {
+            let [r, g, b, a] = c.to_array().map(|v| f64::from(v) / 255.);
+            (r, g, b, a)
+        })
+        .collect::<Vec<_>>()
+        .to_variant();
+    if let Err(error) = settings.set_value(CUSTOM_COLORS, &values) {
+        tracing::warn!("could not save recent colors: {error}");
+    }
+}

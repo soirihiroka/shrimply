@@ -23,25 +23,26 @@ pub fn prepare(path: &Path, activation_token: Option<&str>) -> Result<Action, St
         return Ok(Action::Open(path));
     }
 
-    reveal_file(&path, activation_token);
-    Ok(Action::FocusRevealed(
-        path.parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf(),
-    ))
+    let folder = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    Ok(if reveal_file(&path, activation_token) {
+        Action::FocusRevealed(folder)
+    } else {
+        Action::Open(folder)
+    })
 }
 
-fn reveal_file(path: &Path, activation_token: Option<&str>) {
+fn reveal_file(path: &Path, activation_token: Option<&str>) -> bool {
     #[cfg(windows)]
     {
         let _ = activation_token;
-        match std::process::Command::new("explorer.exe")
+        std::process::Command::new("explorer.exe")
             .arg(format!("/select,{}", path.display()))
             .spawn()
-        {
-            Ok(_) => tracing::info!(path = %path.display(), "file reveal started"),
-            Err(error) => tracing::warn!(path = %path.display(), %error, "file reveal failed"),
-        }
+            .inspect_err(|error| tracing::warn!(path=%path.display(),%error,"file reveal failed"))
+            .is_ok()
     }
 
     #[cfg(unix)]
@@ -51,7 +52,7 @@ fn reveal_file(path: &Path, activation_token: Option<&str>) {
             Ok(file) => file,
             Err(error) => {
                 tracing::warn!("file reveal fd open failed path={path_display}: {error}");
-                return;
+                return false;
             }
         };
         let fd_list = gio::UnixFDList::from_array([file]);
@@ -84,10 +85,11 @@ fn reveal_file(path: &Path, activation_token: Option<&str>) {
                 )
                 .map(|_| ())
         });
-        match result {
-            Ok(()) => tracing::info!("file reveal portal complete path={path_display}"),
-            Err(error) => tracing::warn!("file reveal portal failed path={path_display}: {error}"),
-        }
+        result
+            .inspect_err(|error| {
+                tracing::warn!("file reveal portal failed path={path_display}: {error}")
+            })
+            .is_ok()
     }
 }
 

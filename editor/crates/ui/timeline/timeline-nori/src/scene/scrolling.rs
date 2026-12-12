@@ -1,15 +1,12 @@
 use super::*;
-use nori::{
-    scrollbar::{Axis, Scrollbar},
-    slider,
-};
+use nori::{scrollbar::Axis, slider};
 
 impl Scene {
     pub(super) fn scrollbar_at(&self, point: Vec2) -> Option<Axis> {
         if !self.pointer_in_viewport(point) {
             return None;
         }
-        let (horizontal, vertical) = self.scrollbar_geometry();
+        let (horizontal, vertical) = self.track_viewport().scrollbars(self.view);
         if vertical.is_some_and(|bar| slider::hit_test(bar, point)) {
             Some(Axis::Vertical)
         } else if slider::hit_test(horizontal, point) {
@@ -19,39 +16,35 @@ impl Scene {
         }
     }
 
-    pub(super) fn scrollbar_geometry(&self) -> (Scrollbar, Option<Scrollbar>) {
-        let project = self.project.borrow();
+    pub(super) fn track_viewport(&self) -> TrackViewport {
         let virtual_tracks = drawing::active_virtual_tracks(
             self.dragged_group.as_ref(),
             self.import_preview.as_ref(),
         );
-        let width = f64::from(self.viewport.width());
-        let height = f64::from(self.viewport.height());
-        let player = player_state::snapshot(&self.player);
-        let duration = folded_sequence::expanded_timeline_end(&project)
-            .max(player.duration)
-            .max(player.position)
-            .max(Time::from_seconds(1));
-        (
-            horizontal_scrollbar(
-                self.view,
-                timeline_width(width, self.view),
-                height,
-                duration.as_secs_f64(),
-                slider::idle_state(),
-            ),
-            vertical_scrollbar(
-                self.view,
-                width,
-                height,
-                timeline_track_content_height(&project, &virtual_tracks),
-                slider::idle_state(),
-            ),
+        self.viewport_for(
+            player_state::snapshot(&self.player),
+            timeline_track_content_height(&self.project.borrow(), &virtual_tracks),
         )
     }
-}
 
-impl Scene {
+    pub(super) fn viewport_for(
+        &self,
+        player: player_state::Snapshot,
+        track_content_height: f64,
+    ) -> TrackViewport {
+        TrackViewport {
+            timeline_width: timeline_width(f64::from(self.viewport.width()), self.view),
+            height: f64::from(self.viewport.height()),
+            track_content_height,
+            duration_seconds: self
+                .timeline_end
+                .max(player.duration)
+                .max(player.position)
+                .max(Time::from_seconds(1))
+                .as_secs_f64(),
+        }
+    }
+
     pub fn begin_pan(&mut self, point: Vec2) {
         self.pointer_cancelled();
         if self.pointer_in_viewport(point) {

@@ -298,44 +298,26 @@ fn apply_header(
     action: &str,
     request: &Value,
 ) -> Result<Option<String>, String> {
-    let action = match action {
-        "reset" => header
-            .reset
-            .clone()
-            .ok_or("inspector item cannot be reset")?,
-        "toggle" => header
-            .toggle
-            .as_ref()
-            .ok_or("inspector item has no toggle")?
-            .activate
-            .clone(),
-        "button_toggle" => {
-            let toggle = header
-                .button_toggle
-                .as_ref()
-                .ok_or("inspector item has no button toggle")?;
-            toggle.activate.action(!toggle.active)
-        }
+    use crate::HeaderCommand;
+    let command = match action {
+        "reset" => HeaderCommand::Reset,
+        "toggle" => HeaderCommand::Toggle,
+        "button_toggle" => HeaderCommand::ButtonToggle,
         "header_action" => {
-            let index = request["index"]
+            let i = request["index"]
                 .as_u64()
                 .and_then(|index| usize::try_from(index).ok())
                 .ok_or("inspector action index is required")?;
-            let action = header
-                .actions
-                .get(index)
-                .filter(|action| {
-                    action.sensitive
-                        && request["icon"]
-                            .as_str()
-                            .is_none_or(|icon| icon == action.icon)
-                })
-                .ok_or("inspector action is unavailable")?;
-            action.activate.clone()
+            if let Some(icon) = request["icon"].as_str()
+                && header.actions.get(i).is_none_or(|a| a.icon != icon)
+            {
+                return Err("inspector action is unavailable".into());
+            }
+            HeaderCommand::Action(i)
         }
         _ => return Err("unknown inspector header action".into()),
     };
-    controller.apply_basic_action(&document.target, &action)
+    header.apply_header(controller, &document.target, command)
 }
 
 fn apply_control(
@@ -417,10 +399,7 @@ fn apply_control(
             if !control.values.is_empty() && !control.values.iter().any(|choice| choice == value) {
                 return Err("inspector choice is no longer available".into());
             }
-            if matches!(
-                control.kind,
-                ControlKind::AudioModifierMenu | ControlKind::VisualModifierMenu
-            ) {
+            if control.kind.is_modifier_menu() {
                 return controller.add_control_modifier(target, control.kind, value);
             }
             if control.kind == ControlKind::Fraction {

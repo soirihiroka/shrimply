@@ -45,6 +45,7 @@ pub struct FontLoader<K> {
     visible: Arc<Mutex<HashMap<K, u64>>>,
     current_visible: HashSet<K>,
     pending: HashMap<K, u64>,
+    queue_full: bool,
     failed: HashSet<K>,
     cache: LruCache<K, Arc<FontSpecimen>>,
     generation: u64,
@@ -95,6 +96,7 @@ where
             visible,
             current_visible: HashSet::new(),
             pending: HashMap::new(),
+            queue_full: false,
             failed: HashSet::new(),
             cache: LruCache::builder()
                 .max_size(cache_entries.max(1))
@@ -113,6 +115,7 @@ where
         mut key_at: impl FnMut(usize) -> K,
     ) -> Range<usize> {
         self.drain_results();
+        self.queue_full = false;
         let range = visible_range(width, scroll, viewport_height, item_count);
         let next = range.clone().map(&mut key_at).collect::<HashSet<_>>();
         if next != self.current_visible {
@@ -150,13 +153,19 @@ where
             };
             if self.jobs.try_send(job).is_ok() {
                 self.pending.insert(key.clone(), self.generation);
+            } else {
+                self.queue_full = true;
             }
         }
         None
     }
 
+    pub fn failed(&self, key: &K) -> bool {
+        self.failed.contains(key)
+    }
+
     pub fn is_loading(&self) -> bool {
-        !self.pending.is_empty()
+        self.queue_full || !self.pending.is_empty()
     }
 
     fn drain_results(&mut self) {
@@ -316,13 +325,35 @@ pub fn draw_specimen(
             .checked(specimen.selected),
     );
     draw.paint(canvas);
+    draw_content(
+        painter,
+        bounds,
+        specimen.label,
+        specimen.glyphs,
+        specimen.google,
+        foreground,
+        elapsed,
+    );
+    draw.animating
+}
+
+pub fn draw_content(
+    painter: &TimelinePainter<'_>,
+    bounds: Rect,
+    name: &str,
+    glyphs: Option<&FontSpecimen>,
+    google: bool,
+    foreground: Color,
+    elapsed: Duration,
+) {
+    let canvas = painter.canvas();
     let specimen_area = Rect::from_xywh(
         bounds.min.x + 8.0,
         bounds.min.y + 6.0,
         (bounds.width() - 16.0).max(0.0),
         (bounds.height() - 48.0).max(0.0),
     );
-    if let Some(glyphs) = specimen.glyphs {
+    if let Some(glyphs) = glyphs {
         glyphs.draw_centered(canvas, specimen_area, foreground);
     } else {
         let size = Vec2::splat(SPINNER_SIZE);
@@ -337,22 +368,22 @@ pub fn draw_specimen(
     let label = Rect::from_xywh(
         bounds.min.x + 8.0,
         bounds.max.y - 38.0,
-        (bounds.width() - if specimen.google { 34.0 } else { 16.0 }).max(0.0),
+        (bounds.width() - if google { 34.0 } else { 16.0 }).max(0.0),
         28.0,
     );
     let font = FontId::proportional(LABEL_SIZE);
-    if font.width(specimen.label) > label.width() {
-        painter.system_text_ellipsized(label, specimen.label, font, foreground);
+    if font.width(name) > label.width() {
+        painter.system_text_ellipsized(label, name, font, foreground);
     } else {
         painter.text(
             label.center(),
             Align2::CENTER_CENTER,
-            specimen.label,
+            name,
             font,
             foreground,
         );
     }
-    if specimen.google {
+    if google {
         ika::icons::draw(
             canvas,
             "cloud-symbolic",
@@ -366,5 +397,4 @@ pub fn draw_specimen(
         )
         .expect("bundled Google Fonts cloud icon");
     }
-    draw.animating
 }

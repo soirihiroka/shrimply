@@ -159,7 +159,7 @@ impl Scene {
         self.update_media_drop_preview(DropSource::File(path), point)
     }
 
-    pub(crate) fn update_project_file_preview(&mut self, payload: &str, point: Vec2) -> bool {
+    pub fn update_project_file_preview(&mut self, payload: &str, point: Vec2) -> bool {
         let Some((project_path, paths)) = dragged_bin_files(payload) else {
             self.clear_drop_preview();
             return false;

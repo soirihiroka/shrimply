@@ -1,5 +1,5 @@
 use super::*;
-use nori::scrollbar::{Axis, Scrollbar, ScrollbarState};
+use nori::scrollbar::{Axis, Scrollbar};
 
 pub fn timeline_track_content_height(
     project: &Project,
@@ -24,49 +24,46 @@ pub fn timeline_width(width: f64, view: TimelineViewState) -> f64 {
     (width - timeline_x(view) - TIMELINE_PADDING_RIGHT).max(0.0)
 }
 
-pub fn vertical_scrollbar(
-    view: TimelineViewState,
-    width: f64,
-    height: f64,
-    track_content_height: f64,
-    state: ScrollbarState,
-) -> Option<Scrollbar> {
-    let visible_height = visible_track_height(height);
-    if visible_height <= 0.0 || track_content_height <= visible_height {
-        return None;
-    }
-
-    Some(Scrollbar {
-        axis: Axis::Vertical,
-        layout: Default::default(),
-        bounds: scrollbar_bounds(timeline_width(width, view), height, view),
-        content_length: track_content_height,
-        viewport_length: visible_height,
-        value: view.scroll_y,
-        color: crate::theme::current().view_fg,
-        outline_color: crate::theme::current().scrollbar_outline,
-        state,
-    })
+#[derive(Clone, Copy)]
+pub(crate) struct TrackViewport {
+    pub timeline_width: f64,
+    pub height: f64,
+    pub track_content_height: f64,
+    pub duration_seconds: f64,
 }
 
-pub fn horizontal_scrollbar(
-    view: TimelineViewState,
-    timeline_width: f64,
-    height: f64,
-    duration_seconds: f64,
-    state: ScrollbarState,
-) -> Scrollbar {
-    let visible_seconds = timeline_width * view.seconds_per_pixel;
-    Scrollbar {
-        axis: Axis::Horizontal,
-        layout: Default::default(),
-        bounds: scrollbar_bounds(timeline_width, height, view),
-        content_length: duration_seconds.max(visible_seconds) + visible_seconds * 2.0,
-        viewport_length: visible_seconds,
-        value: view.scroll_seconds,
-        color: crate::theme::current().view_fg,
-        outline_color: crate::theme::current().scrollbar_outline,
-        state,
+impl TrackViewport {
+    pub fn can_scroll_y(self) -> bool {
+        let visible = visible_track_height(self.height);
+        visible > 0. && self.track_content_height > visible
+    }
+
+    pub fn scrollbars(self, view: TimelineViewState) -> (Scrollbar, Option<Scrollbar>) {
+        let visible = self.timeline_width * view.seconds_per_pixel;
+        let theme = crate::theme::current();
+        let horizontal = Scrollbar {
+            axis: Axis::Horizontal,
+            layout: Default::default(),
+            bounds: scrollbar_bounds(self.timeline_width, self.height, view),
+            content_length: crate::math::max_horizontal_scroll_seconds(
+                self.duration_seconds,
+                self.timeline_width,
+                view.seconds_per_pixel,
+            ) + visible,
+            viewport_length: visible,
+            value: view.scroll_seconds,
+            color: theme.view_fg,
+            outline_color: theme.scrollbar_outline,
+            state: nori::slider::idle_state(),
+        };
+        let vertical = self.can_scroll_y().then(|| Scrollbar {
+            axis: Axis::Vertical,
+            content_length: self.track_content_height,
+            viewport_length: visible_track_height(self.height),
+            value: view.scroll_y,
+            ..horizontal
+        });
+        (horizontal, vertical)
     }
 }
 

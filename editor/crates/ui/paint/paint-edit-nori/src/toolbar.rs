@@ -2,9 +2,10 @@
 use crate::{PaintPreviewMode, PaintPreviewState};
 use shrimply_paint_model::PaintItem;
 use shrimply_timeline_value::Time;
+use std::rc::Rc;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     Pen,
     Fill,
@@ -91,10 +92,67 @@ pub struct Presentation {
     pub size: Size,
 }
 
+// Point selection can contain every sample in a drawing. Only project the
+// fields that affect the rail, so pointer motion never copies the selection.
+#[derive(PartialEq)]
+struct Tools {
+    mode: PaintPreviewMode,
+    eraser: bool,
+    adjusting: bool,
+    size: f32,
+    palette_index: usize,
+    onion_previous: bool,
+    onion_next: bool,
+}
+
+#[derive(Default)]
+pub struct Cache(Option<(Tools, Rc<Presentation>)>);
+
+impl Cache {
+    pub fn resolve(
+        &mut self,
+        state: &PaintPreviewState,
+        paint: &PaintItem,
+        time: Time,
+    ) -> Rc<Presentation> {
+        let tools = Tools {
+            mode: state.mode,
+            eraser: state.eraser,
+            adjusting: state.adjusting,
+            size: state.tool_size(),
+            palette_index: state.palette_index,
+            onion_previous: state.onion_previous,
+            onion_next: state.onion_next,
+        };
+        if let Some((previous, model)) = &self.0
+            && *previous == tools
+            && model
+                .buttons
+                .iter()
+                .filter_map(|button| button.color.map(|color| (button.action, color)))
+                .eq(paint.palette.iter().map(|entry| {
+                    (
+                        Action::Palette(entry.color.id),
+                        entry.color.value_at(time).to_srgba(),
+                    )
+                }))
+        {
+            return model.clone();
+        }
+        let model = Rc::new(Presentation::new(&tools, paint, time));
+        self.0 = Some((tools, model.clone()));
+        model
+    }
+}
+
 impl Presentation {
-    pub fn new(state: &PaintPreviewState, paint: &PaintItem, time: Time) -> Self {
+    fn new(state: &Tools, paint: &PaintItem, time: Time) -> Self {
         let mut buttons = [
-            (Action::Pen, "Pen (B)", state.mode == PaintPreviewMode::Pen),
+            (
+                Action::Pen,
+                "Pen (B)",
+                state.mode == PaintPreviewMode::Pen && !state.eraser && !state.adjusting,
+            ),
             (
                 Action::Fill,
                 "Fill (F)",
@@ -133,11 +191,7 @@ impl Presentation {
                 "Pen width scale"
             })
             .into_owned(),
-            value: if fill {
-                state.fill_tolerance
-            } else {
-                state.brush_scale(state.eraser)
-            },
+            value: state.size,
             minimum: if fill { 1.0 } else { 0.1 },
             maximum: 99.0,
             step: if fill { 1.0 } else { 0.1 },
@@ -218,18 +272,13 @@ pub fn apply(
         Action::Adjust => {
             let adjusting = !state.adjusting;
             state.set_mode(PaintPreviewMode::Pen);
-            state.set_eraser(false);
             state.adjusting = adjusting;
         }
         Action::Size => {
             let value = value
                 .filter(|value| value.is_finite())
                 .ok_or("Paint size requires a finite number")?;
-            if state.mode == PaintPreviewMode::Fill {
-                state.set_fill_tolerance(value.round())
-            } else {
-                state.set_brush_scale(state.eraser, crate::math::rounded_tool_size(value))
-            }
+            state.set_tool_size(value);
         }
         Action::Palette(id) => {
             let index = paint
@@ -243,12 +292,4 @@ pub fn apply(
         Action::Next => state.set_onion_skin(false, !state.onion_next),
     }
     Ok(())
-}
-
-pub fn stepped_size(state: &PaintPreviewState, larger: bool) -> f32 {
-    if state.mode == PaintPreviewMode::Fill {
-        crate::step_fill_tolerance(state.fill_tolerance, larger)
-    } else {
-        crate::step_tool_size(state.brush_scale(state.eraser), larger)
-    }
 }

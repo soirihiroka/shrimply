@@ -195,6 +195,10 @@ impl Browser {
         self.start_preview_jobs();
     }
 
+    pub fn activating(&self) -> bool {
+        self.activating
+    }
+
     pub fn activate(&mut self, family: FontFamily) -> Result<(), String> {
         if self.activating {
             return Err("A font is already being activated".to_string());

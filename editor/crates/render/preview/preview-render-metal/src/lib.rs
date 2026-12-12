@@ -72,7 +72,7 @@ pub struct Frame {
     pub(crate) buffer: shrimply_render_metal::Buffer,
     pub(crate) texture: PreviewTexture,
     scope: Option<(Arc<ItemAddress>, PreviewTexture)>,
-    ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
+    pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     pub size: (u32, u32),
     contains_live_input: bool,
 }
@@ -83,6 +83,11 @@ pub struct Frame {
 unsafe impl Send for Frame {}
 
 impl Frame {
+    pub fn scope_texture(&self, target: &ItemAddress) -> Option<&PreviewTexture> {
+        let (item, texture) = self.scope.as_ref()?;
+        (item.as_ref() == target).then_some(texture)
+    }
+
     /// Completed, immutable texture ready for GPU presentation.
     pub fn texture(&self) -> &PreviewTexture {
         &self.texture
@@ -148,8 +153,7 @@ impl Presenter {
     }
 
     pub fn scope_texture(&self, target: &ItemAddress) -> Option<&PreviewTexture> {
-        let (item, texture) = self.frame.as_ref()?.image()?.scope.as_ref()?;
-        (item.as_ref() == target).then_some(texture)
+        self.frame.as_ref()?.image()?.scope_texture(target)
     }
 }
 
@@ -259,7 +263,16 @@ pub fn spawn_worker(
     EventReceiver<VideoEvent<Frame>>,
     Startup,
 ) {
-    spawn(project, config, observer, wake, None)
+    spawn(project, config, observer, wake, true, None)
+}
+
+pub fn spawn_snapshot_worker(
+    project: Project,
+    config: RenderResourceConfig,
+    observer: Option<PlaybackRenderObserver>,
+) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
+    let (sender, events, _) = spawn(project, config, observer, None, false, None);
+    (sender, events)
 }
 
 pub fn spawn_inspection_worker(
@@ -267,7 +280,7 @@ pub fn spawn_inspection_worker(
     config: RenderResourceConfig,
     target: CaptureTarget,
 ) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
-    let (sender, events, _) = spawn(project, config, None, None, Some(target));
+    let (sender, events, _) = spawn(project, config, None, None, false, Some(target));
     (sender, events)
 }
 
@@ -276,6 +289,7 @@ fn spawn(
     config: RenderResourceConfig,
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
+    editable: bool,
     target: Option<CaptureTarget>,
 ) -> (
     VideoCommandSender,
@@ -283,7 +297,7 @@ fn spawn(
     Startup,
 ) {
     let (sender, events, mut channels) = channels(observer, wake);
-    channels.live_inputs = target.is_none();
+    channels.editable = editable;
     let startup = Startup::default();
     let warmup = startup.warmup.clone();
     thread::Builder::new()

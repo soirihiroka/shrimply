@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Video decode benchmark</title>
+<script type="module">
+const send = body => fetch("/", {method: "POST", body});
+window.onunhandledrejection = event => send(String(event.reason));
+window.onerror = message => send(message);
+try {
+    const [file, ...args] = location.search.slice(1).split(",");
+    const {default: init, run} = await import("./shrimply_decode.js");
+    const {default: open} = await import("./front.js");
+    const module = await open();
+    globalThis.ff = {
+        upload(bytes) {
+            const ptr = module._malloc(bytes.length);
+            module.HEAPU8.set(bytes, ptr);
+            return ptr;
+        },
+        store(ptr, bytes) { module.HEAPU8.set(bytes, ptr); },
+        download(ptr, out) {
+            out.set(module.HEAPU8.subarray(ptr, ptr + out.length));
+        },
+        write(queue, buffer, ptr, len, key) {
+            const heap = module.HEAPU8;
+            const header = new DataView(heap.buffer, ptr);
+            const count = key ? 0 : header.getUint32(8, true);
+            const spans = key ? 0 : header.getUint32(12, true);
+            const end = spans ? (4 + 7 * count) * 4 : len;
+            queue.writeBuffer(buffer, 0, heap, ptr, end);
+            for (let i = 0; i < spans; i++) {
+                const pos = end + i * 8;
+                const start = header.getUint32(pos, true);
+                queue.writeBuffer(buffer, start, heap, ptr + start, header.getUint32(pos + 4, true));
+            }
+            return count;
+        },
+        release: module._free
+    };
+    for (const key of ["feedback", "capacity", "open", "decode", "close", "pixels", "data", "configure", "checkpoint", "resume"]) {
+        ff["front_" + key] = module["_front_" + key];
+    }
+    await init();
+    if (+args[2]) {
+        const adapter = await navigator.gpu.requestAdapter({powerPreference: "high-performance"});
+        const {vendor, architecture, isFallbackAdapter} = adapter.info;
+        await send("adapter " + vendor + " " + architecture);
+        if (isFallbackAdapter || vendor === "google") throw Error("Software adapter");
+    }
+    const data = new Uint8Array(await (await fetch(file)).arrayBuffer());
+    await send(await run(data, Uint32Array.from(args, Number)));
+} catch (error) {
+    await send(String(error) + "\n" + error.stack);
+}
+</script>

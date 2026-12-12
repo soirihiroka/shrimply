@@ -9,6 +9,7 @@ nori = { workspace = true, features = ["surface"] }
 ika-fonts = { workspace = true, features = ["catalog"] }
 nori-ui.workspace = true
 nori-theme.workspace = true
+shrimply-components-core.workspace = true
 shrimply-cross-ui-theme = { workspace = true }
 hashbrown.workspace = true
 async-channel.workspace = true

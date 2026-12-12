@@ -165,11 +165,19 @@ pub struct PreferencesSnapshot {
 }
 
 pub type SharedPreferences = Rc<RefCell<PreferencesStore>>;
-type PreferenceListener = Rc<dyn Fn(PreferencesSnapshot)>;
+type PreferenceListener = Rc<dyn Fn(&PreferencesSnapshot)>;
 
-#[derive(Clone)]
 struct PreferenceListenerEntry {
+    owner: Option<std::rc::Weak<dyn std::any::Any>>,
     listener: PreferenceListener,
+}
+
+impl PreferenceListenerEntry {
+    fn alive(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_none_or(|owner| owner.strong_count() != 0)
+    }
 }
 
 pub struct PreferencesStore {
@@ -531,9 +539,28 @@ pub fn snapshot(store: &SharedPreferences) -> PreferencesSnapshot {
 }
 
 pub fn connect(store: &SharedPreferences, listener: impl Fn(PreferencesSnapshot) + 'static) {
+    store.borrow_mut().listeners.push(PreferenceListenerEntry {
+        owner: None,
+        listener: Rc::new(move |snapshot| listener(snapshot.clone())),
+    });
+}
+
+/// Listen for the lifetime of a mounted owner without retaining it or copying the snapshot.
+pub fn connect_weak<T: 'static>(
+    store: &SharedPreferences,
+    owner: &Rc<T>,
+    listener: impl Fn(&T, &PreferencesSnapshot) + 'static,
+) {
+    let weak = Rc::downgrade(owner);
     let mut store = store.borrow_mut();
+    store.listeners.retain(PreferenceListenerEntry::alive);
     store.listeners.push(PreferenceListenerEntry {
-        listener: Rc::new(listener),
+        owner: Some(weak.clone()),
+        listener: Rc::new(move |snapshot| {
+            if let Some(owner) = weak.upgrade() {
+                listener(&owner, snapshot);
+            }
+        }),
     });
 }
 
@@ -806,6 +833,14 @@ pub fn set_blender_binary(store: &SharedPreferences, binary: Option<&Path>) {
         return;
     }
     notify_listeners(state);
+}
+
+pub fn timeline_snapping(store: &SharedPreferences) -> (bool, f64) {
+    let prefs = store.borrow();
+    (
+        prefs.timeline_magnet == "true",
+        f64::from(prefs.timeline_snap_radius_px),
+    )
 }
 
 pub fn set_timeline_magnet(store: &SharedPreferences, enabled: bool) {
@@ -1156,12 +1191,17 @@ pub fn set_preview_image_folder(store: &SharedPreferences, path: &std::path::Pat
     }
 }
 
-fn notify_listeners(state: std::cell::RefMut<'_, PreferencesStore>) {
+fn notify_listeners(mut state: std::cell::RefMut<'_, PreferencesStore>) {
+    state.listeners.retain(PreferenceListenerEntry::alive);
     let snapshot = snapshot_from_state(&state);
-    let listeners = state.listeners.clone();
+    let listeners = state
+        .listeners
+        .iter()
+        .map(|entry| entry.listener.clone())
+        .collect::<Vec<_>>();
     drop(state);
     for listener in listeners {
-        (listener.listener)(snapshot.clone());
+        listener(&snapshot);
     }
 }
 
