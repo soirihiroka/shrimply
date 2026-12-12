@@ -7,17 +7,43 @@ pub(crate) struct Search {
     pub results: Box<SearchResults>,
 }
 
+type Page = (Vec<Choice>, nori_ui::DropdownState);
+
 pub(crate) struct Popup {
     pub search: Option<Search>,
     pub(crate) anchor: Action,
     pub(crate) point: Option<Vec2>,
     pub(super) scale_scroll: f32,
     pub(crate) choices: Vec<Choice>,
-    parents: Vec<(Vec<Choice>, nori_ui::DropdownState)>,
+    pub(crate) pages: Pages,
     pub(crate) selected: Option<usize>,
     pub(crate) state: nori_ui::DropdownState,
     pub(crate) opened: Instant,
     pub(crate) closed: Option<Instant>,
+}
+
+#[derive(Default)]
+pub(crate) struct Pages {
+    parents: Vec<Page>,
+    // While descending the parent is still on the stack. Only the return
+    // transition needs to retain an extra page.
+    leaving: Option<Page>,
+    switched: Option<Instant>,
+}
+
+impl Pages {
+    pub(crate) fn outgoing(&mut self, duration: Duration) -> Option<(&Page, Duration, bool)> {
+        if let Some(elapsed) = self.switched.map(|t| t.elapsed()).filter(|&t| t < duration) {
+            self.leaving
+                .as_ref()
+                .or_else(|| self.parents.last())
+                .map(|p| (p, elapsed, self.leaving.is_none()))
+        } else {
+            self.leaving = None;
+            self.switched = None;
+            None
+        }
+    }
 }
 
 impl Popup {
@@ -29,9 +55,12 @@ impl Popup {
         }
     }
     pub(super) fn back(&mut self) -> bool {
-        if let Some((choices, state)) = self.parents.pop() {
-            self.choices = choices;
-            self.state = state;
+        if let Some((choices, state)) = self.pages.parents.pop() {
+            self.pages.leaving = Some((
+                std::mem::replace(&mut self.choices, choices),
+                std::mem::replace(&mut self.state, state),
+            ));
+            self.pages.switched = Some(Instant::now());
             true
         } else {
             false
@@ -105,7 +134,7 @@ impl App {
             point: None,
             scale_scroll: 0.,
             choices,
-            parents: Vec::new(),
+            pages: Pages::default(),
             selected,
             state: nori_ui::DropdownState::default(),
             opened: Instant::now(),
@@ -151,7 +180,9 @@ impl App {
         match action {
             ChoiceAction::Run(Command::Submenu(children)) => {
                 popup.state.highlight(index);
-                popup.parents.push((
+                popup.pages.switched = Some(Instant::now());
+                popup.pages.leaving = None;
+                popup.pages.parents.push((
                     std::mem::replace(&mut popup.choices, children),
                     std::mem::take(&mut popup.state),
                 ));

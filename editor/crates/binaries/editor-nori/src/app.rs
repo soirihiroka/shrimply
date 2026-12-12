@@ -363,10 +363,7 @@ pub struct Dialog {
     pub(crate) focus_order: Vec<FocusTarget>,
     pub(crate) settings_scroll_limit: f32,
     pub(crate) settings_section: Option<(usize, Option<usize>)>,
-    pub(crate) settings_bar: Option<nori::scrollbar::Scrollbar>,
-    pub(crate) settings_bar_transform: panko::Affine2,
-    pub(crate) settings_slider: nori::slider::Lifecycle,
-    settings_drag_origin: Option<f32>,
+    pub(crate) scrollbar: nori_ui::ScrollOverlay,
     pub(crate) modal_bounds: Option<nori_ui::canvas::Rect>,
     pub(crate) opened_at: Instant,
     pub(crate) closed_at: Option<Instant>,
@@ -401,10 +398,7 @@ impl Dialog {
             focus_order: Vec::new(),
             settings_scroll_limit: 0.0,
             settings_section: None,
-            settings_bar: None,
-            settings_bar_transform: panko::Affine2::IDENTITY,
-            settings_slider: nori::slider::Lifecycle::default(),
-            settings_drag_origin: None,
+            scrollbar: Default::default(),
             modal_bounds: None,
             opened_at: Instant::now(),
             closed_at: None,
@@ -533,6 +527,7 @@ pub(crate) struct WindowState {
     modifiers: ModifiersState,
     divider: Option<Divider>,
     timeline_capture: Option<shrimply_timeline_nori::scene::PointerButton>,
+    pub(crate) inspector_bar: nori_ui::ScrollOverlay,
     preview_capture: Option<shrimply_preview_interaction_nori::surface::PointerButton>,
     last_press: Option<(Instant, Vec2)>,
     entry_press: Option<(Instant, Vec2, u8)>,
@@ -807,6 +802,7 @@ impl App {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        self.flush_scrub();
         self.reactive.flush();
         if self.window_closed() {
             return;

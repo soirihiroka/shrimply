@@ -18,6 +18,26 @@ impl RowGroup {
         }
     }
 
+    /// Form fields can supply their own container and focus indicator.
+    pub fn form(theme: &impl Theme) -> Self {
+        let mut group = Self::new(theme);
+        if theme.entry_style(false).filled_row.is_some() {
+            group.style = nori_theme::RowGroupStyle {
+                fill: Color::TRANSPARENT,
+                outer: 0.,
+                inner: 0.,
+                gap: 8.,
+                separator: None,
+                card_shadow: false,
+            };
+        }
+        group
+    }
+
+    pub fn extent(&self, count: usize, height: f32) -> f32 {
+        height * count as f32 + self.style.gap * count.saturating_sub(1) as f32
+    }
+
     /// Logical positions are available for keyboard traversal before the
     /// visible subset is painted.
     pub fn layout<'a, R>(

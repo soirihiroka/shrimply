@@ -239,6 +239,7 @@ impl AlertStyle {
                     variant: ButtonVariant::Text,
                     color: ButtonColor::Primary,
                 };
+                alert.suggested = alert.normal;
             }
             Style::LiquidGlass => {
                 alert.width = [260., 320.];

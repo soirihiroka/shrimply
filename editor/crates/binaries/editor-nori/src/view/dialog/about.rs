@@ -213,12 +213,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
         dialog.scroll.offset = dialog.settings_scroll_limit;
         ui.controls.animating = true;
     }
-    dialog.settings_bar_transform = ui.surface_transform();
-    dialog.settings_bar = settings::scroll_bar(
-        ui,
-        viewport,
-        height,
-        &mut dialog.scroll,
-        &mut dialog.settings_slider,
-    );
+    dialog
+        .scrollbar
+        .show(ui, viewport, height, &mut dialog.scroll);
 }

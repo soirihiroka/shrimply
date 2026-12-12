@@ -5,6 +5,7 @@ use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorController
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub scroll_top: f32,
     pub scrubbing: Option<(usize, [panko_core::Fraction; 3])>,
     pub focus_regions: Vec<(Rect, shrimply_inspector_core::item::ControlPreviewFocus)>,
     pub focused: Option<Action>,
@@ -99,6 +100,7 @@ pub(super) struct Scrub {
     index: usize,
     origin: f32,
     drag: number::NumberDrag,
+    pending: bool,
     last: panko_core::Fraction,
 }
 
@@ -138,6 +140,7 @@ impl Scrub {
             index,
             origin,
             drag: number::NumberDrag::begin(last),
+            pending: false,
             last,
         })
     }
@@ -146,14 +149,21 @@ impl Scrub {
         self.drag.moved()
     }
 
-    fn update(&mut self, editor: &mut Editor, x: f32, relative: bool) -> Result<bool, String> {
+    fn update(&mut self, x: f32, relative: bool) -> bool {
         let moved = if relative {
             self.drag.update_relative(f64::from(x))
         } else {
             self.drag.update_absolute(f64::from(x - self.origin))
         };
-        if !moved {
-            return Ok(false);
+        self.pending |= moved;
+        moved
+    }
+
+    // Preserve every relative delta, but publish only the latest value per
+    // frame. A release must flush the final delta even between redraws.
+    fn flush(&mut self, editor: &mut Editor) -> Result<(), String> {
+        if !std::mem::take(&mut self.pending) {
+            return Ok(());
         }
         let control = &self.property.control;
         let next = self.drag.value(&config(control));
@@ -168,7 +178,7 @@ impl Scrub {
             editor.layers.inspector.invalidate();
             self.last = next;
         }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -409,19 +419,27 @@ impl App {
             self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
             return true;
         }
-        match scrub.update(editor, x, self.ui.pointer_lock.is_some()) {
-            Ok(moved) => moved,
-            Err(error) => {
-                self.finish_scrub(false);
-                self.report(error);
-                true
-            }
+        scrub.update(x, self.ui.pointer_lock.is_some())
+    }
+
+    pub(super) fn flush_scrub(&mut self) {
+        if let (Some(scrub), Screen::Editor(editor)) = (&mut self.ui.scrub, &mut self.screen)
+            && let Err(error) = scrub.flush(editor)
+        {
+            self.finish_scrub(false);
+            self.report(error);
         }
     }
 
     pub(super) fn finish_scrub(&mut self, commit: bool) -> bool {
-        let Some(scrub) = self.ui.scrub.take() else {
+        if self.ui.scrub.is_none() {
             return false;
+        }
+        if commit {
+            self.flush_scrub();
+        }
+        let Some(scrub) = self.ui.scrub.take() else {
+            return true;
         };
         self.ui.pointer_lock = None;
         if commit && !scrub.drag.moved() {

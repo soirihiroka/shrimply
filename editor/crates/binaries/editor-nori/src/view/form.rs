@@ -2,24 +2,31 @@ use super::{Action, FontId, Rect, Ui, vec2};
 use crate::app::settings::{form::Form, model};
 use nori_ui::{ComboRow, Paragraph, RowGroup, TextField, Theme};
 
-const ENTRY: f32 = 52.;
-
 pub(super) struct Layout {
     feedback: Paragraph,
     count: usize,
     fields_height: f32,
+    group: RowGroup,
+    entry: f32,
     pub height: f32,
 }
 
 impl Layout {
     pub fn new(form: &Form, ui: &Ui<'_>, width: f32) -> Self {
         let count = form.fields.len() + usize::from(form.discovery.is_object());
-        let fields_height =
-            ENTRY * count as f32 + ui.theme.row_group_style().gap * count.saturating_sub(1) as f32;
+        let group = RowGroup::form(&ui.theme);
+        let entry = if ui.theme.entry_style(false).filled_row.is_some() {
+            56.
+        } else {
+            52.
+        };
+        let fields_height = group.extent(count, entry);
         let feedback = Paragraph::new(&form.feedback, FontId::body(), width, 20., false);
         Self {
             count,
             fields_height,
+            group,
+            entry,
             height: fields_height
                 + if form.feedback.is_empty() {
                     0.
@@ -41,11 +48,11 @@ impl Layout {
         let mut rows = ui.scratch.vec();
         rows.extend(0..self.count);
         let card = Rect::from_min_size(content.min, vec2(content.width(), self.fields_height));
-        RowGroup::new(&ui.theme).show(
+        self.group.show(
             ui,
             card,
             &rows,
-            |_| ENTRY,
+            |_| self.entry,
             |ui, &index, slot| {
                 let discovery = form.discovery.is_object();
                 if discovery && index == 0 {

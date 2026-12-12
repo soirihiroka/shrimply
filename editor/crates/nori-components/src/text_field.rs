@@ -137,7 +137,8 @@ impl<'a> TextField<'a> {
             crate::Role::TextInput
         };
         self.inline = true;
-        let mut area = bounds.outset(vec2(-4., 0.));
+        let entry = frame.theme.entry_style(false);
+        let mut area = bounds.outset(vec2(if entry.filled_row.is_some() { -7. } else { -4. }, 0.));
         // AdwEntryRow interpolates the empty state over 150 ms.
         let (raised, focus, _) = frame.control_motion(
             action,
@@ -152,6 +153,27 @@ impl<'a> TextField<'a> {
                 easing: nori::animation::ease_out_cubic,
             },
         );
+        if let Some(fill) = entry.filled_row {
+            // Extend the lower corners past the clip for the flat baseline.
+            let mut container = bounds;
+            container.max.y += fill.top_radius;
+            frame.with_clip(bounds, |ui| {
+                ui.painter
+                    .rect_filled(container, fill.top_radius, fill.background);
+                let bottom =
+                    |h: f32| Rect::from_xywh(bounds.left(), bounds.bottom() - h, bounds.width(), h);
+                ui.painter.rect_filled(bottom(1.), 0., fill.indicator);
+                if focus > 0. {
+                    ui.painter.rect_filled(
+                        bottom(1. + focus),
+                        0.,
+                        fill.focused.alpha_multiply(focus),
+                    );
+                }
+            });
+        } else if focus > 0. {
+            frame.row_outline(bounds, 2., entry.focus.alpha_multiply(focus));
+        }
         let mut title = Self::content_bounds(area);
         let center = title.center().y;
         let y = center + (title.top() + 13.5 - center) * raised;
@@ -169,13 +191,6 @@ impl<'a> TextField<'a> {
             .system_text_ellipsized(title, label, FontId::proportional(size), color);
         area.min.y += 22. * raised;
         area.max.y -= 5. * raised;
-        if focus > 0. {
-            frame.row_outline(
-                bounds,
-                2.,
-                frame.theme.entry_style(false).focus.alpha_multiply(focus),
-            );
-        }
         if disabled {
             frame.draw(self, area);
         } else {

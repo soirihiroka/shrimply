@@ -59,6 +59,6 @@ pub use nori_frame as frame;
 pub use nori_input::{AutoScroll, ControlEvent, Dispatch, Pointer, Progress, Role, ScrollAxes};
 pub use nori_theme::{self as theme, ResolvedTheme, Style};
 pub use scroll_effect::ScrollViewEffects;
-pub use scrollbar::ScrollViewBar;
+pub use scrollbar::{ScrollOverlay, ScrollViewBar};
 pub use text_field::{EditableLabel, TextField};
 pub use toggle::Switch;

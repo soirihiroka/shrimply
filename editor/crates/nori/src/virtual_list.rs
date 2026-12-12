@@ -14,6 +14,7 @@ pub struct VirtualList {
     behavior: ScrollBehavior,
     rebound: Transition,
     release: Option<Instant>,
+    wheel_pull: bool,
 }
 
 impl VirtualList {
@@ -26,6 +27,9 @@ impl VirtualList {
     }
 
     pub fn pull_progress(&self) -> f32 {
+        if self.wheel_pull {
+            return 0.;
+        }
         (self.overscroll() / self.behavior.refresh_threshold.max(1.0)).clamp(0.0, 1.0)
     }
 
@@ -52,11 +56,31 @@ impl VirtualList {
         self.rebound.advance(now, 0.0, self.behavior.rebound)
     }
 
+    /// Standard viewport scrolling never triggers pull-to-refresh.
+    pub fn scroll_view(
+        &mut self,
+        delta: f32,
+        limit: f32,
+        behavior: ScrollBehavior,
+        gesture: bool,
+        programmatic: bool,
+    ) {
+        self.set_scroll_behavior(behavior);
+        if programmatic || limit <= 0. {
+            self.scroll(delta, limit, false);
+        } else if gesture {
+            self.scroll(delta, limit, behavior.overshoot_limit.is_some());
+        } else {
+            self.wheel(delta, limit);
+        }
+    }
+
     /// GTK waits 50ms after the last detent before releasing the edge.
     pub fn wheel(&mut self, delta: f32, max_offset: f32) {
         let edge = self.behavior.overshoot_limit.is_some() && max_offset > 0.;
         self.scroll(delta, max_offset, edge);
         if self.pull != 0. {
+            self.wheel_pull = true;
             self.release = Some(Instant::now() + std::time::Duration::from_millis(50));
         }
     }
@@ -66,6 +90,7 @@ impl VirtualList {
             return;
         }
         self.release = None;
+        self.wheel_pull = false;
         let remaining = self.offset.clamp(0.0, max_offset.max(0.0)) + delta + self.pull;
         self.offset = remaining.clamp(0.0, max_offset.max(0.0));
         self.rebound = Transition::default();

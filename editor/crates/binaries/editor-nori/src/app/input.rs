@@ -26,9 +26,9 @@ impl Dialog {
             .iter()
             .find(|target| Some(target.action) == next)
             .and_then(|target| target.range.as_ref())
-            && let Some(bar) = self.settings_bar
+            && let Some(bar) = self.scrollbar.bounds()
         {
-            let first = (range.end - bar.bounds.height() + 4.).min(range.start);
+            let first = (range.end - bar.height() + 4.).min(range.start);
             self.scroll.offset = self
                 .scroll
                 .offset
@@ -226,18 +226,8 @@ impl App {
             self.window().set_cursor(cursor);
             return;
         }
-        if let Some(dialog) = &mut self.ui.dialog
-            && let Some(origin) = dialog.settings_drag_origin
-        {
-            let position = dialog
-                .settings_bar_transform
-                .inverse()
-                .transform_point2(position);
-            dialog
-                .settings_slider
-                .drag_by(f64::from(position.y - origin), |value| {
-                    dialog.scroll.offset = value as f32
-                });
+        let (bar, scroll) = self.scroll_overlay();
+        if bar.drag(position, scroll) {
             return;
         }
         if self.ui.divider.is_none()
@@ -445,10 +435,7 @@ impl App {
         self.text_release();
         self.ui.pointer.pressed = false;
         self.ui.pointer.position = None;
-        if let Some(dialog) = &mut self.ui.dialog {
-            dialog.settings_drag_origin = None;
-            dialog.settings_slider.end_drag();
-        }
+        self.scroll_overlay().0.end();
         self.end_transport();
         if self.ui.presenter.is_some() {
             return;
@@ -546,6 +533,38 @@ impl App {
             self.step_paint_size(-1);
             return;
         }
+        let source = if native {
+            Some(nori_winit::DragSource::Mouse)
+        } else {
+            self.ui.touch_pointer.map(nori_winit::DragSource::Touch)
+        };
+        // AdwFloatingSheet's dimming widget is itself a GtkWindowHandle.
+        // Give it the same gestures as the title bar, underneath interactive children.
+        if press
+            && self.ui.dropdown.is_none()
+            && self.ui.controls.hit(position).is_none()
+            && (self.ui.controls.window_handle_at(position)
+                || self.ui.dialog.as_ref().is_some_and(|dialog| {
+                    self.appearance().style.sheet_style().drag_backdrop
+                        && dialog
+                            .modal_bounds
+                            .is_some_and(|surface| !surface.contains(position))
+                }))
+        {
+            let config = self.click_settings();
+            let host = self.window_host();
+            match button {
+                MouseButton::Left => {
+                    if !source.is_some_and(|s| host.resize_from_edge(position, s)) {
+                        host.title_press(position, source, config);
+                    }
+                }
+                MouseButton::Right => host.title_action(position, config.right),
+                MouseButton::Middle => host.title_action(position, config.middle),
+                _ => {}
+            }
+            return;
+        }
         if self.graph_mouse(position, button, press) {
             return;
         }
@@ -619,11 +638,6 @@ impl App {
             );
             return;
         }
-        let source = if native {
-            Some(nori_winit::DragSource::Mouse)
-        } else {
-            self.ui.touch_pointer.map(nori_winit::DragSource::Touch)
-        };
         if primary
             && press
             && let Some(source) = source
@@ -632,23 +646,13 @@ impl App {
         {
             return;
         }
-        if primary && let Some(dialog) = &mut self.ui.dialog {
-            if !press && dialog.settings_drag_origin.take().is_some() {
-                dialog.settings_slider.end_drag();
-                return;
-            }
-            let position = dialog
-                .settings_bar_transform
-                .inverse()
-                .transform_point2(position);
-            if press
-                && let Some(bar) = dialog.settings_bar
-                && dialog
-                    .settings_slider
-                    .begin(bar, position, |value| dialog.scroll.offset = value as f32)
-                    == nori::slider::Begin::Drag
-            {
-                dialog.settings_drag_origin = Some(position.y);
+        if primary {
+            let (bar, scroll) = self.scroll_overlay();
+            if if press {
+                bar.begin(position, scroll)
+            } else {
+                bar.end()
+            } {
                 return;
             }
         }
@@ -803,25 +807,7 @@ impl App {
                 Dispatch::Ignored => {}
             }
         }
-        if primary && press && self.ui.controls.window_handle_at(position) {
-            self.window_host()
-                .title_press(position, source, self.click_settings());
-            return;
-        }
-        if let Some(dialog) = &self.ui.dialog {
-            if primary
-                && press
-                && self.appearance().style.sheet_style().drag_backdrop
-                && dialog
-                    .modal_bounds
-                    .is_some_and(|surface| !surface.contains(position))
-            {
-                self.window_host()
-                    .arm_move(position, source, self.click_settings());
-            }
-            return;
-        }
-        if self.ui.presenter.is_some() {
+        if self.ui.dialog.is_some() || self.ui.presenter.is_some() {
             return;
         }
         let double = if primary && press {
@@ -984,16 +970,10 @@ impl App {
         }
         if let Some(dialog) = &self.ui.dialog {
             return vertical(
-                dialog.settings_bar.is_some_and(|bar| {
-                    bar.bounds.contains(
-                        dialog
-                            .settings_bar_transform
-                            .inverse()
-                            .transform_point2(position),
-                    )
-                }) || dialog
-                    .search_region
-                    .is_some_and(|(bounds, limit)| limit > 0. && bounds.contains(position)),
+                dialog.scrollbar.contains(position)
+                    || dialog
+                        .search_region
+                        .is_some_and(|(bounds, limit)| limit > 0. && bounds.contains(position)),
             );
         }
         if let Screen::Launcher(launcher) = &self.screen {
@@ -1120,34 +1100,24 @@ impl App {
             }
             return;
         }
-        if self.ui.dialog.is_some() {
-            let style = self.appearance().style;
+        let style = self.appearance().style;
+        if let Some(dialog) = &mut self.ui.dialog {
             let pulling =
                 self.ui.touch_scroll.owner().is_some() || self.ui.trackpad_origin.is_some();
-            let dialog = self.ui.dialog.as_mut().unwrap();
             if let Some((bounds, maximum)) = dialog.search_region
                 && bounds.contains(position)
             {
                 dialog.search_scroll.scroll(-delta.y, maximum, false);
                 return;
             }
-            let inverse = dialog.settings_bar_transform.inverse();
-            if dialog
-                .settings_bar
-                .is_some_and(|bar| bar.bounds.contains(inverse.transform_point2(position)))
-            {
-                let behavior = style.scroll_behavior();
-                dialog.scroll.set_scroll_behavior(behavior);
-                let limit = dialog.settings_scroll_limit;
-                if self.ui.auto_scroll.is_some() || limit <= 0. {
-                    dialog.scroll.scroll(-delta.y, limit, false);
-                } else if pulling {
-                    dialog
-                        .scroll
-                        .scroll(-delta.y, limit, behavior.overshoot_limit.is_some());
-                } else {
-                    dialog.scroll.wheel(-delta.y, limit);
-                }
+            if dialog.scrollbar.contains(position) {
+                dialog.scroll.scroll_view(
+                    -delta.y,
+                    dialog.settings_scroll_limit,
+                    style.scroll_behavior(),
+                    pulling,
+                    self.ui.auto_scroll.is_some(),
+                );
             }
             return;
         }
@@ -1176,7 +1146,7 @@ impl App {
             }
             return;
         }
-        if self.scroll_panel(position, -delta.y) {
+        if self.scroll_panel(position, -delta.y, false) {
             return;
         }
         let Some(layout) = self.layout() else {
@@ -1365,14 +1335,7 @@ impl App {
                     self.named_field(action)
                         .is_some_and(|field| field.is_read_only() || field.is_multiline())
                 })
-                && !self.ui.dialog.as_ref().is_some_and(|d| {
-                    d.settings_bar.is_some_and(|b| {
-                        nori::slider::hit_test(
-                            b,
-                            d.settings_bar_transform.inverse().transform_point2(point),
-                        )
-                    })
-                })
+                && !self.scroll_overlay().0.hit(point)
             {
                 self.ui.touch_scroll.begin(touch.id, point, now);
                 return;
@@ -1462,6 +1425,7 @@ impl App {
     }
 
     fn end_pull(&mut self, cancelled: bool) {
+        self.inspector_scroll.end_gesture(true);
         if let Some(dialog) = self.ui.dialog.as_mut() {
             dialog.scroll.end_gesture(true);
         }
@@ -1894,7 +1858,7 @@ impl App {
             return;
         }
         if let Some(dialog) = &mut self.ui.dialog
-            && let Some(bar) = dialog.settings_bar
+            && let Some(bar) = dialog.scrollbar.bounds()
             && matches!(key, Key::Named(NamedKey::PageDown | NamedKey::PageUp))
         {
             let direction = if key == Key::Named(NamedKey::PageDown) {
@@ -1902,7 +1866,7 @@ impl App {
             } else {
                 -1.
             };
-            dialog.scroll.offset = (dialog.scroll.offset + bar.bounds.height() * direction * 0.9)
+            dialog.scroll.offset = (dialog.scroll.offset + bar.height() * direction * 0.9)
                 .clamp(0., dialog.settings_scroll_limit);
             return;
         }
@@ -2174,11 +2138,24 @@ impl App {
             return;
         };
         if target.reveal_y != 0. {
-            self.scroll_panel(target.bounds.center(), target.reveal_y);
+            self.scroll_panel(target.bounds.center(), target.reveal_y, true);
         }
     }
 
-    fn scroll_panel(&mut self, position: Vec2, delta: f32) -> bool {
+    fn scroll_overlay(
+        &mut self,
+    ) -> (
+        &mut nori_ui::ScrollOverlay,
+        &mut nori::virtual_list::VirtualList,
+    ) {
+        if let Some(dialog) = &mut self.ui.dialog {
+            (&mut dialog.scrollbar, &mut dialog.scroll)
+        } else {
+            (&mut self.ui.inspector_bar, &mut self.inspector_scroll)
+        }
+    }
+
+    fn scroll_panel(&mut self, position: Vec2, delta: f32, reveal: bool) -> bool {
         if let Screen::Revision(revision) = &mut self.screen {
             return revision.controls.scroll_at(position, delta);
         }
@@ -2190,8 +2167,13 @@ impl App {
             .as_ref()
             .is_some_and(|split| split.split.leading.contains(position))
         {
-            self.inspector_scroll
-                .scroll(delta, self.inspector_limit, false);
+            self.inspector_scroll.scroll_view(
+                delta,
+                self.inspector_limit,
+                self.appearance().style.scroll_behavior(),
+                self.ui.touch_scroll.owner().is_some() || self.ui.trackpad_origin.is_some(),
+                reveal || self.ui.auto_scroll.is_some(),
+            );
             return true;
         }
         if let Screen::Editor(editor) = &mut self.screen {

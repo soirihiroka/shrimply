@@ -258,6 +258,7 @@ pub fn draw(
                         .as_ref()
                         .is_some_and(|d| d.expression.is_some()),
                     inspector_tab: &mut app.inspector_tab,
+                    inspector_bar: &mut app.ui.inspector_bar,
                     inspector_scroll: &mut app.inspector_scroll,
                     inspector_limit: &mut app.inspector_limit,
                 },
@@ -365,15 +366,6 @@ pub fn draw(
                     closed.elapsed() < nori_ui::Theme::dropdown_style(&theme).exit.duration
                 })
             {
-                let option = |index: usize| {
-                    let choice = &popup.choices[index];
-                    nori_ui::DropdownOption {
-                        action: Action::DropdownOption(index),
-                        label: &choice.label,
-                        selected: choice.is_selected(appearance),
-                        disabled: !choice.enabled,
-                    }
-                };
                 let (trigger, arrow) = if let Some(point) = popup.point {
                     let anchor = Rect::from_center_size(point, Vec2::ONE);
                     (anchor, anchor)
@@ -382,26 +374,45 @@ pub fn draw(
                         .dropdown_anchor(popup.anchor)
                         .unwrap_or((anchor, anchor))
                 };
-                let menu = nori_ui::Dropdown::indexed(
-                    popup.choices.len(),
-                    popup.selected,
-                    trigger,
-                    &option,
-                )
-                .arrow_anchor(arrow)
-                .opening_elapsed(popup.opened.elapsed())
-                .exit_elapsed(popup.closed.map(|closed| closed.elapsed()));
-                let menu = if let Some(search) = &popup.search {
-                    menu.searchable(&search.hint, Action::DropdownSearch, Action::ClearSearch)
-                } else {
-                    menu
-                };
+                let selected = popup.selected;
+                let opened = popup.opened.elapsed();
+                let exit = popup.closed.map(|closed| closed.elapsed());
+                let search = popup.search.as_ref().map(|s| s.hint.as_str());
+                let style = theme.dropdown_style();
+                let transition = popup.pages.outgoing(style.page_motion.duration);
+                let choices = &popup.choices;
+                let state = &mut popup.state;
+                fn options<'a>(
+                    items: &'a [crate::app::Choice],
+                    appearance: crate::app::Appearance,
+                ) -> impl Fn(usize) -> nori_ui::DropdownOption<'a, Action> + Copy {
+                    move |index: usize| {
+                        let choice = &items[index];
+                        nori_ui::DropdownOption {
+                            action: Action::DropdownOption(index),
+                            label: &choice.label,
+                            selected: choice.is_selected(appearance),
+                            disabled: !choice.enabled,
+                        }
+                    }
+                }
+                let option = options(choices, appearance);
+                let mut menu =
+                    nori_ui::Dropdown::indexed(choices.len(), selected, trigger, &option)
+                        .arrow_anchor(arrow)
+                        .opening_elapsed(opened)
+                        .exit_elapsed(exit);
+                let previous;
+                if let Some(((items, old), elapsed, forward)) = transition {
+                    previous = options(items, appearance);
+                    menu = menu.slide_from(old, &previous, elapsed, forward);
+                }
+                if let Some(hint) = search {
+                    menu = menu.searchable(hint, Action::DropdownSearch, Action::ClearSearch);
+                }
                 if let Some(space) = popup_space {
-                    if let Err(error) = menu.show_on(
-                        &mut ui,
-                        space.available,
-                        &mut popup.state,
-                        |panel, anchor, arrow| {
+                    if let Err(error) =
+                        menu.show_on(&mut ui, space.available, state, |panel, anchor, arrow| {
                             if (!space.wayland() || panel.max.y + 16. <= size.y)
                                 && panel.min.x >= 0.
                                 && panel.min.y >= 0.
@@ -419,13 +430,13 @@ pub fn draw(
                                 nori_ui::Theme::dropdown_style(&theme),
                             )
                             .map(Some)
-                        },
-                    ) {
+                        })
+                    {
                         tracing::warn!(%error,"Native menu unavailable");
-                        menu.show(&mut ui, content_bounds, &mut popup.state);
+                        menu.show(&mut ui, content_bounds, state);
                     }
                 } else {
-                    menu.show(&mut ui, content_bounds, &mut popup.state);
+                    menu.show(&mut ui, content_bounds, state);
                 }
                 if popup.closed.is_none() {
                     popup_focus = popup

@@ -396,7 +396,7 @@ pub(crate) fn draw_timeline_overscroll(
         ),
         edge,
         distance,
-        Color::<f32>::WHITE,
+        crate::theme::current().view_fg,
     );
 }
 

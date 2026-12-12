@@ -61,6 +61,7 @@ pub(super) fn draw(
     }
     let rows = Rect::from_min_max(vec2(bounds.left(), top), bounds.max);
     if ctx.expression_expanded {
+        *ctx.inspector_bar = Default::default();
         editor.layers.inspector.paint_last(ui, rows.min);
         return;
     }
@@ -107,6 +108,7 @@ pub(super) fn draw(
             let ctx = &mut list;
             editor.document_revision.get();
             ctx.state.focus_regions.clear();
+            ctx.state.scroll_top = 0.;
             let inset = if doc.media_bin().is_some() {
                 12_f32
             } else {
@@ -221,6 +223,7 @@ pub(super) fn draw(
                     );
                     let viewport =
                         Rect::from_min_max(vec2(bounds.left(), content.top()), bounds.max);
+                    ctx.state.scroll_top = viewport.top() - bounds.top();
                     let padding = vec2(inset, if editor.inspection.is_none() { 4. } else { 0. });
                     nori_ui::ScrollView::new(viewport)
                         .padding(padding)
@@ -237,6 +240,14 @@ pub(super) fn draw(
                 }
             }
         },
+    );
+    let mut viewport = rows;
+    viewport.min.y += editor.inspector_state.scroll_top;
+    ctx.inspector_bar.show(
+        ui,
+        viewport,
+        viewport.height() + *ctx.inspector_limit,
+        ctx.inspector_scroll,
     );
 }
 

@@ -1,4 +1,4 @@
-use super::{Action, Button, Icon, Rect, Ui, settings, vec2};
+use super::{Action, Button, Icon, Rect, Ui, vec2};
 use crate::app::{Dialog, fonts::KeyFace};
 use nori_ui::{Label, Modal, Pointer, Role, TextField, button::Radius};
 use shrimply_components_nori::font_grid;
@@ -136,13 +136,6 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 }
             });
             ui.controls.animating |= fonts.loader.is_loading();
-            dialog.settings_bar_transform = ui.surface_transform();
-            dialog.settings_bar = settings::scroll_bar(
-                ui,
-                area,
-                height,
-                &mut dialog.scroll,
-                &mut dialog.settings_slider,
-            );
+            dialog.scrollbar.show(ui, area, height, &mut dialog.scroll);
         });
 }

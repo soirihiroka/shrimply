@@ -174,14 +174,9 @@ pub(super) fn draw(
                     close,
                 );
             });
-            dialog.settings_bar_transform = ui.surface_transform();
-            dialog.settings_bar = super::settings::scroll_bar(
-                ui,
-                viewport,
-                alert.size.y,
-                &mut dialog.scroll,
-                &mut dialog.settings_slider,
-            );
+            dialog
+                .scrollbar
+                .show(ui, viewport, alert.size.y, &mut dialog.scroll);
         });
 }
 
@@ -262,8 +257,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
             );
         });
     });
-    dialog.settings_bar_transform = ui.surface_transform();
-    dialog.settings_bar = settings::scroll_bar(
+    dialog.scrollbar.show(
         ui,
         Rect::from_min_max(
             vec2(panel.left(), viewport.top()),
@@ -271,7 +265,6 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
         ),
         height,
         &mut dialog.scroll,
-        &mut dialog.settings_slider,
     );
     let bottom = panel.bottom() - if inline { 35. } else { 28. };
     if session.reset {

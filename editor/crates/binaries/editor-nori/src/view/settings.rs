@@ -257,7 +257,7 @@ fn navigation(dialog: &mut Dialog, ui: &mut Ui<'_>, bounds: Rect) -> Option<Rect
             }
         });
         if panes.compact {
-            dialog.settings_bar = None;
+            dialog.scrollbar = Default::default();
             return None;
         }
     }
@@ -356,9 +356,6 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
     let focus_order = &mut dialog.focus_order;
     let scroll_limit = &mut dialog.settings_scroll_limit;
     let reveal = dialog.settings_section.take();
-    let bar = &mut dialog.settings_bar;
-    let bar_transform = &mut dialog.settings_bar_transform;
-    let slider = &mut dialog.settings_slider;
     let liquid_glass = ui.theme.style == Style::LiquidGlass;
     let row_height = |row: &SettingRow| match row {
         SettingRow::Tags { height, .. } => *height,
@@ -750,8 +747,9 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
             content,
         );
     }
-    *bar_transform = ui.surface_transform();
-    *bar = scroll_bar(ui, content, height, &mut dialog.scroll, slider);
+    dialog
+        .scrollbar
+        .show(ui, content, height, &mut dialog.scroll);
 }
 
 fn draw_row(
@@ -1120,46 +1118,4 @@ fn draw_controls(
             }
         }
     }
-}
-
-pub(super) fn scroll_bar(
-    ui: &mut Ui<'_>,
-    content: Rect,
-    height: f32,
-    scroll: &mut nori::virtual_list::VirtualList,
-    slider: &mut nori::slider::Lifecycle,
-) -> Option<nori::scrollbar::Scrollbar> {
-    let theme = ui.theme;
-    ui.controls.animating |= scroll.advance_overscroll();
-    if scroll.overscroll() != 0. && height > content.height() {
-        ui.draw(
-            nori_ui::ScrollViewEffects::new(nori_ui::theme::ScrollEffect {
-                overscroll: scroll.overscroll(),
-                pull_progress: 0.,
-                refreshing: false,
-            }),
-            content,
-        );
-    }
-    let bar = (height > content.height()).then(|| nori::scrollbar::Scrollbar {
-        axis: nori::scrollbar::Axis::Vertical,
-        layout: theme.scrollbar_layout(),
-        bounds: content,
-        content_length: f64::from(height),
-        viewport_length: f64::from(content.height()),
-        value: f64::from(scroll.offset()),
-        color: theme.colors.view_fg,
-        outline_color: theme.colors.scrollbar_outline,
-        state: nori::slider::idle_state(),
-    });
-
-    let bar_frame = slider.frame(bar, ui.pointer.position);
-    ui.controls.animating |= bar_frame.animating;
-    if let Some(bar) = bar_frame.scrollbar {
-        ui.draw(
-            nori_ui::ScrollViewBar::new(bar).opacity(bar_frame.opacity),
-            content,
-        );
-    }
-    bar
 }

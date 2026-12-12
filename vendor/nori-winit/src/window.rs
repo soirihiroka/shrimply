@@ -18,6 +18,8 @@ pub struct Titlebar {
     pub double_click: Duration,
     pub drag_threshold: f32,
     pub action: TitleAction,
+    pub middle: TitleAction,
+    pub right: TitleAction,
 }
 impl Titlebar {
     pub fn continues_click(self, elapsed: Duration, delta: Vec2) -> bool {
@@ -30,6 +32,8 @@ impl Default for Titlebar {
             double_click: Duration::from_millis(400),
             drag_threshold: 8.,
             action: TitleAction::Maximize,
+            middle: TitleAction::None,
+            right: TitleAction::Menu,
         }
     }
 }
@@ -575,33 +579,37 @@ impl WindowHost {
             config.continues_click(now.duration_since(last), origin - point)
         }) {
             self.pending_move.set(None);
-            match config.action {
-                TitleAction::Maximize => {
-                    self.apply(Command::Maximize);
-                }
-                TitleAction::Minimize => {
-                    self.apply(Command::Minimize);
-                }
-                TitleAction::Menu => {
-                    self.native
-                        .show_window_menu(winit::dpi::LogicalPosition::new(
-                            point.x + self.inset(),
-                            point.y + self.inset(),
-                        ))
-                }
-                TitleAction::Lower => {
-                    #[cfg(target_os = "linux")]
-                    crate::x11::lower(&self.native);
-                }
-                TitleAction::None => {}
-            }
+            self.title_action(point, config.action);
         } else {
             self.last_title_press.set(Some((now, point)));
             self.arm_move(point, source, config);
         }
     }
 
-    pub fn arm_move(&self, point: Vec2, source: Option<DragSource>, config: Titlebar) {
+    pub fn title_action(&self, point: Vec2, action: TitleAction) {
+        self.last_title_press.set(None);
+        match action {
+            TitleAction::Maximize => {
+                self.apply(Command::Maximize);
+            }
+            TitleAction::Minimize => {
+                self.apply(Command::Minimize);
+            }
+            TitleAction::Menu => self
+                .native
+                .show_window_menu(winit::dpi::LogicalPosition::new(
+                    point.x + self.inset(),
+                    point.y + self.inset(),
+                )),
+            TitleAction::Lower => {
+                #[cfg(target_os = "linux")]
+                crate::x11::lower(&self.native);
+            }
+            TitleAction::None => {}
+        }
+    }
+
+    fn arm_move(&self, point: Vec2, source: Option<DragSource>, config: Titlebar) {
         self.pending_move
             .set(source.map(|source| (point, config.drag_threshold, source)));
     }

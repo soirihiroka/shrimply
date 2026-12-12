@@ -55,6 +55,7 @@ pub struct DropdownState {
     offset: f32,
     row_height: f32,
     rows: usize,
+    visible: std::ops::Range<usize>,
     viewport: f32,
     separator_height: f32,
     sections: Vec<usize>,
@@ -135,9 +136,18 @@ enum Options<'a, A> {
 }
 
 #[derive(Clone, Copy)]
+struct PageSlide<'a, A> {
+    previous: &'a DropdownState,
+    options: Options<'a, A>,
+    elapsed: Duration,
+    forward: bool,
+}
+
+#[derive(Clone, Copy)]
 #[must_use]
 pub struct Dropdown<'a, A> {
     options: Options<'a, A>,
+    slide: Option<PageSlide<'a, A>>,
     count: usize,
     selected: Option<usize>,
     anchor: Rect,
@@ -171,6 +181,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
     fn build(options: Options<'a, A>, count: usize, selected: Option<usize>, anchor: Rect) -> Self {
         Self {
             options,
+            slide: None,
             count,
             selected: selected.filter(|i| *i < count),
             anchor,
@@ -184,6 +195,24 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
     /// Keep a search entry mounted even when its result list is empty.
     pub fn searchable(mut self, placeholder: &'a str, action: A, clear: A) -> Self {
         self.search = Some((placeholder, action, clear));
+        self
+    }
+
+    /// Keep the outgoing page visible during navigation without exposing its
+    /// controls to hit testing, keyboard traversal or accessibility.
+    pub fn slide_from(
+        mut self,
+        previous: &'a DropdownState,
+        option: &'a dyn Fn(usize) -> DropdownOption<'a, A>,
+        elapsed: Duration,
+        forward: bool,
+    ) -> Self {
+        self.slide = Some(PageSlide {
+            previous,
+            options: Options::Indexed(option),
+            elapsed,
+            forward,
+        });
         self
     }
 
@@ -255,10 +284,11 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         } else {
             FontId::body()
         };
-        let option = |index: usize| match self.options {
+        let get = |options: Options<'a, A>, index: usize| match options {
             Options::Slice(options) => options[index],
             Options::Indexed(get) => get(index),
         };
+        let option = |index| get(self.options, index);
         let selected = self.selected.filter(|_| {
             self.search.is_none() && matches!(style.placement, DropdownPlacement::OverSelected)
         });
@@ -309,6 +339,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             end += 1
         }
         let visible = first..end;
+        state.visible = visible.clone();
         if (self.search.is_none() || state.highlighted.is_some())
             && state
                 .highlighted
@@ -331,6 +362,11 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             })
             .fold(state.label_width, f32::max)
             .ceil();
+        // GtkPopoverMenu's stack is homogeneous horizontally. Keep the native
+        // surface stable during the slide and interpolate only the painted panel.
+        if let Some(slide) = self.slide {
+            state.label_width = state.label_width.max(slide.previous.label_width);
+        }
         let natural_width = state.label_width
             + SYMBOL
             + LABEL_GAP
@@ -346,7 +382,18 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         if self.search.is_some() {
             list_height = list_height.max(240_f32.min(room - header - style.padding * 2.));
         }
-        let height = (header + list_height + style.padding * 2.).min(available.height());
+        let slide = self.slide.and_then(|slide| {
+            let (progress, active) = style.page_motion.sample(0., 1., slide.elapsed);
+            frame.controls.animating |= active;
+            active.then_some((slide, progress.clamp(0., 1.) as f32))
+        });
+        let (surface_height, display_height) = if let Some((slide, t)) = slide {
+            let old = slide.previous.viewport.min(room);
+            (old.max(list_height), old + (list_height - old) * t)
+        } else {
+            (list_height, list_height)
+        };
+        let height = (header + surface_height + style.padding * 2.).min(available.height());
         let x = match style.placement {
             DropdownPlacement::BelowCenter => anchor.center().x - width * 0.5,
             DropdownPlacement::BelowStart => anchor.left(),
@@ -394,6 +441,13 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let native = surface(panel, anchor, arrow(panel))?;
         let panel = native.map_or(panel, |(_, actual)| actual);
         let opens_below = panel.center().y >= anchor.center().y;
+        let mut panel = panel;
+        let shrink = (surface_height - display_height).min(panel.height());
+        if opens_below {
+            panel.max.y -= shrink;
+        } else {
+            panel.min.y += shrink;
+        }
         let (opened, opening) = style.motion.sample(
             0.,
             1.,
@@ -418,7 +472,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let transform =
             Affine2::from_scale_angle_translation(Vec2::splat(scale), 0.0, pivot * (1.0 - scale));
         frame.controls.animating |= animating;
-        let paint = |frame: &mut Frame<'_, A, T>| {
+        let mut paint = |frame: &mut Frame<'_, A, T>| {
             frame.controls.modal();
             let canvas = frame.painter.canvas();
             canvas.save();
@@ -463,100 +517,121 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     viewport.min.y = (viewport.top() + header).min(viewport.bottom());
                 }
                 frame.with_clip(viewport, |frame| {
-                    for row_index in visible {
-                        let item = option(row_index);
-                        let slot = Rect::from_xywh(
-                            viewport.left(),
-                            viewport.top() + state.top(row_index) - state.offset,
-                            viewport.width(),
-                            style.row_height,
-                        );
-                        if state.sections.binary_search(&row_index).is_ok() {
-                            let y = slot.top() - (style.separator_height + 1.) * 0.5;
-                            frame.painter.rect_filled(
-                                Rect::from_xywh(slot.left(), y, slot.width(), 1.),
-                                0.,
-                                frame.colors().border,
+                    let draw_page = |frame: &mut Frame<'_, A, T>,
+                                     state: &DropdownState,
+                                     options,
+                                     x: f32| {
+                        for row_index in state.visible.clone() {
+                            let item = get(options, row_index);
+                            let slot = Rect::from_xywh(
+                                viewport.left() + x,
+                                viewport.top() + state.top(row_index) - state.offset,
+                                viewport.width(),
+                                style.row_height,
                             );
+                            if state.sections.binary_search(&row_index).is_ok() {
+                                let y = slot.top() - (style.separator_height + 1.) * 0.5;
+                                frame.painter.rect_filled(
+                                    Rect::from_xywh(slot.left(), y, slot.width(), 1.),
+                                    0.,
+                                    frame.colors().border,
+                                );
+                            }
+                            let submenu = state.submenus.contains(&row_index);
+                            let back = state.back && row_index == 0;
+                            Button::new(item.label, item.action)
+                                .role(crate::Role::ListBoxOption)
+                                .selected(
+                                    item.selected
+                                        || self.search.is_some()
+                                            && state.highlighted == Some(row_index),
+                                )
+                                .disabled(item.disabled)
+                                .radius(Radius::Fixed(style.row_radius))
+                                .draw_with(frame, slot, |painter, bounds, _| {
+                                    let mark = Item::square(SYMBOL);
+                                    let label = Item::stretch(vec2(0., bounds.height()));
+                                    let indicator = if back {
+                                        DropdownIndicator::Leading
+                                    } else if submenu {
+                                        DropdownIndicator::Trailing
+                                    } else {
+                                        style.indicator
+                                    };
+                                    let (label, check) = match indicator {
+                                        DropdownIndicator::Leading => {
+                                            let [check, label] =
+                                                row(bounds, LABEL_GAP, [mark, label]);
+                                            (label, check)
+                                        }
+                                        DropdownIndicator::Trailing => {
+                                            let [label, check] =
+                                                row(bounds, LABEL_GAP, [label, mark]);
+                                            (label, check)
+                                        }
+                                        DropdownIndicator::AfterLabel => {
+                                            let width = font.width(item.label).ceil().min(
+                                                (bounds.width() - SYMBOL - LABEL_GAP).max(0.0),
+                                            );
+                                            let [label, check] = row(
+                                                bounds,
+                                                LABEL_GAP,
+                                                [Item::fixed(vec2(width, bounds.height())), mark],
+                                            );
+                                            (label, check)
+                                        }
+                                    };
+                                    let foreground = style
+                                        .foreground
+                                        .alpha_multiply(if item.disabled { 0.5 } else { 1.0 });
+                                    let mut label = label;
+                                    if let Some(shortcut) = state.accelerators.get(&row_index) {
+                                        let width = font.width(shortcut).ceil();
+                                        let x = bounds.right() - width;
+                                        if x > label.left() + LABEL_GAP + SYMBOL {
+                                            label.max.x = x - LABEL_GAP;
+                                            painter.system_text_ellipsized(
+                                                Rect::from_xywh(
+                                                    x,
+                                                    bounds.top(),
+                                                    width,
+                                                    bounds.height(),
+                                                ),
+                                                shortcut,
+                                                font,
+                                                foreground.alpha_multiply(0.55),
+                                            );
+                                        }
+                                    }
+                                    painter.system_text_ellipsized(
+                                        label, item.label, font, foreground,
+                                    );
+                                    let symbol = if back {
+                                        Some("go-previous-symbolic")
+                                    } else if submenu {
+                                        Some("go-next-symbolic")
+                                    } else {
+                                        item.selected.then_some("object-select-symbolic")
+                                    };
+                                    if let Some(symbol) = symbol {
+                                        icon(painter, symbol, check, foreground);
+                                    }
+                                });
                         }
-                        let submenu = state.submenus.contains(&row_index);
-                        let back = state.back && row_index == 0;
-                        Button::new(item.label, item.action)
-                            .role(crate::Role::ListBoxOption)
-                            .selected(
-                                item.selected
-                                    || self.search.is_some()
-                                        && state.highlighted == Some(row_index),
-                            )
-                            .disabled(item.disabled)
-                            .radius(Radius::Fixed(style.row_radius))
-                            .draw_with(frame, slot, |painter, bounds, _| {
-                                let mark = Item::square(SYMBOL);
-                                let label = Item::stretch(vec2(0., bounds.height()));
-                                let indicator = if back {
-                                    DropdownIndicator::Leading
-                                } else if submenu {
-                                    DropdownIndicator::Trailing
-                                } else {
-                                    style.indicator
-                                };
-                                let (label, check) = match indicator {
-                                    DropdownIndicator::Leading => {
-                                        let [check, label] = row(bounds, LABEL_GAP, [mark, label]);
-                                        (label, check)
-                                    }
-                                    DropdownIndicator::Trailing => {
-                                        let [label, check] = row(bounds, LABEL_GAP, [label, mark]);
-                                        (label, check)
-                                    }
-                                    DropdownIndicator::AfterLabel => {
-                                        let width = font
-                                            .width(item.label)
-                                            .ceil()
-                                            .min((bounds.width() - SYMBOL - LABEL_GAP).max(0.0));
-                                        let [label, check] = row(
-                                            bounds,
-                                            LABEL_GAP,
-                                            [Item::fixed(vec2(width, bounds.height())), mark],
-                                        );
-                                        (label, check)
-                                    }
-                                };
-                                let foreground = style
-                                    .foreground
-                                    .alpha_multiply(if item.disabled { 0.5 } else { 1.0 });
-                                let mut label = label;
-                                if let Some(shortcut) = state.accelerators.get(&row_index) {
-                                    let width = font.width(shortcut).ceil();
-                                    let x = bounds.right() - width;
-                                    if x > label.left() + LABEL_GAP + SYMBOL {
-                                        label.max.x = x - LABEL_GAP;
-                                        painter.system_text_ellipsized(
-                                            Rect::from_xywh(
-                                                x,
-                                                bounds.top(),
-                                                width,
-                                                bounds.height(),
-                                            ),
-                                            shortcut,
-                                            font,
-                                            foreground.alpha_multiply(0.55),
-                                        );
-                                    }
-                                }
-                                painter.system_text_ellipsized(label, item.label, font, foreground);
-                                let symbol = if back {
-                                    Some("go-previous-symbolic")
-                                } else if submenu {
-                                    Some("go-next-symbolic")
-                                } else {
-                                    item.selected.then_some("object-select-symbolic")
-                                };
-                                if let Some(symbol) = symbol {
-                                    icon(painter, symbol, check, foreground);
-                                }
-                            });
+                    };
+                    let mut x = 0.;
+                    if let Some((slide, t)) = slide {
+                        let travel = if slide.forward {
+                            viewport.width()
+                        } else {
+                            -viewport.width()
+                        };
+                        x = (travel * (1. - t)).round();
+                        frame.without_input(|frame| {
+                            draw_page(frame, slide.previous, slide.options, x - travel)
+                        });
                     }
+                    draw_page(frame, state, self.options, x);
                 });
             });
             if progress < 1.0 {

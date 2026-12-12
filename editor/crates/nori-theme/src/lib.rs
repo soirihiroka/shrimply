@@ -201,6 +201,7 @@ pub struct DropdownStyle {
     pub radius: f32,
     pub row_radius: f32,
     pub separator_height: f32,
+    pub page_motion: Timing,
     pub shadows: &'static [(f32, f32, f32, f32)],
     pub padding: f32,
     pub gap: f32,
@@ -249,6 +250,11 @@ impl DropdownStyle {
             radius: 4.0,
             row_radius: 4.0,
             separator_height: 9.,
+            // GtkPopoverMenu uses GtkStack's slide-left-right transition.
+            page_motion: Timing {
+                duration: Duration::from_millis(200),
+                easing: panko_interpolation::ease_out_cubic,
+            },
             shadows: &[(0., 2., 5., 0.24)],
             padding: 4.0,
             gap: 4.0,
@@ -305,7 +311,16 @@ pub enum Shape {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+pub struct FilledField {
+    pub background: Color,
+    pub indicator: Color,
+    pub focused: Color,
+    pub top_radius: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct EntryStyle {
+    pub filled_row: Option<FilledField>,
     pub shape: Shape,
     pub background: Color,
     pub border: Color,
@@ -318,6 +333,7 @@ pub struct EntryStyle {
 impl EntryStyle {
     pub fn from_palette(colors: Palette) -> Self {
         Self {
+            filled_row: None,
             shape: Shape::Rounded(colors.corner_radius),
             background: colors.panel,
             border: if colors.bordered_surfaces {

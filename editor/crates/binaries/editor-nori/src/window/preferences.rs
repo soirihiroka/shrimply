@@ -120,14 +120,17 @@ impl Preferences {
             self.titlebar.drag_threshold = px as f32;
         }
         use nori_winit::TitleAction;
-        self.titlebar.action = match string(&wm, "action-double-click-titlebar").as_deref() {
-            None => TitleAction::Maximize,
+        let action = |key, fallback| match string(&wm, key).as_deref() {
+            None => fallback,
             Some(s) if s.starts_with("toggle-maximize") => TitleAction::Maximize,
             Some("minimize") => TitleAction::Minimize,
             Some("menu") => TitleAction::Menu,
             Some("lower") => TitleAction::Lower,
             _ => TitleAction::None,
         };
+        self.titlebar.action = action("action-double-click-titlebar", self.titlebar.action);
+        self.titlebar.middle = action("action-middle-click-titlebar", self.titlebar.middle);
+        self.titlebar.right = action("action-right-click-titlebar", self.titlebar.right);
         self.buttons = WindowButtons::from_layout(layout.as_deref().unwrap_or(":close"));
         self.dark = match interface("color-scheme").as_deref() {
             Some("prefer-dark") => Some(true),

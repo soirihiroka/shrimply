@@ -1,6 +1,110 @@
 use crate::{Component, Frame, Theme, canvas::Rect};
 pub use nori::scrollbar::{Axis, Scrollbar, ScrollbarState};
 
+/// Persistent vertical scrollbar. Draw after the scrollable layer so fading,
+/// edge feedback and thumb hover can reuse the layer's recorded contents.
+#[derive(Default)]
+pub struct ScrollOverlay {
+    bar: Option<Scrollbar>,
+    transform: panko::Affine2,
+    slider: nori::slider::Lifecycle,
+    origin: Option<f32>,
+}
+
+impl ScrollOverlay {
+    pub fn bounds(&self) -> Option<Rect> {
+        self.bar.map(|bar| bar.bounds)
+    }
+    fn local(&self, point: panko::Vec2) -> panko::Vec2 {
+        self.transform.inverse().transform_point2(point)
+    }
+    pub fn contains(&self, point: panko::Vec2) -> bool {
+        self.bar
+            .is_some_and(|bar| bar.bounds.contains(self.local(point)))
+    }
+    pub fn hit(&self, point: panko::Vec2) -> bool {
+        self.bar
+            .is_some_and(|bar| nori::slider::hit_test(bar, self.local(point)))
+    }
+    pub fn begin(
+        &mut self,
+        point: panko::Vec2,
+        scroll: &mut nori::virtual_list::VirtualList,
+    ) -> bool {
+        let Some(bar) = self.bar else { return false };
+        let local = self.local(point);
+        if self.slider.begin(bar, local, |v| scroll.offset = v as f32) != nori::slider::Begin::Drag
+        {
+            return false;
+        }
+        scroll.scroll(0., (bar.content_length - bar.viewport_length) as f32, false);
+        self.origin = Some(local.y);
+        true
+    }
+    pub fn drag(
+        &mut self,
+        point: panko::Vec2,
+        scroll: &mut nori::virtual_list::VirtualList,
+    ) -> bool {
+        let Some(origin) = self.origin else {
+            return false;
+        };
+        let delta = self.local(point).y - origin;
+        self.slider
+            .drag_by(f64::from(delta), |v| scroll.offset = v as f32);
+        true
+    }
+    pub fn end(&mut self) -> bool {
+        self.slider.end_drag();
+        self.origin.take().is_some()
+    }
+
+    pub fn show<A: Copy + Eq + std::hash::Hash, T: Theme>(
+        &mut self,
+        ui: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        height: f32,
+        scroll: &mut nori::virtual_list::VirtualList,
+    ) {
+        self.transform = ui.surface_transform();
+        if height <= bounds.height() || bounds.height() <= 0. {
+            *self = Self::default();
+            return;
+        }
+        ui.controls.animating |= scroll.advance_overscroll();
+        if scroll.overscroll() != 0. {
+            ui.draw(
+                crate::ScrollViewEffects::new(nori_theme::ScrollEffect {
+                    overscroll: scroll.overscroll(),
+                    pull_progress: 0.,
+                    refreshing: false,
+                }),
+                bounds,
+            );
+        }
+        let style = ui.theme.scrollbar_style(0., false);
+        self.bar = Some(Scrollbar {
+            axis: Axis::Vertical,
+            layout: ui.theme.scrollbar_layout(),
+            bounds,
+            content_length: height.into(),
+            viewport_length: bounds.height().into(),
+            value: scroll.offset().into(),
+            color: style.thumb,
+            outline_color: style.outline,
+            state: nori::slider::idle_state(),
+        });
+        let frame = self.slider.frame(self.bar, ui.pointer.position);
+        ui.controls.animating |= frame.animating;
+        if let Some(at) = self.slider.fade_deadline() {
+            ui.controls.redraw_at(at);
+        }
+        if let Some(bar) = frame.scrollbar {
+            ui.draw(ScrollViewBar::new(bar).opacity(frame.opacity), bounds);
+        }
+    }
+}
+
 #[must_use]
 pub struct ScrollViewBar {
     scrollbar: Scrollbar,

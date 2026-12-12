@@ -14,12 +14,7 @@ impl WindowState {
             .is_some_and(|dialog| dialog.picker.is_some())
     }
     pub(super) fn deadline(&self) -> Option<Instant> {
-        self.dialog
-            .as_ref()
-            .and_then(|dialog| dialog.settings_slider.fade_deadline())
-            .into_iter()
-            .chain(self.controls.next_redraw())
-            .min()
+        self.controls.next_redraw()
     }
 }
 

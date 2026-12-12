@@ -353,11 +353,7 @@ impl App {
                 if let ChoiceAction::Run(Command::About(target)) = choice.action {
                     let result = match target {
                         About::Version => crate::window::clipboard::copy(launcher::about_version()),
-                        About::Link(url) => system_opener()
-                            .arg(url)
-                            .spawn()
-                            .map(drop)
-                            .map_err(|e| e.to_string()),
+                        About::Link(url) => open_external(url),
                         page => {
                             let mut next = if page == About::Overview {
                                 *dialog.previous_page.take().expect("About overview")
@@ -975,7 +971,7 @@ impl App {
                     .map_err(|e| format!("{}: {e}", path.display()))?;
                 crate::window::clipboard::copy(&text)?;
             }
-            Command::ShowDump(path) => self.show_media_folder(&path),
+            Command::ShowDump(path) => open_external(path)?,
             Command::Speed => {
                 let percentage = input
                     .unwrap_or_default()
@@ -1366,6 +1362,14 @@ fn context_supported(action: ContextMenuAction) -> bool {
             | ContextMenuAction::RecordVideo
             | ContextMenuAction::SelectRecordingSource(_)
     )
+}
+
+fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
+    system_opener()
+        .arg(target)
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 fn system_opener() -> std::process::Command {

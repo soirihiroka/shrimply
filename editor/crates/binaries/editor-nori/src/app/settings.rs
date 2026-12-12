@@ -336,6 +336,14 @@ impl App {
             else {
                 return false;
             };
+            if !self
+                .ui
+                .pointer
+                .position
+                .is_some_and(|point| target.hover_bounds.contains(point))
+            {
+                return false;
+            }
             Some(target.hover_bounds)
         } else {
             None

@@ -123,6 +123,18 @@ impl crate::Theme for ResolvedTheme {
         use crate::{EntryStyle, Shape};
         let mut entry = EntryStyle::from_palette(self.palette());
         entry.focus = self.entry_focus;
+        // AndroidX FilledTextFieldTokens. The container is square at the
+        // indicator edge, independent of a preferences group's corner shape.
+        if let Some(roles) = self.material
+            && !search
+        {
+            entry.filled_row = Some(crate::FilledField {
+                background: roles.surface_container_highest,
+                indicator: roles.on_surface_variant,
+                focused: roles.primary,
+                top_radius: 4.,
+            });
+        }
         match self.style {
             Style::Adwaita => {
                 entry.shape = Shape::Rounded(self.button_appearance.radius);
@@ -236,7 +248,7 @@ impl crate::Theme for ResolvedTheme {
                 style.border = Color::TRANSPARENT;
                 style.radius = 4.0;
                 style.padding = 8.0;
-                style.row_height = 48.0;
+                style.row_height = 40.0;
                 style.gap = 0.0;
                 style.placement = crate::DropdownPlacement::BelowStart;
                 style.match_trigger_width = true;

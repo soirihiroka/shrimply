@@ -66,6 +66,7 @@ pub(super) struct Context<'a> {
     pub expression_expanded: bool,
     pub inspector_tab: &'a mut usize,
     pub inspector_scroll: &'a mut nori::virtual_list::VirtualList,
+    pub inspector_bar: &'a mut nori_ui::ScrollOverlay,
     pub inspector_limit: &'a mut f32,
 }
 
@@ -133,6 +134,8 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
         });
 
         ctx.nodes.push(("inspector", "panel", panes.split.leading));
+    } else {
+        *ctx.inspector_bar = Default::default();
     }
     if layout.timeline.is_some() {
         if let Some(bounds) = layout.track_toolbar {
