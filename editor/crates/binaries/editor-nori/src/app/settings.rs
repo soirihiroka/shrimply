@@ -130,6 +130,7 @@ impl Choice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Category(PreferencePage),
+    CreateProject,
     Export,
     Shortcuts(&'static str),
     Properties(&'static str),
@@ -154,6 +155,7 @@ impl Page {
             Self::Theme => "window-style",
             Self::ColorScheme => "color-scheme",
             Self::Search => "search-settings",
+            Self::CreateProject => "create-project",
             Self::Export => "export",
         }
     }
@@ -319,7 +321,7 @@ impl App {
                 self.open_settings_dropdown(page, choices);
                 return;
             }
-            Page::Export => unreachable!("export has no sidebar"),
+            Page::CreateProject | Page::Export => unreachable!("standalone panel has no sidebar"),
             Page::Search => {
                 self.toggle_settings_search();
                 return;
@@ -403,16 +405,25 @@ impl App {
             axis,
         ))) = &dialog.choices[index].action
         {
-            if let Some(value) = parse_fraction(field.text().trim())
-                && let Screen::Editor(editor) = &self.screen
-            {
+            let Some(value) = parse_fraction(field.text().trim()) else {
+                return;
+            };
+            let value = value + panko_core::fraction_from_integer(step);
+            if let Some(draft) = dialog.creation.as_mut() {
+                let dimensions = property.edited_vector(*axis, draft.locked, value);
+                let width = dimensions[0].round() as u32;
+                let height = dimensions[1].round() as u32;
+                if (width, height) == (draft.settings.width, draft.settings.height) {
+                    return;
+                }
+                if let Err(error) = draft.settings.stage_dimensions(width, height) {
+                    self.report(error);
+                } else {
+                    dialog.mount_creation();
+                }
+            } else if let Screen::Editor(editor) = &self.screen {
                 let locked = dialog.properties().expect("project properties").locked;
-                if let Err(error) = property.set_number(
-                    &editor.inspector,
-                    *axis,
-                    locked,
-                    value + panko_core::fraction_from_integer(step),
-                ) {
+                if let Err(error) = property.set_number(&editor.inspector, *axis, locked, value) {
                     self.report(error);
                 } else {
                     self.refresh_project_settings();

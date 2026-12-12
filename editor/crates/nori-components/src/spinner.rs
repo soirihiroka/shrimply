@@ -10,6 +10,12 @@ use super::canvas::{Color, Rect, ika_rect};
 /// Indeterminate activity that only requests animation while mounted.
 pub struct Spinner(pub Duration);
 
+impl Default for Spinner {
+    fn default() -> Self {
+        Self(crate::math::activity_elapsed())
+    }
+}
+
 impl<A, T: crate::Theme> crate::Component<A, T> for Spinner {
     fn draw(self, frame: &mut crate::Frame<'_, A, T>, bounds: Rect) {
         frame.controls.animating = true;

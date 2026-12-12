@@ -53,7 +53,9 @@ impl Graphs {
 
 impl Property {
     pub(super) fn same_control(&self, other: &Self) -> bool {
-        self.target == other.target && same_graph_control(&self.control, &other.control)
+        self.target == other.target
+            && same_graph_control(&self.control, &other.control)
+            && self.control.speech == other.control.speech
     }
 }
 

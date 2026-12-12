@@ -4,12 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-reqwest = { workspace = true, features = ["default", "blocking"] }
-rmp-serde.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_bytes.workspace = true
 shrimply-asset = { workspace = true }
 panko-core = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { workspace = true, features = ["default", "blocking"] }
+rmp-serde.workspace = true
+serde_bytes.workspace = true
 shrimply-compute-client = { workspace = true }
 tempfile.workspace = true
 tracing.workspace = true

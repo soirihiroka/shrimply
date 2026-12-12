@@ -26,6 +26,20 @@ impl Dialog {
             || matches!(action, Action::Choice(i) if self.panel.as_ref().is_some_and(|p| i < p.pages.len()))
     }
 
+    fn scroll_target(
+        &mut self,
+        sidebar: bool,
+    ) -> (
+        &mut nori_ui::ScrollOverlay,
+        &mut nori::virtual_list::VirtualList,
+    ) {
+        if sidebar {
+            (&mut self.search_bar, &mut self.search_scroll)
+        } else {
+            (&mut self.scrollbar, &mut self.scroll)
+        }
+    }
+
     fn reveal_focus(&mut self, next: Option<Action>) {
         let Some(target) = self
             .focus_order
@@ -34,14 +48,10 @@ impl Dialog {
         else {
             return;
         };
-        let Some(range) = target.range.as_ref() else {
+        let Some(range) = target.range.clone() else {
             return;
         };
-        let (scroll, bar) = if self.sidebar_action(target.action) {
-            (&mut self.search_scroll, &self.search_bar)
-        } else {
-            (&mut self.scroll, &self.scrollbar)
-        };
+        let (bar, scroll) = self.scroll_target(self.sidebar_action(target.action));
         if let Some(bounds) = bar.bounds() {
             let first = (range.end - bounds.height()).min(range.start);
             scroll.offset = scroll
@@ -768,23 +778,21 @@ impl App {
             }
         }
         if primary {
-            if press
-                && self
-                    .ui
-                    .dialog
-                    .as_ref()
-                    .is_some_and(|d| d.number_edit.is_some())
-                && self.text_hit(position).is_none()
-            {
-                self.finish_number_edit(0);
-            }
-            if press && let Some(action @ Action::Choice(_)) = self.ui.controls.hit(position) {
-                self.begin_number_edit(action, true);
-            }
-            if press && self.text_press(position) {
-                return;
-            }
-            if !press {
+            if press {
+                let hit = self.ui.controls.hit(position);
+                if let Some((index, _)) =
+                    self.ui.dialog.as_ref().and_then(|d| d.number_edit.as_ref())
+                    && hit != Some(Action::Choice(*index))
+                {
+                    self.finish_number_edit(0);
+                }
+                if let Some(action @ Action::Choice(_)) = hit {
+                    self.begin_number_edit(action, true);
+                }
+                if self.text_press(position) {
+                    return;
+                }
+            } else {
                 self.drag_picker(position);
             }
             match self.ui.controls.dispatch(control_event) {
@@ -936,6 +944,10 @@ impl App {
         }
         if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
             let point = position - tracks.min;
+            if press && button == MouseButton::Middle && !editor.timeline.can_pan_at(point) {
+                // Fixed track controls consume middle clicks without a grab or autoscroll.
+                return Dispatch::Handled;
+            }
             if press {
                 editor.surface.clear_text_selection();
                 self.pane_focus = Some(Pane::Timeline);
@@ -1162,11 +1174,7 @@ impl App {
         let style = self.appearance().style;
         if let Some(dialog) = &mut self.ui.dialog {
             let pulling = self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some();
-            let (bar, scroll) = if dialog.search_bar.contains(position) {
-                (&dialog.search_bar, &mut dialog.search_scroll)
-            } else {
-                (&dialog.scrollbar, &mut dialog.scroll)
-            };
+            let (bar, scroll) = dialog.scroll_target(dialog.search_bar.contains(position));
             if bar.contains(position) {
                 scroll.scroll_view(
                     -delta.y,
@@ -1495,6 +1503,7 @@ impl App {
         self.inspector_scroll.end_gesture(true);
         if let Some(dialog) = self.ui.dialog.as_mut() {
             dialog.scroll.end_gesture(true);
+            dialog.search_scroll.end_gesture(true);
         }
         if let Screen::Launcher(launcher) = &mut self.screen
             && launcher.projects.end_gesture(cancelled)
@@ -1571,6 +1580,17 @@ impl App {
                 true
             }
         }
+    }
+
+    fn application_shortcut(&mut self, command: Command, event_loop: &ActiveEventLoop) -> bool {
+        match command {
+            Command::NewProject => self.activate(Action::NewProject, event_loop),
+            Command::OpenProject => self.activate(Action::OpenProject, event_loop),
+            Command::Preferences => self.activate(Action::Settings, event_loop),
+            Command::Shortcuts => self.project_action(project_menu::Action::Shortcuts, event_loop),
+            _ => return false,
+        }
+        true
     }
 
     pub(super) fn key(
@@ -1864,19 +1884,14 @@ impl App {
         }
         if self.ui.dialog.is_none() && matches!(self.screen, Screen::Launcher(_)) {
             if let Some(chord) = shortcut(&key, self.ui.modifiers, self.primary())
-                && let Some(command @ (Command::Shortcuts | Command::Preferences)) =
-                    shortcuts::resolve_in_focus(
-                        &self.preferences,
-                        Focus::Editor,
-                        settings::PLATFORM,
-                        chord,
-                    )
+                && let Some(command) = shortcuts::resolve_in_focus(
+                    &self.preferences,
+                    Focus::Editor,
+                    settings::PLATFORM,
+                    chord,
+                )
+                && self.application_shortcut(command, event_loop)
             {
-                if matches!(command, Command::Shortcuts) {
-                    self.project_action(project_menu::Action::Shortcuts, event_loop);
-                } else {
-                    self.activate(Action::Settings, event_loop);
-                }
                 return;
             }
             if key == Key::Named(NamedKey::F5) {
@@ -1936,17 +1951,14 @@ impl App {
         if let Some(dialog) = &mut self.ui.dialog
             && matches!(key, Key::Named(NamedKey::PageDown | NamedKey::PageUp))
         {
-            let sidebar = dialog.navigation == nori_ui::NavigationPage::Sidebar
-                || self
-                    .ui
-                    .controls
-                    .focused()
-                    .is_some_and(|a| a == Action::Entry || dialog.sidebar_action(a));
-            let (bar, scroll) = if sidebar {
-                (&dialog.search_bar, &mut dialog.search_scroll)
-            } else {
-                (&dialog.scrollbar, &mut dialog.scroll)
-            };
+            let sidebar = dialog.search_bar.bounds().is_some()
+                && (dialog.navigation == nori_ui::NavigationPage::Sidebar
+                    || self
+                        .ui
+                        .controls
+                        .focused()
+                        .is_some_and(|a| a == Action::Entry || dialog.sidebar_action(a)));
+            let (bar, scroll) = dialog.scroll_target(sidebar);
             if let Some(bounds) = bar.bounds() {
                 let direction = if key == Key::Named(NamedKey::PageDown) {
                     1.
@@ -2103,8 +2115,13 @@ impl App {
             return;
         };
         let action = match command {
-            Command::NewProject => Action::NewProject,
-            Command::OpenProject => Action::OpenProject,
+            Command::NewProject
+            | Command::OpenProject
+            | Command::Preferences
+            | Command::Shortcuts => {
+                self.application_shortcut(command, event_loop);
+                return;
+            }
             Command::Save => {
                 self.project_action(project_menu::Action::Save, event_loop);
                 return;
@@ -2125,11 +2142,6 @@ impl App {
                 return;
             }
             Command::Export => Action::Export,
-            Command::Preferences => Action::Settings,
-            Command::Shortcuts => {
-                self.project_action(project_menu::Action::Shortcuts, event_loop);
-                return;
-            }
             Command::Inspector => Action::Inspector,
             Command::Timeline => Action::Timeline,
             Command::Fullscreen => Action::Fullscreen,
@@ -2239,10 +2251,9 @@ impl App {
         &mut nori::virtual_list::VirtualList,
     ) {
         if let Some(dialog) = &mut self.ui.dialog {
-            if dialog.search_bar.dragging() || point.is_some_and(|p| dialog.search_bar.hit(p)) {
-                return (&mut dialog.search_bar, &mut dialog.search_scroll);
-            }
-            (&mut dialog.scrollbar, &mut dialog.scroll)
+            dialog.scroll_target(
+                dialog.search_bar.dragging() || point.is_some_and(|p| dialog.search_bar.hit(p)),
+            )
         } else {
             (&mut self.ui.inspector_bar, &mut self.inspector_scroll)
         }

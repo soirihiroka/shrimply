@@ -5,6 +5,7 @@ use std::sync::{OnceLock, RwLock};
     target_os = "linux",
     target_os = "macos",
     target_os = "android",
+    target_arch = "wasm32",
     windows
 )))]
 compile_error!("shrimply-path-core supports only Linux, macOS, Windows, and Android");
@@ -38,6 +39,7 @@ const MACOS_APPLICATION_DIRECTORY: &str = "Shrimply Debug";
 #[cfg(all(target_os = "macos", not(debug_assertions)))]
 const MACOS_APPLICATION_DIRECTORY: &str = "Shrimply";
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cached::proc_macro::cached]
 pub fn config_directory() -> PathBuf {
     #[cfg(target_os = "android")]
@@ -66,6 +68,7 @@ pub fn config_directory() -> PathBuf {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cached::proc_macro::cached]
 pub fn cache_directory() -> Result<PathBuf, String> {
     #[cfg(target_os = "android")]
@@ -123,12 +126,15 @@ pub fn project_directory() -> PathBuf {
     project_directory_for(&active_project_path())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn remote_sessions_directory() -> PathBuf {
     config_directory().join("project-sessions")
 }
 
 pub fn project_directory_for(target: &Path) -> PathBuf {
+    #[cfg(not(target_arch = "wasm32"))]
     let sessions = remote_sessions_directory();
+    #[cfg(not(target_arch = "wasm32"))]
     if let Ok(relative) = target.strip_prefix(&sessions).or_else(|error| {
         sessions
             .canonicalize()

@@ -11,12 +11,9 @@ use nori_ui::{
     layout::{Item, column, row, row_content, stack},
 };
 use panko::Vec2;
+use shrimply_components_core::layout::category_dialog as category;
 use shrimply_components_nori::theme::Style;
 
-// CategoryDialog's AdwNavigationSplitView and its max-width breakpoint.
-const SIDEBAR_MIN: f32 = 210.;
-const SIDEBAR_MAX: f32 = 244.;
-const COLLAPSE_WIDTH: f32 = 550.;
 const NAV_GAP: f32 = 2.0;
 const ROW: f32 = 52.;
 
@@ -26,18 +23,34 @@ const GROUP_SPACING: f32 = 24.0;
 const GROUP_TITLE_GAP: f32 = 6.0;
 const ICON_TARGET: f32 = 30.0;
 
-fn row_height(theme: shrimply_components_nori::theme::Theme, row: &SettingRow) -> f32 {
+// GTK project creation uses a vertical box of labelled controls, 12px apart.
+fn panel_group(theme: shrimply_components_nori::theme::Theme, form: bool) -> nori_ui::RowGroup {
+    if form {
+        nori_ui::RowGroup::spaced(12.)
+    } else {
+        nori_ui::RowGroup::new(&theme)
+    }
+}
+
+fn row_height(theme: shrimply_components_nori::theme::Theme, row: &SettingRow, form: bool) -> f32 {
+    let base = if form {
+        theme.sheet_style().control_height
+    } else {
+        ROW
+    };
     match row {
-        SettingRow::Tags { height, .. } => *height,
+        SettingRow::Entry { height, .. } => height.max(base),
+        SettingRow::Dimensions { label_height, .. } => base + label_height,
         SettingRow::Detail { layout, .. } => layout.height,
         SettingRow::Artwork(_) => shrimply_inspector_core::info::ARTWORK_PREVIEW_HEIGHT as f32,
+        SettingRow::Footer(_) if form => 44.,
         SettingRow::Footer(_) => theme.sheet_style().control_height,
         SettingRow::Add(_) => 40.,
         SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
         SettingRow::Setting { subtitle, .. } if subtitle.is_empty() => {
             theme.sheet_style().row_height
         }
-        _ => ROW,
+        _ => base,
     }
 }
 
@@ -75,10 +88,11 @@ pub(crate) fn draw(
         .panel
         .as_ref()
         .filter(|p| p.category == crate::app::settings::Page::Export);
-    let size = if let Some(panel) = export {
+    let form = dialog.creation.is_some();
+    let size = if let Some(panel) = export.or_else(|| dialog.panel.as_ref().filter(|_| form)) {
         // AdwPreferencesPage propagates natural height. The modal constrains
         // that request to the space available inside the window margins.
-        let group = nori_ui::RowGroup::new(&ui.theme);
+        let group = panel_group(ui.theme, form);
         let rows = panel
             .groups
             .iter()
@@ -86,13 +100,13 @@ pub(crate) fn draw(
                 let (title, gap) =
                     group_heading(style.control_height, g, ui.theme.style == Style::Adwaita);
                 let extent = group
-                    .layout(&g.rows, |row| row_height(ui.theme, row))
+                    .layout(&g.rows, |row| row_height(ui.theme, row, form))
                     .last()
                     .map_or(0., |(_, range)| range.end);
                 title + gap + extent
             })
             .sum::<f32>();
-        let footer = if style.actions_in_header {
+        let footer = if style.actions_in_header || form {
             0.
         } else {
             style.footer.height
@@ -103,13 +117,13 @@ pub(crate) fn draw(
             + rows
             + GROUP_SPACING * panel.groups.len().saturating_sub(1) as f32;
         let height = height.min(style.form_max_height.unwrap_or(parent.height()));
-        vec2(640., height)
+        vec2(if form { 520. } else { 640. }, height)
     } else if config {
         vec2(540., 550.)
     } else if standalone {
         vec2(640., 620.)
     } else {
-        vec2(880., 620.)
+        vec2(category::WIDTH as f32, category::HEIGHT as f32)
     };
     let export = export.is_some();
     Modal::new(size)
@@ -118,8 +132,8 @@ pub(crate) fn draw(
         .opening_elapsed(dialog.opened_at.elapsed())
         .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
         .show(ui, parent, pointer, |ui, bounds| {
+            dialog.modal_bounds = Some(ui.surface_bounds(bounds));
             if standalone {
-                dialog.modal_bounds = Some(ui.surface_bounds(bounds));
                 use nori_ui::SheetResponse;
                 let response = if export {
                     let index = dialog.choices.len() - 1;
@@ -137,21 +151,41 @@ pub(crate) fn draw(
                 nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
                 draw_page(dialog, ui, sheet.content, appearance);
             } else {
-                dialog.modal_bounds = Some(ui.surface_bounds(bounds));
                 let mut slide = std::mem::take(&mut dialog.slide);
                 let mut page = dialog.navigation;
-                nori_ui::SplitView::new(SIDEBAR_MIN, COLLAPSE_WIDTH - SIDEBAR_MIN)
-                    .width((bounds.width() * 0.25).min(SIDEBAR_MAX))
-                    .navigate(ui, bounds, &mut page, &mut slide, |ui, sidebar, detail| {
+                if page == nori_ui::NavigationPage::Both
+                    && (ui.controls.focused() == Some(Action::Entry)
+                        || !dialog.search_query.is_empty())
+                {
+                    page = nori_ui::NavigationPage::Sidebar;
+                }
+                let sidebar_width = (bounds.width() * category::SIDEBAR_FRACTION).floor();
+                nori_ui::SplitView::new(
+                    category::SIDEBAR_MIN,
+                    category::COLLAPSE_WIDTH - category::SIDEBAR_MIN,
+                )
+                .width(sidebar_width.min(category::SIDEBAR_MAX))
+                .navigate(
+                    ui,
+                    bounds,
+                    &mut page,
+                    &mut slide,
+                    |ui, sidebar, detail| {
                         navigation(dialog, ui, bounds, sidebar, detail, appearance);
-                    });
+                    },
+                );
                 dialog.slide = slide;
                 dialog.navigation = page;
                 match page {
                     nori_ui::NavigationPage::Sidebar => {
                         dialog.scrollbar = Default::default();
                     }
-                    nori_ui::NavigationPage::Detail => dialog.search_bar = Default::default(),
+                    nori_ui::NavigationPage::Detail => {
+                        dialog.search_bar = Default::default();
+                        // Unmount persistent search when the sidebar leaves the tree.
+                        dialog.input = None;
+                        dialog.search_expanded = false;
+                    }
                     nori_ui::NavigationPage::Both => {}
                 }
             }
@@ -408,17 +442,18 @@ fn draw_sidebar(
         }
         let draw = |ui: &mut Ui<'_>, index: usize, slot: Rect| {
             let page = &panel.pages[index];
-            let selected = !compact && page.page == panel.category;
-            let mut button = Button::new(&page.label, Action::Choice(index))
-                .radius(Radius::Fixed(if grouped {
+            let mut button =
+                Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(if grouped {
                     0.
                 } else if liquid_glass {
                     9.
                 } else {
                     theme.radius.min(8.0)
-                }))
-                .selected(selected);
-            if liquid_glass && selected {
+                }));
+            if !compact {
+                button = button.selected(page.page == panel.category);
+            }
+            if !compact && liquid_glass && page.page == panel.category {
                 button = button
                     .variant(ButtonVariant::Contained)
                     .color(ButtonColor::Primary);
@@ -533,7 +568,10 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
     let scroll_limit = &mut dialog.settings_scroll_limit;
     let reveal = dialog.settings_section.take();
     let liquid_glass = ui.theme.style == Style::LiquidGlass;
-    let row_height = |row: &SettingRow| row_height(theme, row);
+    let form = dialog.creation.is_some();
+    let base = if form { control_height } else { ROW };
+    let area_for = |slot| if form { slot } else { row_content(slot) };
+    let row_height = |row: &SettingRow| row_height(theme, row, form);
     let adwaita = theme.style == Style::Adwaita;
     let view = nori_ui::ScrollView::new(content).padding(vec2(
         if properties {
@@ -550,20 +588,40 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
     ));
     let viewport = view.content;
     let heading = FontId::body().semibold();
-    let row_group = nori_ui::RowGroup::new(&theme);
+    let row_group = panel_group(theme, form);
     let remeasure = panel.layout_changed(viewport.width());
     let fields = &mut panel.fields;
     if remeasure {
+        // Natural sheet height depends on wrapping at the allocated content width.
+        if form {
+            ui.controls.redraw_at(std::time::Instant::now());
+        }
+        let row_width = area_for(viewport).width();
         for entry in panel.groups.iter_mut().flat_map(|g| &mut g.rows) {
-            if let SettingRow::Tags { pills, height, .. } = entry {
-                let max = row_content(viewport).width();
-                *height = ROW;
+            if let SettingRow::Dimensions {
+                title,
+                edits,
+                property,
+                label_height,
+                ..
+            } = entry
+            {
+                *label_height = super::controls::number_label_height(
+                    Rect::from_xywh(0., 0., row_width, control_height),
+                    title,
+                    edits.len(),
+                    property.control.width_characters,
+                    1,
+                );
+            }
+            if let SettingRow::Entry { pills, height, .. } = entry {
+                *height = base;
                 let mut x = 0.;
-                let mut y = ROW;
+                let mut y = base;
                 for (i, bounds) in pills {
                     let tag = choices[*i].tag();
-                    let width = (FontId::body().width(tag) + 46.).ceil().min(max);
-                    if x > 0. && x + width > max {
+                    let width = (FontId::body().width(tag) + 46.).ceil().min(row_width);
+                    if x > 0. && x + width > row_width {
                         x = 0.;
                         y += 36.;
                     }
@@ -579,8 +637,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                 layout,
             } = entry
             {
-                let width = row_content(viewport).width()
-                    - if folder.is_some() { folder_space } else { 0. };
+                let width = row_width - if folder.is_some() { folder_space } else { 0. };
                 *layout = nori_ui::PropertyLayout::measure(
                     label,
                     fields[*field].text(),
@@ -650,10 +707,10 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                         add(*i);
                     }
                 }
-                SettingRow::Tags { field, pills, .. } => {
+                SettingRow::Entry { field, pills, .. } => {
                     focus_order.push(FocusTarget {
                         action: Action::Field(*field),
-                        range: Some(start + range.start..start + range.start + ROW),
+                        range: Some(start + range.start..start + range.start + base),
                         tab_stop: true,
                     });
                     for (i, rect) in pills {
@@ -677,7 +734,9 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                         tab_stop: true,
                     });
                 }
-                SettingRow::Action { choice, .. } | SettingRow::Footer(choice) => add(*choice),
+                SettingRow::Combo { choice, .. }
+                | SettingRow::Action { choice, .. }
+                | SettingRow::Footer(choice) => add(*choice),
                 SettingRow::Artwork(_) => {}
                 SettingRow::Add(index) => add(*index),
                 SettingRow::Item {
@@ -742,7 +801,7 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                     .rows
                     .iter()
                     .filter_map(|row| match row {
-                        SettingRow::Tags{field,..}|SettingRow::Detail { field, .. } => Some(fields[*field].revision()),
+                        SettingRow::Entry{field,..}|SettingRow::Detail { field, .. } => Some(fields[*field].revision()),
                         _ => None,
                     })
                     .max()
@@ -802,21 +861,8 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
                     _ => {}
                 }
                 row_group.show(ui, card, &group.rows, row_height, |ui, entry, slot| {
-                    if let SettingRow::Tags{field,title,add,pills,..}=entry{
-                        let area=row_content(slot);
-                        let [label,input]=nori_ui::layout::form_row(Rect::from_xywh(area.left(),area.top()+(ROW-control_height)*0.5,area.width(),control_height),title);
-                        ui.draw(Label::new(title),label);
-                        nori_ui::TextField::new(&mut fields[*field]).placeholder(add).show(ui,input,Action::Field(*field),add,nori_ui::Role::TextInput);
-                        for (i,rect) in pills{
-                            let option=&choices[*i];
-                            let tag=option.tag();
-                            let bounds=Rect::from_min_size(area.min+rect.min,rect.size());
-                            Button::new(&option.label,Action::Choice(*i)).style(ButtonStyle::SURFACE).radius(Radius::Full).draw_with(ui,bounds,|painter,area,color|{
-                                let [text,close]=row(area,4.,[Item::stretch(vec2(0., area.height())),Item::square(14.)]);
-                                painter.system_text_ellipsized(text,tag,FontId::body(),color);
-                                Icon::new("window-close-symbolic").size(14.).paint(painter,close,color);
-                            });
-                        }
+                    if matches!(entry,SettingRow::Dimensions{..}| SettingRow::Entry{..} | SettingRow::Combo{..}){
+                        draw_form_field(ui,choices,entry,area_for(slot),form,fields,number_edit.as_mut());
                         return;
                     }
                     if let SettingRow::Detail {
@@ -892,25 +938,89 @@ fn draw_page(dialog: &mut Dialog, ui: &mut Ui<'_>, content: Rect, appearance: Ap
         .show(ui, content, height, &mut dialog.scroll);
 }
 
-fn draw_row(
+fn draw_form_field(
     ui: &mut Ui<'_>,
     choices: &[Choice],
     entry: &SettingRow,
-    slot: Rect,
-    appearance: Appearance,
+    area: Rect,
+    form: bool,
+    fields: &mut [crate::app::TextField],
     number_edit: Option<&mut (usize, crate::app::TextField)>,
-    elapsed: std::time::Duration,
 ) {
-    let (title, subtitle, controls) = match entry {
-        SettingRow::Dimensions { title, lock, edits } => {
-            let area = row_content(slot);
-            let locked = choices[*lock].selected;
-            let height = ui.theme.sheet_style().control_height.min(area.height());
-            let [label, field] = nori_ui::layout::form_row(
-                Rect::from_center_size(area.center(), vec2(area.width(), height)),
+    let control_height = ui.theme.sheet_style().control_height.min(ROW);
+    let base = if form { control_height } else { ROW };
+    match entry {
+        SettingRow::Combo { title, choice } => ui.draw(
+            nori_ui::ComboRow::new(title, &choices[*choice].label, Action::Choice(*choice))
+                .expanded(),
+            area,
+        ),
+        SettingRow::Entry {
+            field,
+            title,
+            add,
+            pills,
+            ..
+        } => {
+            let [label, input] = nori_ui::layout::form_row(
+                Rect::from_xywh(
+                    area.left(),
+                    area.top() + (base - control_height) * 0.5,
+                    area.width(),
+                    control_height,
+                ),
                 title,
             );
-            ui.draw(Label::new(title), label);
+            ui.draw(form_label(ui, title, form), label);
+            nori_ui::TextField::new(&mut fields[*field])
+                .placeholder(add)
+                .show(
+                    ui,
+                    input,
+                    Action::Field(*field),
+                    if add.is_empty() { title } else { add },
+                    nori_ui::Role::TextInput,
+                );
+            for (i, rect) in pills {
+                let option = &choices[*i];
+                let tag = option.tag();
+                let bounds = Rect::from_min_size(area.min + rect.min, rect.size());
+                Button::new(&option.label, Action::Choice(*i))
+                    .style(ButtonStyle::SURFACE)
+                    .radius(Radius::Full)
+                    .draw_with(ui, bounds, |painter, area, color| {
+                        let [text, close] = row(
+                            area,
+                            4.,
+                            [Item::stretch(vec2(0., area.height())), Item::square(14.)],
+                        );
+                        painter.system_text_ellipsized(text, tag, FontId::body(), color);
+                        Icon::new("window-close-symbolic")
+                            .size(14.)
+                            .paint(painter, close, color);
+                    });
+            }
+        }
+        SettingRow::Dimensions {
+            title,
+            lock,
+            edits,
+            label_height,
+            property,
+        } => {
+            let locked = choices[*lock].selected;
+            let height = control_height;
+            let top = area.top() + (area.height() - label_height - height) * 0.5;
+            let field = Rect::from_xywh(area.left(), top + label_height, area.width(), height);
+            let [label, field] = if *label_height > 0. {
+                [
+                    Rect::from_xywh(area.left(), top, area.width(), FontId::body().line_height()),
+                    field,
+                ]
+            } else {
+                nori_ui::layout::form_row(field, title)
+            };
+            ui.draw(form_label(ui, title, form), label);
             let fields = super::controls::number_fields(
                 ui,
                 field,
@@ -924,7 +1034,10 @@ fn draw_row(
                 let name = ["Width", "Height"][axis];
                 ui.draw(
                     nori_ui::EditableLabel::new(&choices[i].label, action)
-                        .numeric(["W", "H"][axis], "")
+                        .numeric(
+                            &property.control.prefixes[axis],
+                            property.control.number.unit,
+                        )
                         .input_label(name)
                         .draft(
                             draft
@@ -937,9 +1050,33 @@ fn draw_row(
                     target,
                 );
             }
-            return;
         }
-        SettingRow::Tags { .. }
+        _ => unreachable!("expected form field"),
+    }
+}
+
+fn form_label<'a>(ui: &Ui<'_>, title: &'a str, form: bool) -> Label<'a> {
+    let label = Label::new(title);
+    if form {
+        label.color(ui.foreground().alpha_multiply(0.65))
+    } else {
+        label
+    }
+}
+
+fn draw_row(
+    ui: &mut Ui<'_>,
+    choices: &[Choice],
+    entry: &SettingRow,
+    slot: Rect,
+    appearance: Appearance,
+    number_edit: Option<&mut (usize, crate::app::TextField)>,
+    elapsed: std::time::Duration,
+) {
+    let (title, subtitle, controls) = match entry {
+        SettingRow::Combo { .. }
+        | SettingRow::Dimensions { .. }
+        | SettingRow::Entry { .. }
         | SettingRow::Detail { .. }
         | SettingRow::Footer(_)
         | SettingRow::Artwork(_) => {

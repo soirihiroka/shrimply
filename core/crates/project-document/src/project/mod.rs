@@ -21,6 +21,7 @@ use shrimply_property_model::timeline_value::*;
 use shrimply_scene_3d::{AnimatedVec3, ObjScene};
 use shrimply_visual_modifiers::{ModifierEffect, ModifierModel};
 
+#[cfg(not(target_arch = "wasm32"))]
 mod atomic_file;
 mod audio_generator;
 mod changes;
@@ -34,17 +35,22 @@ pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_exte
 pub use comment::{CommentColor, CommentItem, CommentTrack};
 mod asset_files;
 pub use asset_files::AssetOrigin;
+#[cfg(all(feature = "editor", target_arch = "wasm32"))]
+mod browser;
 mod generated;
-#[cfg(feature = "editor")]
+#[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
 mod history;
 mod item_address;
 mod lifecycle;
 mod live;
+#[cfg(not(target_arch = "wasm32"))]
 mod ownership;
 mod paint;
 #[cfg(feature = "preview")]
 mod preview;
 mod session;
+#[cfg(all(feature = "editor", target_arch = "wasm32"))]
+pub use browser::*;
 mod tags;
 mod text_files;
 mod timing;
@@ -67,7 +73,7 @@ pub use generated::{
     ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
     VisualSource,
 };
-#[cfg(feature = "editor")]
+#[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
 pub use history::{
     CommitStatus, PreparedProject, ProjectPreparation, ProvisionalGesture, PublishError,
     activate_attached_project, activate_project, activate_remote_project, adopt_attached_snapshot,
@@ -92,6 +98,7 @@ pub use live::{
     DEFAULT_LIVE_CLIP_DURATION_SECONDS, LiveAutomation, LiveClip, LiveClipPlacement, LiveClipState,
     LiveDeviceRef, LiveInput,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use ownership::{
     ProjectLoadError, ProjectLockError, ProjectLockOwner, acquire_project_lock,
     clear_project_file_locks, current_project_lock_owner, normalized_project_path,

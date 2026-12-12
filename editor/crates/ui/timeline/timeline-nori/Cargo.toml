@@ -6,9 +6,7 @@ edition = "2024"
 [dependencies]
 nori = { workspace = true, features = ["surface"] }
 nori-ui.workspace = true
-shrimply-video-recording.workspace = true
 shrimply-asset.workspace = true
-shrimply-media-import.workspace = true
 async-channel.workspace = true
 serde_json.workspace = true
 shrimply-process-reporting = { workspace = true }
@@ -18,14 +16,9 @@ panko-core = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-property-transfer = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }
-shrimply-compute-client = { workspace = true }
-shrimply-editor-state = { workspace = true }
-shrimply-editing-api = { workspace = true, features = ["local"] }
 shrimply-player-core.workspace = true
 shrimply-preferences-core.workspace = true
-shrimply-project-service.workspace = true
 shrimply-timeline-edit = { workspace = true }
-shrimply-transcription = { workspace = true }
 shrimply-tts = { workspace = true }
 shrimply-visual-modifiers.workspace = true
 uuid = { workspace = true, features = ["v4"] }
@@ -38,7 +31,17 @@ shrimply-components-core.workspace = true
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-i18n = { workspace = true }
 tracing.workspace = true
-tokio-util = { workspace = true, features = ["rt"] }
-ika = { workspace = true, features = ["draw", "scene", "icon-draw", "media"] }
+ika = { workspace = true, features = ["draw", "scene", "icon-draw"] }
 lyon_path = "1"
 shrimply-timeline-snap = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ika = { workspace = true, features = ["media"] }
+shrimply-video-recording.workspace = true
+shrimply-media-import.workspace = true
+shrimply-compute-client = { workspace = true }
+shrimply-editor-state = { workspace = true }
+shrimply-editing-api = { workspace = true, features = ["local"] }
+shrimply-project-service.workspace = true
+shrimply-transcription = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }

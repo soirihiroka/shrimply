@@ -16,7 +16,6 @@ parley.workspace = true
 uuid.workspace = true
 shrimply-property-model = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
-shrimply-visual-core = { workspace = true }
 shrimply-3dgs-core = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
@@ -24,4 +23,7 @@ panko.workspace = true
 shrimply-components-nori = { workspace = true }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-preferences-core = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-visual-core = { workspace = true }
 shrimply-video-recording = { workspace = true, default-features = false }

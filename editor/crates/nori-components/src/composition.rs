@@ -643,6 +643,15 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         .filter(|t| t.action == action)
     }
 
+    /// Announce a changing message without adding a focus or activation stop.
+    pub fn register_status(&mut self, action: A, label: &str, bounds: Rect, busy: bool) {
+        let state = self.control_state(action, bounds, false, true);
+        self.register_control(action, label, bounds, state, crate::Role::Status);
+        if busy && let Some(target) = self.last_target(action) {
+            target.progress = Some(crate::Progress::Indeterminate);
+        }
+    }
+
     pub fn register_control(
         &mut self,
         action: A,

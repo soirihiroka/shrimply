@@ -8,6 +8,7 @@ default = ["local"]
 local = ["dep:shrimply-media-import"]
 
 [dependencies]
+shrimply-local-ipc.workspace = true
 panko.workspace = true
 schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -23,11 +24,6 @@ shrimply-project-protocol.workspace = true
 shrimply-timeline-edit = { workspace = true }
 shrimply-visual-modifiers.workspace = true
 uuid = { workspace = true, features = ["serde"] }
-shrimply-local-ipc.workspace = true
-shrimply-rpc.workspace = true
-tonic.workspace = true
-tokio = { workspace = true, features = ["time"] }
-tokio-util = { workspace = true, features = ["rt"] }
 shrimply-path-core.workspace = true
 sha2.workspace = true
 regex.workspace = true
@@ -38,3 +34,12 @@ gio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_System_Threading"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { workspace = true, features = ["js"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-rpc.workspace = true
+tonic.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tokio-util = { workspace = true, features = ["rt"] }

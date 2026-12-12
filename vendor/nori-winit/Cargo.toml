@@ -5,8 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-accesskit = "0.25"
-accesskit_winit = "0.34"
+web-time = "1"
 panko-geometry.workspace = true
 winit.workspace = true
 
@@ -17,3 +16,7 @@ objc2-app-kit.workspace = true
 x11rb = { version = "0.13", features = ["shape"] }
 wayland-client = { workspace = true, features = ["system"] }
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+accesskit = "0.25"
+accesskit_winit = "0.34"

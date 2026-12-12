@@ -1,3 +1,5 @@
+mod form;
+pub use form::{Binding, Change, Part};
 pub(crate) mod editor;
 mod generation;
 pub use editor::{

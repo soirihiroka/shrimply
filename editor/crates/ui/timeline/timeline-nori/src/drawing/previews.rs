@@ -4,6 +4,7 @@ use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_
 use shrimply_i18n::{text, text_args};
 use std::{cell::RefCell, time::Duration};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn draw_import_preview(
     draw: &TimelineDraw<'_>,
     project: &Project,
@@ -91,6 +92,7 @@ pub fn draw_import_preview(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn draw_text_drop_preview(
     draw: &TimelineDraw<'_>,
     project: &Project,
@@ -453,7 +455,9 @@ fn draw_preview_item(
                 false,
             );
             if projected.is_some() {
+                #[cfg(not(target_arch = "wasm32"))]
                 let (x, width) = item_rect(start, end, draw.timeline_x, draw.view);
+                #[cfg(not(target_arch = "wasm32"))]
                 draw_live_playback_lock(draw.painter, source, rect(x, y, width, TRACK_HEIGHT));
                 if matches!(source.content, VideoItemContent::Ebi(_))
                     && let Some(source_item) = project.video_item(address)
@@ -757,12 +761,16 @@ pub fn preview_row_for_track(
 
 pub fn active_virtual_tracks(
     dragged_group: Option<&DraggedGroup>,
-    import_preview: Option<&TimelineImportPreview>,
+    #[cfg(not(target_arch = "wasm32"))] import_preview: Option<&TimelineImportPreview>,
 ) -> Vec<(TrackKind, usize)> {
     let mut tracks = Vec::new();
     if let Some(group) = dragged_group {
         tracks.extend(group.new_tracks.iter().copied());
-    } else if let Some(preview) = import_preview {
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if dragged_group.is_none()
+        && let Some(preview) = import_preview
+    {
         tracks.extend(preview.preview.virtual_tracks.iter().copied());
     }
     tracks.sort_by_key(|track| (kind_order(track.0), track.1));
@@ -796,6 +804,7 @@ pub fn kind_order(kind: TrackKind) -> usize {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn draw_item_drag_outline(
     painter: &TimelinePainter,
     start: Time,

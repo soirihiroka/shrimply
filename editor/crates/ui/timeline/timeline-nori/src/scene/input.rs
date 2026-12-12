@@ -113,19 +113,27 @@ impl Scene {
         self.software_cursor = Some(TimelineSoftwareCursor { position, cursor });
     }
 
+    fn pan_bounds(&self) -> Rect {
+        Rect::from_min_size(
+            vec2(self.timeline_x() as f32, 0.),
+            vec2(
+                timeline_width(self.viewport.width().into(), self.view) as f32,
+                self.viewport.height(),
+            ),
+        )
+    }
+
+    /// A drag must originate in the same half-open region the cursor wraps in.
+    pub fn can_pan_at(&self, point: Vec2) -> bool {
+        let bounds = self.pan_bounds();
+        point.cmpge(bounds.min).all() && point.cmplt(bounds.max).all()
+    }
+
     fn relative_motion(&mut self, delta: Vec2) {
+        let bounds = self.pan_bounds();
         let Some(cursor) = self.software_cursor.as_mut() else {
             return;
         };
-        let bounds = Rect::from_min_max(
-            vec2(timeline_x(self.view) as f32, 0.0),
-            vec2(
-                (timeline_x(self.view)
-                    + timeline_width(f64::from(self.viewport.width()), self.view))
-                    as f32,
-                self.viewport.max.y,
-            ),
-        );
         let unwrapped = cursor.position + delta;
         let wrapped = bounds.wrap_point(unwrapped);
         let wrap_offset = wrapped - unwrapped;
@@ -185,6 +193,9 @@ impl Scene {
                 double,
                 modifiers,
             } => {
+                if matches!(button, PointerButton::Middle) && !self.can_pan_at(point) {
+                    return;
+                }
                 self.modifiers = modifiers;
                 self.pointer_pos = Some(point);
                 self.pointer_press_origin = Some(point);
@@ -391,14 +402,17 @@ impl Scene {
         self.apply_internal_actions();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn is_recording(&self) -> bool {
         self.active_audio_recording.is_some() || self.active_video_recording.is_some()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn toggle_audio_recording(&mut self, key: TrackKey) -> Result<(), String> {
         self.toggle_audio_recording_at(key, player_state::current_time(&self.player))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn toggle_audio_recording_at(
         &mut self,
         key: TrackKey,
@@ -446,12 +460,14 @@ impl Scene {
 
     fn flush_seek(&mut self) {
         if let Some(position) = self.pending_seek.take() {
+            #[cfg(not(target_arch = "wasm32"))]
             if self.active_audio_recording.is_some()
                 && position < player_state::snapshot(&self.player).position
             {
                 player_state::set_playing(&self.player, false);
                 self.finish_audio_recording();
             }
+            #[cfg(not(target_arch = "wasm32"))]
             self.stop_video_recording_before_backward_seek(position);
             player_state::seek_time(&self.player, position);
         }
@@ -467,44 +483,61 @@ impl Scene {
             self.event(Event::ContextMenu { point, touch: true });
             changed = true;
         }
-        changed |= self.maintain_recording();
-        changed |= self.poll_drop_preview();
-        changed |= self.poll_caption_speech();
-        changed |= self.poll_transcription();
-        changed |= self.sync_waveforms();
-        if self.media_refresh.beats.replace(false) {
-            self.reload_beats();
-            changed = true;
-        }
-        while let Ok((key, update)) = self.beat_updates.try_recv() {
-            audio::beat::apply_update(&mut self.beats, key, update);
-            changed = true;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            changed |= self.maintain_recording();
+            changed |= self.poll_drop_preview();
+            changed |= self.poll_caption_speech();
+            changed |= self.poll_transcription();
+            changed |= self.sync_waveforms();
+            if self.media_refresh.beats.replace(false) {
+                self.reload_beats();
+                changed = true;
+            }
+            while let Ok((key, update)) = self.beat_updates.try_recv() {
+                audio::beat::apply_update(&mut self.beats, key, update);
+                changed = true;
+            }
         }
         if changed {
             self.media_refresh.redraw.set(true);
         }
-        changed | self.performance.updated()
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            changed | self.performance.updated()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            changed
+        }
     }
 
     /// Poll jobs even while idle, but retain the last surface until UI state changes.
     pub fn needs_redraw(&mut self, size: Vec2) -> bool {
-        self.update_media()
+        let changed = self.update_media()
             || self.overlay_pending()
             || self.redraw_pending()
-            || self.viewport.size() != size
-            || (self.waveforms.loading() && self.wake.is_none())
+            || self.viewport.size() != size;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.waveforms.loading() && self.wake.is_none() {
+            return true;
+        }
+        changed
     }
 
     /// Detach from a native surface while retaining view state for a later realization.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn suspend(&mut self) {
         self.suspend_capture(false);
     }
 
     /// A native capture service can keep recording while its editor surface is detached.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn suspend_while_recording(&mut self) {
         self.suspend_capture(true);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn suspend_capture(&mut self, preserve_recording: bool) {
         self.touch_input.cancel();
         self.cancel_touch_drag();
@@ -521,10 +554,12 @@ impl Scene {
         self.media_refresh.beats.set(true);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn audio_recording_in_progress(&self) -> bool {
         self.active_audio_recording.is_some()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn maintain_recording(&mut self) -> bool {
         let mut changed = false;
         if let Some(recording) = self.active_audio_recording.as_ref() {
@@ -538,6 +573,7 @@ impl Scene {
         changed | self.maintain_video_recording()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn finish_audio_recording(&mut self) {
         let Some(recording) = self.active_audio_recording.take() else {
             return;
@@ -575,8 +611,11 @@ impl Scene {
     }
 
     pub(super) fn tracks_animating(&self) -> bool {
-        !self.external_imports.is_empty()
-            || !self.pending_scrolls.is_empty()
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.external_imports.is_empty() {
+            return true;
+        }
+        !self.pending_scrolls.is_empty()
             || self.touch_input.waiting_long_press()
             || self.track_controls_animating
             || self.move_preview.animating()
@@ -788,6 +827,13 @@ impl Scene {
             audio_record: self.pending_audio_record.take(),
             video_record: self.pending_video_record.take(),
         }
+    }
+
+    /// Dispatch immediately when the platform needs a user gesture to open a picker.
+    pub fn dispatch_input(&mut self, event: Event) -> Requests {
+        self.event(event);
+        self.update_input();
+        self.take_requests()
     }
 
     pub(super) fn update_input(&mut self) {

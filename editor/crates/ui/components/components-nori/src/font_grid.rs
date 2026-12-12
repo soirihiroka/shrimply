@@ -10,6 +10,7 @@ use ika::{
     draw::{self, FillRule, Path},
     gpu::canvas::{Bitmap, Canvas, ImageSampling},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use ika_fonts::catalog::FontFace;
 use panko::Affine2;
 
@@ -28,6 +29,11 @@ pub const SPECIMEN_SIZE: f32 = 128.0;
 const LABEL_SIZE: f32 = 15.0;
 const SPINNER_SIZE: f32 = 38.0;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use worker::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod worker {
+use super::*;
 struct LoadJob<K> {
     key: K,
     generation: u64,
@@ -187,6 +193,8 @@ where
     }
 }
 
+
+}
 pub struct Specimen<'a> {
     pub label: &'a str,
     pub glyphs: Option<&'a FontSpecimen>,
@@ -262,6 +270,7 @@ pub struct FontSpecimen {
 }
 
 impl FontSpecimen {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn prepare(face: &FontFace, size: f32, color: Color) -> Result<Self, String> {
         let text = face
             .specimen_text()

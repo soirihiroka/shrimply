@@ -34,6 +34,7 @@ pub(in crate::drawing) fn draw_audio_item_into(
     let waveform = if waveform::supports(item) {
         match draw.waveforms.get(&item.id) {
             Some(value) => WaveformState::Loaded(value.as_ref()),
+            None if cfg!(target_arch = "wasm32") => WaveformState::Loaded(None),
             None => {
                 if let Some(visible) = draw.waveform_demand {
                     visible.borrow_mut().insert(item.id);
@@ -65,6 +66,7 @@ pub(in crate::drawing) fn draw_audio_item_into(
         border_color,
         detailed,
     );
+    #[cfg(not(target_arch = "wasm32"))]
     if detailed
         && let Some(progress) = shrimply_editor_state::live_state::recording_progress(item.id)
         && progress > 0.0

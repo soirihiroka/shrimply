@@ -57,7 +57,7 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
                 Rect::from_center_size(vec2(label.right() - 9., row.center().y), Vec2::splat(18.));
             label.max.x = spinner.left() - 6.;
             if frame.hit_bounds(spinner).height() > 0. {
-                frame.draw(crate::Spinner(crate::math::activity_elapsed()), spinner);
+                frame.draw(crate::Spinner::default(), spinner);
             }
         }
         frame.draw(crate::Label::new(self.label).subtitle(subtitle), label);

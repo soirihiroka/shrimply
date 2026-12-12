@@ -18,20 +18,26 @@ impl RowGroup {
         }
     }
 
-    /// Form fields can supply their own container and focus indicator.
-    pub fn form(theme: &impl Theme) -> Self {
-        let mut group = Self::new(theme);
-        if theme.entry_style(false).filled_row.is_some() {
-            group.style = nori_theme::RowGroupStyle {
+    /// Independently styled controls, with no enclosing card or separators.
+    pub fn spaced(gap: f32) -> Self {
+        Self {
+            style: nori_theme::RowGroupStyle {
                 fill: Color::TRANSPARENT,
                 outer: 0.,
                 inner: 0.,
-                gap: 8.,
+                gap,
                 separator: None,
                 card_shadow: false,
-            };
+            },
         }
-        group
+    }
+
+    pub fn form(theme: &impl Theme) -> Self {
+        if theme.entry_style(false).filled_row.is_some() {
+            Self::spaced(8.)
+        } else {
+            Self::new(theme)
+        }
     }
 
     pub fn extent(&self, count: usize, height: f32) -> f32 {

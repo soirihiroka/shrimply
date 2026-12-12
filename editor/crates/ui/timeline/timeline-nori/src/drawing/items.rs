@@ -9,6 +9,7 @@ pub use decoration::*;
 pub use decoration::{row_screen_y, row_y};
 pub(super) use visual::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn draw_live_playback_lock(
     painter: &crate::TimelinePainter,
     item: &crate::project::VideoItem,

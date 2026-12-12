@@ -3,12 +3,7 @@ use nori::virtual_list::VirtualList;
 use nori_signals::{ReadSignal, Runtime, WriteSignal};
 use nori_ui::{ControlEvent, Layer, Mount, canvas::Rect};
 use shrimply_components_nori::theme::Style;
-use shrimply_project_document::project::creation::NewProject;
-use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
@@ -153,19 +148,6 @@ impl App {
         ) {
             self.ui.controls.dispatch(ControlEvent::Cancel);
         }
-    }
-
-    pub(super) fn create_launcher_project(&mut self, path: PathBuf) -> Result<(), String> {
-        let name = path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .ok_or("Enter a project filename")?;
-        let project =
-            NewProject::from_settings(name, DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS, &[])?;
-        let path = project.write(path, false)?;
-        self.refresh_catalog();
-        self.watch_child(launcher::launch_editor(&path)?);
-        Ok(())
     }
 
     pub(super) fn refresh_catalog(&mut self) {

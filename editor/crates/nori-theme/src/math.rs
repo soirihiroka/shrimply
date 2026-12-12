@@ -1,5 +1,24 @@
 use super::Timing;
+use panko::Vec2;
 use std::time::Duration;
+
+// AdwDialog AUTO breakpoints, min natural width and AdwBottomSheet top padding.
+pub(super) fn adwaita_bottom_sheet(window: Vec2, natural: Vec2) -> Option<Vec2> {
+    if window.x > 450. && window.y > 360. {
+        return None;
+    }
+    let top = 30. + (120. - 30.) * (window.y - 720.).max(0.) / (1440. - 720.);
+    Some(Vec2::new(
+        natural.x.max(360.).min(window.x),
+        natural.y.min((window.y - top.floor()).max(0.)),
+    ))
+}
+
+// Use Android's compact window classes and BottomSheetDefaults.SheetMaxWidth.
+pub(super) fn material_bottom_sheet(window: Vec2, natural: Vec2) -> Option<Vec2> {
+    (window.x < 600. || window.y < 480.)
+        .then(|| Vec2::new(window.x.min(640.), window.y.min(natural.y)))
+}
 
 // AndroidX SwitchCompat ObjectAnimator and MaterialSwitch's pressed vector.
 pub(super) const SWITCH_SLIDE: Timing = Timing {

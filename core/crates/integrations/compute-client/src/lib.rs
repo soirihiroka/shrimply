@@ -1,31 +1,39 @@
+#[cfg(not(target_arch = "wasm32"))]
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
+use std::io::Write;
 use std::time::Duration;
-use std::{
-    fs::File,
-    io::{Read, Write},
-    path::Path,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{fs::File, io::Read, path::Path};
 
 mod managed;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ocr;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pneuma;
 
 pub use managed::{CancellationToken, ManagedJobGuard, queued_status};
 
 pub const MAXIMUM_COMPUTE_EVENT_BYTES: usize = 256 * 1024 * 1024;
 
+#[cfg(not(target_arch = "wasm32"))]
 const MESSAGE_PACK: &str = "application/msgpack";
+#[cfg(not(target_arch = "wasm32"))]
 const MESSAGE_PACK_STREAM: &str = "application/x-msgpack-stream";
+#[cfg(not(target_arch = "wasm32"))]
 const PROTOCOL_MAJOR: u32 = 4;
+#[cfg(not(target_arch = "wasm32"))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const COMPUTE_STREAM_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const COMPUTE_STREAM_ALLOWED_MISSED_KEEPALIVES: u32 = 2;
 pub const COMPUTE_STREAM_READ_TIMEOUT: Duration =
     COMPUTE_STREAM_KEEPALIVE_INTERVAL.saturating_mul(COMPUTE_STREAM_ALLOWED_MISSED_KEEPALIVES + 1);
+#[cfg(not(target_arch = "wasm32"))]
 const STREAM_HEADER_BYTES: usize = 8;
+#[cfg(not(target_arch = "wasm32"))]
 const SAM2_CONTENT: &str = "application/x-shrimply-sam2-analysis";
 const SAM2_ARCHIVE_MAGIC: &[u8; 8] = b"SHRMSA01";
+#[cfg(not(target_arch = "wasm32"))]
 const TRACKING_3D_CONTENT: &str = "application/x-shrimply-3dtracking-analysis";
 const TRACKING_3D_ARCHIVE_MAGIC: &[u8; 8] = b"SHRM3D01";
 
@@ -115,22 +123,26 @@ pub enum AudioUpload {
     },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Serialize)]
 struct TranscriptionRequest<'a> {
     model: &'a str,
     audio: &'a AudioUpload,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 struct ErrorEnvelope {
     error: ServerError,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 struct ServerError {
     message: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum TranscriptionEvent {
@@ -312,6 +324,7 @@ pub fn write_tracking_3d_archive_frame(
         .map_err(|error| format!("Could not write 3D tracking frame: {error}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn analyze_tracking_3d(
     server_url: &str,
     cancellation: &CancellationToken,
@@ -421,6 +434,7 @@ pub fn write_sam2_archive_frame(output: &mut impl Write, jpeg: &[u8]) -> Result<
         .map_err(|error| format!("Could not write SAM2 proxy frame: {error}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn analyze_sam2(
     server_url: &str,
     cancellation: &CancellationToken,
@@ -495,6 +509,7 @@ pub fn analyze_sam2(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_compute_event(
     response: &mut reqwest::blocking::Response,
     cancellation: &CancellationToken,
@@ -511,6 +526,7 @@ fn read_compute_event(
     Ok(payload)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_compute_stream(
     response: &mut reqwest::blocking::Response,
     mut output: &mut [u8],
@@ -535,6 +551,7 @@ fn read_compute_stream(
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn server_status(server_url: &str) -> Result<ServerStatus, String> {
     let server_url = server_url.trim();
     if server_url.is_empty() {
@@ -555,6 +572,7 @@ pub fn server_status(server_url: &str) -> Result<ServerStatus, String> {
     decode_server_status(response)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_compute_device(server_url: &str, device: &str) -> Result<ServerStatus, String> {
     let server_url = server_url.trim();
     if server_url.is_empty() {
@@ -576,6 +594,7 @@ pub fn set_compute_device(server_url: &str, device: &str) -> Result<ServerStatus
     decode_server_status(response)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn decode_server_status(response: reqwest::blocking::Response) -> Result<ServerStatus, String> {
     let status_code = response.status();
     let content_type = response
@@ -606,6 +625,7 @@ fn decode_server_status(response: reqwest::blocking::Response) -> Result<ServerS
     Ok(status)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn transcribe(
     server_url: &str,
     cancellation: &CancellationToken,
@@ -626,6 +646,7 @@ pub fn transcribe(
         ))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn transcribe_async(
     server_url: &str,
     cancellation: &CancellationToken,

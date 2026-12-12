@@ -194,7 +194,9 @@ impl<A> Target<A> {
             node.set_has_popup(accesskit::HasPopup::Listbox);
             node.set_expanded(false);
         }
-        if self.disabled {
+        if self.role == Role::Status {
+            node.set_live(accesskit::Live::Polite);
+        } else if self.disabled {
             node.set_disabled();
         } else {
             node.add_action(Action::Focus);

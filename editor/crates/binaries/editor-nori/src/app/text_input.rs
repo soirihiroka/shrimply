@@ -238,6 +238,10 @@ impl App {
             return;
         }
         if let Some(dialog) = &mut self.ui.dialog {
+            if dialog.creation.is_some() {
+                dialog.validate_creation();
+                return;
+            }
             if dialog.number_edit.is_some()
                 || matches!(self.ui.controls.focused(), Some(Action::Field(_)))
                     && dialog.panel.is_some()

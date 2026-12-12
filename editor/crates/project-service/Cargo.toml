@@ -4,6 +4,10 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
+serde = { workspace = true, features = ["derive", "rc"] }
+uuid = { workspace = true, features = ["serde", "v4"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 base64.workspace = true
 futures-util.workspace = true
 http.workspace = true
@@ -11,7 +15,6 @@ mdns-sd.workspace = true
 reqwest = { workspace = true, features = ["default", "blocking", "json"] }
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
-serde = { workspace = true, features = ["derive", "rc"] }
 serde-value.workspace = true
 serde_json.workspace = true
 shrimply-asset.workspace = true
@@ -29,4 +32,4 @@ shrimply-resource-pipeline.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "time", "sync"] }
 tonic = { workspace = true, features = ["tls-aws-lc"] }
-uuid = { workspace = true, features = ["serde", "v4"] }
+

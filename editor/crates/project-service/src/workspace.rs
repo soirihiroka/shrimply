@@ -16,11 +16,7 @@ use uuid::Uuid;
 
 use crate::{MediaBlob, MediaCache, ProjectClient, ProjectVersion, RequestError};
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct ProjectLink {
-    pub server: String,
-    pub project_id: Uuid,
-}
+use crate::ProjectLink;
 
 impl ProjectLink {
     pub fn new(server: &str, project_id: Uuid) -> Result<Self, String> {
@@ -33,10 +29,6 @@ impl ProjectLink {
         shrimply_path_core::remote_sessions_directory()
             .join(URL_SAFE_NO_PAD.encode(&self.server))
             .join(format!("{}.shrimp", self.project_id))
-    }
-
-    pub fn argument(&self) -> String {
-        format!("{}#{}", self.server, self.project_id)
     }
 
     fn from_session_path(path: &Path) -> Result<Option<Self>, String> {

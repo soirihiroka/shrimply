@@ -11,6 +11,7 @@ pub(crate) mod property;
 mod windows;
 use nori_winit::accessibility as access;
 mod commands;
+mod creation;
 mod input;
 mod launcher_screen;
 pub(crate) mod location;
@@ -159,6 +160,7 @@ pub enum Event {
     FlushSignals,
     ReportError(String),
     Catalog(u64, Result<launcher::ProjectCatalog, String>),
+    ProjectCreated(Result<PathBuf, String>),
     EditorClosed(Result<launcher::EditorExit, String>),
     FileChosen(WindowId, Option<PathBuf>),
     Inspect(inspect::Request),
@@ -173,7 +175,10 @@ enum Command {
     Submenu(Vec<Choice>),
     MenuBack,
     ReplaceFile(PathAction, PathBuf),
-    CreateEbi,
+    BinAction(shrimply_inspector_core::InspectorControlAction),
+    ProjectOptions(Vec<Choice>),
+    SetProjectOption(creation::OptionField, usize),
+    CreateProject,
     RecoverScript(PathBuf, bool),
     Scope(shrimply_preview_render_core::scopes::Mode),
     PreviewControls,
@@ -194,7 +199,6 @@ enum Command {
     ImportOtio,
     Repair,
     ImportWarnings,
-    ImportBin,
     Speed,
     CopyLog(PathBuf),
     ShowDump(PathBuf),
@@ -210,6 +214,7 @@ enum Command {
     PropertyOptions(Rc<Property>),
     Graph(usize, Rc<Property>, graph::Menu),
     ShowFolder(PathBuf),
+    ClearSpeechAudio(Rc<Property>),
     DeleteTracks,
     DeleteFoldedTrack,
     ChooseExport,
@@ -220,7 +225,7 @@ enum Command {
 
 #[derive(Clone)]
 enum PathAction {
-    New,
+    New(Box<creation::Request>),
     Open,
     SaveAs,
     ImportProject,
@@ -228,6 +233,7 @@ enum PathAction {
     ImportTrack,
     Export(&'static str),
     MediaSync(Rc<shrimply_inspector_core::MediaFileSync>),
+    SpeechAudio(Rc<Property>),
     Settings(serde_json::Value),
 }
 
@@ -359,6 +365,7 @@ pub struct Dialog {
     pub(crate) previous_page: Option<Box<Dialog>>,
     pub(crate) navigation: nori_ui::NavigationPage,
     pub(crate) slide: nori_ui::NavigationSlide,
+    pub(crate) creation: Option<Box<creation::Draft>>,
     export_page: Option<Box<export::Page>>,
     pub title: String,
     pub message: String,
@@ -390,6 +397,15 @@ pub struct Dialog {
 }
 
 impl Dialog {
+    fn visible_title(&self) -> &str {
+        if self.navigation == nori_ui::NavigationPage::Sidebar
+            && let Some(panel) = self.panel.as_ref().filter(|panel| !panel.pages.is_empty())
+        {
+            return panel.title();
+        }
+        &self.title
+    }
+
     fn new(title: impl Into<String>, choices: Vec<Choice>) -> Self {
         Self {
             title: title.into(),
@@ -397,6 +413,7 @@ impl Dialog {
             previous_page: None,
             navigation: Default::default(),
             slide: Default::default(),
+            creation: None,
             export_page: None,
             message: String::new(),
             input: None,
@@ -1242,6 +1259,13 @@ impl ApplicationHandler<Event> for App {
             }
             Event::ReportError(error) => self.report(error),
             Event::Catalog(load, result) => self.finish_catalog(load, result),
+            Event::ProjectCreated(result) => {
+                self.refresh_catalog();
+                match result.and_then(|path| launcher::launch_editor(&path)) {
+                    Ok(process) => self.watch_child(process),
+                    Err(error) => self.report(error),
+                }
+            }
             Event::EditorClosed(result) => {
                 match result {
                     Ok(launcher::EditorExit::Stopped { message, dump }) => {

@@ -4,34 +4,24 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-shrimply-editing-runtime.workspace = true
-shrimply-trust-core.workspace = true
 async-channel.workspace = true
-gio.workspace = true
-glib.workspace = true
 roxmltree.workspace = true
 shrimply-asset = { workspace = true }
 shrimply-audio-engine = { workspace = true }
-shrimply-blender-core = { workspace = true }
 shrimply-i18n = { workspace = true }
 panko.workspace = true
+shrimply-launcher-ffi.workspace = true
+shrimply-project-service.workspace = true
 shrimply-components-core.workspace = true
 panko-core = { workspace = true }
 shrimply-media-import.workspace = true
-shrimply-fcpxml-parser.workspace = true
-shrimply-kdenlive-parser = { workspace = true }
-shrimply-launcher-ffi.workspace = true
-shrimply-otio-parser = { workspace = true }
 shrimply-path-core.workspace = true
 shrimply-playback-performance = { workspace = true }
-shrimply-premiere-parser.workspace = true
 shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
-shrimply-project-service.workspace = true
 shrimply-project-types = { workspace = true }
-shrimply-editor-state = { workspace = true, features = ["audio"] }
+shrimply-editor-state.workspace = true
 shrimply-resource-pipeline.workspace = true
-shrimply-resolve-parser.workspace = true
 shrimply-timeline-edit = { workspace = true }
 tempfile.workspace = true
 tracing.workspace = true
@@ -39,3 +29,16 @@ uuid.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 libloading.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-editing-runtime.workspace = true
+shrimply-trust-core.workspace = true
+shrimply-blender-core.workspace = true
+shrimply-editor-state = { workspace = true, features = ["audio"] }
+gio.workspace = true
+glib.workspace = true
+shrimply-fcpxml-parser.workspace = true
+shrimply-kdenlive-parser = { workspace = true }
+shrimply-otio-parser = { workspace = true }
+shrimply-premiere-parser.workspace = true
+shrimply-resolve-parser.workspace = true

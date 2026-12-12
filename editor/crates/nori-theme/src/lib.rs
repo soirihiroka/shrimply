@@ -165,7 +165,9 @@ pub enum ModalTransition {
 
 #[derive(Clone, Copy)]
 pub struct ModalStyle {
-    pub compact_at: Vec2,
+    /// Window size and natural content size in logical pixels. Return None
+    /// for a centered dialog, or the size of a bottom-aligned sheet.
+    pub bottom_sheet: fn(Vec2, Vec2) -> Option<Vec2>,
     pub transition: ModalTransition,
     pub motion: Timing,
     pub exit: Timing,
@@ -178,7 +180,7 @@ pub struct ModalStyle {
 impl Default for ModalStyle {
     fn default() -> Self {
         Self {
-            compact_at: Vec2::ZERO,
+            bottom_sheet: |_, _| None,
             transition: ModalTransition::Zoom(0.98),
             motion: Timing {
                 duration: Duration::from_millis(160),
@@ -687,7 +689,7 @@ impl Style {
     pub fn modal_style(self) -> ModalStyle {
         match self {
             Self::Adwaita => ModalStyle {
-                compact_at: Vec2::new(450.0, 360.0),
+                bottom_sheet: math::adwaita_bottom_sheet,
                 transition: ModalTransition::Zoom(0.8),
                 motion: Timing {
                     duration: Duration::from_millis(350),
@@ -707,6 +709,7 @@ impl Style {
                 },
             },
             Self::MaterialExpressive => ModalStyle {
+                bottom_sheet: math::material_bottom_sheet,
                 // Material3 dialog's m3_motion_fade_enter and m3_motion_fade_exit.
                 transition: ModalTransition::ZoomIn(0.8),
                 motion: Timing {

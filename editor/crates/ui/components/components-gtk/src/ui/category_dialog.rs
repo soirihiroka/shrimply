@@ -3,6 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
+use shrimply_components_core::layout::category_dialog as size;
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
@@ -27,8 +28,8 @@ impl CategoryDialog {
         let title = text(&document["title"]);
         let dialog = adw::Dialog::builder()
             .title(title)
-            .content_width(880)
-            .content_height(620)
+            .content_width(size::WIDTH)
+            .content_height(size::HEIGHT)
             .width_request(360)
             .height_request(240)
             .build();
@@ -90,8 +91,9 @@ impl CategoryDialog {
         let split = adw::NavigationSplitView::builder()
             .sidebar(&sidebar_page)
             .content(&page)
-            .min_sidebar_width(210.0)
-            .max_sidebar_width(244.0)
+            .min_sidebar_width(size::SIDEBAR_MIN.into())
+            .max_sidebar_width(size::SIDEBAR_MAX.into())
+            .sidebar_width_fraction(size::SIDEBAR_FRACTION.into())
             .build();
 
         let models = page_models
@@ -126,7 +128,7 @@ impl CategoryDialog {
 
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            550.0,
+            size::COLLAPSE_WIDTH.into(),
             adw::LengthUnit::Sp,
         ));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));

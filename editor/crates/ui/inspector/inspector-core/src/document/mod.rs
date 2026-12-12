@@ -407,6 +407,9 @@ impl crate::InspectorController {
         control: &InspectorControl,
         value: &str,
     ) -> Result<(), String> {
+        if control.speech.is_some() {
+            return self.apply_speech_control(target, control, crate::tts::Change::Value(value));
+        }
         if crate::live::automation_id(&control.path).is_some() {
             use crate::live::AutomationEdit;
             let edit = if control.kind == ControlKind::LayeredBoolean {
@@ -702,6 +705,13 @@ impl crate::InspectorController {
         target: &InspectorTarget,
         control: &InspectorControl,
     ) -> Result<(), String> {
+        if control.speech.is_some() {
+            if matches!(control.kind, ControlKind::Text | ControlKind::MultilineText) {
+                return self.finish_live_inspector_edit(target);
+            }
+            self.finish_live_edit();
+            return Ok(());
+        }
         if let Some(result) = self.commit_caption_control(target, control) {
             return result;
         }

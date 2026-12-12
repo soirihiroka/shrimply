@@ -26,6 +26,7 @@ pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(
 
 pub trait InspectorHost {
     const INLINE_PROPERTIES: bool = true;
+    const INLINE_SPEECH: bool = false;
 
     fn format_date(seconds: i64) -> Option<String>;
 
@@ -46,6 +47,7 @@ pub trait InspectorHost {
             &preferences.compute_server_url,
             &preferences.last_tts_model,
             Self::INLINE_PROPERTIES,
+            Self::INLINE_SPEECH,
         )
     }
 }
@@ -583,6 +585,7 @@ fn document(
     server_url: &str,
     remembered_tts_model: &str,
     inline_properties: bool,
+    inline_speech: bool,
 ) -> InspectorDocument {
     let snapshot = controller.document_snapshot(server_url);
     let metadata = inline_properties
@@ -617,7 +620,8 @@ fn document(
                 InspectorListItem::Flat(section) => section,
                 InspectorListItem::Item(item) => &mut item.section,
             };
-            for control in &mut section.controls {
+            let mut speech = Vec::new();
+            for (index, control) in section.controls.iter_mut().enumerate() {
                 if control.kind == ControlKind::ProjectSettings {
                     control.project_settings =
                         Some(Box::new(controller.project_settings_presentation()));
@@ -628,6 +632,12 @@ fn document(
                 if control.kind == ControlKind::TtsEditor {
                     match controller.tts_editor(&document.target, server_url, remembered_tts_model)
                     {
+                        Ok(presentation) if inline_speech => {
+                            speech.push((index, presentation.into_controls()))
+                        }
+                        Err(error) if inline_speech => {
+                            *control = InspectorControl::speech_status(&error, false)
+                        }
                         Ok(presentation) => control.tts = Some(Box::new(presentation)),
                         Err(error) => {
                             control.subtitle = error;
@@ -653,6 +663,9 @@ fn document(
                     control.labels.push("Paste modifiers".into());
                     control.search_terms.push("Paste copied modifiers".into());
                 }
+            }
+            for (index, controls) in speech.into_iter().rev() {
+                section.controls.splice(index..=index, controls);
             }
         }
     }

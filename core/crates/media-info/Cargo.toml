@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 shrimply-asset.workspace = true
-ffmpeg-next.workspace = true
 imagesize.workspace = true
 kamadak-exif.workspace = true
 lofty.workspace = true
@@ -13,3 +12,6 @@ panko-core.workspace = true
 rmp-serde.workspace = true
 schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ffmpeg-next.workspace = true

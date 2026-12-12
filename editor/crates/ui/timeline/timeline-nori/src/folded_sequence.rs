@@ -1249,6 +1249,7 @@ pub fn toggle_sequence(
         project.expanded_sequence_paths.push(path.clone());
         false
     };
+    #[cfg(not(target_arch = "wasm32"))]
     crate::project::save_view_state(&project);
     drop(project);
     if collapsed {

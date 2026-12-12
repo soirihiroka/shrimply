@@ -2,7 +2,7 @@ use super::*;
 use crate::app::{LauncherScreen, ProjectRow, SourceRow, TextField};
 use nori::virtual_list::VirtualList;
 use nori_ui::{
-    ButtonColor, ButtonVariant, Label, ListItem, Theme as _,
+    Label, ListItem, Theme as _,
     layout::{Item, row},
 };
 use shrimply_cross_ui_core::launcher;
@@ -177,15 +177,12 @@ fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField)
         );
     ui.draw(
         Button::new("Create Project", Action::NewProject)
-            .radius(nori_ui::button::Radius::Full)
-            .variant(ButtonVariant::Contained)
-            .color(ButtonColor::Primary)
+            .style(ButtonStyle::PRIMARY)
             .child(Icon::new("list-add-symbolic")),
         layout.create,
     );
     ui.draw(
         Button::new("Open Project", Action::OpenProject)
-            .radius(nori_ui::button::Radius::Full)
             .style(ButtonStyle::SURFACE)
             .child(Icon::new("document-open-symbolic")),
         layout.open,

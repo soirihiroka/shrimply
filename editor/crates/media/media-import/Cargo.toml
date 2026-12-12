@@ -4,28 +4,32 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+panko.workspace = true
+shrimply-property-model = { workspace = true }
+panko-core = { workspace = true }
+shrimply-project-document = { workspace = true, features = ["editor"] }
+shrimply-timeline-edit = { workspace = true }
+shrimply-visual-modifiers = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-project-document = { workspace = true, features = ["preview"] }
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 ika = { workspace = true, features = ["compositing", "media", "video"] }
 shrimply-video-decoder.workspace = true
 shrimply-media-info.workspace = true
 ebi-lang = { workspace = true, features = ["native-text", "media"] }
 shrimply-trust-core.workspace = true
 ffmpeg-next.workspace = true
-panko.workspace = true
 hashbrown.workspace = true
 shrimply-3dgs-core = { workspace = true }
 shrimply-blender-core.workspace = true
-shrimply-property-model = { workspace = true }
-panko-core = { workspace = true }
 percent-encoding = "2"
 serde_json.workspace = true
 shrimply-pdf.workspace = true
-shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-resource-pipeline = { workspace = true }
 shrimply-scene-3d = { workspace = true }
-shrimply-timeline-edit = { workspace = true }
 shrimply-layered-image-loader.workspace = true
-shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
-uuid = { workspace = true, features = ["v4"] }
 url.workspace = true
 tracing.workspace = true
 

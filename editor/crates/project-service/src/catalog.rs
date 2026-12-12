@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project::{
     acquire_project_lock, is_project_path, release_project_lock,
 };
 
-use crate::{ProjectClient, ProjectLink, SharedWorkspace};
+use crate::ProjectLink;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{ProjectClient, SharedWorkspace};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct ProjectEntry {
@@ -25,6 +28,7 @@ impl ProjectEntry {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn delete(&self) -> Result<(), String> {
         if let Some(link) = &self.remote {
             return ProjectClient::new(&link.server)?
@@ -42,6 +46,7 @@ impl ProjectEntry {
         result
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn destination(&self) -> Result<PathBuf, String> {
         self.remote
             .as_ref()
@@ -71,6 +76,7 @@ pub fn search(query: &str) -> impl Fn(&ProjectEntry) -> bool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn register(
     path: &Path,
     project: &shrimply_project_document::project::Project,
@@ -83,6 +89,7 @@ pub fn register(
     shrimply_recent_projects::touch(path, &project.name, &project.tags)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn local_projects() -> Result<Vec<ProjectEntry>, String> {
     Ok(shrimply_recent_projects::load()?
         .into_iter()
@@ -105,6 +112,7 @@ pub struct ProjectSource {
     pub error: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ProjectSource {
     fn new(url: String) -> Self {
         let name = url
@@ -119,6 +127,7 @@ impl ProjectSource {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn project_sources() -> Vec<ProjectSource> {
     let preferences = shrimply_preferences_core::open_with_defaults();
     shrimply_preferences_core::snapshot(&preferences)
@@ -133,39 +142,44 @@ pub struct ProjectCatalog {
     pub servers: Vec<ProjectSource>,
 }
 
-pub fn local_catalog() -> Result<ProjectCatalog, String> {
-    Ok(ProjectCatalog {
-        projects: local_projects()?,
-        servers: project_sources(),
-    })
-}
-
-pub fn list() -> Result<ProjectCatalog, String> {
-    Ok(load_remote(local_catalog()?))
-}
-
-pub fn list_server(server: &str) -> Result<ProjectCatalog, String> {
-    let server = shrimply_preferences_core::normalize_project_server_url(server)?;
-    let catalog = load_remote(ProjectCatalog {
-        projects: Vec::new(),
-        servers: vec![ProjectSource::new(server)],
-    });
-    if let Some(error) = &catalog.servers[0].error {
-        return Err(format!(
-            "Could not list projects on {}: {error}",
-            catalog.servers[0].url
-        ));
+#[cfg(not(target_arch = "wasm32"))]
+pub use desktop::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop {
+    use super::*;
+    pub fn local_catalog() -> Result<ProjectCatalog, String> {
+        Ok(ProjectCatalog {
+            projects: local_projects()?,
+            servers: project_sources(),
+        })
     }
-    Ok(catalog)
-}
 
-fn load_remote(mut catalog: ProjectCatalog) -> ProjectCatalog {
-    std::thread::scope(|scope| {
-        let tasks = catalog
-            .servers
-            .iter_mut()
-            .map(|source| {
-                scope.spawn(move || {
+    pub fn list() -> Result<ProjectCatalog, String> {
+        Ok(load_remote(local_catalog()?))
+    }
+
+    pub fn list_server(server: &str) -> Result<ProjectCatalog, String> {
+        let server = shrimply_preferences_core::normalize_project_server_url(server)?;
+        let catalog = load_remote(ProjectCatalog {
+            projects: Vec::new(),
+            servers: vec![ProjectSource::new(server)],
+        });
+        if let Some(error) = &catalog.servers[0].error {
+            return Err(format!(
+                "Could not list projects on {}: {error}",
+                catalog.servers[0].url
+            ));
+        }
+        Ok(catalog)
+    }
+
+    fn load_remote(mut catalog: ProjectCatalog) -> ProjectCatalog {
+        std::thread::scope(|scope| {
+            let tasks = catalog
+                .servers
+                .iter_mut()
+                .map(|source| {
+                    scope.spawn(move || {
                     let result = ProjectClient::new(&source.url).and_then(|client| {
                         client.list_projects().map_err(|error| error.to_string())
                     });
@@ -195,19 +209,20 @@ fn load_remote(mut catalog: ProjectCatalog) -> ProjectCatalog {
                         }
                     }
                 })
-            })
-            .collect::<Vec<_>>();
-        for task in tasks {
-            catalog
-                .projects
-                .extend(task.join().expect("project listing worker panicked"));
-        }
-    });
-    catalog.projects.sort_by_cached_key(|entry| {
-        (
-            std::cmp::Reverse(entry.opened_at),
-            entry.name.to_lowercase(),
-        )
-    });
-    catalog
+                })
+                .collect::<Vec<_>>();
+            for task in tasks {
+                catalog
+                    .projects
+                    .extend(task.join().expect("project listing worker panicked"));
+            }
+        });
+        catalog.projects.sort_by_cached_key(|entry| {
+            (
+                std::cmp::Reverse(entry.opened_at),
+                entry.name.to_lowercase(),
+            )
+        });
+        catalog
+    }
 }

@@ -8,7 +8,6 @@ editor = []
 preview = ["dep:shrimply-paint-edit-nori", "dep:shrimply-preview-provider-nori", "shrimply-paint-model/expressions", "shrimply-visual-modifiers/preview", "shrimply-visual-modifiers/text-mesh"]
 
 [dependencies]
-shrimply-trust-core.workspace = true
 shrimply-resource-pipeline.workspace = true
 hashbrown.workspace = true
 icu_locale.workspace = true
@@ -47,3 +46,6 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-trust-core.workspace = true

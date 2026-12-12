@@ -60,6 +60,7 @@ pub fn draw_item_icon(painter: &TimelinePainter, item_rect: Rect, icon: Icon, co
     draw_icon(painter, icon_rect, icon, color);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn draw_item_lock(painter: &TimelinePainter, bounds: Rect, color: Color) {
     const SIZE: f32 = 10.0;
     const GAP: f32 = 2.0;

@@ -25,7 +25,7 @@ impl App {
             root.set_label(
                 self.ui.dialog
                     .as_ref()
-                    .map_or("Shrimply", |d| d.title.as_str()),
+                    .map_or("Shrimply", Dialog::visible_title),
             );
             if let Screen::Revision(revision)=&self.screen {
                 root.set_label(revision.title.as_str());

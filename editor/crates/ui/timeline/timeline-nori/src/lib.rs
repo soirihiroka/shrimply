@@ -3,11 +3,16 @@ use shrimply_preferences_core::{self as preferences, PreferencesSnapshot, Shared
 mod menu;
 pub use menu::*;
 pub mod audio_selection;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod caption_speech;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod import;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod recording;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod silence;
 mod track_add;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod transcription;
 pub mod video_selection;
 pub use track_add::*;
@@ -167,47 +172,55 @@ impl TimelineTool {
 }
 
 use hashbrown::HashMap;
+use nori::animation::Instant;
 pub use panko::Color;
 pub use panko_core::Fraction;
 pub use shrimply_audio_engine as audio;
 pub use shrimply_components_nori::{canvas as renderer, cursor};
 pub use shrimply_project_document::{caption, project, time_format, timeline_search};
 pub use shrimply_timeline_edit::{edit, selection_state};
-use std::time::Instant;
 pub mod math;
 pub mod scene;
 pub mod selection;
 pub mod tools;
+#[cfg(not(target_arch = "wasm32"))]
 use audio::beat::BeatMap;
 use audio::waveform::{self, WaveformMap};
 use project::{
-    AudioItem, CaptionItem, CommentItem, Project, Time, TransitionSide, VideoItemContent,
-    media_item_natural_end_position, media_natural_end_interval, media_real_span,
+    AudioItem, Project, Time, TransitionSide, VideoItemContent, media_item_natural_end_position,
+    media_natural_end_interval, media_real_span,
 };
 use renderer::{FontId, Rect, Stroke, StrokeKind, TimelinePainter, Vec2, vec2};
 pub use shrimply_cross_ui_theme as theme;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_playback_performance as playback_performance;
 use shrimply_timeline_edit::TrackGap;
 pub use shrimply_timeline_edit::TrackKey;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod beat_grid;
 pub mod dragging;
 pub mod draw_state;
 pub mod drawing;
 pub mod drop_area;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod external_content;
 pub mod folded_sequence;
 pub mod geometry;
+#[cfg(not(target_arch = "wasm32"))]
 mod import_placement;
 pub mod items;
 pub mod metrics;
 mod paint;
+#[cfg(not(target_arch = "wasm32"))]
 mod performance;
 pub use paint::ruler;
 pub mod timeline_operation;
 pub mod track_controls;
 pub mod view;
 use draw_state::*;
-use drawing::{row_screen_y, row_y};
+#[cfg(not(target_arch = "wasm32"))]
+use drawing::row_screen_y;
+use drawing::row_y;
 use geometry::*;
 use items::{
     DragIndicator, DragPreviewStatus, DraggedGroup, ItemKey, ResizeDrag, TrackKind,
@@ -215,9 +228,12 @@ use items::{
     row_for_track, target_item_times, target_track_index, transition_durations,
 };
 use metrics::*;
+#[cfg(not(target_arch = "wasm32"))]
+use project::{CaptionItem, CommentItem};
 use track_controls::*;
 use view::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod import_queue;
 
 pub mod transitions;

@@ -108,6 +108,7 @@ pub struct TextEntry {
     revision: u64,
     password: bool,
     read_only: bool,
+    max_length: Option<usize>,
     pub(crate) geometry: Option<EntryGeometry>,
     preedit: Option<Preedit>,
     caret: Option<Rect>,
@@ -142,6 +143,7 @@ impl TextEntry {
             revision: next_revision(),
             password: false,
             read_only: false,
+            max_length: None,
             geometry: None,
             preedit: None,
             caret: None,
@@ -179,6 +181,12 @@ impl TextEntry {
     }
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Maximum Unicode scalar count, including unselected text when pasting.
+    pub fn max_length(mut self, limit: usize) -> Self {
+        self.max_length = Some(limit);
+        self
     }
 
     pub fn multiline(mut self) -> Self {
@@ -407,6 +415,21 @@ impl TextEntry {
         if self.read_only || (range.is_empty() && text.is_empty()) {
             return;
         }
+        let text = if let Some(limit) = self.max_length
+            && !text.is_empty()
+        {
+            let retained = self.text()[..range.start].chars().count()
+                + self.text()[range.end..].chars().count();
+            let capacity = limit.saturating_sub(retained);
+            if capacity == 0 {
+                return;
+            }
+            text.char_indices()
+                .nth(capacity)
+                .map_or(text, |(end, _)| &text[..end])
+        } else {
+            text
+        };
         let cursor = range.start + text.len();
         self.begin_value_edit();
         self.future.clear();

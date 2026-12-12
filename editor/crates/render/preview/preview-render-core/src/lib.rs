@@ -1,35 +1,57 @@
 #![recursion_limit = "256"]
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod benchmark;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod capture;
+#[cfg(not(target_arch = "wasm32"))]
 mod decode;
+#[cfg(not(target_arch = "wasm32"))]
 pub use decode::DecodedImage;
+#[cfg(not(target_arch = "wasm32"))]
 mod generated;
+#[cfg(not(target_arch = "wasm32"))]
 mod items;
+#[cfg(not(target_arch = "wasm32"))]
 mod layers;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod math;
+#[cfg(not(target_arch = "wasm32"))]
 mod media;
 pub mod playback;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod scopes;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod worker;
+#[cfg(not(target_arch = "wasm32"))]
 pub use worker::ProjectInvalidation;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_project_evaluation::FrameAudioAnalysis;
+#[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_video_recording::live_preview::{LivePreviewFrame, LivePreviewPixels};
+#[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_visual_core::shutdown_visual_workers;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use ika::image::Raster;
+#[cfg(not(target_arch = "wasm32"))]
 use panko_core::Time;
+#[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project::{
     ItemAddress, Project, TrackAddress, VideoItemContent, video_source_time_at,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_bool, resolve_scalar,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
 
 /// Match the focused visual clip, falling back to the first selected visual clip.
+#[cfg(not(target_arch = "wasm32"))]
 fn scope_clip(
     project: &Project,
     selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
@@ -44,6 +66,7 @@ fn scope_clip(
         })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Layer {
     pub scope_source: Option<ScopeSource>,
     pub parameters: Nv12LayerParams,
@@ -60,11 +83,13 @@ pub struct Layer {
     pub stabilization: Option<shrimply_visual_core::stabilization::StabilizationWarp>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub enum ScopeSource {
     Current,
     VectorMorphEndpoint(Box<Layer>),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Layer {
     pub fn has_effects(&self) -> bool {
         !self.effects.is_empty()
@@ -103,12 +128,14 @@ impl Layer {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct VideoMask {
     pub image: DecodedImage,
     pub size: (u32, u32),
     pub sampling: shrimply_render_core::VideoSampleMethod,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub enum Source {
     Generated(Box<shrimply_visual_core::generated::GeneratedFrame>),
     Group(Vec<Layer>),
@@ -129,6 +156,7 @@ pub enum Source {
     Obj(Box<shrimply_visual_core::obj::Prepared>),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct RasterMorph {
     pub key: MorphCacheKey,
     pub outgoing: Box<Layer>,
@@ -137,6 +165,7 @@ pub struct RasterMorph {
     pub cacheable: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RasterMorph {
     pub fn scope_endpoint_index(&self) -> Option<usize> {
         [&self.outgoing, &self.incoming]
@@ -145,6 +174,7 @@ impl RasterMorph {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct ManimFrame {
     pub item_id: uuid::Uuid,
     pub source: shrimply_manim_wgpu::SourceIdentity,
@@ -152,11 +182,13 @@ pub struct ManimFrame {
     pub frame_index: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct TransitionStage {
     pub transform: shrimply_render_core::math::Mat3,
     pub effect: Option<shrimply_visual_core::transition::RasterTransition>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct FramePlan {
     pub ebi_sources: std::sync::Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     pub time: Time,
@@ -170,6 +202,7 @@ pub struct FramePlan {
     pub height: u32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FramePlan {
     pub fn can_clear_preview(&self) -> bool {
         !self.loading
@@ -179,11 +212,13 @@ impl FramePlan {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct ExternalLayers {
     pub dependency: shrimply_visual_core::raster_modifiers::ExternalDependency,
     pub layers: Vec<Layer>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct PreparedDependency<'a> {
     dependency: shrimply_visual_core::raster_modifiers::ExternalDependency,
     audio: FrameAudioAnalysis,
@@ -191,12 +226,14 @@ struct PreparedDependency<'a> {
 }
 
 #[derive(Default)]
+#[cfg(not(target_arch = "wasm32"))]
 struct DependencyTraversal<'a> {
     stack: Vec<ItemAddress>,
     records: Vec<PreparedDependency<'a>>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct MorphCacheKey {
     sequence_path: Vec<uuid::Uuid>,
     track_id: uuid::Uuid,
@@ -210,6 +247,7 @@ pub struct MorphCacheKey {
 
 /// Selects capture output while retaining the full project for external dependencies.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub enum CaptureTarget {
     Items(Vec<uuid::Uuid>),
     Item(ItemAddress),
@@ -223,6 +261,7 @@ pub enum CaptureTarget {
 /// Shared media scheduling and evaluated layer inputs. Pixel rendering belongs to
 /// the shared Slang kernels dispatched by the selected GPU backend.
 #[derive(Default)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Scene {
     pub scope_target: Option<std::sync::Arc<ItemAddress>>,
     pub preview_extent: Option<[u32; 2]>,
@@ -272,12 +311,14 @@ pub struct Scene {
     live_frames: std::collections::HashMap<uuid::Uuid, HeldLiveFrame>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct HeldLiveFrame {
     interval: Time,
     accepted: std::time::Instant,
     frame: std::sync::Arc<LivePreviewFrame>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn active_live_recording(
     project: &Project,
     time: Time,
@@ -291,6 +332,7 @@ pub fn active_live_recording(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn live_preview_item(
     item: std::borrow::Cow<'_, shrimply_project_document::VideoItem>,
     enabled: bool,
@@ -320,6 +362,7 @@ pub fn live_preview_item(
     Some(item)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn live_clip_frame_transform(
     item: &shrimply_project_document::VideoItem,
     frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
@@ -340,6 +383,7 @@ pub fn live_clip_frame_transform(
         .matrix()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn live_recording_transform(
     canvas_size: shrimply_project_document::project::CanvasSize,
     frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
@@ -356,6 +400,7 @@ pub fn live_recording_transform(
     transform
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Scene {
     fn live_recording_active(&self) -> bool {
         self.live_recording_enabled && self.capture_target.is_none() && !self.strict_sources
@@ -687,6 +732,7 @@ impl Scene {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn external_dependencies(
     project: &Project,
     items: &[items::PreparedItem<'_>],
@@ -732,6 +778,7 @@ fn external_dependencies(
     Ok(dependencies)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Scene {
     fn collect_external_dependency<'a>(
         &mut self,

@@ -78,6 +78,7 @@ pub fn activate_track_add_checked_at(
     else {
         return Ok(TrackAddOutcome::Unchanged);
     };
+    #[cfg(not(target_arch = "wasm32"))]
     shrimply_project_service::live::bind_new_clip(&mut project_state, &item);
     let duration = project_state.duration();
     shrimply_project_document::project::commit_edit_checked(

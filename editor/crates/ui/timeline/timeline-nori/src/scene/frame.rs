@@ -107,6 +107,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     let project = preview_project.as_ref().unwrap_or(&source_project);
     let virtual_tracks = active_virtual_tracks(
         runtime.dragged_group.as_ref(),
+        #[cfg(not(target_arch = "wasm32"))]
         runtime.import_preview.as_ref(),
     );
     let track_content_height = timeline_track_content_height(project, &virtual_tracks);
@@ -120,11 +121,16 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     runtime.track_content_height = track_content_height;
     runtime.follow_playhead();
     let waveform_chunks_per_second = waveform::chunks_per_second(project.fps);
+    #[cfg(not(target_arch = "wasm32"))]
     let live_recording = runtime
         .active_audio_recording
         .as_ref()
         .and_then(|recording| recording.draw(waveform_chunks_per_second));
+    #[cfg(not(target_arch = "wasm32"))]
     let (active_video_recording_key, live_video_recording) = runtime.video_recording_draw();
+    #[cfg(target_arch = "wasm32")]
+    let (active_video_recording_key, live_video_recording, live_recording) =
+        (None, None, None::<LiveRecordingDraw>);
     let mut track_control_draw = TrackControlDraw {
         animation_active: &mut runtime.track_controls_animating,
         buttons: &mut runtime.track_buttons,
@@ -135,10 +141,13 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             .as_ref()
             .filter(|feedback| feedback.phase == TouchButtonPhase::Pressed)
             .map(|feedback| feedback.button),
+        #[cfg(not(target_arch = "wasm32"))]
         active_audio_recording_key: runtime
             .active_audio_recording
             .as_ref()
             .map(|recording| recording.key),
+        #[cfg(target_arch = "wasm32")]
+        active_audio_recording_key: None,
         active_video_recording_key,
     };
     let selected_items = selected_timeline_items(selection_state);
@@ -146,14 +155,19 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     let selected_tracks = selection_state::selected_track_addresses(selection_state, project);
     let selected_gap = selection_state::selected_gap(selection_state);
     let waveform_demand = RefCell::new(hashbrown::HashSet::new());
-    let waveform_animating = runtime.scratch.frame(|scratch| {
+    let _waveform_animating = runtime.scratch.frame(|scratch| {
         draw_timeline(TimelineInput {
             scratch,
             painter,
             project,
+            #[cfg(not(target_arch = "wasm32"))]
             waveforms: &runtime.waveforms.values,
+            #[cfg(target_arch = "wasm32")]
+            waveforms: &runtime.waveforms,
             waveform_demand: &waveform_demand,
+            #[cfg(not(target_arch = "wasm32"))]
             beats: &runtime.beats,
+            #[cfg(not(target_arch = "wasm32"))]
             beat_grid_enabled: runtime.beat_grid_enabled,
             selected_items: &selected_items,
             selected_nested_items: &selected_nested_items,
@@ -175,7 +189,9 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             transition_drag: runtime.transition_drag.as_ref(),
             clip_transition_drag: runtime.clip_transition_drag.as_ref(),
             focused_transition: focused_timeline_transition(selection_state, project),
+            #[cfg(not(target_arch = "wasm32"))]
             import_preview: runtime.import_preview.as_ref(),
+            #[cfg(not(target_arch = "wasm32"))]
             text_drop_preview: runtime.text_drop_preview.as_ref(),
             cut_preview: runtime.cut_preview.as_ref(),
             live_recording: live_recording.as_ref(),
@@ -189,11 +205,14 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             waveform_chunks_per_second,
         })
     });
-    let visible = waveform_demand.into_inner();
-    runtime
-        .waveforms
-        .request(&source_project, &visible, runtime.wake.clone());
-    runtime.track_controls_animating |= waveform_animating && runtime.waveforms.loading();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let visible = waveform_demand.into_inner();
+        runtime
+            .waveforms
+            .request(&source_project, &visible, runtime.wake.clone());
+        runtime.track_controls_animating |= _waveform_animating && runtime.waveforms.loading();
+    }
 }
 
 fn apply_scrollbar_scroll_animation(runtime: &mut Scene) {
@@ -241,9 +260,7 @@ impl Scene {
 
     /// Compose live playback indicators above the track surface, in local coordinates.
     pub fn draw_overlay(&mut self, canvas: &ika::gpu::canvas::Canvas, accent_color: Color) {
-        use crate::drawing::{
-            draw_collaborators, draw_performance_ranges, draw_timeline_overscroll,
-        };
+        use crate::drawing::{draw_collaborators, draw_timeline_overscroll};
         let view = self.view;
         let width = f64::from(self.viewport.width());
         let player = player_state::snapshot(&self.player);
@@ -258,7 +275,8 @@ impl Scene {
             return;
         }
         let painter = &TimelinePainter::new(canvas);
-        draw_performance_ranges(
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::drawing::draw_performance_ranges(
             painter,
             &self.performance.snapshot(),
             view,

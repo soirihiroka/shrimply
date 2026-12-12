@@ -3,15 +3,19 @@ use panko_core::{Fraction, Time};
 use rusqlite::{Connection, OptionalExtension, params};
 use shrimply_project_document::project::DEFAULT_TEXT_FONT_FAMILY;
 pub use shrimply_project_document::project::FontFamily;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_recent_projects::settings_db_path;
 use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::str::FromStr;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
 mod editor_layout;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
 pub mod shortcuts;
 mod ui;
@@ -481,6 +485,7 @@ impl PreferencesStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn open() -> SharedPreferences {
     let path = settings_db_path();
     let conn = match Connection::open(&path) {
@@ -519,6 +524,7 @@ pub fn open() -> SharedPreferences {
     Rc::new(RefCell::new(PreferencesStore::new_with_conn(Some(conn))))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn open_with_defaults() -> SharedPreferences {
     let path = settings_db_path();
     let directory = path
@@ -531,6 +537,11 @@ pub fn open_with_defaults() -> SharedPreferences {
         );
     }
     open()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn open_with_defaults() -> SharedPreferences {
+    Rc::new(RefCell::new(PreferencesStore::new_with_conn(None)))
 }
 
 pub fn snapshot(store: &SharedPreferences) -> PreferencesSnapshot {
@@ -1111,23 +1122,28 @@ pub fn normalize_server_url(value: &str) -> Result<String, &'static str> {
     Ok(value.to_string())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn validate_blender_binary(path: &Path) -> Result<PathBuf, String> {
     let path = shrimply_blender_core::canonical_binary(path)?;
     shrimply_blender_core::probe(&path)?;
     Ok(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn apply_blender_binary(store: &SharedPreferences, path: Option<PathBuf>) {
     set_blender_binary(store, path.as_deref());
     shrimply_blender_core::set_binary(snapshot(store).blender_binary);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_compute_client::ServerStatus;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn compute_server_status(url: &str) -> Result<ServerStatus, String> {
     shrimply_compute_client::server_status(url)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn select_compute_device(url: &str, device: &str) -> Result<ServerStatus, String> {
     shrimply_compute_client::set_compute_device(url, device)
 }
@@ -1373,6 +1389,8 @@ pub fn physical_system_memory_gib() -> Fraction {
         unsafe { GlobalMemoryStatusEx(&mut memory) }.expect("detect physical system RAM");
         memory.ullTotalPhys
     };
+    #[cfg(target_arch = "wasm32")]
+    let bytes = u64::from(u32::MAX);
     Fraction::new_raw(bytes, GIB_BYTES)
 }
 

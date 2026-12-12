@@ -1,6 +1,17 @@
 pub const CONTROL_ROW_LABEL_COLUMNS: usize = 13;
 pub const CONTROL_ROW_GAP: i32 = 6;
 
+/// Application settings, project settings and keyboard shortcuts share
+/// the same navigation split. Sidebar limits and breakpoint are in sp.
+pub mod category_dialog {
+    pub const WIDTH: i32 = 880;
+    pub const HEIGHT: i32 = 620;
+    pub const SIDEBAR_MIN: f32 = 210.;
+    pub const SIDEBAR_MAX: f32 = 244.;
+    pub const SIDEBAR_FRACTION: f32 = 0.25;
+    pub const COLLAPSE_WIDTH: f32 = 550.;
+}
+
 /// Shared panel timing; GTK uses AdwTimedAnimation with its ease-out-cubic default.
 pub const PANEL_ANIMATION_DURATION_MS: u32 = 250;
 

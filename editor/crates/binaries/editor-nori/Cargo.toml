@@ -7,44 +7,35 @@ edition = "2024"
 name = "shrimply-nori"
 path = "src/main.rs"
 
-[target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
-chrono = "0.4"
-ffmpeg-next.workspace = true
+[target.'cfg(any(target_os = "linux", windows, target_os = "macos", target_arch = "wasm32"))'.dependencies]
 ika = { workspace = true, features = ["icon-draw", "svg"] }
 nori = { workspace = true, features = ["surface"] }
-nori-winit.workspace = true
 nori-signals.workspace = true
-nori-sys.workspace = true
 nori-ui.workspace = true
+web-time = "1"
+shrimply-preview-interaction-nori.workspace = true
+nori-winit.workspace = true
+winit.workspace = true
+shrimply-inspector-ffi.workspace = true
+shrimply-inspector-core.workspace = true
+shrimply-cross-ui-core.workspace = true
+shrimply-framegraph-nori.workspace = true
+shrimply-editor-state.workspace = true
 panko.workspace = true
+shrimply-settings-ffi.workspace = true
+shrimply-preview-render-core.workspace = true
 panko-core.workspace = true
 panko-interpolation.workspace = true
 uuid.workspace = true
-shrimply-framegraph-nori.workspace = true
-pollster = "1"
-shrimply-cli.workspace = true
+shrimply-timeline-nori.workspace = true
 serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-components-core.workspace = true
-shrimply-code-editor-ffi = { workspace = true, features = ["nori"] }
 shrimply-components-nori.workspace = true
-shrimply-cross-ui-core.workspace = true
-shrimply-editor-state.workspace = true
-shrimply-export-core.workspace = true
-shrimply-audio-engine.workspace = true
 shrimply-i18n.workspace = true
-shrimply-inspector-core.workspace = true
-shrimply-inspector-ffi.workspace = true
-shrimply-preview-interaction-nori.workspace = true
-shrimply-preview-provider-nori.workspace = true
-shrimply-preview-render-core.workspace = true
 shrimply-process-reporting.workspace = true
-shrimply-settings-ffi.workspace = true
-shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
-shrimply-timeline-nori.workspace = true
-shrimply-trust-core.workspace = true
+shrimply-project-document = { workspace = true, features = ["editor"] }
 tracing.workspace = true
-winit.workspace = true
 url.workspace = true
 shrimply-project-types.workspace = true
 
@@ -60,3 +51,33 @@ shrimply-export-metal.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gio.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+shrimply-editing-api.workspace = true
+shrimply-timeline-edit.workspace = true
+shrimply-player-core.workspace = true
+shrimply-preferences-core.workspace = true
+shrimply-property-transfer.workspace = true
+shrimply-asset.workspace = true
+shrimply-background.workspace = true
+shrimply-tts.workspace = true
+panko-media.workspace = true
+shrimply-media-import.workspace = true
+getrandom = { version = "0.4", features = ["wasm_js"] }
+uuid = { workspace = true, features = ["js"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "HtmlVideoElement", "HtmlMediaElement", "ImageBitmap", "Window", "Document", "console"] }
+
+[target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
+shrimply-project-document = { workspace = true, features = ["preview"] }
+chrono = "0.4"
+pollster = "1"
+ffmpeg-next.workspace = true
+nori-sys.workspace = true
+shrimply-cli.workspace = true
+shrimply-code-editor-ffi = { workspace = true, features = ["nori"] }
+shrimply-export-core.workspace = true
+shrimply-audio-engine.workspace = true
+shrimply-preview-provider-nori.workspace = true
+shrimply-trust-core.workspace = true

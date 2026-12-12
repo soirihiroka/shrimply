@@ -1,12 +1,13 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 use panko_core::Fraction;
 use serde_json::Value;
 
-use super::{
-    AudioTrack, CanvasSize, CaptionTrack, Project, VisualTrack, history, normalize_tags,
-    with_project_extension,
-};
+use super::{AudioTrack, CanvasSize, CaptionTrack, Project, VisualTrack, normalize_tags};
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::{history, with_project_extension};
 
 pub struct NewProject(Project);
 
@@ -50,6 +51,7 @@ impl NewProject {
         &self.0.name
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn write(self, path: PathBuf, replace: bool) -> Result<PathBuf, String> {
         let path = with_project_extension(path);
         if let Some(parent) = path
@@ -71,6 +73,7 @@ impl NewProject {
         Ok(path)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn write_in(self, directory: &Path) -> Result<PathBuf, String> {
         let stem = filename_stem(&self.0.name);
         let path = directory

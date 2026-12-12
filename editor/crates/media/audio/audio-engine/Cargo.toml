@@ -11,10 +11,7 @@ devices = ["dep:cpal", "dep:ndk-context"]
 shrimply-media-info.workspace = true
 hashbrown.workspace = true
 cached.workspace = true
-cpal = { workspace = true, optional = true }
-deep_filter.workspace = true
 easyfft.workspace = true
-ffmpeg-next.workspace = true
 panko.workspace = true
 libc.workspace = true
 ndarray.workspace = true
@@ -27,19 +24,24 @@ shrimply-audio-modifiers = { workspace = true }
 shrimply-asset = { workspace = true }
 shrimply-profiling = { workspace = true }
 shrimply-property-model = { workspace = true }
-shrimply-lip-sync = { workspace = true }
 panko-media = { workspace = true }
 panko-core = { workspace = true }
 shrimply-path-core.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-project-types = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }
-shrimply-rpc.workspace = true
-shrimply-rubberband.workspace = true
-shrimply-compute-client = { workspace = true }
 tempfile.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-context = { version = "0.1.1", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = { workspace = true, optional = true }
+deep_filter.workspace = true
+ffmpeg-next.workspace = true
+shrimply-lip-sync = { workspace = true }
+shrimply-rpc.workspace = true
+shrimply-rubberband.workspace = true
+shrimply-compute-client = { workspace = true }

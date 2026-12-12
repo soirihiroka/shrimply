@@ -521,6 +521,9 @@ impl Drop for Entry {
 
 impl Manager {
     fn start() -> Result<Self, String> {
+        if cfg!(target_arch = "wasm32") {
+            return Err("Browser assets require a bound reader".into());
+        }
         let (commands, receiver) = mpsc::channel();
         let native_event_commands = commands.clone();
         let watcher: Box<dyn Watcher + Send> = match notify::recommended_watcher(move |event| {

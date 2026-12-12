@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 pub mod grpc;
 pub mod live;
 pub use live::{
@@ -13,6 +14,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_rpc::project::{
     Control as LiveControlState, LiveFrame, Revision as ProjectVersionReceipt, UploadReceipt,
 };

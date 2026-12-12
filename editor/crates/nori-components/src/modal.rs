@@ -78,13 +78,16 @@ impl Modal {
             frame.theme.modal_style()
         };
         let parent_size = parent.size();
-        let compact = self.alert_radius.is_none()
-            && (parent_size.x <= style.compact_at.x || parent_size.y <= style.compact_at.y);
-        let surface = if compact {
-            let height = self.size.y.min(parent_size.y);
+        let sheet = if self.alert_radius.is_some() {
+            None
+        } else {
+            (style.bottom_sheet)(parent_size, self.size)
+        };
+        let compact = sheet.is_some();
+        let surface = if let Some(size) = sheet {
             Rect::from_min_size(
-                parent.min + Vec2::new(0.0, parent_size.y - height),
-                Vec2::new(parent_size.x, height),
+                Vec2::new(parent.center().x - size.x * 0.5, parent.bottom() - size.y),
+                size,
             )
         } else {
             let padding = if self.alert_radius.is_some() {

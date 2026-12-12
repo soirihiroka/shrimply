@@ -13,3 +13,4 @@ shrimply-project-document.workspace = true
 shrimply-profiling.workspace = true
 shrimply-process-reporting.workspace = true
 tracing.workspace = true
+web-time = "1"

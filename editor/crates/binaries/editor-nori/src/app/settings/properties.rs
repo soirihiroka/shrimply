@@ -30,7 +30,6 @@ pub(crate) struct Properties {
     categories: Vec<InspectorCategory>,
     // Search returns the row in the flat FFI section. Headings start a new group.
     positions: Vec<(usize, Option<usize>)>,
-    layout: Option<(f32, nori_ui::canvas::TextEnvironment)>,
 }
 
 impl Properties {
@@ -78,19 +77,84 @@ impl Properties {
 
 impl Panel {
     pub(crate) fn layout_changed(&mut self, width: f32) -> bool {
-        let Some(state) = self.properties.as_mut() else {
-            return false;
-        };
-        let next = (width, nori_ui::canvas::TextEnvironment::current());
-        if state.layout.as_ref() == Some(&next) {
+        if self.properties.is_none() && self.category != Page::CreateProject {
             return false;
         }
-        state.layout = Some(next);
+        let next = (width, nori_ui::canvas::TextEnvironment::current());
+        if self.layout.as_ref() == Some(&next) {
+            return false;
+        }
+        self.layout = Some(next);
         true
     }
 }
 
 impl Row {
+    pub(in crate::app) fn dimensions(
+        title: String,
+        property: Rc<Property>,
+        locked: bool,
+        choices: &mut Vec<Choice>,
+    ) -> Self {
+        let control = &property.control;
+        let lock = choices.len();
+        choices.push(Choice {
+            selected: locked,
+            ..Choice::new(
+                "Lock proportions",
+                Command::ProjectSetting(ProjectSetting::Lock),
+            )
+            .selector("lock")
+        });
+
+        let edits = [0, 1].map(|axis| {
+            let index = choices.len();
+            choices.push(
+                Choice::new(
+                    control.components[axis].clone(),
+                    Command::ProjectSetting(ProjectSetting::Dimension(property.clone(), axis)),
+                )
+                .selector(["width", "height"][axis]),
+            );
+            index
+        });
+        Row::Dimensions {
+            title,
+            lock,
+            edits,
+            property,
+            label_height: 0.,
+        }
+    }
+    pub(in crate::app) fn tags(values: &[String], field: usize, choices: &mut Vec<Choice>) -> Self {
+        let model = shrimply_components_core::presentation::tag_editor(values);
+        let title = model::text(&model, "label").into();
+        let pills = model::items(&model["tags"])
+            .iter()
+            .enumerate()
+            .map(|(n, tag)| {
+                let index = choices.len();
+                choices.push(
+                    Choice::new(
+                        model::text(tag, "remove_label"),
+                        Command::ProjectSetting(ProjectSetting::RemoveTag(
+                            model::text(tag, "value").into(),
+                        )),
+                    )
+                    .selector(format!("remove-tag.{n}")),
+                );
+                (index, Rect::default())
+            })
+            .collect();
+        Row::Entry {
+            title,
+            field,
+            add: model::text(&model, "add_label").into(),
+            pills,
+            height: 0.,
+        }
+    }
+
     fn detail(
         fields: &mut Vec<TextField>,
         label: String,
@@ -147,8 +211,8 @@ impl Dialog {
                 history,
                 navigation,
                 positions: Vec::new(),
-                layout: None,
             })),
+            layout: None,
             fields: Vec::new(),
             groups: Vec::new(),
             server_config: false,
@@ -237,7 +301,7 @@ impl Dialog {
         let mut draft = fields.pop().filter(|f| !f.is_read_only());
         fields.clear();
         props.positions.clear();
-        props.layout = None;
+        panel.layout = None;
         if panel.category == Page::Properties("history") {
             props
                 .history
@@ -321,64 +385,16 @@ impl Dialog {
                     Row::detail(fields, title, control.value.clone(), folder)
                 }
                 ControlKind::Vector2 if props.is_project() => {
-                    let lock = choices.len();
-                    choices.push(Choice {
-                        selected: props.locked,
-                        ..Choice::new(
-                            "Lock proportions",
-                            Command::ProjectSetting(ProjectSetting::Lock),
-                        )
-                        .selector("lock")
-                    });
-                    let property = binding();
-                    let edits = [0, 1].map(|axis| {
-                        let index = choices.len();
-                        choices.push(
-                            Choice::new(
-                                control.components[axis].clone(),
-                                Command::ProjectSetting(ProjectSetting::Dimension(
-                                    property.clone(),
-                                    axis,
-                                )),
-                            )
-                            .selector(["width", "height"][axis]),
-                        );
-                        index
-                    });
-                    Row::Dimensions { title, lock, edits }
+                    Row::dimensions(title, binding(), props.locked, choices)
                 }
                 ControlKind::Tags => {
-                    let model = shrimply_components_core::presentation::tag_editor(&control.values);
                     let field = fields.len();
                     fields.push(
                         draft
                             .take()
                             .unwrap_or_else(|| TextField::new(String::new())),
                     );
-                    let pills = model::items(&model["tags"])
-                        .iter()
-                        .enumerate()
-                        .map(|(n, tag)| {
-                            let index = choices.len();
-                            choices.push(
-                                Choice::new(
-                                    model::text(tag, "remove_label"),
-                                    Command::ProjectSetting(ProjectSetting::RemoveTag(
-                                        model::text(tag, "value").into(),
-                                    )),
-                                )
-                                .selector(format!("remove-tag.{n}")),
-                            );
-                            (index, Rect::default())
-                        })
-                        .collect();
-                    Row::Tags {
-                        title,
-                        field,
-                        add: model::text(&model, "add_label").into(),
-                        pills,
-                        height: 0.,
-                    }
+                    Row::tags(&control.values, field, choices)
                 }
                 ControlKind::Boolean => {
                     let checked = control.value == "true";
@@ -452,6 +468,16 @@ impl App {
         let Some(dialog) = &mut self.ui.dialog else {
             return false;
         };
+        if let Some(draft) = dialog.creation.as_mut() {
+            if field != creation::TAG {
+                return false;
+            }
+            let entry = &mut dialog.panel.as_mut().expect("creation panel").fields[field];
+            draft.edit_tag(TagEdit::Add(entry.text()));
+            entry.preview_value("");
+            dialog.mount_creation();
+            return true;
+        }
         if !dialog.properties().is_some_and(Properties::is_project) {
             return false;
         }
@@ -495,6 +521,20 @@ impl App {
 
     pub(in crate::app) fn project_setting(&mut self, op: ProjectSetting) -> Result<(), String> {
         use ProjectSetting::*;
+        if let Some(dialog) = &mut self.ui.dialog
+            && let Some(draft) = &mut dialog.creation
+        {
+            match op {
+                Lock => draft.locked = !draft.locked,
+                RemoveTag(tag) => {
+                    draft.edit_tag(TagEdit::Remove(&tag));
+                    self.ui.controls.focus(Some(Action::Field(creation::TAG)));
+                }
+                _ => unreachable!("invalid project creation action"),
+            }
+            dialog.mount_creation();
+            return Ok(());
+        }
         match op {
             Dimension(..) => unreachable!("inline numeric editor"),
             Lock => {

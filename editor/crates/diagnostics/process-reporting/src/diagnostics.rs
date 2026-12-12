@@ -2,9 +2,9 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     io::Write,
-    time::{Duration, Instant},
 };
 use tracing_subscriber::EnvFilter;
+use web_time::{Duration, Instant};
 
 const DEFAULT_FILTER: &str = "info,shrimply=debug";
 const TIMING_LOG_INTERVAL: Duration = Duration::from_secs(1);

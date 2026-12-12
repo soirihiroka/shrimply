@@ -76,13 +76,13 @@ impl App {
                 nodes.extend(self.ui.controls.targets().iter().map(|target| {
                     json!({
                         "id": self.selector(target.action),
-                        "role": match target.role { nori_ui::Role::GraphicsObject=>"canvas", nori_ui::Role::PasswordInput|nori_ui::Role::SearchInput|nori_ui::Role::MultilineTextInput|nori_ui::Role::TextInput => "textbox", nori_ui::Role::ListBoxOption => "option",nori_ui::Role::Tab=>"tab",nori_ui::Role::ComboBox=>"combobox",nori_ui::Role::Slider=>"slider",nori_ui::Role::Switch=>"switch",nori_ui::Role::RadioButton=>"radio",nori_ui::Role::CheckBox=>"checkbox", _ => "button" },
+                        "role": match target.role { nori_ui::Role::Status=>"status", nori_ui::Role::GraphicsObject=>"canvas", nori_ui::Role::PasswordInput|nori_ui::Role::SearchInput|nori_ui::Role::MultilineTextInput|nori_ui::Role::TextInput => "textbox", nori_ui::Role::ListBoxOption => "option",nori_ui::Role::Tab=>"tab",nori_ui::Role::ComboBox=>"combobox",nori_ui::Role::Slider=>"slider",nori_ui::Role::Switch=>"switch",nori_ui::Role::RadioButton=>"radio",nori_ui::Role::CheckBox=>"checkbox", _ => "button" },
                         "name": target.label.as_ref(),
                         "busy": target.progress.is_some(),
                         "progress": match target.progress { Some(nori_ui::Progress::Fraction(value)) => Some(value), _ => None },
                         "tooltip": target.tooltip.as_deref(),
                         "selected": target.selected,
-                        "disabled": target.disabled,
+                        "disabled": target.disabled && target.role != nori_ui::Role::Status,
                         "focused": self.ui.controls.focused() == Some(target.action),
                         "bounds": rect(target.bounds),
                     })
@@ -138,7 +138,7 @@ impl App {
                     "software_cursor": match &self.screen {Screen::Editor(editor)=>editor.timeline.pointer_state().software_position.map(|p|p.to_array()), _=>None},
                     "window_inset": self.window_host().inset(),
                     "frame_size": self.ui.last_canvas.as_ref().map(ika::gpu::canvas::Canvas::size),
-                    "dialog": self.ui.dialog.as_ref().map(|dialog| &dialog.title), "dialog_message": dialog_message, "status": self.status,
+                    "dialog": self.ui.dialog.as_ref().map(Dialog::visible_title), "dialog_message": dialog_message, "status": self.status,
                     "player": player, "preview_focus":preview_focus, "nodes": nodes, "text_entry": text_entry,
                 }))
             }
@@ -355,7 +355,7 @@ impl App {
                         .into()
                     } else if control.path.is_empty() {
                         format!("property.{index}.{axis}")
-                    } else if control.kind.is_vector() || !control.icons.is_empty() {
+                    } else if axis != 0 || control.kind.is_vector() || !control.icons.is_empty() {
                         format!("property.{}.{axis}", control.path)
                     } else {
                         format!("property.{}", control.path)

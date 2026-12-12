@@ -12,6 +12,7 @@ pub struct Category {
 }
 
 pub struct Panel {
+    pub(in crate::app) layout: Option<(f32, nori_ui::canvas::TextEnvironment)>,
     pub category: Page,
     pub pages: Vec<Category>,
     pub(in crate::app) properties: Option<Box<super::properties::Properties>>,
@@ -89,12 +90,18 @@ impl Group {
 }
 
 pub enum Row {
+    Combo {
+        title: String,
+        choice: usize,
+    },
     Dimensions {
         title: String,
         lock: usize,
         edits: [usize; 2],
+        property: std::rc::Rc<crate::app::Property>,
+        label_height: f32,
     },
-    Tags {
+    Entry {
         title: String,
         field: usize,
         add: String,
@@ -235,6 +242,7 @@ pub(super) fn panel_dialog(category: Page, document: &Value) -> Dialog {
         pages: if server_config { Vec::new() } else { pages },
         fields: Vec::new(),
         properties: None,
+        layout: None,
         groups: Vec::new(),
         server_config,
         header_action: None,

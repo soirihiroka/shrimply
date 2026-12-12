@@ -763,22 +763,22 @@ fn settings_presentation(
                 choices.iter().map(|(rate, _)| rate.to_string()).collect(),
                 choices.into_iter().map(|(_, label)| label).collect(),
             ),
-        resolution: crate::InspectorControl::new(
-            crate::ControlKind::Vector2,
-            "resolution",
-            "Resolution",
-        )
+        resolution: resolution_control(canvas),
+        dirty,
+    }
+}
+
+pub fn resolution_control(canvas: CanvasSize) -> crate::InspectorControl {
+    crate::InspectorControl::new(crate::ControlKind::Vector2, "resolution", "Resolution")
         .components(vec![canvas.width.to_string(), canvas.height.to_string()])
         .prefixes(["W", "H"])
         .width_characters(7)
         .number(crate::NumberSpec {
             minimum: f64::from(MIN_CANVAS_DIMENSION),
             maximum: f64::from(MAX_CANVAS_DIMENSION),
+            unit: "px",
             drag_step: 1.0,
             digits: 0,
-            ..Default::default()
         })
-        .lock(),
-        dirty,
-    }
+        .lock()
 }

@@ -28,7 +28,9 @@ pub struct TimelineInput<'a, 'b> {
     pub project: &'a Project,
     pub waveforms: &'a WaveformMap,
     pub waveform_demand: &'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub beats: &'a BeatMap,
+    #[cfg(not(target_arch = "wasm32"))]
     pub beat_grid_enabled: bool,
     pub selected_items: &'a [ItemKey],
     pub selected_nested_items: &'a [crate::project::ItemAddress],
@@ -45,7 +47,9 @@ pub struct TimelineInput<'a, 'b> {
     pub transition_drag: Option<&'a TransitionDrag>,
     pub clip_transition_drag: Option<&'a ClipTransitionDrag>,
     pub focused_transition: Option<(crate::project::ItemAddress, TransitionSide)>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub import_preview: Option<&'a TimelineImportPreview>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub text_drop_preview: Option<&'a external_content::TextPreview>,
     pub cut_preview: Option<&'a TimelineCut>,
     pub live_recording: Option<&'a LiveRecordingDraw>,
@@ -66,7 +70,9 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         project,
         waveforms,
         waveform_demand,
+        #[cfg(not(target_arch = "wasm32"))]
         beats,
+        #[cfg(not(target_arch = "wasm32"))]
         beat_grid_enabled,
         selected_items,
         selected_nested_items,
@@ -83,7 +89,9 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         transition_drag,
         clip_transition_drag,
         focused_transition,
+        #[cfg(not(target_arch = "wasm32"))]
         import_preview,
+        #[cfg(not(target_arch = "wasm32"))]
         text_drop_preview,
         cut_preview,
         live_recording,
@@ -199,10 +207,12 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             );
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
         if beat_grid_enabled {
             beat_grid::draw(
                 &track_painter,
                 project,
+                #[cfg(not(target_arch = "wasm32"))]
                 beats,
                 view,
                 timeline_width,
@@ -220,9 +230,11 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
                 view,
             );
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(preview) = import_preview {
             draw_import_preview(&draw, project, preview, virtual_tracks);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(preview) = text_drop_preview {
             draw_text_drop_preview(&draw, project, preview);
         }
@@ -298,6 +310,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     waveform_animating
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn draw_performance_ranges(
     painter: &TimelinePainter,
     snapshot: &playback_performance::Snapshot,

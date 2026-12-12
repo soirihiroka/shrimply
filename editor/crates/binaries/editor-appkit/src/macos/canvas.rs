@@ -310,25 +310,21 @@ define_class!(
 
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, event: &NSEvent) {
-            self.clear_linked_preview_text();
             if event.buttonNumber() == MIDDLE_MOUSE_BUTTON && matches!(&*self.ivars().content.borrow(), Content::Preview(_)) {
                 if !shrimply_editor_state::preferences::snapshot(&self.ivars().session.preferences).preview_zoom_pan_enabled { return; }
                 self.preview_pointer_event(PointerEvent::Begin(self.preview_input(event)));
                 return;
             }
             if event.buttonNumber() == MIDDLE_MOUSE_BUTTON && let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
-                self.window().expect("canvas must be attached").makeFirstResponder(Some(self));
                 let point = self.point(event);
-                scene.begin_pan(point);
-                if scene.pointer_state().capture_requested {
-                    let result = objc2_core_graphics::CGAssociateMouseAndMouseCursorPosition(false);
-                    assert_eq!(result, objc2_core_graphics::CGError::Success, "could not capture the macOS pointer for timeline pan");
-                    scene.begin_relative_pointer(point, closed_hand_software_cursor());
-                    self.ivars().relative_pan_active.set(true);
-                    objc2_app_kit::NSCursor::hide();
-                } else {
-                    objc2_app_kit::NSCursor::closedHandCursor().set();
-                }
+                if !scene.begin_pan(point) { return; }
+                self.clear_linked_preview_text();
+                self.window().expect("canvas must be attached").makeFirstResponder(Some(self));
+                let result = objc2_core_graphics::CGAssociateMouseAndMouseCursorPosition(false);
+                assert_eq!(result, objc2_core_graphics::CGError::Success, "could not capture the macOS pointer for timeline pan");
+                scene.begin_relative_pointer(point, closed_hand_software_cursor());
+                self.ivars().relative_pan_active.set(true);
+                objc2_app_kit::NSCursor::hide();
             }
         }
 
@@ -345,9 +341,6 @@ define_class!(
                     scene.event(shrimply_timeline_nori::scene::Event::RelativeMotion {
                         delta: panko::Vec2::new(event.deltaX() as f32, -event.deltaY() as f32),
                     });
-                } else {
-                    scene.pan_to(self.point(event));
-                    objc2_app_kit::NSCursor::closedHandCursor().set();
                 }
             }
         }
@@ -360,6 +353,7 @@ define_class!(
                 return;
             }
             if event.buttonNumber() == MIDDLE_MOUSE_BUTTON && let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
+                if !self.ivars().relative_pan_active.get() { return; }
                 let point = self.release_relative_pan(scene).unwrap_or_else(|| self.point(event));
                 scene.end_pan(point);
                 Self::set_timeline_cursor(scene.pointer_cursor());

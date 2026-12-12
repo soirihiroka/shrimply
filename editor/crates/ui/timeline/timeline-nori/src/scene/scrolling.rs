@@ -19,6 +19,7 @@ impl Scene {
     pub(super) fn track_viewport(&self) -> TrackViewport {
         let virtual_tracks = drawing::active_virtual_tracks(
             self.dragged_group.as_ref(),
+            #[cfg(not(target_arch = "wasm32"))]
             self.import_preview.as_ref(),
         );
         self.viewport_for(
@@ -45,27 +46,21 @@ impl Scene {
         }
     }
 
-    pub fn begin_pan(&mut self, point: Vec2) {
+    pub fn begin_pan(&mut self, point: Vec2) -> bool {
+        if !self.can_pan_at(point) {
+            return false;
+        }
         self.pointer_cancelled();
-        if self.pointer_in_viewport(point) {
-            self.event(Event::Press {
-                point,
-                button: PointerButton::Middle,
-                double: false,
-                modifiers: self.modifiers,
-            });
-            self.update_input();
-        }
+        self.event(Event::Press {
+            point,
+            button: PointerButton::Middle,
+            double: false,
+            modifiers: self.modifiers,
+        });
+        self.update_input();
+        self.pointer_state().capture_requested
     }
-    pub fn pan_to(&mut self, point: Vec2) {
-        if self.view.drag_mode == DragMode::MiddlePan {
-            self.event(Event::Motion {
-                point,
-                modifiers: self.modifiers,
-            });
-            self.update_input();
-        }
-    }
+
     pub fn end_pan(&mut self, point: Vec2) {
         self.event(Event::Release {
             point,
@@ -80,6 +75,7 @@ impl Scene {
         let mut project = self.project.borrow_mut();
         if project.timeline_zoom != Some(zoom) {
             project.timeline_zoom = Some(zoom);
+            #[cfg(not(target_arch = "wasm32"))]
             project::save_view_state(&project);
         }
     }

@@ -26,6 +26,7 @@ impl ResizeBorder {
         self
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn width(self) -> f32 {
         self.width
     }

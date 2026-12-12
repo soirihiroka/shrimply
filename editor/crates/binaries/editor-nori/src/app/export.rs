@@ -76,6 +76,7 @@ impl Dialog {
             category: settings::Page::Export,
             pages: Vec::new(),
             properties: None,
+            layout: None,
             fields: Vec::new(),
             groups,
             server_config: false,

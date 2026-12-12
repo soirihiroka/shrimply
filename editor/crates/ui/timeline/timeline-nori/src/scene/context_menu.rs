@@ -138,6 +138,7 @@ impl Scene {
             )
         };
         let recording = match button {
+            #[cfg(not(target_arch = "wasm32"))]
             Some((_, TrackLabelAction::AudioRecord)) if self.recording_available.0 => Some((
                 TrackKind::Audio,
                 "Default Audio Input",

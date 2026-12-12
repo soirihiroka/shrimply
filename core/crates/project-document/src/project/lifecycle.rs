@@ -46,7 +46,7 @@ pub(super) fn validate_with_frame_grid_repair(
     Ok(ProjectValidationOutcome::FrameGridRepair(repaired))
 }
 
-#[cfg(feature = "editor")]
+#[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
 pub(super) fn prepare_validation_outcome(
     outcome: ProjectValidationOutcome,
     directory: &Path,
@@ -63,7 +63,7 @@ pub(super) fn prepare_validation_outcome(
     }
 }
 
-#[cfg(feature = "editor")]
+#[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
 fn prepare_loaded_project(project: &mut Project, directory: &Path) {
     project.migrate_gaussian_items();
     project.resolve_media_paths(directory);
@@ -287,7 +287,7 @@ impl Project {
         });
     }
 
-    #[cfg(feature = "editor")]
+    #[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
     fn migrate_gaussian_items(&mut self) {
         for item in self.video_items_mut() {
             let ply = item
@@ -446,7 +446,7 @@ impl Project {
         });
     }
 
-    #[cfg(feature = "editor")]
+    #[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
     pub(super) fn make_asset_paths_portable(&mut self, directory: &Path) {
         self.visit_assets_mut(|asset| {
             if asset.path().is_relative() || asset.as_os_str().is_empty() {

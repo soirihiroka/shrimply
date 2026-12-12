@@ -370,3 +370,23 @@ pub fn system_outlines(
         super::outlines(&layout, max_bytes)
     })
 }
+
+#[cfg(all(feature = "system", target_arch = "wasm32"))]
+pub fn system_outlines(
+    text: &str,
+    size: f32,
+    max_bytes: usize,
+) -> Result<Arc<crate::ShapedText>, String> {
+    let shaped = layout(
+        &Font::default(),
+        text,
+        LayoutOptions {
+            size,
+            width: None,
+            overflow_wrap: None,
+            max_bytes,
+        },
+        |_| {},
+    )?;
+    super::outlines(&shaped, max_bytes)
+}

@@ -1,8 +1,14 @@
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::{JsCast, closure::Closure};
 
+#[cfg(not(target_arch = "wasm32"))]
 use reqwest::blocking::RequestBuilder;
 use uuid::Uuid;
 
@@ -16,6 +22,7 @@ struct State {
     cancelled: AtomicBool,
     finished: AtomicBool,
     heartbeat_started: AtomicBool,
+    #[cfg(not(target_arch = "wasm32"))]
     heartbeat_thread: Mutex<Option<thread::Thread>>,
 }
 
@@ -37,6 +44,7 @@ impl CancellationToken {
                 cancelled: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 heartbeat_started: AtomicBool::new(false),
+                #[cfg(not(target_arch = "wasm32"))]
                 heartbeat_thread: Mutex::new(None),
             }),
         })
@@ -56,9 +64,13 @@ impl CancellationToken {
         {
             return;
         }
-        wake_heartbeat(&self.state);
-        let state = self.state.clone();
-        thread::Builder::new()
+        #[cfg(target_arch = "wasm32")]
+        send_control(&self.state, reqwest::Method::DELETE, "");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            wake_heartbeat(&self.state);
+            let state = self.state.clone();
+            thread::Builder::new()
             .name(format!("compute-cancel:{}", state.job_id))
             .spawn(move || {
                 let endpoint = format!("{}/compute/jobs/{}", state.server_url, state.job_id);
@@ -80,8 +92,10 @@ impl CancellationToken {
                 }
             })
             .expect("failed to start compute cancellation thread");
+        }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn manage(
         &self,
         request: RequestBuilder,
@@ -112,26 +126,79 @@ impl CancellationToken {
             return Err("Compute cancellation token was already used".to_string());
         }
         let state = self.state.clone();
-        let thread = thread::Builder::new()
-            .name(format!("compute-heartbeat:{}", state.job_id))
-            .spawn(move || heartbeat_loop(state))
-            .map_err(|error| format!("Could not start compute heartbeat: {error}"))?;
-        Ok(ManagedJobGuard {
-            state: self.state.clone(),
-            thread: Some(thread),
-        })
+        #[cfg(target_arch = "wasm32")]
+        {
+            let window = web_sys::window().ok_or("Missing browser window")?;
+            let tick = Closure::wrap(Box::new(move || {
+                if !state.cancelled.load(Ordering::Acquire) {
+                    send_control(&state, reqwest::Method::PUT, "/heartbeat");
+                }
+            }) as Box<dyn FnMut()>);
+            let timer = window
+                .set_interval_with_callback_and_timeout_and_arguments_0(
+                    tick.as_ref().unchecked_ref(),
+                    HEARTBEAT_INTERVAL.as_millis() as i32,
+                )
+                .map_err(|_| "Could not start compute heartbeat")?;
+            Ok(ManagedJobGuard {
+                state: self.state.clone(),
+                timer,
+                _tick: tick,
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let thread = thread::Builder::new()
+                .name(format!("compute-heartbeat:{}", state.job_id))
+                .spawn(move || heartbeat_loop(state))
+                .map_err(|error| format!("Could not start compute heartbeat: {error}"))?;
+            Ok(ManagedJobGuard {
+                state: self.state.clone(),
+                thread: Some(thread),
+            })
+        }
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn send_control(state: &State, method: reqwest::Method, suffix: &str) {
+    let endpoint = format!(
+        "{}/compute/jobs/{}{}",
+        state.server_url, state.job_id, suffix
+    );
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(error) = reqwest::Client::new()
+            .request(method, endpoint)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+        {
+            tracing::warn!(error=%error.without_url(),"Compute job control failed");
+        }
+    });
+}
+
 pub struct ManagedJobGuard {
+    #[cfg(target_arch = "wasm32")]
+    timer: i32,
+    #[cfg(target_arch = "wasm32")]
+    _tick: Closure<dyn FnMut()>,
     state: Arc<State>,
+    #[cfg(not(target_arch = "wasm32"))]
     thread: Option<JoinHandle<()>>,
 }
 
 impl ManagedJobGuard {
     fn stop(&mut self) {
         self.state.finished.store(true, Ordering::Release);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(window) = web_sys::window() {
+            window.clear_interval_with_handle(self.timer);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         wake_heartbeat(&self.state);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -144,6 +211,7 @@ impl Drop for ManagedJobGuard {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn wake_heartbeat(state: &State) {
     if let Some(thread) = state
         .heartbeat_thread
@@ -155,6 +223,7 @@ fn wake_heartbeat(state: &State) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn heartbeat_loop(state: Arc<State>) {
     *state
         .heartbeat_thread

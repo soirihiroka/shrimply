@@ -536,6 +536,7 @@ pub struct NoriInspector;
 
 impl InspectorHost for NoriInspector {
     const INLINE_PROPERTIES: bool = false;
+    const INLINE_SPEECH: bool = true;
     fn format_date(seconds: i64) -> Option<String> {
         use chrono::{Local, TimeZone};
         Some(

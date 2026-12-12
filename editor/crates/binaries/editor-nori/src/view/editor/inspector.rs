@@ -608,7 +608,7 @@ fn header_controls(ui: &mut Ui<'_>, bounds: Rect, id: usize, item: &InspectorIte
     }
 }
 
-const PANEL_GAP: f32 = 6.;
+use nori_ui::layout::FORM_GAP as PANEL_GAP;
 const ROW_GAP: f32 = 8.;
 const TOGGLES: [TimelineToggle; 3] = [
     TimelineToggle::Expression,
@@ -637,7 +637,13 @@ fn measure_control<'a>(
     let label = scratch.text(&shrimply_i18n::text(&control.label));
     let kind = control.kind;
     let mut wrapped = false;
-    let editor_height = if kind == ControlKind::BeatDetection {
+    let editor_height = if kind == ControlKind::ReadOnly && control.value.is_empty() {
+        let width = if control.busy { width - BUTTON } else { width };
+        FontId::body()
+            .wrapped_height(label, width.max(1.))
+            .ceil()
+            .max(BUTTON)
+    } else if kind == ControlKind::BeatDetection {
         (FontId::body().line_height() + FontId::supporting().line_height() + 12.)
             .ceil()
             .max(BUTTON)
@@ -651,26 +657,19 @@ fn measure_control<'a>(
                 _ => 96.,
             }
     } else if property::numeric(kind) && !label.is_empty() {
-        // GTK WrapBox uses each number picker's minimum width, plus its siblings.
-        let buttons = TOGGLES
+        let actions = TOGGLES
             .iter()
             .filter(|t| t.presentation(control).is_some())
-            .count()
-            + usize::from(control.lock);
-        let fields = control.components.len().max(1) as f32;
-        let minimum = fields
-            * (control.width_characters * shrimply_components_core::number::PICKER_COLUMN_WIDTH)
-                as f32
-            + buttons as f32 * (BUTTON + PANEL_GAP)
-            + (fields - 1.) * PANEL_GAP;
-        let [title, field] =
-            nori_ui::layout::form_row(Rect::from_xywh(0., 0., width, BUTTON), label);
-        wrapped = field.width() < minimum || title.width() < FontId::body().width(label);
-        if wrapped {
-            BUTTON + FontId::body().line_height().ceil() + PANEL_GAP
-        } else {
-            BUTTON
-        }
+            .count();
+        let label_height = crate::view::controls::number_label_height(
+            Rect::from_xywh(0., 0., width, BUTTON),
+            label,
+            control.components.len(),
+            control.width_characters,
+            actions + usize::from(control.lock),
+        );
+        wrapped = label_height > 0.;
+        BUTTON + label_height
     } else {
         BUTTON
     };
@@ -922,7 +921,28 @@ fn draw_value(
     row = header;
     let action = Action::Property(i, 0);
     let editable = control.value_editable();
-    if let Some(status) = &control.analysis {
+    if control.kind == ControlKind::ReadOnly && control.value.is_empty() {
+        if matches!(
+            control.speech.as_deref(),
+            Some(shrimply_inspector_core::tts::Binding::Status)
+        ) {
+            ui.register_status(action, label, row, control.busy);
+        }
+        if control.busy {
+            ui.draw(
+                nori_ui::Spinner::default(),
+                Rect::from_center_size(
+                    panko::vec2(row.left() + BUTTON * 0.5, row.center().y),
+                    panko::Vec2::splat(FontId::body().line_height()),
+                ),
+            );
+            row.min.x += BUTTON;
+        }
+        ui.draw(
+            &nori_ui::Label::new(label).color(dim).wrapped(row.width()),
+            row,
+        );
+    } else if let Some(status) = &control.analysis {
         progress_button(ui, action, row, control, status);
     } else if matches!(
         control.kind,
@@ -963,10 +983,56 @@ fn draw_value(
             );
         }
     } else if control.kind == ControlKind::Action {
+        use shrimply_inspector_core::tts::{self, Binding, Part};
+        if let Some(Binding::Input {
+            part: Part::Audio(path),
+            ..
+        }) = control.speech.as_deref()
+        {
+            let choose_label = shrimply_i18n::text(tts::CHOOSE_AUDIO_LABEL);
+            let tooltip = path
+                .as_ref()
+                .map(|p| p.to_string_lossy())
+                .unwrap_or_else(|| shrimply_i18n::text(tts::AUDIO_EMPTY_LABEL));
+            let choose = Button::new(&choose_label, action)
+                .tooltip(&tooltip)
+                .style(ButtonStyle::SURFACE)
+                .disabled(!editable);
+            let menu = Rect::from_xywh(row.right() - BUTTON, row.top(), BUTTON, BUTTON);
+            ui.draw(
+                Button::new(
+                    &shrimply_i18n::text(tts::AUDIO_ACTIONS_LABEL),
+                    Action::Property(i, 1),
+                )
+                .disabled(!editable || path.is_none())
+                .child(Icon::new("pan-down-symbolic")),
+                menu,
+            );
+            let width = choose.preferred_width().min((row.width() - BUTTON).max(0.));
+            let left = menu.left() - width;
+            ui.draw(choose, Rect::from_xywh(left, row.top(), width, BUTTON));
+            let name = path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+            row.max.x = left - ROW_GAP;
+            if row.width() > 0. {
+                ui.draw(nori_ui::Label::new(label).color(dim).subtitle(&name), row);
+            }
+            return;
+        }
         let model = shrimply_inspector_ffi::control::action(control);
         let label = shrimply_i18n::text(model.label);
+        use shrimply_inspector_core::ActionButtonStyle;
+        let style = match control.action_style {
+            ActionButtonStyle::Primary => ButtonStyle::PRIMARY,
+            ActionButtonStyle::Destructive => ButtonStyle::ERROR,
+            ActionButtonStyle::Flat => ButtonStyle::TEXT,
+            ActionButtonStyle::Default => ButtonStyle::SURFACE,
+        };
         let button = Button::new(&label, action)
-            .style(ButtonStyle::SURFACE)
+            .style(style)
             .disabled(!model.enabled);
         if let Some(icon) = model.icon {
             ui.draw(button.leading(Icon::new(icon)), row);

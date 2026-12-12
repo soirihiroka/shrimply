@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 pub mod demux;
 
 use std::{
@@ -7,7 +8,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use ffmpeg::{codec, format, media};
+#[cfg(not(target_arch = "wasm32"))]
 use ffmpeg_next as ffmpeg;
 use lofty::{
     error::FileParseError,
@@ -24,6 +27,7 @@ use shrimply_asset::{Asset, AssetSnapshot};
 type Cache = Mutex<HashMap<String, Arc<FileInfo>>>;
 
 static CACHE: OnceLock<Cache> = OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
 static FFMPEG: OnceLock<Result<(), String>> = OnceLock::new();
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -281,6 +285,9 @@ fn inspect_uncached(asset: &AssetSnapshot) -> Result<(FileInfo, bool), String> {
         image: None,
         diagnostics: Vec::new(),
     };
+    #[cfg(target_arch = "wasm32")]
+    let mut complete = true;
+    #[cfg(not(target_arch = "wasm32"))]
     let mut complete = match inspect_ffmpeg(asset, &mut result) {
         Ok(complete) => complete,
         Err(error) => {
@@ -289,7 +296,7 @@ fn inspect_uncached(asset: &AssetSnapshot) -> Result<(FileInfo, bool), String> {
         }
     };
     // A shared range fetch wraps transport errors as io::ErrorKind::Other.
-    if result.streams.iter().any(|stream| stream.kind == "audio")
+    if (cfg!(target_arch = "wasm32") || result.streams.iter().any(|stream| stream.kind == "audio"))
         && let Err(error) = inspect_audio_tags(asset, &mut result)
     {
         complete &=
@@ -325,6 +332,7 @@ fn unix_seconds(time: SystemTime) -> Option<i64> {
         .and_then(|duration| i64::try_from(duration.as_secs()).ok())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn inspect_ffmpeg(asset: &AssetSnapshot, result: &mut FileInfo) -> Result<bool, String> {
     FFMPEG
         .get_or_init(|| ffmpeg::init().map_err(|error| error.to_string()))
@@ -397,6 +405,7 @@ fn inspect_ffmpeg(asset: &AssetSnapshot, result: &mut FileInfo) -> Result<bool, 
     Ok(complete)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stream_info(stream: &format::stream::Stream<'_>) -> StreamInfo {
     let parameters = stream.parameters();
     let kind = parameters.medium();
@@ -482,6 +491,7 @@ fn stream_info(stream: &format::stream::Stream<'_>) -> StreamInfo {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn ratio(value: ffmpeg::Rational) -> Option<ExactRatio> {
     (value.numerator() > 0 && value.denominator() > 0).then(|| ExactRatio {
         numerator: i64::from(value.numerator()),
@@ -489,14 +499,17 @@ fn ratio(value: ffmpeg::Rational) -> Option<ExactRatio> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn valid_time(value: i64, time_base: ExactRatio) -> Option<ExactTime> {
     (value != ffmpeg::ffi::AV_NOPTS_VALUE).then_some(ExactTime { value, time_base })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn positive_time(value: i64, time_base: ExactRatio) -> Option<ExactTime> {
     (value > 0).then_some(ExactTime { value, time_base })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn dictionary(dictionary: ffmpeg::DictionaryRef<'_>, source: &str) -> Vec<TagValue> {
     dictionary
         .iter()

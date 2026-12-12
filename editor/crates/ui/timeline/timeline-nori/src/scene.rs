@@ -4,14 +4,15 @@ use crate::timeline_operation::SequenceTimeline;
 use project::FontFamily;
 use selection_state::SharedSelectionState;
 use shrimply_player_core::{self as player_state, ProjectChange, SharedPlayerState};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::Arc,
 };
 
 mod context_edits;
@@ -20,14 +21,17 @@ mod context_menu;
 pub use context_menu::TimelineContextTarget;
 mod keyboard;
 pub use keyboard::{KeyAction, TrackDeletion};
+#[cfg(not(target_arch = "wasm32"))]
 mod drop_preview;
 mod frame;
 mod input;
 use input::{TouchButtonFeedback, TouchButtonPhase};
+#[cfg(not(target_arch = "wasm32"))]
 mod track_import;
 pub use input::{Event, PointerButton, PointerState, Requests};
 pub mod pointer;
 mod scrolling;
+#[cfg(not(target_arch = "wasm32"))]
 mod waveforms;
 
 #[derive(Clone, Copy, Default)]
@@ -94,13 +98,20 @@ pub struct Scene {
     pub(crate) recording_available: (bool, bool),
     audio_source: Option<String>,
     pub(crate) video_source: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     active_audio_recording: Option<crate::recording::AudioRecording>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) active_video_recording: Option<crate::recording::ActiveVideoRecording>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) video_recording_commands:
         std::collections::VecDeque<crate::recording::VideoRecordingCommand>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) active_caption_speech: Option<crate::caption_speech::Job>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) caption_speech_updates: std::collections::VecDeque<crate::caption_speech::Update>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) active_transcription: Option<crate::transcription::Job>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) transcription_updates: std::collections::VecDeque<crate::transcription::Update>,
     pending_pause_playback: bool,
     track_content_height: f64,
@@ -120,12 +131,18 @@ pub struct Scene {
     clipboard: Option<TimelineClipboard>,
     stabilization_handler: Option<fn(&project::VideoItem)>,
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
+    #[cfg(not(target_arch = "wasm32"))]
     import_preview: Option<TimelineImportPreview>,
+    #[cfg(not(target_arch = "wasm32"))]
     text_drop_preview: Option<crate::external_content::TextPreview>,
     cut_preview: Option<TimelineCut>,
     scratch: nori_ui::frame::FrameArena,
+    #[cfg(not(target_arch = "wasm32"))]
     waveforms: waveforms::Waveforms,
+    #[cfg(not(target_arch = "wasm32"))]
     beats: BeatMap,
+    #[cfg(target_arch = "wasm32")]
+    pub waveforms: WaveformMap,
     pub snap_repository: crate::snapping::SnapRepo,
     snapping_cache: crate::snapping::Cache,
     source_events: Arc<shrimply_project_document::source_events::Change>,
@@ -135,20 +152,29 @@ pub struct Scene {
     pub(crate) player: SharedPlayerState,
     pub(crate) selection: SharedSelectionState,
     preferences: SharedPreferences,
+    #[cfg(not(target_arch = "wasm32"))]
     performance: crate::performance::State,
+    #[cfg(not(target_arch = "wasm32"))]
     beat_updates: mpsc::Receiver<(uuid::Uuid, audio::beat::BeatUpdate)>,
+    #[cfg(not(target_arch = "wasm32"))]
     beat_cancel: Arc<AtomicBool>,
     media_refresh: Rc<MediaRefresh>,
     viewport: Rect,
     context: context_menu::Context,
+    #[cfg(not(target_arch = "wasm32"))]
     drop_preview: Option<drop_preview::DropPreview>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) external_imports: crate::import_queue::ImportQueue,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) external_downloads:
         std::collections::VecDeque<crate::external_content::PendingDownload>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) external_import_events:
         std::collections::VecDeque<crate::external_content::ExternalImportEvent>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) external_owned_files:
         HashMap<crate::import_queue::BatchId, Vec<crate::external_content::OwnedFile>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_errors: std::collections::VecDeque<String>,
     pending_seek: Option<Time>,
     suspended: bool,
@@ -248,8 +274,10 @@ impl Scene {
         selection: SharedSelectionState,
         preferences: SharedPreferences,
         property_clipboard: shrimply_property_transfer::SharedClipboard,
+        #[cfg(not(target_arch = "wasm32"))]
         playback_performance: playback_performance::SharedCollector,
     ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let (_, beat_updates) = mpsc::channel();
         let media_refresh = Rc::new(MediaRefresh {
             redraw: Cell::new(true),
@@ -290,8 +318,9 @@ impl Scene {
             }
         });
         let refresh_request = Rc::downgrade(&media_refresh);
-        preferences::connect(&preferences, move |snapshot| {
-            shrimply_video_recording::live_preview::set_enabled(snapshot.preview_video_recording);
+        preferences::connect(&preferences, move |_snapshot| {
+            #[cfg(not(target_arch = "wasm32"))]
+            shrimply_video_recording::live_preview::set_enabled(_snapshot.preview_video_recording);
             if let Some(request) = refresh_request.upgrade() {
                 request.redraw.set(true);
             }
@@ -306,6 +335,7 @@ impl Scene {
             .then(|| project.borrow().cursor_position)
             .flatten();
         let snapshot = preferences::snapshot(&preferences);
+        #[cfg(not(target_arch = "wasm32"))]
         shrimply_video_recording::live_preview::set_enabled(snapshot.preview_video_recording);
         let tools = ToolState::from_preferences(&snapshot);
         view.track_controls_progress = if snapshot.editor_layout.timeline_track_controls_visible {
@@ -317,6 +347,7 @@ impl Scene {
         let timeline_end = folded_sequence::expanded_timeline_end(&project.borrow());
         let expanded_paths = project.borrow().expanded_sequence_paths.clone();
         let revision = player_state::snapshot(&player).revision;
+        #[cfg(not(target_arch = "wasm32"))]
         let performance =
             crate::performance::State::new(project.clone(), player.clone(), playback_performance);
         Self {
@@ -373,15 +404,25 @@ impl Scene {
             pending_track_add_menu: None,
             pending_audio_record: None,
             pending_video_record: None,
-            recording_available: (true, true),
+            recording_available: (
+                cfg!(not(target_arch = "wasm32")),
+                cfg!(not(target_arch = "wasm32")),
+            ),
             audio_source: None,
             video_source: None,
+            #[cfg(not(target_arch = "wasm32"))]
             active_audio_recording: None,
+            #[cfg(not(target_arch = "wasm32"))]
             active_video_recording: None,
+            #[cfg(not(target_arch = "wasm32"))]
             video_recording_commands: std::collections::VecDeque::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             active_caption_speech: None,
+            #[cfg(not(target_arch = "wasm32"))]
             caption_speech_updates: std::collections::VecDeque::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             active_transcription: None,
+            #[cfg(not(target_arch = "wasm32"))]
             transcription_updates: std::collections::VecDeque::new(),
             pending_pause_playback: false,
             track_content_height: 0.0,
@@ -401,12 +442,18 @@ impl Scene {
             clipboard: None,
             stabilization_handler: None,
             property_clipboard,
+            #[cfg(not(target_arch = "wasm32"))]
             import_preview: None,
+            #[cfg(not(target_arch = "wasm32"))]
             text_drop_preview: None,
             cut_preview: None,
             scratch: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             waveforms: waveforms::Waveforms::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             beats: BeatMap::new(),
+            #[cfg(target_arch = "wasm32")]
+            waveforms: WaveformMap::new(),
             snap_repository: crate::snapping::SnapRepo::default(),
             snapping_cache: crate::snapping::Cache::default(),
             source_events: shrimply_project_document::source_events::Change::subscribe(),
@@ -416,17 +463,26 @@ impl Scene {
             player,
             selection,
             preferences,
+            #[cfg(not(target_arch = "wasm32"))]
             performance,
+            #[cfg(not(target_arch = "wasm32"))]
             beat_updates,
+            #[cfg(not(target_arch = "wasm32"))]
             beat_cancel: Arc::new(AtomicBool::new(false)),
             media_refresh,
             viewport: Rect::from_min_size(Vec2::ZERO, Vec2::ZERO),
             context: context_menu::Context::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             drop_preview: None,
+            #[cfg(not(target_arch = "wasm32"))]
             external_imports: crate::import_queue::ImportQueue::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             external_downloads: std::collections::VecDeque::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             external_import_events: std::collections::VecDeque::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             external_owned_files: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             pending_errors: std::collections::VecDeque::new(),
             pending_seek: None,
             suspended: false,
@@ -451,6 +507,7 @@ impl Scene {
     /// Event-driven native hosts use this to schedule completed media work.
     /// Desktop hosts may retain their existing frame-clock polling.
     pub fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        #[cfg(not(target_arch = "wasm32"))]
         self.performance.set_wake(Arc::downgrade(&wake));
         self.source_events.set_wake(Arc::downgrade(&wake));
         self.wake = Some(wake);
@@ -468,21 +525,26 @@ impl Scene {
     }
 
     fn tracks_pending(&self) -> bool {
-        self.redraw_pending()
-            || self.media_refresh.beats.get()
-            || self.source_events.pending()
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.media_refresh.beats.get()
             || self.active_caption_speech.is_some()
             || self.active_transcription.is_some()
             || !self.external_downloads.is_empty()
+        {
+            return true;
+        }
+        self.redraw_pending() || self.source_events.pending()
     }
 
     fn redraw_pending(&self) -> bool {
-        self.media_refresh.redraw.get()
-            || self.suspended
-            || self.active_audio_recording.is_some()
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.active_audio_recording.is_some()
             || self.active_video_recording.is_some()
             || shrimply_editor_state::live_state::is_recording()
-            || self.tracks_animating()
+        {
+            return true;
+        }
+        self.media_refresh.redraw.get() || self.suspended || self.tracks_animating()
     }
 
     fn update_snapping(&mut self, project: &Project, playhead: Time) {
@@ -495,11 +557,14 @@ impl Scene {
                 folded_drag: self.folded_drag.as_ref(),
                 dragged_group: self.dragged_group.as_ref(),
                 resize_drag: self.resize_drag.as_ref(),
+                #[cfg(not(target_arch = "wasm32"))]
                 beats: if self.beat_grid_enabled && self.snap_enabled {
                     beat_grid::snap_targets(project, &self.beats, self.view)
                 } else {
                     Vec::new()
                 },
+                #[cfg(target_arch = "wasm32")]
+                beats: Vec::new(),
                 playhead,
                 distance: self
                     .snap_enabled
@@ -533,6 +598,7 @@ impl Scene {
         self.default_visual_duration = preferences.default_visual_duration;
         self.default_text_font_family = preferences.default_text_font_family.clone();
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn sync_waveforms(&mut self) -> bool {
         if self.media_refresh.waveforms.replace(false) {
             self.waveforms.refresh(&self.project.borrow());
@@ -540,6 +606,7 @@ impl Scene {
         self.waveforms.poll()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn demand_waveforms(
         &mut self,
         items: impl Iterator<Item = uuid::Uuid>,
@@ -558,6 +625,7 @@ impl Scene {
         &self.waveforms.values
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn reload_beats(&mut self) {
         self.beat_cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -591,7 +659,9 @@ impl Drop for Scene {
         if self.view.drag_mode == DragMode::Seek {
             player_state::set_scrubbing(&self.player, false);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         self.beat_cancel.store(true, Ordering::Relaxed);
+        #[cfg(not(target_arch = "wasm32"))]
         if self.active_audio_recording.is_some() {
             player_state::set_playing(&self.player, false);
             let recording = self
@@ -602,6 +672,7 @@ impl Drop for Scene {
                 tracing::error!(%error, "Could not finish active timeline audio recording");
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.active_video_recording.is_some() {
             player_state::set_playing(&self.player, false);
         }

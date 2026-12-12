@@ -4,15 +4,20 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-preferences-core.workspace = true
 serde.workspace = true
+shrimply-editor-state.workspace = true
+panko-core = { workspace = true }
+shrimply-preview-provider-nori = { workspace = true }
+shrimply-i18n = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 serde_json.workspace = true
 ika = { workspace = true, features = ["media"] }
 shrimply-profiling.workspace = true
 shrimply-dependency-queue.workspace = true
 shrimply-compute-client.workspace = true
 shrimply-components-nori.workspace = true
-shrimply-preferences-core.workspace = true
-shrimply-editor-state.workspace = true
 shrimply-playback-performance.workspace = true
 shrimply-pdf = { workspace = true }
 shrimply-paint-render = { workspace = true }
@@ -26,18 +31,15 @@ shrimply-project-document = { workspace = true, features = ["editor", "preview"]
 shrimply-property-model.workspace = true
 shrimply-manim-state = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
-panko-core = { workspace = true }
 panko-media = { workspace = true }
 shrimply-background = { workspace = true }
 uuid.workspace = true
 tracing.workspace = true
-shrimply-preview-provider-nori = { workspace = true }
 shrimply-preview-interaction-nori = { workspace = true }
 shrimply-visual-core = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 panko-geometry = { workspace = true }
 panko = { workspace = true }
-shrimply-i18n = { workspace = true }
 shrimply-timeline-edit.workspace = true
 shrimply-layered-image-loader = { workspace = true }
 shrimply-scene-3d = { workspace = true }

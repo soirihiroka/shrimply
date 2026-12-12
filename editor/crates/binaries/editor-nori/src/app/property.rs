@@ -35,6 +35,14 @@ impl Text {
         ) {
             field = field.multiline();
         }
+        use shrimply_inspector_core::tts::{Binding, Part};
+        if let Some(Binding::Input {
+            part: Part::Text(limit) | Part::Cell { limit, .. },
+            ..
+        }) = control.speech.as_deref()
+        {
+            field = field.max_length(*limit);
+        }
         if !control.value_editable() {
             field = field.read_only();
         }
@@ -223,10 +231,13 @@ pub(crate) fn selected(control: &InspectorControl) -> Option<usize> {
 }
 
 pub(crate) fn value(control: &InspectorControl, axis: usize) -> std::borrow::Cow<'_, str> {
-    if control.kind.is_selector()
-        && let Some(i) = selected(control)
-    {
-        return shrimply_i18n::text(&control.labels[i]);
+    if control.kind.is_selector() {
+        if let Some(i) = selected(control) {
+            return shrimply_i18n::text(&control.labels[i]);
+        }
+        if control.value.is_empty() {
+            return shrimply_i18n::text("(None)");
+        }
     }
     if control.kind.is_vector() {
         return (&control.components[axis]).into();
@@ -275,6 +286,42 @@ impl Property {
             .collect()
     }
 
+    pub(super) fn edited_vector(
+        &self,
+        axis: usize,
+        locked: bool,
+        next: panko_core::Fraction,
+    ) -> Vec<f64> {
+        let spec = config(&self.control);
+        let next = number::accepted_value(&spec, next);
+        let mut components = self.vector();
+        if locked {
+            let fraction = number::from_f64;
+            let accepted = |v| fraction_as_f64(number::accepted_value(&spec, v));
+            match components.as_mut_slice() {
+                [x, y] => {
+                    [*x, *y] = number::locked_pair(
+                        axis,
+                        next,
+                        number::pair_ratio(fraction(*x), fraction(*y)),
+                    )
+                    .map(accepted)
+                }
+                [x, y, z] => {
+                    [*x, *y, *z] = number::locked_triple(
+                        axis,
+                        next,
+                        number::triple_ratios([*x, *y, *z].map(fraction)),
+                    )
+                    .map(accepted)
+                }
+                _ => unreachable!("expected two or three components"),
+            }
+        } else {
+            components[axis] = fraction_as_f64(next);
+        }
+        components
+    }
     pub(super) fn set_number(
         &self,
         inspector: &InspectorController,
@@ -284,14 +331,15 @@ impl Property {
     ) -> Result<[panko_core::Fraction; 3], String> {
         let control = &self.control;
         let target = &self.target;
-        let spec = config(control);
         if control.kind == ControlKind::Fraction {
+            let spec = config(control);
             let value = number::clamped_value(next, spec.minimum, spec.maximum);
             inspector.set_basic_control_fraction(target, control, value)?;
             Ok([value; 3])
         } else {
-            let next = number::accepted_value(&spec, next);
             if !control.kind.is_vector() {
+                let spec = config(control);
+                let next = number::accepted_value(&spec, next);
                 inspector.set_basic_control_value(
                     target,
                     control,
@@ -299,32 +347,7 @@ impl Property {
                 )?;
                 return Ok([next; 3]);
             }
-            let mut components = self.vector();
-            if locked {
-                let fraction = number::from_f64;
-                let accepted = |v| fraction_as_f64(number::accepted_value(&spec, v));
-                match components.as_mut_slice() {
-                    [x, y] => {
-                        [*x, *y] = number::locked_pair(
-                            axis,
-                            next,
-                            number::pair_ratio(fraction(*x), fraction(*y)),
-                        )
-                        .map(accepted)
-                    }
-                    [x, y, z] => {
-                        [*x, *y, *z] = number::locked_triple(
-                            axis,
-                            next,
-                            number::triple_ratios([*x, *y, *z].map(fraction)),
-                        )
-                        .map(accepted)
-                    }
-                    _ => unreachable!("expected two or three components"),
-                }
-            } else {
-                components[axis] = fraction_as_f64(next);
-            }
+            let components = self.edited_vector(axis, locked, next);
             if *target == shrimply_inspector_core::InspectorTarget::Project
                 && control.path == "resolution"
             {
@@ -476,6 +499,45 @@ impl App {
         };
         let control = &property.control;
         let action = Action::Property(index, axis);
+        use shrimply_inspector_core::tts::{self, Binding, Part};
+        if control.kind == ControlKind::Action
+            && let Some(binding) = control.speech.as_deref()
+        {
+            if let Binding::Input {
+                part: Part::Audio(file),
+                ..
+            } = binding
+            {
+                if axis == 1
+                    && let Some(path) = file
+                {
+                    let show = Choice::new(
+                        shrimply_i18n::text(tts::REVEAL_AUDIO_LABEL),
+                        Command::ShowFolder(path.clone()),
+                    );
+                    let clear = Choice::new(
+                        shrimply_i18n::text(tts::CLEAR_AUDIO_LABEL),
+                        Command::ClearSpeechAudio(Rc::new(property)),
+                    );
+                    self.present_dropdown(action, vec![clear, show]);
+                    return Ok(());
+                }
+                let file = file.clone();
+                self.choose_file(
+                    PathAction::SpeechAudio(Rc::new(property)),
+                    nori_sys::FileDialog::new()
+                        .set_title(shrimply_i18n::text(tts::AUDIO_PICKER_TITLE)),
+                    nori_sys::Selection::Open,
+                    file.as_deref(),
+                );
+                return Ok(());
+            }
+            return editor.inspector.apply_speech_control(
+                &property.target,
+                control,
+                tts::Change::Activate,
+            );
+        }
         match control.kind {
             ControlKind::Action
             | ControlKind::AudioCache

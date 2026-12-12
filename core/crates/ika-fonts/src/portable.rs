@@ -5,11 +5,13 @@ mod layout;
 pub use layout::configure_web_fonts;
 #[cfg(feature = "catalog")]
 pub(crate) use layout::font_context;
+#[cfg(all(feature = "system", not(target_arch = "wasm32")))]
+pub use layout::preload_system_fonts;
+#[cfg(feature = "system")]
+pub use layout::system_outlines;
 pub use layout::{
     LayoutOptions, epoch, family_available, layout, layout_with, register_font_faces,
 };
-#[cfg(all(feature = "system", not(target_arch = "wasm32")))]
-pub use layout::{preload_system_fonts, system_outlines};
 pub use parley::layout::{Affinity, Cursor, Selection};
 pub type Paragraph = parley::Layout<()>;
 

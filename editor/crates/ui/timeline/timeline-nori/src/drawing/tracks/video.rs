@@ -91,11 +91,13 @@ pub fn draw(draw: &TimelineDraw<'_>, input: TrackDrawInput<'_>, rows: (usize, us
                         view,
                         selected,
                     );
+                    #[cfg(not(target_arch = "wasm32"))]
                     draw_live_playback_lock(
                         painter,
                         item,
                         rect(item_x, y, item_width, TRACK_HEIGHT),
                     );
+                    #[cfg(not(target_arch = "wasm32"))]
                     if item.is_live()
                         && let Some(progress) =
                             shrimply_editor_state::live_state::recording_progress(item.id)

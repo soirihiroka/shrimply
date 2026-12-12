@@ -7,3 +7,4 @@ edition = "2024"
 libc.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
+web-time = "1"

@@ -5367,6 +5367,7 @@ dependencies = [
  "panko-geometry",
  "wayland-client",
  "wayland-protocols",
+ "web-time",
  "winit",
  "x11rb",
 ]
@@ -8653,6 +8654,9 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -8987,6 +8991,7 @@ version = "0.2.1"
 dependencies = [
  "chrono",
  "ffmpeg-next",
+ "getrandom 0.4.3",
  "gio",
  "ika",
  "ika-video-render",
@@ -8998,15 +9003,19 @@ dependencies = [
  "panko",
  "panko-core",
  "panko-interpolation",
+ "panko-media",
  "pollster",
  "serde",
  "serde_json",
+ "shrimply-asset",
  "shrimply-audio-engine",
+ "shrimply-background",
  "shrimply-cli",
  "shrimply-code-editor-ffi",
  "shrimply-components-core",
  "shrimply-components-nori",
  "shrimply-cross-ui-core",
+ "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-export-core",
  "shrimply-export-metal",
@@ -9015,6 +9024,9 @@ dependencies = [
  "shrimply-i18n",
  "shrimply-inspector-core",
  "shrimply-inspector-ffi",
+ "shrimply-media-import",
+ "shrimply-player-core",
+ "shrimply-preferences-core",
  "shrimply-preview-interaction-nori",
  "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
@@ -9023,13 +9035,20 @@ dependencies = [
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-project-types",
+ "shrimply-property-transfer",
  "shrimply-settings-ffi",
  "shrimply-surface-metal",
+ "shrimply-timeline-edit",
  "shrimply-timeline-nori",
  "shrimply-trust-core",
+ "shrimply-tts",
  "tracing",
  "url",
  "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "winit",
 ]
 
@@ -9477,13 +9496,19 @@ dependencies = [
 name = "shrimply-local-ipc"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
  "futures-util",
  "http",
  "hyper-util",
  "libc",
+ "serde",
+ "serde_json",
  "tokio",
  "tonic",
  "tower",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "windows 0.101.0",
 ]
 
@@ -9760,6 +9785,7 @@ dependencies = [
  "shrimply-profiling",
  "shrimply-project-document",
  "tracing",
+ "web-time",
 ]
 
 [[package]]
@@ -9795,6 +9821,7 @@ dependencies = [
  "shrimply-i18n",
  "shrimply-project-document",
  "shrimply-recent-projects",
+ "sqlite-wasm-rs",
  "tracing",
  "windows 0.101.0",
 ]
@@ -10020,6 +10047,7 @@ dependencies = [
  "libc",
  "tracing",
  "tracing-subscriber",
+ "web-time",
 ]
 
 [[package]]
@@ -10030,6 +10058,7 @@ dependencies = [
  "panko-core",
  "serde",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -11003,7 +11032,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
 dependencies = [
  "cc",
+ "js-sys",
  "rsqlite-vfs",
+ "wasm-bindgen",
 ]
 
 [[package]]

@@ -14,6 +14,7 @@ pub struct PopupSpace {
     pub available: Rect,
     pub scale: f32,
     origin: Vec2,
+    #[cfg(target_os = "linux")]
     parent: Option<Arc<Window>>,
     pub composited: bool,
 }
@@ -107,7 +108,6 @@ impl PopupSpace {
     ) -> Result<Arc<PopupWindow>, String> {
         let PopupLayout {
             panel,
-            anchor,
             arrow,
             margin,
             ..
@@ -115,7 +115,7 @@ impl PopupSpace {
         #[cfg(target_os = "linux")]
         if let Some(parent) = &self.parent {
             let (popup, actual) =
-                crate::wayland::Popup::create(parent.clone(), panel, anchor, margin)?;
+                crate::wayland::Popup::create(parent.clone(), panel, layout.anchor, margin)?;
             let mut placement = self.place(actual, margin);
             placement.offset = (actual.min - Vec2::splat(margin as f32)) * self.scale;
             return Ok(Arc::new(PopupWindow {
@@ -124,8 +124,6 @@ impl PopupSpace {
                 panel: actual,
             }));
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = anchor;
         let outer = if !self.composited
             && let Some(tip) = arrow
         {

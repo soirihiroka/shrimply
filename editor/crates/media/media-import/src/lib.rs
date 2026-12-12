@@ -1,44 +1,63 @@
+#[cfg(not(target_arch = "wasm32"))]
 use hashbrown::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 mod av;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod interchange;
+#[cfg(not(target_arch = "wasm32"))]
 mod staging;
+#[cfg(not(target_arch = "wasm32"))]
 pub use staging::{StagedSource, stage_source, stage_source_in};
 #[cfg(test)]
 mod ebi_tests;
 #[cfg(test)]
 mod portable_tests;
+#[cfg(not(target_arch = "wasm32"))]
 pub use av::{remux_to_mp4, video_dimensions};
+#[cfg(not(target_arch = "wasm32"))]
 pub use interchange::{image_kind, image_reference, interchange_path, save_interchange_project};
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, OnceLock};
 
 use panko::UVec2;
 use panko_core::Fraction;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::CanvasSize;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_resource_pipeline::{JobContext, Pipeline, Processor, Subscription};
 
 use shrimply_project_document::project::{
-    Asset, AssetSnapshot, AudioItem, CanvasSize, CaptionItem, LayerVisibility, LayeredImageItem,
-    Project, RepeatStrategy, ResolvedTransform, Time, Transform, VideoItem, VideoItemContent,
+    Asset, AssetSnapshot, AudioItem, CaptionItem, LayerVisibility, LayeredImageItem, Project,
+    RepeatStrategy, ResolvedTransform, Time, Transform, VideoItem, VideoItemContent,
     VisualModifier, default_playback_speed,
 };
 use shrimply_project_document::timeline_search;
 use shrimply_property_model::timeline_value::*;
+use shrimply_visual_modifiers::{ModifierEffect, scene_3d::Scene3dModifierEffect};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_modifiers::{
-    ModifierEffect, RasterModifierEffect,
+    RasterModifierEffect,
     color_grading::{ColorGradingModifier, ColorGradingTransfer},
-    scene_3d::Scene3dModifierEffect,
 };
 
 use shrimply_timeline_edit::{ItemKey, TrackKind, insert_sorted, next_group_id};
 
+#[cfg(not(target_arch = "wasm32"))]
 static INSPECTION_CACHE: OnceLock<Mutex<HashMap<InspectionKey, MediaInfo>>> = OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
 static INSPECTIONS: OnceLock<Pipeline<InspectionKey, MediaInspector>> = OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
 static INSPECTION_WORKERS: OnceLock<std::sync::mpsc::Sender<shrimply_resource_pipeline::Job>> =
     OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 const MEDIA_INSPECTION_THREADS: usize = 2;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct InspectionKey {
     path: PathBuf,
@@ -47,8 +66,10 @@ pub struct InspectionKey {
     default_visual_duration_nanos: i128,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct MediaInspector;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Processor<InspectionKey> for MediaInspector {
     type Progress = ();
     type Output = MediaInfo;
@@ -145,6 +166,7 @@ impl ImportResult {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn approve_inspection(path: &Path) -> Result<(), String> {
     if matches!(
         file_kind(path),
@@ -157,6 +179,7 @@ pub fn approve_inspection(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn request_inspection(
     path: PathBuf,
     canvas_size: CanvasSize,
@@ -202,6 +225,7 @@ pub fn request_inspection(
         .1
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn media_extension(path: &Path) -> Option<&str> {
     let extension = path.extension()?.to_str()?;
     if extension.eq_ignore_ascii_case("part") {
@@ -211,6 +235,7 @@ fn media_extension(path: &Path) -> Option<&str> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn file_kind(path: &Path) -> Option<FileKind> {
     use VisualMediaKind::*;
     let extension = media_extension(path)?;
@@ -240,6 +265,7 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn inspect_project_ebi(
     project: &shrimply_project_document::project::Project,
     entry: &str,
@@ -275,6 +301,7 @@ pub fn inspect_project_ebi(
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn inspect_ebi_bundle(
     source: &Path,
     root: &Path,
@@ -325,6 +352,7 @@ pub fn inspect_ebi_bundle(
     Ok((info, paths))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn inspect_ebi(
     snapshot: AssetSnapshot,
     entry: &str,
@@ -354,6 +382,7 @@ fn inspect_ebi(
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn ebi_engine(canvas_size: CanvasSize) -> ebi_lang::Engine {
     let mut engine = ebi_lang::Engine::default();
     engine.viewport.width = canvas_size.width.max(1);
@@ -361,6 +390,7 @@ fn ebi_engine(canvas_size: CanvasSize) -> ebi_lang::Engine {
     engine
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn ebi_info(
     snapshot: AssetSnapshot,
     entry: &str,
@@ -412,6 +442,7 @@ fn ebi_info(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn inspect(
     path: PathBuf,
     canvas_size: CanvasSize,
@@ -420,6 +451,7 @@ pub fn inspect(
     inspect_asset(Asset::new(path), canvas_size, default_visual_duration)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pdf_page_sizes(snapshot: &AssetSnapshot) -> Result<Vec<UVec2>, String> {
     shrimply_pdf::page_sizes(snapshot.read()?).map(|pages| {
         pages
@@ -429,6 +461,7 @@ pub fn pdf_page_sizes(snapshot: &AssetSnapshot) -> Result<Vec<UVec2>, String> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn inspect_asset(
     source: Asset,
     canvas_size: CanvasSize,
@@ -956,6 +989,7 @@ impl VisualMediaKind {
 }
 
 pub fn modifiers_for_import(info: &MediaInfo) -> Vec<VisualModifier> {
+    #[cfg(not(target_arch = "wasm32"))]
     if info.visual_kind == Some(VisualMediaKind::Video)
         && let Some(extension) = media_extension(info.source.path())
     {
@@ -1019,7 +1053,7 @@ pub struct VttCue {
     text: String,
 }
 
-fn parse_vtt_contents(contents: &str) -> Vec<VttCue> {
+pub fn parse_vtt_contents(contents: &str) -> Vec<VttCue> {
     let contents = contents
         .trim_start_matches('\u{feff}')
         .replace("\r\n", "\n");
@@ -1128,11 +1162,13 @@ fn parse_vtt_timestamp(value: &str) -> Option<Time> {
     ))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct OwnedFile {
     path: PathBuf,
     keep: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl OwnedFile {
     pub fn new(path: PathBuf) -> Self {
         Self { path, keep: false }
@@ -1147,6 +1183,7 @@ impl OwnedFile {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for OwnedFile {
     fn drop(&mut self) {
         if !self.keep

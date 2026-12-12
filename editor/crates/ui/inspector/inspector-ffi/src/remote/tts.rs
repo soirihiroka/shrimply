@@ -193,14 +193,7 @@ pub(crate) fn input_edit(
         .ok_or("Text-to-speech input is required")?;
     let field = fields
         .iter()
-        .find(|field| match field {
-            TtsEditorControl::Text { key: current, .. }
-            | TtsEditorControl::Number { key: current, .. }
-            | TtsEditorControl::Toggle { key: current, .. }
-            | TtsEditorControl::Select { key: current, .. }
-            | TtsEditorControl::Audio { key: current, .. }
-            | TtsEditorControl::Table { key: current, .. } => current == key,
-        })
+        .find(|field| field.key() == key)
         .ok_or("Text-to-speech input is no longer available")?;
     let edit = match (action, field) {
         ("tts_edit", TtsEditorControl::Text { .. }) => {

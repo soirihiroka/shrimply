@@ -1,4 +1,11 @@
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bridge;
+#[cfg(target_arch = "wasm32")]
+pub mod bridge {
+    pub use shrimply_local_ipc::rpc::{Listener, MessagePort};
+    pub type Bridge =
+        shrimply_local_ipc::rpc::Channel<crate::protocol::BridgeCommand, serde_json::Value>;
+}
 pub mod edit;
 mod expression;
 #[cfg(feature = "local")]

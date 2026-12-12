@@ -1,10 +1,7 @@
 use crate::ResizeBorder;
 use panko_geometry::Vec2;
-use std::{
-    cell::Cell,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, sync::Arc, time::Duration};
+use web_time::Instant;
 use winit::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
     error::OsError,

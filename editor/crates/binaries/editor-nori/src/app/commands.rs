@@ -88,7 +88,7 @@ impl App {
                     self.close(event_loop)?;
                 }
             }
-            Action::NewProject => self.open_path(PathAction::New),
+            Action::NewProject => self.ui.push_modal(Dialog::create_project()),
             Action::OpenProject => self.open_path(PathAction::Open),
             Action::Nearby => self.nearby_menu(),
             Action::SubmitForm => self.submit_form(),
@@ -222,13 +222,23 @@ impl App {
             )),
             Action::ProjectMenu => self.project_menu(action),
             Action::BinMenu => {
-                self.present_dropdown(
-                    action,
-                    vec![
-                        Choice::new(shrimply_i18n::text("Import File…"), Command::ImportBin),
-                        Choice::new(shrimply_i18n::text("New Ebi File"), Command::CreateEbi),
-                    ],
-                );
+                let (actions, _) = self
+                    .active_editor()?
+                    .document
+                    .media_bin()
+                    .ok_or("Media Bin is no longer selected")?;
+                let choices = actions
+                    .iter()
+                    .map(|control| {
+                        let model = shrimply_inspector_ffi::control::action(control);
+                        Choice::new(
+                            shrimply_i18n::text(model.label),
+                            Command::BinAction(control.action.expect("media bin action")),
+                        )
+                        .enabled(model.enabled)
+                    })
+                    .collect();
+                self.present_dropdown(action, choices);
             }
             Action::SaveError => {
                 let error = self
@@ -335,6 +345,10 @@ impl App {
                     self.ui.dialog = Some(dialog);
                     return Ok(());
                 }
+                if matches!(choice.action, ChoiceAction::Run(Command::CreateProject)) {
+                    self.ui.dialog = Some(dialog);
+                    return self.submit_creation();
+                }
                 if dialog.export_page.is_some() {
                     match &choice.action {
                         ChoiceAction::Run(Command::ChooseExport) => {
@@ -411,6 +425,7 @@ impl App {
                     return result;
                 }
                 let options = match &choice.action {
+                    ChoiceAction::Run(Command::ProjectOptions(items)) => Some(items.clone()),
                     ChoiceAction::Run(Command::SettingsChoices(_, values))
                         if dialog.panel.is_some() =>
                     {
@@ -743,21 +758,21 @@ impl App {
 
     pub(super) fn open_path(&mut self, action: PathAction) {
         let suggested = match action {
-            PathAction::New => std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("Untitled.shrimp"),
+            PathAction::New(ref request) => {
+                PathBuf::from(launcher::default_project_filename(&request.name))
+            }
             PathAction::SaveAs => shrimply_cross_ui_core::editor::suggested_save_as_path(),
             _ => PathBuf::new(),
         };
         let title = match action {
-            PathAction::New => "New project location",
+            PathAction::New(_) => "Create Project",
             PathAction::Open => "Open project file",
             PathAction::SaveAs => "Save project copy",
             PathAction::ImportBin | PathAction::ImportTrack => "Import media file",
             _ => unreachable!("opens through its own dialog"),
         };
         let mut dialog = nori_sys::FileDialog::new().set_title(title);
-        let save = matches!(action, PathAction::New | PathAction::SaveAs);
+        let save = matches!(action, PathAction::New(_) | PathAction::SaveAs);
         if save || matches!(action, PathAction::Open) {
             dialog = dialog.add_filter("Shrimply", &["shrimp"]);
             if !save {
@@ -783,7 +798,7 @@ impl App {
             return;
         }
         if let Some(path) = suggested {
-            if let Some(dir) = path.parent() {
+            if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 dialog = dialog.set_directory(dir);
             }
             if let Some(name) = path.file_name() {
@@ -834,7 +849,7 @@ impl App {
         };
         // A native overwrite prompt covers only the exact path it returned.
         let destination = match action {
-            PathAction::SaveAs | PathAction::ImportProject => {
+            PathAction::New(_) | PathAction::SaveAs | PathAction::ImportProject => {
                 shrimply_project_document::project::with_project_extension(path.clone())
             }
             PathAction::Export(extension) => {
@@ -951,9 +966,17 @@ impl App {
                     self.close(event_loop)?;
                 }
             }
-            Command::CreateEbi => {
+            Command::SetProjectOption(field, index) => self.set_project_option(field, index)?,
+            Command::BinAction(shrimply_inspector_core::InspectorControlAction::AddBinFile) => {
+                self.open_path(PathAction::ImportBin)
+            }
+            Command::BinAction(action) => {
                 let editor = self.active_editor()?;
-                let control=editor.document.media_bin().and_then(|(actions,_)|actions.iter().find(|c|c.action==Some(shrimply_inspector_core::InspectorControlAction::CreateEbiBinFile))).ok_or("Media Bin is no longer selected")?;
+                let control = editor
+                    .document
+                    .media_bin()
+                    .and_then(|(actions, _)| actions.iter().find(|c| c.action == Some(action)))
+                    .ok_or("Media Bin is no longer selected")?;
                 editor.inspector.activate_control(
                     &editor.document.target,
                     control,
@@ -969,11 +992,20 @@ impl App {
                 let _ = request.response.send(request.review.approve(kind));
             }
             Command::History(_)
+            | Command::CreateProject
+            | Command::ProjectOptions(_)
             | Command::ProjectSetting(_)
             | Command::PropertyOptions(_)
-            | Command::About(_)
-            | Command::ShowFolder(_) => {
+            | Command::About(_) => {
                 unreachable!("in-place panel action")
+            }
+            Command::ShowFolder(path) => self.show_media_folder(&path),
+            Command::ClearSpeechAudio(property) => {
+                self.active_editor()?.inspector.apply_speech_control(
+                    &property.target,
+                    &property.control,
+                    shrimply_inspector_core::tts::Change::Audio(None),
+                )?
             }
             Command::Graph(i, property, menu) => self.graph_menu(i, &property, menu)?,
             Command::PropertyValue(property, value) => {
@@ -1002,7 +1034,6 @@ impl App {
                 }
             }
 
-            Command::ImportBin => self.open_path(PathAction::ImportBin),
             Command::CopyLog(path) => {
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1149,7 +1180,9 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
         match action {
-            PathAction::New => self.create_launcher_project(path)?,
+            PathAction::New(request) => {
+                self.create_launcher_project(launcher::ProjectLocation::Local(path), request)
+            }
             PathAction::Open => self.watch_child(launcher::launch_editor(&path)?),
             PathAction::SaveAs => {
                 self.active_editor()?.session.save_as(path)?;
@@ -1190,6 +1223,13 @@ impl App {
                 self.load_event(event, event_loop);
             }
             PathAction::MediaSync(sync) => sync.select_location(&path)?,
+            PathAction::SpeechAudio(property) => {
+                self.active_editor()?.inspector.apply_speech_control(
+                    &property.target,
+                    &property.control,
+                    shrimply_inspector_core::tts::Change::Audio(Some(path)),
+                )?
+            }
             PathAction::Settings(_) => {
                 unreachable!("handled on completion")
             }

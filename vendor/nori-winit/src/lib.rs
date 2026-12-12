@@ -1,5 +1,6 @@
 //! Native windows and client-side window geometry for Nori applications.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod accessibility;
 pub mod popup;
 mod resize;

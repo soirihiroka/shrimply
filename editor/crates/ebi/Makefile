@@ -564,11 +564,10 @@ WEB_OUTPUT ?= $(WEB_TARGET_DIR)/web
 WEB_PROFILE ?= release
 WEB_PROFILE_DIR = $(if $(filter dev,$(WEB_PROFILE)),debug,$(WEB_PROFILE))
 
-# The grammar crates need the same freestanding headers as Tree-sitter.
+include web/wasm.mk
+
 define web_cargo
-	@headers=$$($(CARGO) metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown | bun -e 'import { dirname } from "node:path"; const { packages } = await Bun.stdin.json(); console.log(dirname(packages.find((pkg) => pkg.name === "tree-sitter-language").manifest_path) + "/wasm/include");') && \
-	EBI_TREE_SITTER_HEADERS="$$headers" EBI_WEB_CC="$${CC_wasm32_unknown_unknown:-clang}" \
-	CC_wasm32_unknown_unknown="$(CURDIR)/web/wasm-cc" $(CARGO) $(1) --target wasm32-unknown-unknown -p ebi-web
+	$(call wasm_cargo,$(1) -p ebi-web)
 endef
 
 .PHONY: web web-assets web-bindings web-video web-check

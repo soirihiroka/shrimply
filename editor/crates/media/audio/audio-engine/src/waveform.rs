@@ -1,13 +1,21 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::{fs, path::PathBuf};
 
 use hashbrown::HashMap;
-use panko_core::{Fraction, fraction_denominator, fraction_numerator, time_from_sample_frame};
+#[cfg(not(target_arch = "wasm32"))]
+use panko_core::time_from_sample_frame;
+use panko_core::{Fraction, fraction_denominator, fraction_numerator};
 use shrimply_audio_modifiers::AudioModifierEffect;
-use shrimply_project_document::project::{AudioItem, AudioSource, Time};
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::Time;
+use shrimply_project_document::project::{AudioItem, AudioSource};
 use shrimply_resource_pipeline::fingerprint;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_rpc::waveform::MAX_BINS;
 
-use super::{CHANNELS, streaming::OfflineAudioRenderer};
+use super::CHANNELS;
+#[cfg(not(target_arch = "wasm32"))]
+use super::streaming::OfflineAudioRenderer;
 
 const SAMPLE_RATE: u32 = 48_000;
 
@@ -68,6 +76,7 @@ pub fn is_portable(item: &AudioItem) -> bool {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn bin_count(item: &AudioItem, density: u32) -> Result<usize, String> {
     let bins = item
         .end
@@ -81,6 +90,7 @@ pub fn bin_count(item: &AudioItem, density: u32) -> Result<usize, String> {
 }
 
 /// Read or render the complete clip. Only complete, current results enter the cache.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load(
     item: &AudioItem,
     density: u32,
@@ -148,6 +158,7 @@ pub fn load(
     Ok(peaks)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn store_peaks(path: PathBuf, peaks: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
 
