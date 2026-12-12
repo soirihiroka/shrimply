@@ -1109,6 +1109,10 @@ pub struct VisualTransition {
     pub effect_angle_degrees: f32,
     #[serde(default)]
     pub effect_softness: f32,
+    #[serde(default)]
+    pub circle_direction_strength: f32,
+    #[serde(default)]
+    pub circle_growth_feather: f32,
     #[serde(default = "default_transition_iris_center")]
     pub iris_center: panko::Vec2,
     #[serde(default = "default_true")]
@@ -1213,6 +1217,8 @@ impl VisualTransition {
             effect_detail: default_transition_effect_detail(),
             effect_angle_degrees: 0.0,
             effect_softness: 0.0,
+            circle_direction_strength: 0.0,
+            circle_growth_feather: 0.0,
             iris_center: default_transition_iris_center(),
             effect_fade: true,
             effect_evolve_seed: false,
@@ -1229,6 +1235,8 @@ impl VisualTransition {
             self.effect_angle_degrees,
             self.effect_softness,
         ) = visual_transition_effect_defaults(kind);
+        self.circle_direction_strength = 0.0;
+        self.circle_growth_feather = 0.0;
         self.effect_fade = true;
         self.effect_evolve_seed = false;
         self.effect_seed_frequency = default_transition_seed_frequency();
@@ -1345,7 +1353,7 @@ pub fn visual_transition_effect_defaults(kind: VisualTransitionKind) -> (f32, f3
         VisualTransitionKind::TriangularFold => (0.85, 144.0, 25.0, 0.0),
         VisualTransitionKind::Origami => (0.95, 4.0, 25.0, 0.0),
         VisualTransitionKind::StreakWipe => (0.65, 12.0, 0.0, 2.0),
-        VisualTransitionKind::Circles => (0.0, 96.0, 0.0, 1.0),
+        VisualTransitionKind::Circles => (0.0, 96.0, 0.0, 0.0),
         _ => (1.0, 1.0, 0.0, 0.0),
     }
 }

@@ -958,6 +958,13 @@ pub fn validate_visual_transitions(item: &VisualItem) -> Result<(), String> {
         {
             return Err("transition effect parameters must be finite and nonnegative".into());
         }
+        if !(0.0..=1.0).contains(&transition.circle_direction_strength)
+            || !(0.0..=1.0).contains(&transition.circle_growth_feather)
+        {
+            return Err(
+                "circle direction strength and growth feather must be between 0 and 1".into(),
+            );
+        }
         if !transition.iris_center.is_finite()
             || !(0.0..=1.0).contains(&transition.iris_center.x)
             || !(0.0..=1.0).contains(&transition.iris_center.y)

@@ -340,22 +340,49 @@ float clock_wipe_alpha(float x, float y, float visibility, float start_degrees,
                       clamp(softness, 0.0f, 0.25f));
 }
 
-float circles_alpha(float x, float y, float visibility, float spacing,
-                    float row_offset, float center_x, float center_y,
-                    float softness) {
-  // Circle centers form a grid anchored at the center; odd rows shift by
-  // row_offset cells, which can put the nearest center in an adjacent row.
-  float relative_x = (x - center_x) / spacing,
-        relative_y = (y - center_y) / spacing, nearest = 3.402823466e38f;
-  int row = int(floor_f32(relative_y + 0.5f));
-  for (int r = row - 1; r <= row + 1; r++) {
-    float shifted = relative_x - ((r & 1) != 0 ? row_offset : 0.0f),
-          dx = shifted - floor_f32(shifted + 0.5f), dy = relative_y - float(r);
-    nearest = min(nearest, dx * dx + dy * dy);
+float circles_alpha(float2 point, float2 size, float visibility,
+                    VisualTransitionMaskParams params) {
+  if (visibility <= 0.0f || visibility >= 1.0f)
+    return visibility;
+
+  float spacing = float(params.grain_size);
+  float2 origin = vec2_value(params.center);
+  float2 position = (point - origin) / spacing;
+  float2 middle = (size * 0.5f - origin) / spacing;
+  float2 projection = float2(0.0f, 0.0f);
+  float stagger = 0.0f;
+  float2 direction = vec2_value(params.circle_direction);
+  float strength = length(direction);
+  if (strength > 0.0f) {
+    float span = dot(size / spacing, abs(direction));
+    float cell_span = abs(direction.x) + abs(direction.y);
+    projection = direction / span;
+    // At full strength a circle still spends about one grid cell of the sweep resizing.
+    stagger = strength * span / (span + cell_span);
   }
-  // Half a cell diagonal bounds the distance to the nearest center.
-  return reveal_alpha(sqrt(nearest) * spacing, sqrt(0.5f) * spacing,
-                      visibility, max(softness, 0.0f));
+
+  float row_offset = params.line_variation;
+  // The circumradius of a triangle between adjacent rows is the radius needed
+  // to cover the grid. It is below one cell, so only the four adjacent centers matter.
+  float circumcenter_y = (1.0f - row_offset * (1.0f - row_offset)) * 0.5f;
+  float max_radius_squared = 0.25f + circumcenter_y * circumcenter_y;
+  int row = int(floor_f32(position.y));
+  for (int r = row; r <= row + 1; r++) {
+    float shift = (r & 1) != 0 ? row_offset : 0.0f;
+    float column = floor_f32(position.x - shift) + shift;
+    for (int c = 0; c < 2; c++) {
+      float2 center = float2(column + float(c), float(r));
+      float2 delta = position - center;
+      float phase = clamp(dot(center - middle, projection) + 0.5f, 0.0f, 1.0f);
+      float progress = clamp((visibility - stagger * phase) / (1.0f - stagger),
+                             0.0f, 1.0f);
+      float growth = lerp(progress, smoothstep_exact(0.0f, 1.0f, progress),
+                          params.circle_growth_feather);
+      if (progress > 0.0f && dot(delta, delta) <= max_radius_squared * growth * growth)
+        return 1.0f;
+    }
+  }
+  return 0.0f;
 }
 
 uint triangular_fold_pixel(uint *input, float x, float y, uint width,
@@ -440,9 +467,8 @@ visual_transition_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
                              params.softness, params.center.x, params.center.y,
                              params.grain_size != 0u);
   else if (params.kind == VisualTransitionMaskKind::Circles)
-    alpha = circles_alpha(x + 0.5f, y + 0.5f, visibility,
-                          float(params.grain_size), params.line_variation,
-                          params.center.x, params.center.y, params.softness);
+    alpha = circles_alpha(float2(x + 0.5f, y + 0.5f),
+                          float2(float(width), float(height)), visibility, params);
   else if (params.kind == VisualTransitionMaskKind::TriangularFold) {
     output[i] = triangular_fold_pixel(input, x, y, width, height, visibility,
                                       params.angle_degrees, params.softness,

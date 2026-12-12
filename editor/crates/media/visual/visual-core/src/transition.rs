@@ -91,103 +91,87 @@ use shrimply_render_core::{
     VisualTransitionMaskKind,
     effects::{PixelEffect, TransitionMask},
 };
-pub fn raster(
+fn raster(
+    side: TransitionSide,
     transition: &VisualTransition,
     visibility: f32,
     center: panko::Vec2,
 ) -> Option<PixelEffect> {
-    let visibility = visibility.clamp(0.0, 1.0);
-    match transition.kind {
-        VisualTransitionKind::Wipe => Some(PixelEffect::TransitionMask(TransitionMask {
-            kind: VisualTransitionMaskKind::Wipe,
-            visibility,
-            angle_degrees: transition.effect_angle_degrees,
-            softness: transition.effect_detail,
-            center,
-            normalized_center: false,
-            grain_size: 1,
-            line_variation: 0.0,
-        })),
-        VisualTransitionKind::Iris => Some(PixelEffect::TransitionMask(TransitionMask {
-            kind: VisualTransitionMaskKind::Iris,
-            visibility,
-            angle_degrees: 0.0,
-            softness: transition.effect_detail,
-            center: transition.iris_center,
-            normalized_center: true,
-            grain_size: u32::from(transition.effect_amount >= 0.5),
-            line_variation: 0.0,
-        })),
-        VisualTransitionKind::ClockWipe => Some(PixelEffect::TransitionMask(TransitionMask {
-            kind: VisualTransitionMaskKind::ClockWipe,
-            visibility,
-            angle_degrees: transition.effect_angle_degrees,
-            softness: transition.effect_detail,
-            center,
-            normalized_center: false,
-            grain_size: u32::from(transition.effect_amount >= 0.5),
-            line_variation: 0.0,
-        })),
+    let mut mask = TransitionMask {
+        kind: VisualTransitionMaskKind::Wipe,
+        visibility,
+        angle_degrees: transition.effect_angle_degrees,
+        softness: transition.effect_detail,
+        center,
+        normalized_center: false,
+        grain_size: 1,
+        line_variation: 0.0,
+        circle_direction: panko::Vec2::ZERO,
+        circle_growth_feather: 0.0,
+    };
+    mask.kind = match transition.kind {
+        VisualTransitionKind::Wipe => VisualTransitionMaskKind::Wipe,
+        VisualTransitionKind::Iris | VisualTransitionKind::ClockWipe => {
+            mask.grain_size = u32::from(transition.effect_amount >= 0.5);
+            if transition.kind == VisualTransitionKind::Iris {
+                mask.angle_degrees = 0.0;
+                mask.center = transition.iris_center;
+                mask.normalized_center = true;
+                VisualTransitionMaskKind::Iris
+            } else {
+                VisualTransitionMaskKind::ClockWipe
+            }
+        }
         VisualTransitionKind::Blur => {
             let radius = (transition.effect_amount * (1.0 - visibility))
                 .round()
                 .clamp(0.0, 100.0) as u32;
-            if radius > 0 {
-                return Some(PixelEffect::TransitionBlur(radius));
-            }
-            None
+            return (radius > 0).then_some(PixelEffect::TransitionBlur(radius));
         }
         VisualTransitionKind::Pixelate => {
             let block_size =
                 panko_media::lerp(transition.effect_amount.clamp(1.0, 512.0), 1.0, visibility)
                     .round() as u32;
-            if block_size > 1 {
-                return Some(PixelEffect::TransitionPixelate(block_size));
-            }
-            None
+            return (block_size > 1).then_some(PixelEffect::TransitionPixelate(block_size));
         }
-        VisualTransitionKind::Dissolve => Some(PixelEffect::TransitionMask(TransitionMask {
-            kind: VisualTransitionMaskKind::Dissolve,
-            visibility,
-            angle_degrees: 0.0,
-            softness: 0.0,
-            center,
-            normalized_center: false,
-            grain_size: transition.effect_detail.round().clamp(1.0, 64.0) as u32,
-            line_variation: 0.0,
-        })),
-        VisualTransitionKind::TriangularFold => Some(PixelEffect::TransitionMask(TransitionMask {
-            kind: VisualTransitionMaskKind::TriangularFold,
-            visibility,
-            angle_degrees: transition.effect_angle_degrees,
-            softness: transition.effect_amount,
-            center,
-            normalized_center: false,
-            grain_size: transition.effect_detail.round().clamp(32.0, 512.0) as u32,
-            line_variation: 0.0,
-        })),
-        VisualTransitionKind::StreakWipe => Some(PixelEffect::TransitionMask(TransitionMask {
-            kind: VisualTransitionMaskKind::StreakWipe,
-            visibility,
-            angle_degrees: transition.effect_angle_degrees,
-            softness: transition.effect_softness,
-            center,
-            normalized_center: false,
-            grain_size: transition.effect_detail.round().clamp(1.0, 256.0) as u32,
-            line_variation: transition.effect_amount.clamp(0.0, 1.0),
-        })),
-        VisualTransitionKind::Circles => Some(PixelEffect::TransitionMask(TransitionMask {
-            kind: VisualTransitionMaskKind::Circles,
-            visibility,
-            angle_degrees: 0.0,
-            softness: transition.effect_softness,
-            center: transition.iris_center,
-            normalized_center: true,
-            grain_size: transition.effect_detail.round().clamp(4.0, 1024.0) as u32,
-            line_variation: transition.effect_amount.clamp(0.0, 1.0),
-        })),
-        _ => None,
-    }
+        VisualTransitionKind::Dissolve => {
+            mask.angle_degrees = 0.0;
+            mask.softness = 0.0;
+            mask.grain_size = transition.effect_detail.round().clamp(1.0, 64.0) as u32;
+            VisualTransitionMaskKind::Dissolve
+        }
+        VisualTransitionKind::TriangularFold => {
+            mask.softness = transition.effect_amount;
+            mask.grain_size = transition.effect_detail.round().clamp(32.0, 512.0) as u32;
+            VisualTransitionMaskKind::TriangularFold
+        }
+        VisualTransitionKind::StreakWipe => {
+            mask.softness = transition.effect_softness;
+            mask.grain_size = transition.effect_detail.round().clamp(1.0, 256.0) as u32;
+            mask.line_variation = transition.effect_amount.clamp(0.0, 1.0);
+            VisualTransitionMaskKind::StreakWipe
+        }
+        VisualTransitionKind::Circles => {
+            mask.softness = 0.0;
+            mask.center = transition.iris_center;
+            mask.normalized_center = true;
+            mask.grain_size = transition.effect_detail.round().clamp(4.0, 1024.0) as u32;
+            mask.line_variation = transition.effect_amount.clamp(0.0, 1.0);
+            let direction = panko_media::polar_degrees(
+                transition.circle_direction_strength,
+                transition.effect_angle_degrees.rem_euclid(360.0),
+            );
+            // Visibility runs backwards on the outro, so reverse the sweep as well.
+            mask.circle_direction = match side {
+                TransitionSide::Intro => direction,
+                TransitionSide::Outro => -direction,
+            };
+            mask.circle_growth_feather = transition.circle_growth_feather;
+            VisualTransitionMaskKind::Circles
+        }
+        _ => return None,
+    };
+    Some(PixelEffect::TransitionMask(mask))
 }
 
 #[derive(Clone, Copy)]
@@ -205,6 +189,7 @@ pub enum RasterTransition {
 }
 
 pub fn raster_plan(
+    side: TransitionSide,
     transition: &VisualTransition,
     visibility: f32,
     center: panko::Vec2,
@@ -218,7 +203,7 @@ pub fn raster_plan(
             grid: transition.effect_detail.round().clamp(2.0, 6.0) as u32,
         }));
     }
-    raster(transition, visibility, center).map(RasterTransition::Pixel)
+    raster(side, transition, visibility, center).map(RasterTransition::Pixel)
 }
 
 pub fn clip_mask(transition: &VisualClipTransition, progress: f32) -> Option<PixelEffect> {
@@ -255,5 +240,7 @@ pub fn clip_mask(transition: &VisualClipTransition, progress: f32) -> Option<Pix
         normalized_center,
         grain_size,
         line_variation: 0.0,
+        circle_direction: panko::Vec2::ZERO,
+        circle_growth_feather: 0.0,
     }))
 }

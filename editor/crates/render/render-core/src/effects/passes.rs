@@ -621,6 +621,8 @@ impl PixelEffect {
                             },
                             grain_size: mask.grain_size,
                             line_variation: mask.line_variation,
+                            circle_direction: mask.circle_direction,
+                            circle_growth_feather: mask.circle_growth_feather,
                         }),
                     ),
                 ],

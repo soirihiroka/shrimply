@@ -597,18 +597,7 @@ fn visual_section(
     }
     match kind {
         "wipe" => {
-            section.add(effect_number(
-                transition,
-                "/effect_angle_degrees",
-                "Direction",
-                NumberSpec {
-                    minimum: -180.0,
-                    maximum: 180.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
+            section.add(direction_control(transition));
             section.add(effect_number(
                 transition,
                 "/effect_detail",
@@ -789,18 +778,7 @@ fn visual_section(
                     unit: "",
                 },
             ));
-            section.add(effect_number(
-                transition,
-                "/effect_angle_degrees",
-                "Direction",
-                NumberSpec {
-                    minimum: -180.0,
-                    maximum: 180.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
+            section.add(direction_control(transition));
         }
         "origami" => {
             section.add(effect_number(
@@ -827,32 +805,10 @@ fn visual_section(
                     unit: "",
                 },
             ));
-            section.add(effect_number(
-                transition,
-                "/effect_angle_degrees",
-                "Direction",
-                NumberSpec {
-                    minimum: -180.0,
-                    maximum: 180.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
+            section.add(direction_control(transition));
         }
         "streak_wipe" => {
-            section.add(effect_number(
-                transition,
-                "/effect_angle_degrees",
-                "Direction",
-                NumberSpec {
-                    minimum: -180.0,
-                    maximum: 180.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
+            section.add(direction_control(transition));
             section.add(effect_number(
                 transition,
                 "/effect_detail",
@@ -877,7 +833,18 @@ fn visual_section(
                     unit: "",
                 },
             ));
-            section.add(edge_softness_control(transition));
+            section.add(effect_number(
+                transition,
+                "/effect_softness",
+                "Edge softness",
+                NumberSpec {
+                    minimum: 0.0,
+                    maximum: 128.0,
+                    drag_step: 1.0,
+                    digits: 1,
+                    unit: "px",
+                },
+            ));
         }
         "circles" => {
             section.add(effect_number(
@@ -905,7 +872,28 @@ fn visual_section(
                 },
             ));
             add_center_controls(&mut section, transition);
-            section.add(edge_softness_control(transition));
+            section.add(direction_control(transition));
+            for (path, label) in [
+                ("/circle_direction_strength", "Direction strength"),
+                ("/circle_growth_feather", "Growth feather"),
+            ] {
+                section.add(
+                    scaled_number_control(
+                        transition,
+                        path,
+                        label,
+                        100.0,
+                        NumberSpec {
+                            minimum: 0.0,
+                            maximum: 100.0,
+                            drag_step: 1.0,
+                            digits: 0,
+                            unit: "%",
+                        },
+                    )
+                    .store_multiplier(0.01),
+                );
+            }
         }
         "coalesce" => {
             section.add(effect_number(
@@ -1239,17 +1227,17 @@ fn scaled_number_control(
         .number(spec)
 }
 
-fn edge_softness_control(transition: &Value) -> InspectorControl {
+fn direction_control(transition: &Value) -> InspectorControl {
     effect_number(
         transition,
-        "/effect_softness",
-        "Edge softness",
+        "/effect_angle_degrees",
+        "Direction",
         NumberSpec {
-            minimum: 0.0,
-            maximum: 128.0,
+            minimum: -180.0,
+            maximum: 180.0,
             drag_step: 1.0,
             digits: 1,
-            unit: "px",
+            unit: "°",
         },
     )
 }

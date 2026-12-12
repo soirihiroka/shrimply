@@ -389,6 +389,8 @@ struct VisualTransitionMaskParams {
   Vec2 center;
   uint grain_size;
   float line_variation;
+  Vec2 circle_direction;
+  float circle_growth_feather;
 };
 
 struct Sam2ProxyParams {

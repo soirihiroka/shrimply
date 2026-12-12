@@ -243,21 +243,30 @@ impl Value {
                 bytes
             }
             Self::Bool(value) => vec![u8::from(value)],
-            Self::TransitionMask(params) => {
-                let mut bytes = (params.kind as u32).to_ne_bytes().to_vec();
-                for value in [
-                    params.visibility,
-                    params.angle_degrees,
-                    params.softness,
-                    params.center.x,
-                    params.center.y,
-                ] {
-                    bytes.extend(value.to_ne_bytes());
-                }
-                bytes.extend(params.grain_size.to_ne_bytes());
-                bytes.extend(params.line_variation.to_ne_bytes());
-                bytes
-            }
+            Self::TransitionMask(crate::VisualTransitionMaskParams {
+                kind,
+                visibility,
+                angle_degrees,
+                softness,
+                center,
+                grain_size,
+                line_variation,
+                circle_direction,
+                circle_growth_feather,
+            }) => [
+                (kind as u32).to_ne_bytes(),
+                visibility.to_ne_bytes(),
+                angle_degrees.to_ne_bytes(),
+                softness.to_ne_bytes(),
+                center.x.to_ne_bytes(),
+                center.y.to_ne_bytes(),
+                grain_size.to_ne_bytes(),
+                line_variation.to_ne_bytes(),
+                circle_direction.x.to_ne_bytes(),
+                circle_direction.y.to_ne_bytes(),
+                circle_growth_feather.to_ne_bytes(),
+            ]
+            .concat(),
             Self::ColorCorrection(params) => [
                 params.exposure,
                 params.gamma,
@@ -516,6 +525,8 @@ pub struct TransitionMask {
     pub normalized_center: bool,
     pub grain_size: u32,
     pub line_variation: f32,
+    pub circle_direction: panko::Vec2,
+    pub circle_growth_feather: f32,
 }
 
 mod passes;

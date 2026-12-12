@@ -229,7 +229,7 @@ impl Scene {
                     .into(),
                 );
             }
-            if let Some((_, transition, visible, _)) =
+            if let Some((side, transition, visible, _)) =
                 shrimply_visual_core::transition::active_visual_transition(item, time)
             {
                 use shrimply_project_document::project::VisualTransitionKind;
@@ -263,6 +263,7 @@ impl Scene {
                     transform.position,
                 );
                 let effect = shrimply_visual_core::transition::raster_plan(
+                    side,
                     transition,
                     visible,
                     transform.position,
