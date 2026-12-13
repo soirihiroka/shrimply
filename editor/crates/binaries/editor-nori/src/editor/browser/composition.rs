@@ -118,6 +118,7 @@ pub struct Video {
     expressions: shrimply_project_evaluation::TransformExpressionCache,
     bitmaps: HashMap<u32, Bitmap>,
     frames: HashMap<String, BrowserSample>,
+    analysis: Option<shrimply_project_evaluation::FrameAudioAnalysis>,
 }
 impl Video {
     pub fn inspection(target: InspectorTarget) -> Self {
@@ -316,6 +317,15 @@ impl Video {
         } else {
             video::Mode::Scrub
         };
+        let audio = match pass {
+            Pass::Scope(_) => self.analysis.as_ref(),
+            Pass::Inspect(parent) => parent.analysis.as_ref(),
+            Pass::Preview | Pass::Export => {
+                self.analysis = Some(audio::analysis(project, sources, now)?);
+                self.analysis.as_ref()
+            }
+        }
+        .ok_or("Missing preview frame audio analysis")?;
         let mut used = Vec::new();
         let samples = match pass {
             Pass::Scope(_) => Samples::Replay(&self.frames, &self.bitmaps),
@@ -345,7 +355,6 @@ impl Video {
             )));
             None
         };
-        let audio = audio::analysis(project, sources, now)?;
         let mut frame = Composition {
             canvas,
             gpu,
@@ -395,7 +404,7 @@ struct Composition<'a> {
     canvas: &'a Canvas,
     gpu: &'a GpuRenderer,
     project: &'a Project,
-    audio: shrimply_project_evaluation::FrameAudioAnalysis,
+    audio: &'a shrimply_project_evaluation::FrameAudioAnalysis,
     sources: &'a mut HashMap<PathBuf, Source>,
     mode: video::Mode,
     target: Option<Selection<'a>>,
@@ -478,7 +487,7 @@ impl Composition<'_> {
                 }
             }
             let evaluation =
-                VisualEvaluation::for_item_with_audio(project, item, sample_time, &self.audio);
+                VisualEvaluation::for_item_with_audio(project, item, sample_time, self.audio);
             let transform = resolve_transform(&item.transform, &evaluation, self.expressions);
             let (matrix, mut opacity) = if isolated {
                 let matrix = if item.is_generated() {

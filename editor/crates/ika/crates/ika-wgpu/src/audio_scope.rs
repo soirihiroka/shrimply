@@ -1,6 +1,6 @@
 //! GPU short-time FFT and oscilloscope plots for interleaved stereo samples.
 
-use wgpu::{BufferUsages, TextureUsages, util::DeviceExt};
+use wgpu::{BufferUsages, TextureUsages};
 
 mod bindings {
     #![allow(dead_code)]
@@ -100,15 +100,26 @@ impl AudioScope {
             "invalid audio scope input"
         );
         if self.input.as_ref().is_none_or(|input| input.id != id) {
+            let data = bytemuck::cast_slice(samples);
+            let buffer = self
+                .input
+                .take()
+                .map(|old| old.samples)
+                .filter(|buffer| buffer.size() >= data.len() as u64)
+                .unwrap_or_else(|| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Stereo scope samples"),
+                        size: data.len().next_power_of_two() as u64,
+                        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                });
+            queue.write_buffer(&buffer, 0, data);
             self.input = Some(Input {
                 id,
                 rate,
                 frames: samples.len().try_into().expect("audio scope sample count"),
-                samples: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Stereo scope samples"),
-                    contents: bytemuck::cast_slice(samples),
-                    usage: BufferUsages::STORAGE,
-                }),
+                samples: buffer,
             });
             self.plotted = None;
             self.spectrum_ready = false;

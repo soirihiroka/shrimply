@@ -599,14 +599,15 @@ impl Project {
     }
 
     pub fn audio_items(&self) -> impl Iterator<Item = &AudioItem> {
-        self.audio_tracks
-            .iter()
-            .chain(
-                self.folded_sequences
-                    .iter()
-                    .flat_map(|sequence| &sequence.audio_tracks),
-            )
-            .flat_map(|track| &track.items)
+        self.all_audio_tracks().flat_map(|track| &track.items)
+    }
+
+    pub fn all_audio_tracks(&self) -> impl Iterator<Item = &AudioTrack> {
+        self.audio_tracks.iter().chain(
+            self.folded_sequences
+                .iter()
+                .flat_map(|sequence| &sequence.audio_tracks),
+        )
     }
 
     pub fn audio_items_mut(&mut self) -> impl Iterator<Item = &mut AudioItem> {

@@ -82,40 +82,38 @@ impl Editor {
             );
             return Ok(());
         }
-        {
-            let (recording, clear) = match mode {
-                #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
-                Some(mode) => {
-                    let target = self.media.scope_target();
-                    let plot = {
-                        use ika_video_render::preview::WaveformInput;
-                        let input = frame
-                            .and_then(|f| f.scope_source(target.as_deref()))
-                            .map_or(WaveformInput::Empty, |(buffer, extent)| {
-                                if target.is_some() {
-                                    WaveformInput::Clip(buffer, extent)
-                                } else {
-                                    WaveformInput::Composite(buffer, extent)
-                                }
-                            });
-                        gpu.video
-                            .as_mut()
-                            .expect("editor GPU")
-                            .waveform_canvas(size, input, mode)?
-                    };
-                    (plot, ika::gpu::waveform::Waveform::BACKGROUND)
-                }
-                _ => (
-                    self.scope
-                        .canvas(viewport, &mut self.scope_audio, device, queue)?,
-                    viewport.background(),
-                ),
-            };
-            self.scope_surface
-                .render(&mut gpu.renderer, &recording, clear)?;
-            self.scope_surface
-                .paint(canvas, bounds.min, Vec2::splat(scale));
-            Ok(())
-        }
+        let (recording, clear) = match mode {
+            #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+            Some(mode) => {
+                let target = self.media.scope_target();
+                let plot = {
+                    use ika_video_render::preview::WaveformInput;
+                    let input = frame
+                        .and_then(|f| f.scope_source(target.as_deref()))
+                        .map_or(WaveformInput::Empty, |(buffer, extent)| {
+                            if target.is_some() {
+                                WaveformInput::Clip(buffer, extent)
+                            } else {
+                                WaveformInput::Composite(buffer, extent)
+                            }
+                        });
+                    gpu.video
+                        .as_mut()
+                        .expect("editor GPU")
+                        .waveform_canvas(size, input, mode)?
+                };
+                (plot, ika::gpu::waveform::Waveform::BACKGROUND)
+            }
+            _ => (
+                self.scope
+                    .canvas(viewport, &mut self.scope_audio, device, queue)?,
+                viewport.background(),
+            ),
+        };
+        self.scope_surface
+            .render(&mut gpu.renderer, &recording, clear)?;
+        self.scope_surface
+            .paint(canvas, bounds.min, Vec2::splat(scale));
+        Ok(())
     }
 }

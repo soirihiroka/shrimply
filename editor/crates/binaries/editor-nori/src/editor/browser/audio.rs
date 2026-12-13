@@ -234,35 +234,37 @@ impl Editor {
         self.media.request_soundtrack(&project);
         let density = waveform::chunks_per_second(project.fps);
         waves.clear();
-        for item in project.audio_items().filter(|i| i.uses_file_asset()) {
-            let Some(source) = self.media.sources.get_mut(item.file.path()) else {
-                continue;
-            };
-            let Some(wave) = source.waveform(density)? else {
-                continue;
-            };
-            let length = waveform::bin_count(item, density)?;
-            if wave.unmodified(item, 0., length) {
-                waves.insert(item.id, Some(wave.clone()));
-                continue;
+        for track in project.all_audio_tracks() {
+            for item in track.items.iter().filter(|i| i.uses_file_asset()) {
+                let Some(source) = self.media.sources.get_mut(item.file.path()) else {
+                    continue;
+                };
+                let Some(wave) = source.waveform(density)? else {
+                    continue;
+                };
+                let length = waveform::bin_count(item, density)?;
+                if wave.unmodified(item, track.gain_db, length) {
+                    waves.insert(item.id, Some(wave.clone()));
+                    continue;
+                }
+                let stride = panko_core::fraction_as_f64(item.playback_speed)
+                    .abs()
+                    .max(1.);
+                let peaks = (0..length)
+                    .map(|bin| {
+                        let time = item
+                            .start
+                            .saturating_add(Time::from_fraction(bin as i64, i64::from(density)));
+                        let Some(offset) = project::audio_source_time_at(item, time) else {
+                            return 0;
+                        };
+                        let start = offset.as_secs_f64() * f64::from(density);
+                        let peak = wave.range(start, start + stride);
+                        (peak as f32 * audio_volume(track, item, time)).round() as u8
+                    })
+                    .collect();
+                waves.insert(item.id, Some(waveform::Waveform::new(peaks)));
             }
-            let stride = panko_core::fraction_as_f64(item.playback_speed)
-                .abs()
-                .max(1.);
-            let peaks = (0..length)
-                .map(|bin| {
-                    let time = item
-                        .start
-                        .saturating_add(Time::from_fraction(bin as i64, i64::from(density)));
-                    let Some(offset) = project::audio_source_time_at(item, time) else {
-                        return 0;
-                    };
-                    let start = offset.as_secs_f64() * f64::from(density);
-                    let peak = wave.range(start, start + stride);
-                    (peak as f32 * item_gain(item, time)).round() as u8
-                })
-                .collect();
-            waves.insert(item.id, Some(waveform::Waveform::new(peaks)));
         }
         self.layers.inspector.invalidate();
         Ok(true)
@@ -507,8 +509,7 @@ impl Media {
                 voice.gain.gain().set_value(volume);
                 match &voice.input {
                     Input::Stream(el, _)
-                        if buffer.is_none()
-                            && source.stream.as_ref() == Some(&el.src())
+                        if source.stream.as_ref() == Some(&el.src())
                             && voice.preserve == preserve =>
                     {
                         if voice.speed != speed {
@@ -699,10 +700,31 @@ mod math {
         let start = offset.as_sample_frame(buffer.sample_rate() as u32);
         let step = panko_core::fraction_as_f64(speed) * f64::from(buffer.sample_rate())
             / f64::from(spectrogram::SAMPLE_RATE);
-        let last = start as f64 + (mix.len() - 1) as f64 * step;
-        let first = start.min(last.floor() as u64);
-        let end = start
-            .max(last.ceil() as u64)
+        // A short plot at a high playback rate can span minutes of input.
+        // Subdivide before allocating scratch space, retaining the original phase.
+        let chunk = ((f64::from(buffer.sample_rate()) / step.abs()) as usize).max(1);
+
+        for (i, part) in mix.chunks_mut(chunk).enumerate() {
+            mix_range(
+                part,
+                buffer,
+                start as f64 + (i * chunk) as f64 * step,
+                step,
+                gain,
+            );
+        }
+    }
+
+    fn mix_range(
+        mix: &mut [[f32; 2]],
+        buffer: &web_sys::AudioBuffer,
+        start: f64,
+        step: f64,
+        gain: f32,
+    ) {
+        let last = start + (mix.len() - 1) as f64 * step;
+        let first = start.min(last).floor() as u64;
+        let end = (start.max(last).ceil() as u64)
             .saturating_add(1)
             .min(u64::from(buffer.length()));
         if end <= first {
@@ -720,7 +742,7 @@ mod math {
                     .expect("valid Web Audio channel and sample range");
             }
             for (frame, stereo) in mix.iter_mut().enumerate() {
-                let index = (start - first) as f64 + frame as f64 * step;
+                let index = (start - first as f64) + frame as f64 * step;
                 if !(0. ..channel.len() as f64).contains(&index) {
                     continue;
                 }
