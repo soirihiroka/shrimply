@@ -220,7 +220,7 @@ mod desktop {
         }
     }
 
-    fn resource_config(pref: &preferences_store::Preferences) -> RenderResourceConfig {
+    fn resource_config(pref: &preferences_store::PreferencesSnapshot) -> RenderResourceConfig {
         RenderResourceConfig {
             maximum_temporal_decoders: pref.temporal_decoder_pool_size as usize,
             gpu_host_memory_gib: pref.gpu_host_memory_gib,

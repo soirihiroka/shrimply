@@ -195,7 +195,7 @@ impl<P> State<P> {
                 let mut deps: Vec<_> = self
                     .graph
                     .pending_dependencies(&job)
-                    .map(|(&p, _)| p)
+                    .map(|&(p, _)| p)
                     .collect();
                 deps.sort_unstable();
                 deps.dedup();
@@ -236,36 +236,39 @@ fn execute<P>(
                 }
                 guard = wake.wait(guard).unwrap();
             };
-            guard.0.progress[job].status = Status::Running;
-            (guard.1)(&guard.0.progress);
+            let (state, notify) = &mut *guard;
+            state.progress[job].status = Status::Running;
+            notify(&state.progress);
             drop(guard);
 
             let update = |value| {
                 let mut g = shared.lock().unwrap();
-                if let Some(error) = &g.0.failure {
+                let (state, notify) = &mut *g;
+                if let Some(error) = &state.failure {
                     return Err(error.clone());
                 }
-                g.0.progress[job].value = Some(value);
-                (g.1)(&g.0.progress);
+                state.progress[job].value = Some(value);
+                notify(&state.progress);
                 Ok(())
             };
             let result = run(job, &TaskContext(&update));
 
             let mut g = shared.lock().unwrap();
-            g.0.unfinished -= 1;
+            let (state, notify) = &mut *g;
+            state.unfinished -= 1;
             match result {
                 Ok(()) => {
-                    g.0.progress[job].status = Status::Complete;
-                    g.0.graph.finish(&job, &());
-                    g.0.enqueue_ready();
+                    state.progress[job].status = Status::Complete;
+                    state.graph.finish(&job, &());
+                    state.enqueue_ready();
                 }
                 Err(error) => {
-                    g.0.progress[job].status = Status::Failed;
-                    g.0.failure.get_or_insert(error);
+                    state.progress[job].status = Status::Failed;
+                    state.failure.get_or_insert(error);
                 }
             }
             wake.notify_all();
-            (g.1)(&g.0.progress);
+            notify(&state.progress);
         }
     }))
     .is_err()
