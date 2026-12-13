@@ -143,7 +143,7 @@ struct Converter<'a> {
 }
 
 impl<'a> Converter<'a> {
-    pub(super) fn producer(&self, node: Element<'_>) -> Option<Element<'a>> {
+    pub(crate) fn producer(&self, node: Element<'_>) -> Option<Element<'a>> {
         node.attribute("producer")
             .and_then(|id| self.index.get(id).copied())
     }
@@ -172,7 +172,11 @@ impl<'a> Converter<'a> {
             })
     }
 
-    pub(super) fn sequence_lanes(&self, tractor: Element<'a>, skip_special: bool) -> Vec<Element<'a>> {
+    pub(crate) fn sequence_lanes(
+        &self,
+        tractor: Element<'a>,
+        skip_special: bool,
+    ) -> Vec<Element<'a>> {
         self.outer_tracks(tractor, skip_special)
             .flat_map(|(_, target)| self.track_lanes(target))
             .collect()
@@ -218,9 +222,9 @@ impl<'a> Converter<'a> {
                             "astream",
                             "audio_index",
                             |converter, entry, producer, cursor, duration, items| {
-                                items.extend(converter.audio_item(
-                                    entry, producer, cursor, duration,
-                                )?);
+                                items.extend(
+                                    converter.audio_item(entry, producer, cursor, duration)?,
+                                );
                                 Ok(())
                             },
                         )?,
@@ -234,9 +238,8 @@ impl<'a> Converter<'a> {
                             "vstream",
                             "video_index",
                             |converter, entry, producer, cursor, duration, items| {
-                                items.push(converter.video_item(
-                                    entry, producer, cursor, duration,
-                                )?);
+                                items
+                                    .push(converter.video_item(entry, producer, cursor, duration)?);
                                 Ok(())
                             },
                         )?,
@@ -1061,12 +1064,8 @@ fn parse_mlt_color(value: &str) -> Result<Color<u8>, Box<dyn Error + Send + Sync
     if hex.len() != 8 {
         return Err(invalid("MLT color must contain RGBA bytes"));
     }
-    Ok(Color::<u8>::from_rgba(
-        u8::from_str_radix(&hex[0..2], 16)?,
-        u8::from_str_radix(&hex[2..4], 16)?,
-        u8::from_str_radix(&hex[4..6], 16)?,
-        u8::from_str_radix(&hex[6..8], 16)?,
-    ))
+    let [r, g, b, a] = u32::from_str_radix(hex, 16)?.to_be_bytes();
+    Ok(Color::<u8>::from_rgba(r, g, b, a))
 }
 
 fn parse_uuid(value: &str) -> Result<Uuid, Box<dyn Error + Send + Sync>> {

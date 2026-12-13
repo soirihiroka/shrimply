@@ -157,17 +157,15 @@ fn load_remote(
     Ok((download.bytes.clone(), download.fingerprint.clone()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub type VideoSource = shrimply_asset::AssetSnapshot;
+#[cfg(target_arch = "wasm32")]
+pub type VideoSource = ika::video::Source;
+
 /// Hosts supply bytes; Ebi itself has no network or ambient filesystem access.
 pub trait Sources {
     fn read(&self, path: &str) -> Result<Vec<u8>, String>;
-    #[cfg(not(target_arch = "wasm32"))]
-    fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
-        Err(format!(
-            "this source provider has no seekable video for '{path}'"
-        ))
-    }
-    #[cfg(target_arch = "wasm32")]
-    fn open_video(&self, path: &str) -> Result<ika::video::Source, String> {
+    fn open_video(&self, path: &str) -> Result<VideoSource, String> {
         Err(format!(
             "this source provider has no seekable video for '{path}'"
         ))
@@ -376,9 +374,12 @@ impl FileSources {
             return Some(Ok(snapshot.clone()));
         }
         is_remote(path).then(|| {
-            load_remote(path, self.max_bytes, self.project_http.as_ref(), |url, _| {
-                self.download(url)
-            })
+            load_remote(
+                path,
+                self.max_bytes,
+                self.project_http.as_ref(),
+                |url, _| self.download(url),
+            )
         })
     }
 }

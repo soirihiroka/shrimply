@@ -74,7 +74,7 @@ impl Fixture {
             .clone()
     }
     fn card(&self) -> VideoCard {
-        let snapshot = self.controller.snapshot();
+        let snapshot = self.controller.snapshot_with_camera_models(None);
         assert_eq!(snapshot.target, InspectorTarget::Item(self.address.clone()));
         let mut cards = snapshot
             .video

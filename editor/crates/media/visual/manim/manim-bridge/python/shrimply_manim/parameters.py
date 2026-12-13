@@ -136,7 +136,7 @@ def use_int(
     return _reflect(
         "integer",
         default,
-        {"kind": "integer", "minimum": min, "maximum": max, "step": step},
+        {"kind": "number", "minimum": min, "maximum": max, "step": step, "integer": True},
         key,
         label,
         valid,
@@ -171,7 +171,7 @@ def use_float(
         _reflect(
             "float",
             default,
-            {"kind": "float", "minimum": minimum, "maximum": maximum, "step": step},
+            {"kind": "number", "minimum": minimum, "maximum": maximum, "step": step, "integer": False},
             key,
             label,
             valid,
@@ -239,7 +239,7 @@ def use_color(
             and all(isinstance(ch, int) and 0 <= ch <= 255 for ch in value.values())
         )
 
-    rgba = _reflect("color", _rgba(color), {"kind": "color"}, key, label, valid)
+    rgba = _reflect("color", _rgba(color), {"kind": "color", "alpha": False}, key, label, valid)
     return f"#{rgba['r']:02x}{rgba['g']:02x}{rgba['b']:02x}"
 
 
@@ -263,7 +263,14 @@ def use_option(
     def valid(value: MessageValue) -> TypeGuard[str]:
         return isinstance(value, str) and value in values
 
-    return _reflect("option", default, {"kind": "option", "options": values}, key, label, valid)
+    return _reflect(
+        "option",
+        default,
+        {"kind": "selector", "options": [[v, v] for v in values]},
+        key,
+        label,
+        valid,
+    )
 
 
 def reflect_anti_aliasing(default: int) -> int:
@@ -280,7 +287,16 @@ def reflect_anti_aliasing(default: int) -> int:
     return _reflect(
         "integer",
         default,
-        {"kind": "anti_aliasing"},
+        {
+            "kind": "selector",
+            "options": [
+                ["0", "Off"],
+                ["2", "2× MSAA"],
+                ["4", "4× MSAA"],
+                ["8", "8× MSAA"],
+                ["16", "16× MSAA"],
+            ],
+        },
         "shrimply-anti-aliasing",
         "Anti-aliasing",
         valid,
@@ -299,7 +315,7 @@ def use_string(default: str = "", *, key: str | None = None, label: str | None =
     """Return a string exposed as an editor text field."""
     if not isinstance(default, str):
         raise TypeError("use_string default must be a string")
-    return _reflect("string", default, {"kind": "string"}, key, label, _is_string)
+    return _reflect("string", default, {"kind": "text"}, key, label, _is_string)
 
 
 def _finite_float(value: float, name: str) -> float:

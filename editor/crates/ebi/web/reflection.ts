@@ -1,5 +1,6 @@
 import { createColorPicker, type ColorPickerControl } from "./components/color-picker";
 import { createNumberPicker, defaultNumberConfig, digitsForStep, type NumberPickerControl } from "./components/number-picker";
+import { el } from "./dom";
 
 type EditorKind = "text" | "number" | "boolean" | "color" | "json";
 
@@ -77,66 +78,55 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
 
   function makeField(schema: ReflectedInput): Field {
     const id = `ebi-input-${nextId++}`;
-    const label = document.createElement("label");
-    label.htmlFor = id;
-    const row = document.createElement("div");
-    row.className = "ebi-input-row";
+    const label = el("label", undefined, { htmlFor: id });
+    const control = el("div", "ebi-input-control");
+    const row = el("div", "ebi-input-row", undefined, label, control);
     row.dataset.editor = schema.editor;
-    const control = document.createElement("div");
-    control.className = "ebi-input-control";
     const field: Field = { schema, row, label };
+    const onValue = (value: string | undefined) => {
+      field.edited = value;
+      reset.disabled = false;
+      changed();
+    };
 
     if (schema.editor === "color") {
-      const colorPicker = createColorPicker({
+      field.colorPicker = createColorPicker({
         id,
         label: schema.label,
         initial: schema.color,
         withAlpha: true,
         signal,
-        onChange(hex) {
-          field.edited = hex;
-          reset.disabled = false;
-          changed();
-        },
+        onChange: onValue,
       });
-      field.colorPicker = colorPicker;
-      control.append(colorPicker.element);
+      control.append(field.colorPicker.element);
     } else if (schema.editor === "number") {
-      const numberPicker = createNumberPicker({
+      field.numberPicker = createNumberPicker({
         id,
         label: schema.label,
         title: schema.type,
         config: numberConfig(schema.range),
         initial: defaultText(schema),
         signal,
-        onChange(value) {
-          field.edited = value;
-          reset.disabled = false;
-          changed();
-        },
+        onChange: onValue,
       });
-      field.numberPicker = numberPicker;
-      control.append(numberPicker.element);
+      control.append(field.numberPicker.element);
     } else {
-      const input = document.createElement("input");
-      input.id = id;
-      input.type = schema.editor === "boolean" ? "checkbox" : "text";
-      if (schema.editor === "boolean") input.setAttribute("role", "switch");
-      input.spellcheck = false;
-      input.autocomplete = "off";
+      const input = el("input", undefined, {
+        id,
+        type: schema.editor === "boolean" ? "checkbox" : "text",
+        role: schema.editor === "boolean" ? "switch" : undefined,
+        spellcheck: false,
+        autocomplete: "off",
+      });
       field.input = input;
       input.addEventListener("input", () => {
         if (input.validity.badInput) return;
         const { editor } = field.schema;
-        field.edited = editor === "boolean" ? String(input.checked) :
-          input.value || (editor === "text" ? "" : undefined);
-        reset.disabled = false;
-        changed();
+        onValue(editor === "boolean" ? String(input.checked) : input.value || (editor === "text" ? "" : undefined));
       }, { signal });
       control.append(input);
     }
 
-    row.append(label, control);
     return field;
   }
 

@@ -2,7 +2,9 @@
 //! stay intact everywhere except the changed tokens, preserving ligatures and
 //! avoiding the per-character draw overhead of globally splitting the document.
 use super::super::{MAX_CACHE_ITEMS, length_f64, token_tag};
-use super::{at, boundaries, common_graphemes, correspondence, identify, prefix, same_revision, text};
+use super::{
+    at, boundaries, common_graphemes, correspondence, identify, prefix, same_revision, text,
+};
 use ebi_core::{Geometry, code::view::Token};
 use imbl::Vector;
 use std::{

@@ -138,13 +138,25 @@ fn read_packet(
     started: Instant,
 ) -> Result<shrimply_manim_ir::Packet, String> {
     let mut length = [0_u8; 4];
-    read_exact_cancelled(socket, &mut length, cancelled, started, "read Manim IR packet length")?;
+    read_exact_cancelled(
+        socket,
+        &mut length,
+        cancelled,
+        started,
+        "read Manim IR packet length",
+    )?;
     let length = u32::from_be_bytes(length) as usize;
     if length > MAX_IR_PACKET_BYTES {
         return Err("Manim IR packet exceeds the maximum size".into());
     }
     let mut bytes = vec![0; length];
-    read_exact_cancelled(socket, &mut bytes, cancelled, started, "read Manim IR packet")?;
+    read_exact_cancelled(
+        socket,
+        &mut bytes,
+        cancelled,
+        started,
+        "read Manim IR packet",
+    )?;
     shrimply_manim_ir::decode_packet(&bytes)
         .map_err(|error| format!("decode Manim compiler packet: {error}"))
 }
@@ -160,7 +172,12 @@ fn send_parameters(
     if encoded.len() > MAX_IR_PACKET_BYTES {
         return Err("Manim parameter overrides exceed the maximum size".into());
     }
-    write_all_cancelled(socket, &(encoded.len() as u32).to_be_bytes(), cancelled, started)?;
+    write_all_cancelled(
+        socket,
+        &(encoded.len() as u32).to_be_bytes(),
+        cancelled,
+        started,
+    )?;
     write_all_cancelled(socket, &encoded, cancelled, started)
 }
 
@@ -173,7 +190,10 @@ fn uv_executable() -> Result<PathBuf, String> {
             .map_err(|error| format!("locate bundled uv: {error}"))?;
         if let Some(macos) = executable.parent()
             && macos.file_name().is_some_and(|name| name == "MacOS")
-            && macos.parent().and_then(Path::file_name).is_some_and(|name| name == "Contents")
+            && macos
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "Contents")
         {
             return Ok(macos.join("uv"));
         }
@@ -227,7 +247,9 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
     let installed_environment = installed.is_some();
     let project = installed.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("python"));
     let mut command = Command::new(&executable);
-    command.args(["run", "--python", python, "--project"]).arg(&project);
+    command
+        .args(["run", "--python", python, "--project"])
+        .arg(&project);
     #[cfg(target_os = "linux")]
     if flatpak {
         command.args([
@@ -485,7 +507,8 @@ pub fn compile(
         .set_nonblocking(true)
         .map_err(|error| format!("configure Manim IR listener: {error}"))?;
     let started = Instant::now();
-    let (mut child, environment_ready) = WorkerHandle::spawn(settings, &socket_path, source.path())?;
+    let (mut child, environment_ready) =
+        WorkerHandle::spawn(settings, &socket_path, source.path())?;
     if !environment_ready {
         on_progress(Progress {
             stage: ProgressStage::PreparingEnvironment,

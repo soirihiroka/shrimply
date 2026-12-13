@@ -33,7 +33,7 @@ use shrimply_resource_pipeline::{JobContext, Pipeline, Processor, Subscription};
 use shrimply_project_document::project::{
     Asset, AssetSnapshot, AudioItem, CaptionItem, LayerVisibility, LayeredImageItem, Project,
     RepeatStrategy, ResolvedTransform, Time, Transform, VideoItem, VideoItemContent,
-    VisualModifier, default_playback_speed,
+    VisualModifier,
 };
 use shrimply_project_document::timeline_search;
 use shrimply_property_model::timeline_value::*;
@@ -147,6 +147,43 @@ pub struct MediaInfo {
     pub video_fps: Option<Fraction>,
     pub layered_image_layers: Vec<LayerVisibility>,
     pub caption_cues: Vec<VttCue>,
+}
+
+impl MediaInfo {
+    pub(super) fn new(source: Asset, snapshot: AssetSnapshot, duration: Time) -> Self {
+        Self {
+            source,
+            snapshot,
+            project_file: None,
+            duration,
+            video_streams: 0,
+            audio_streams: 0,
+            visual_kind: None,
+            video_sizes: Vec::new(),
+            video_fps: None,
+            layered_image_layers: Vec::new(),
+            caption_cues: Vec::new(),
+        }
+    }
+
+    fn single_visual(
+        source: Asset,
+        snapshot: AssetSnapshot,
+        duration: Time,
+        kind: VisualMediaKind,
+        size: UVec2,
+    ) -> Self {
+        Self {
+            visual_kind: Some(kind),
+            video_streams: 1,
+            video_sizes: vec![size],
+            ..Self::new(source, snapshot, duration)
+        }
+    }
+}
+
+fn clamped_canvas(canvas_size: CanvasSize) -> UVec2 {
+    UVec2::new(canvas_size.width.max(1), canvas_size.height.max(1))
 }
 
 #[derive(Default)]
@@ -335,10 +372,9 @@ pub fn inspect_project_ebi(
     )?;
     ebi_info(
         snapshot,
-        entry,
+        Some(entry),
         project.canvas_size,
         default_visual_duration,
-        true,
         report,
     )
 }
@@ -426,7 +462,7 @@ fn ebi_bundle(
     paths.push(entry.to_owned());
     paths.sort();
     paths.dedup();
-    let info = ebi_info(snapshot, entry, canvas_size, default_duration, true, report)?;
+    let info = ebi_info(snapshot, Some(entry), canvas_size, default_duration, report)?;
     Ok((info, paths))
 }
 
@@ -468,10 +504,9 @@ fn ebi_engine(canvas_size: CanvasSize) -> ebi_lang::Engine {
 
 fn ebi_info(
     snapshot: AssetSnapshot,
-    entry: &str,
+    project_file: Option<&str>,
     canvas_size: CanvasSize,
     default_visual_duration: Time,
-    project_owned: bool,
     report: ebi_lang::DurationReport,
 ) -> Result<MediaInfo, String> {
     snapshot.verify_current()?;
@@ -484,7 +519,7 @@ fn ebi_info(
             default_visual_duration.seconds
         },
     };
-    if !project_owned {
+    if project_file.is_none() {
         shrimply_project_document::source_events::publish_import(
             snapshot.path(),
             canvas_size,
@@ -495,26 +530,20 @@ fn ebi_info(
             },
         );
     }
-    Ok(MediaInfo {
-        source: if project_owned {
+    let mut info = MediaInfo::single_visual(
+        if project_file.is_some() {
             Asset::default()
         } else {
             snapshot.asset().clone()
         },
         snapshot,
-        project_file: project_owned.then(|| entry.to_owned()),
         duration,
-        visual_kind: Some(VisualMediaKind::Ebi),
-        video_streams: 1,
-        video_sizes: vec![UVec2::new(
-            canvas_size.width.max(1),
-            canvas_size.height.max(1),
-        )],
-        video_fps: Some(report.viewport.rate),
-        audio_streams: 0,
-        layered_image_layers: Vec::new(),
-        caption_cues: Vec::new(),
-    })
+        VisualMediaKind::Ebi,
+        clamped_canvas(canvas_size),
+    );
+    info.project_file = project_file.map(str::to_owned);
+    info.video_fps = Some(report.viewport.rate);
+    Ok(info)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -553,210 +582,154 @@ pub fn inspect_asset(
     } else {
         file_kind
     };
-    if file_kind == FileKind::Visual(VisualMediaKind::Ebi) {
-        let parent = path.parent().unwrap_or(Path::new("."));
-        let entry = path
-            .file_name()
-            .and_then(|v| v.to_str())
-            .ok_or("Ebi filename must be UTF-8")?;
-        let sources = ebi_lang::FileSources::new(parent)?;
-        let report = ebi_report(entry, &sources, canvas_size, default_visual_duration, false)?;
-        return ebi_info(
-            snapshot.clone(),
-            entry,
-            canvas_size,
-            default_visual_duration,
-            false,
-            report,
-        );
-    }
-    if file_kind == FileKind::Vtt {
-        let caption_cues = parse_vtt_contents(&snapshot.read_to_string()?);
-        let duration = caption_cues
-            .iter()
-            .map(|cue| cue.end)
-            .max()
-            .ok_or_else(|| format!("{} has no VTT cues", path.display()))?;
-        snapshot.verify_current()?;
-        return Ok(MediaInfo {
-            source,
-            snapshot,
-            project_file: None,
-            duration,
-            video_streams: 0,
-            audio_streams: 0,
-            visual_kind: None,
-            video_sizes: Vec::new(),
-            video_fps: None,
-            layered_image_layers: Vec::new(),
-            caption_cues,
-        });
-    }
-    if let FileKind::Visual(kind @ (VisualMediaKind::Manim | VisualMediaKind::Blender)) = file_kind
-    {
-        shrimply_trust_core::require(path)?;
-        let duration = if kind == VisualMediaKind::Blender {
-            Time {
-                seconds: shrimply_blender_core::file_duration(path)?,
-            }
-        } else {
-            default_visual_duration
-        };
-        snapshot.verify_current()?;
-        return Ok(MediaInfo {
-            source,
-            snapshot,
-            project_file: None,
-            duration,
-            visual_kind: Some(kind),
-            video_streams: 1,
-            video_sizes: vec![UVec2::new(
-                canvas_size.width.max(1),
-                canvas_size.height.max(1),
-            )],
-            video_fps: None,
-            audio_streams: 0,
-            layered_image_layers: Vec::new(),
-            caption_cues: Vec::new(),
-        });
-    }
-    if let FileKind::Visual(
-        kind @ (VisualMediaKind::Image | VisualMediaKind::Svg | VisualMediaKind::Gif),
-    ) = file_kind
-    {
-        use ika::media::{self, animation::Animation};
-        let bytes = snapshot.read_bounded(media::MAX_SOURCE_BYTES)?;
-        let (visual_kind, [width, height], duration, video_fps) =
-            if let Some(mut animation) = Animation::probe(&bytes)? {
-                let actual = if animation.is_gif() {
-                    VisualMediaKind::Gif
-                } else {
-                    VisualMediaKind::AnimatedImage
-                };
-                if !matches!(
-                    (kind, actual),
-                    (VisualMediaKind::Gif, VisualMediaKind::Gif)
-                        | (VisualMediaKind::Image, VisualMediaKind::AnimatedImage)
-                ) {
-                    return Err(format!(
-                        "{} contents do not match its image type",
-                        path.display()
-                    ));
-                }
-                animation.frame_at(Time::ZERO)?;
-                (
-                    actual,
-                    animation.dimensions(),
-                    animation.duration,
-                    Some(animation.average_frame_rate()),
-                )
-            } else {
-                let prepared = media::prepare(&bytes)?;
-                if !matches!(
-                    (kind, prepared.kind()),
-                    (VisualMediaKind::Image, media::Kind::Bitmap)
-                        | (VisualMediaKind::Svg, media::Kind::Svg)
-                ) {
-                    return Err(format!(
-                        "{} contents do not match its image type",
-                        path.display()
-                    ));
-                }
-                (kind, prepared.dimensions(), default_visual_duration, None)
-            };
-        snapshot.verify_current()?;
-        return Ok(MediaInfo {
-            source,
-            snapshot,
-            project_file: None,
-            duration,
-            visual_kind: Some(visual_kind),
-            video_streams: 1,
-            video_sizes: vec![UVec2::new(width, height)],
-            video_fps,
-            audio_streams: 0,
-            layered_image_layers: Vec::new(),
-            caption_cues: Vec::new(),
-        });
-    }
-    if file_kind == FileKind::Visual(VisualMediaKind::Pdf) {
-        let pages = pdf_page_sizes(&snapshot)?;
-        let first = pages
-            .first()
-            .expect("PDF inspection requires at least one page");
-        snapshot.verify_current()?;
-        return Ok(MediaInfo {
-            source,
-            snapshot,
-            project_file: None,
-            duration: default_visual_duration,
-            visual_kind: Some(VisualMediaKind::Pdf),
-            video_streams: 1,
-            video_sizes: vec![*first],
-            video_fps: None,
-            audio_streams: 0,
-            layered_image_layers: Vec::new(),
-            caption_cues: Vec::new(),
-        });
-    }
-    if file_kind == FileKind::Visual(VisualMediaKind::LayeredImage) {
-        let image = shrimply_layered_image_loader::load(source.clone())?;
-        snapshot.ensure_current()?;
-        let layered_image_layers = image
-            .entries
-            .iter()
-            .map(|entry| LayerVisibility {
-                id: uuid::Uuid::new_v4(),
-                path: entry.path.clone(),
-                visibility: None,
-            })
-            .collect();
-        return Ok(MediaInfo {
-            source,
-            snapshot,
-            project_file: None,
-            duration: default_visual_duration,
-            visual_kind: Some(VisualMediaKind::LayeredImage),
-            video_streams: 1,
-            video_sizes: vec![UVec2::new(image.width, image.height)],
-            video_fps: None,
-            audio_streams: 0,
-            layered_image_layers,
-            caption_cues: Vec::new(),
-        });
-    }
-    if matches!(
-        file_kind,
-        FileKind::Visual(VisualMediaKind::Obj | VisualMediaKind::Gaussian)
-    ) {
-        let visual_kind = if file_kind == FileKind::Visual(VisualMediaKind::Gaussian) {
-            shrimply_3dgs_core::RenderSession::load(&source)
-                .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
+    match file_kind {
+        FileKind::Visual(VisualMediaKind::Ebi) => {
+            let parent = path.parent().unwrap_or(Path::new("."));
+            let entry = path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .ok_or("Ebi filename must be UTF-8")?;
+            let sources = ebi_lang::FileSources::new(parent)?;
+            let report = ebi_report(entry, &sources, canvas_size, default_visual_duration, false)?;
+            ebi_info(snapshot, None, canvas_size, default_visual_duration, report)
+        }
+        FileKind::Vtt => {
+            let caption_cues = parse_vtt_contents(&snapshot.read_to_string()?);
+            let duration = caption_cues
+                .iter()
+                .map(|cue| cue.end)
+                .max()
+                .ok_or_else(|| format!("{} has no VTT cues", path.display()))?;
             snapshot.verify_current()?;
-            VisualMediaKind::Gaussian
-        } else {
-            shrimply_scene_3d::load_model(&snapshot)?;
-            VisualMediaKind::Obj
-        };
-        return Ok(MediaInfo {
-            source,
-            snapshot,
-            project_file: None,
-            duration: default_visual_duration,
-            visual_kind: Some(visual_kind),
-            video_streams: 1,
-            video_sizes: vec![UVec2::new(
-                canvas_size.width.max(1),
-                canvas_size.height.max(1),
-            )],
-            video_fps: None,
-            audio_streams: 0,
-            layered_image_layers: Vec::new(),
-            caption_cues: Vec::new(),
-        });
+            let mut info = MediaInfo::new(source, snapshot, duration);
+            info.caption_cues = caption_cues;
+            Ok(info)
+        }
+        FileKind::Visual(kind @ (VisualMediaKind::Manim | VisualMediaKind::Blender)) => {
+            shrimply_trust_core::require(path)?;
+            let duration = if kind == VisualMediaKind::Blender {
+                Time {
+                    seconds: shrimply_blender_core::file_duration(path)?,
+                }
+            } else {
+                default_visual_duration
+            };
+            snapshot.verify_current()?;
+            Ok(MediaInfo::single_visual(
+                source,
+                snapshot,
+                duration,
+                kind,
+                clamped_canvas(canvas_size),
+            ))
+        }
+        FileKind::Visual(
+            kind @ (VisualMediaKind::Image | VisualMediaKind::Svg | VisualMediaKind::Gif),
+        ) => {
+            use ika::media::{self, animation::Animation};
+            let bytes = snapshot.read_bounded(media::MAX_SOURCE_BYTES)?;
+            let (visual_kind, [width, height], duration, video_fps) =
+                if let Some(mut animation) = Animation::probe(&bytes)? {
+                    let actual = if animation.is_gif() {
+                        VisualMediaKind::Gif
+                    } else {
+                        VisualMediaKind::AnimatedImage
+                    };
+                    if !matches!(
+                        (kind, actual),
+                        (VisualMediaKind::Gif, VisualMediaKind::Gif)
+                            | (VisualMediaKind::Image, VisualMediaKind::AnimatedImage)
+                    ) {
+                        return Err(format!(
+                            "{} contents do not match its image type",
+                            path.display()
+                        ));
+                    }
+                    animation.frame_at(Time::ZERO)?;
+                    (
+                        actual,
+                        animation.dimensions(),
+                        animation.duration,
+                        Some(animation.average_frame_rate()),
+                    )
+                } else {
+                    let prepared = media::prepare(&bytes)?;
+                    if !matches!(
+                        (kind, prepared.kind()),
+                        (VisualMediaKind::Image, media::Kind::Bitmap)
+                            | (VisualMediaKind::Svg, media::Kind::Svg)
+                    ) {
+                        return Err(format!(
+                            "{} contents do not match its image type",
+                            path.display()
+                        ));
+                    }
+                    (kind, prepared.dimensions(), default_visual_duration, None)
+                };
+            snapshot.verify_current()?;
+            let mut info = MediaInfo::single_visual(
+                source,
+                snapshot,
+                duration,
+                visual_kind,
+                UVec2::new(width, height),
+            );
+            info.video_fps = video_fps;
+            Ok(info)
+        }
+        FileKind::Visual(VisualMediaKind::Pdf) => {
+            let pages = pdf_page_sizes(&snapshot)?;
+            let first = *pages
+                .first()
+                .expect("PDF inspection requires at least one page");
+            snapshot.verify_current()?;
+            Ok(MediaInfo::single_visual(
+                source,
+                snapshot,
+                default_visual_duration,
+                VisualMediaKind::Pdf,
+                first,
+            ))
+        }
+        FileKind::Visual(VisualMediaKind::LayeredImage) => {
+            let image = shrimply_layered_image_loader::load(source.clone())?;
+            snapshot.ensure_current()?;
+            let mut info = MediaInfo::single_visual(
+                source,
+                snapshot,
+                default_visual_duration,
+                VisualMediaKind::LayeredImage,
+                UVec2::new(image.width, image.height),
+            );
+            info.layered_image_layers = image
+                .entries
+                .into_iter()
+                .map(|entry| LayerVisibility {
+                    id: uuid::Uuid::new_v4(),
+                    path: entry.path,
+                    visibility: None,
+                })
+                .collect();
+            Ok(info)
+        }
+        FileKind::Visual(kind @ (VisualMediaKind::Obj | VisualMediaKind::Gaussian)) => {
+            if kind == VisualMediaKind::Gaussian {
+                shrimply_3dgs_core::RenderSession::load(&source)
+                    .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
+                snapshot.verify_current()?;
+            } else {
+                shrimply_scene_3d::load_model(&snapshot)?;
+            }
+            Ok(MediaInfo::single_visual(
+                source,
+                snapshot,
+                default_visual_duration,
+                kind,
+                clamped_canvas(canvas_size),
+            ))
+        }
+        _ => av::inspect(source, snapshot, file_kind),
     }
-
-    av::inspect(source, snapshot, file_kind)
 }
 
 pub fn apply_media_to_tracks(
@@ -858,6 +831,37 @@ pub fn vtt_ranges(cues: &[VttCue]) -> Vec<(Time, Time)> {
     cues.iter().map(|cue| (cue.start, cue.end)).collect()
 }
 
+fn validate_media_tracks<T, I: timeline_search::TimeSlice>(
+    tracks: &[T],
+    items_of: impl Fn(&T) -> &[I],
+    track_indices: &[usize],
+    available_streams: usize,
+    source: &Asset,
+    label: &str,
+    start: Time,
+    end: Time,
+) -> Result<(), String> {
+    if available_streams < track_indices.len() {
+        return Err(format!(
+            "{} has {available_streams} {label} stream(s), but {} {label} track(s) are selected",
+            source.display(),
+            track_indices.len()
+        ));
+    }
+    for &track_index in track_indices {
+        let Some(track) = tracks.get(track_index) else {
+            return Err(format!("{label} track {} does not exist", track_index + 1));
+        };
+        if timeline_search::collides(items_of(track), start, end) {
+            return Err(format!(
+                "media import collides with {label} track {}",
+                track_index + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn apply_video_to_tracks(
     project: &mut Project,
     info: &MediaInfo,
@@ -865,27 +869,18 @@ fn apply_video_to_tracks(
     start: Time,
     end: Time,
 ) -> Result<ImportResult, String> {
-    if info.video_streams < track_indices.len() {
-        return Err(format!(
-            "{} has {} video stream(s), but {} video track(s) are selected",
-            info.source.display(),
-            info.video_streams,
-            track_indices.len()
-        ));
-    }
-    for &track_index in track_indices {
-        let Some(track) = project.video_tracks.get(track_index) else {
-            return Err(format!("video track {} does not exist", track_index + 1));
-        };
-        if timeline_search::collides(&track.items, start, end) {
-            return Err(format!(
-                "media import collides with video track {}",
-                track_index + 1
-            ));
-        }
-    }
+    validate_media_tracks(
+        &project.video_tracks,
+        |track| &track.items,
+        track_indices,
+        info.video_streams,
+        &info.source,
+        "video",
+        start,
+        end,
+    )?;
 
-    let mut selection = Vec::new();
+    let mut selection = Vec::with_capacity(track_indices.len());
     let group_id = (track_indices.len() > 1).then(|| next_group_id(project));
     for (stream_index, &track_index) in track_indices.iter().enumerate() {
         let source_size = info
@@ -903,59 +898,22 @@ fn apply_video_to_tracks(
                 .map(|size| Transform::natural_size(project.canvas_size, size.x, size.y))
                 .unwrap_or_else(|| Transform::fill(project.canvas_size))
         };
-        let source_size = source_size.unwrap_or_default();
-        let item = VideoItem {
-            id: uuid::Uuid::new_v4(),
-            start,
-            end,
-            time_offset: Time::ZERO,
-            source_duration: info.duration,
-            playback_speed: default_playback_speed(),
-            playback_fps: shrimply_project_document::project::native_playback_fps(),
-            frame_rate_limit: None,
-            repeat_strategy: RepeatStrategy::Hold,
-            stabilize_video: false,
-            stabilization_method: Default::default(),
-            stabilization_crop_ratio:
-                shrimply_project_document::project::default_video_stabilization_crop_ratio(),
-            stabilization_first_derivative_weight:
-                shrimply_project_document::project::default_video_stabilization_first_derivative_weight(),
-            stabilization_second_derivative_weight:
-                shrimply_project_document::project::default_video_stabilization_second_derivative_weight(),
-            stabilization_third_derivative_weight:
-                shrimply_project_document::project::default_video_stabilization_third_derivative_weight(),
-            mesh_flow_rows: shrimply_project_document::project::default_mesh_flow_rows(),
-            mesh_flow_columns: shrimply_project_document::project::default_mesh_flow_columns(),
-            mesh_flow_smoothing_radius:
-                shrimply_project_document::project::default_mesh_flow_smoothing_radius(),
-            mesh_flow_iterations: shrimply_project_document::project::default_mesh_flow_iterations(),
-            mesh_flow_adaptive_weights: Default::default(),
-            animation_time_offset: Time::ZERO,
-            motion_blur: Default::default(),
-            transform: transform.clone(),
-            modifiers: modifiers_for_import(info),
-            sample_method: TimelineValue::new_const(
-                if matches!(info.visual_kind, Some(VisualMediaKind::LayeredImage)) {
-                    shrimply_property_model::VideoSampleMethod::Nearest
-                } else {
-                    Default::default()
-                },
-            ),
-            compositing: Default::default(),
-            visibility: TimelineValue::new_const(TimelineBool::True),
-            alpha_mask_video: None,
-            transitions: Default::default(),
-            svg_color_overrides: Vec::new(),
-            source_width: source_size.x,
-            source_height: source_size.y,
-            default_transform: Some(transform),
-            content: video_content_for_import(info),
-            video_generation: None,
-            group_id,
-            render_canvas_size: None,
-            track_id: stream_index as u32,
-            file: info.source.clone(),
-        };
+        let size = source_size.unwrap_or_default();
+        let mut item = VideoItem::background_item(project.canvas_size, start, end);
+        item.source_duration = info.duration;
+        item.transform = transform.clone();
+        item.default_transform = Some(transform);
+        item.modifiers = modifiers_for_import(info);
+        if matches!(info.visual_kind, Some(VisualMediaKind::LayeredImage)) {
+            item.sample_method =
+                TimelineValue::new_const(shrimply_property_model::VideoSampleMethod::Nearest);
+        }
+        item.source_width = size.x;
+        item.source_height = size.y;
+        item.content = video_content_for_import(info);
+        item.group_id = group_id;
+        item.track_id = stream_index as u32;
+        item.file = info.source.clone();
         let Some(track) = project.video_tracks.get_mut(track_index) else {
             continue;
         };
@@ -982,27 +940,18 @@ fn apply_audio_to_tracks(
     start: Time,
     end: Time,
 ) -> Result<ImportResult, String> {
-    if info.audio_streams < track_indices.len() {
-        return Err(format!(
-            "{} has {} audio stream(s), but {} audio track(s) are selected",
-            info.source.display(),
-            info.audio_streams,
-            track_indices.len()
-        ));
-    }
-    for &track_index in track_indices {
-        let Some(track) = project.audio_tracks.get(track_index) else {
-            return Err(format!("audio track {} does not exist", track_index + 1));
-        };
-        if timeline_search::collides(&track.items, start, end) {
-            return Err(format!(
-                "media import collides with audio track {}",
-                track_index + 1
-            ));
-        }
-    }
+    validate_media_tracks(
+        &project.audio_tracks,
+        |track| &track.items,
+        track_indices,
+        info.audio_streams,
+        &info.source,
+        "audio",
+        start,
+        end,
+    )?;
 
-    let mut selection = Vec::new();
+    let mut selection = Vec::with_capacity(track_indices.len());
     let group_id = (track_indices.len() > 1).then(|| next_group_id(project));
     for (stream_index, &track_index) in track_indices.iter().enumerate() {
         let item = AudioItem::builder(start, end)
@@ -1130,10 +1079,7 @@ pub struct VttCue {
 }
 
 pub fn parse_vtt_contents(contents: &str) -> Vec<VttCue> {
-    let contents = contents
-        .trim_start_matches('\u{feff}')
-        .replace("\r\n", "\n");
-    let mut lines = contents.lines().peekable();
+    let mut lines = contents.trim_start_matches('\u{feff}').lines().peekable();
     if lines
         .peek()
         .is_some_and(|line| line.trim_start().starts_with("WEBVTT"))
@@ -1168,29 +1114,37 @@ pub fn parse_vtt_contents(contents: &str) -> Vec<VttCue> {
             continue;
         };
 
-        let mut text = Vec::new();
-        while let Some(next) = lines.peek() {
+        let mut text = String::new();
+        for next in lines.by_ref() {
             if next.trim().is_empty() {
-                lines.next();
                 break;
             }
-            text.push(lines.next().unwrap_or_default());
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(next);
         }
-        let text = text.join("\n").trim().to_string();
-        if start < end && !text.is_empty() {
-            cues.push(VttCue { start, end, text });
+        let trimmed = text.trim();
+        if start < end && !trimmed.is_empty() {
+            cues.push(VttCue {
+                start,
+                end,
+                text: if trimmed.len() == text.len() {
+                    text
+                } else {
+                    trimmed.to_owned()
+                },
+            });
         }
     }
     cues
 }
 
-fn skip_vtt_block<'a>(lines: &mut std::iter::Peekable<std::str::Lines<'a>>) {
-    while let Some(line) = lines.peek() {
-        if line.trim().is_empty() {
-            lines.next();
+fn skip_vtt_block(lines: &mut impl Iterator<Item = impl AsRef<str>>) {
+    for line in lines {
+        if line.as_ref().trim().is_empty() {
             break;
         }
-        lines.next();
     }
 }
 
@@ -1208,14 +1162,12 @@ fn parse_vtt_timestamp(value: &str) -> Option<Time> {
         .split_once('.')
         .or_else(|| value.split_once(','))
         .unwrap_or((value, ""));
-    let parts = whole.split(':').collect::<Vec<_>>();
-    let (hours, minutes, seconds): (u64, u64, u64) = match parts.as_slice() {
-        [minutes, seconds] => (0_u64, minutes.parse().ok()?, seconds.parse().ok()?),
-        [hours, minutes, seconds] => (
-            hours.parse().ok()?,
-            minutes.parse().ok()?,
-            seconds.parse().ok()?,
-        ),
+    let mut parts = whole.split(':');
+    let first: u64 = parts.next()?.parse().ok()?;
+    let second: u64 = parts.next()?.parse().ok()?;
+    let (hours, minutes, seconds) = match (parts.next(), parts.next()) {
+        (None, _) => (0, first, second),
+        (Some(third), None) => (first, second, third.parse().ok()?),
         _ => return None,
     };
     if minutes >= 60 || seconds >= 60 {

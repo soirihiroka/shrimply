@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 shrimply-project-document = { workspace = true, default-features = false }
 panko-core.workspace = true
+quick-xml.workspace = true

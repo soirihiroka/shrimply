@@ -189,14 +189,20 @@ impl Decoder {
         let key = (source.key.clone(), cursor.to_owned());
         let target = Target { time, mode };
         let epoch = work.epoch;
-        if work.cursors.get(&key).is_none_or(|slot| slot.seen != epoch) {
-            super::reserve_frame(&mut work.pixels, source.metadata)?;
-        }
-        if !work.cursors.contains_key(&key) {
-            work.order.push_back(key.clone());
-        }
-        let slot = work.cursors.entry(key.clone()).or_default();
-        slot.seen = epoch;
+        let w = &mut *work;
+        let slot = if let Some(slot) = w.cursors.get_mut(&key) {
+            if slot.seen != epoch {
+                super::reserve_frame(&mut w.pixels, source.metadata)?;
+                slot.seen = epoch;
+            }
+            slot
+        } else {
+            super::reserve_frame(&mut w.pixels, source.metadata)?;
+            w.order.push_back(key.clone());
+            let slot = w.cursors.entry(key.clone()).or_default();
+            slot.seen = epoch;
+            slot
+        };
         if slot.requested != Some(target) {
             let generation = if mode != Mode::Playback
                 || slot.requested.is_none_or(|previous| {

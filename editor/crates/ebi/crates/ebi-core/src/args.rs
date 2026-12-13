@@ -91,7 +91,12 @@ impl<'a> Args<'a> {
         self.check_unit(name, self.req(name)?, unit)
     }
 
-    pub fn fraction_or(&self, name: &str, unit: Unit, default: Fraction) -> Result<Fraction, String> {
+    pub fn fraction_or(
+        &self,
+        name: &str,
+        unit: Unit,
+        default: Fraction,
+    ) -> Result<Fraction, String> {
         self.opt(name)
             .map_or(Ok(default), |v| self.check_unit(name, v, unit))
     }
@@ -145,7 +150,12 @@ impl<'a> Args<'a> {
         Ok(value)
     }
 
-    pub fn nonnegative_f64_unit(&self, name: &str, unit: Unit, default: f64) -> Result<f64, String> {
+    pub fn nonnegative_f64_unit(
+        &self,
+        name: &str,
+        unit: Unit,
+        default: f64,
+    ) -> Result<f64, String> {
         let value = self.f64_unit_or(name, unit, default)?;
         if !value.is_finite() || value < 0.0 {
             return Err(self.err(name, "must be finite and nonnegative"));
@@ -165,7 +175,13 @@ impl<'a> Args<'a> {
         Ok(self.opt_usize(name)?.unwrap_or(default))
     }
 
-    pub fn usize_in(&self, name: &str, min: usize, max: usize, default: usize) -> Result<usize, String> {
+    pub fn usize_in(
+        &self,
+        name: &str,
+        min: usize,
+        max: usize,
+        default: usize,
+    ) -> Result<usize, String> {
         let value = self.usize_or(name, default)?;
         if !(min..=max).contains(&value) {
             return Err(self.err(name, &format!("must be an integer between {min} and {max}")));
@@ -203,11 +219,7 @@ impl<'a> Args<'a> {
     pub fn elements(&self, name: &str) -> Result<Vec<Arc<Element>>, String> {
         match self.req(name)? {
             Value::Element(e) => Ok(vec![e.clone()]),
-            Value::List(list) => list
-                .values
-                .iter()
-                .map(|v| v.element().cloned())
-                .collect(),
+            Value::List(list) => list.values.iter().map(|v| v.element().cloned()).collect(),
             _ => Err(self.err(name, "requires an Element or List<Element>")),
         }
     }

@@ -75,9 +75,7 @@ pub(super) fn clip_range(
 }
 
 pub(super) fn conform_range(range: Range<Time>, fps: Fraction) -> Option<Range<Time>> {
-    let range = shrimply_media_import::interchange::snapped_range(
-        &range,
-        time_from_signed_frame(1, fps)?,
-    );
+    let range =
+        shrimply_media_import::interchange::snapped_range(&range, time_from_signed_frame(1, fps)?);
     (range.start < range.end).then_some(range)
 }

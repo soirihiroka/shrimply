@@ -39,7 +39,7 @@ fn compile_webgpu(
     shaders: &std::path::Path,
     output: &std::path::Path,
 ) {
-    use shrimply_slang_build::{Target, generate_webgpu};
+    use shrimply_slang_build::{Target, generate_wgpu_module};
     let artifacts = compiler.compile(
         &shaders.join("composite.slang"),
         Target::Wgsl,
@@ -55,7 +55,12 @@ fn compile_webgpu(
     );
     std::fs::write(
         output.join("bindings.rs"),
-        generate_webgpu(&artifacts.abi, &artifacts.reflection),
+        generate_wgpu_module(
+            "composite",
+            &artifacts.filename,
+            &artifacts.abi,
+            &artifacts.reflection,
+        ),
     )
     .expect("write Ika compositing bindings");
 }

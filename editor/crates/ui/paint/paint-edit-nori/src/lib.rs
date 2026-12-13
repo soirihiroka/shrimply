@@ -76,7 +76,11 @@ pub(crate) fn erase_sweep(
         changed = true;
         for (index, points) in fragments.into_iter().enumerate() {
             strokes.push(PaintStroke {
-                id: if index == 0 { stroke.id } else { Uuid::new_v4() },
+                id: if index == 0 {
+                    stroke.id
+                } else {
+                    Uuid::new_v4()
+                },
                 correspondence_id: stroke.correspondence_id,
                 width_scale: stroke.width_scale,
                 color_index: stroke.color_index,
@@ -175,7 +179,10 @@ pub(crate) fn remove_samples(
         fill.loops.retain(|boundary| boundary.len() >= 3);
     }
     drawing.fills.retain(|fill| {
-        !fill.loops.is_empty() || !fill_points.iter().any(|(fill_id, _, _)| *fill_id == fill.id)
+        !fill.loops.is_empty()
+            || !fill_points
+                .iter()
+                .any(|(fill_id, _, _)| *fill_id == fill.id)
     });
     if changed {
         bump_revision(revision);

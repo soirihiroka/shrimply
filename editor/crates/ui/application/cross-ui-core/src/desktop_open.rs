@@ -31,7 +31,9 @@ fn reveal_file(path: &Path, activation_token: Option<&str>) -> bool {
         std::process::Command::new("explorer.exe")
             .arg(format!("/select,{}", path.display()))
             .spawn()
-            .inspect_err(|error| tracing::warn!(path = %path.display(), %error, "file reveal failed"))
+            .inspect_err(
+                |error| tracing::warn!(path = %path.display(), %error, "file reveal failed"),
+            )
             .is_ok()
     }
 

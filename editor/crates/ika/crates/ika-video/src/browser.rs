@@ -147,6 +147,17 @@ fn set(object: &Object, key: &str, value: &JsValue) -> Result<(), String> {
     Ok(())
 }
 
+fn set_fields(object: &Object, fields: &[(&str, JsValue)]) -> Result<(), String> {
+    for (key, value) in fields {
+        set(object, key, value)?;
+    }
+    Ok(())
+}
+
+fn flag(value: &JsValue, key: &str) -> bool {
+    integer(value, key).unwrap_or(0) != 0
+}
+
 fn close_reply_frame(reply: &JsValue) {
     if let Some(image) = external_image(reply) {
         close_external(&image);
@@ -188,21 +199,14 @@ fn video_frame_support(
     use web_sys::{VideoFrameBufferInit, VideoPixelFormat};
 
     let queue = queue.as_webgpu()?;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Ika VideoFrame copy probe"),
-        size: wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        texture_binding_view_dimension: None,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
+    let texture = ika_wgpu::texture_2d(
+        device,
+        "Ika VideoFrame copy probe",
+        [1, 1],
+        wgpu::TextureFormat::Rgba8Unorm,
+        1,
+        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
     let destination = Object::new();
     set(&destination, "texture", texture.as_webgpu()?.as_ref()).ok()?;
     let extent = Object::new();
@@ -255,8 +259,10 @@ impl Connection {
 
 fn message(kind: &str, source: u32) -> Result<Object, String> {
     let message = Object::new();
-    set(&message, "type", &kind.into())?;
-    set(&message, "source", &source.into())?;
+    set_fields(
+        &message,
+        &[("type", kind.into()), ("source", source.into())],
+    )?;
     Ok(message)
 }
 
@@ -324,10 +330,10 @@ impl Source {
                 rotation: integer(&metadata, "rotation")? as i32,
                 duration: Time::from_fraction(duration, 1_000_000),
             },
-            audio: integer(&metadata, "audio").unwrap_or(0) != 0,
+            audio: flag(&metadata, "audio"),
             prores_depth: integer(&metadata, "proresDepth").unwrap_or(0),
-            braw: integer(&metadata, "braw").unwrap_or(0) != 0,
-            premultiplied: integer(&metadata, "premultiplied").unwrap_or(0) != 0,
+            braw: flag(&metadata, "braw"),
+            premultiplied: flag(&metadata, "premultiplied"),
         })))
     }
 
@@ -668,13 +674,14 @@ impl BrowserDecoder {
         next: Option<Time>,
         mode: Mode,
     ) -> Result<Option<BrowserSample>, String> {
-        let frame = self.sample_cursor(source, consumer, time, next, mode)?;
+        let cursor = self.cursor_key(consumer);
+        let frame = self.sample_cursor(source, cursor, time, next, mode)?;
         self.missing |= frame.is_none();
         Ok(frame)
     }
 
     pub fn prewarm(&mut self, source: &Source, consumer: &str, time: Time, next: Time) -> bool {
-        let key = format!("{}:{consumer}", self.id);
+        let key = self.cursor_key(consumer);
         if self.slots.get(&key).is_some_and(|slot| slot.seen) {
             return true;
         }
@@ -682,7 +689,7 @@ impl BrowserDecoder {
         if super::reserve_frame(&mut pixels, source.metadata()).is_err() {
             return true;
         }
-        match self.sample_cursor(source, consumer, time, Some(next), Mode::Playback) {
+        match self.sample_cursor(source, key.clone(), time, Some(next), Mode::Playback) {
             Ok(frame) => frame.is_some(),
             Err(_) => {
                 if let Some(slot) = self.slots.get_mut(&key) {
@@ -694,19 +701,22 @@ impl BrowserDecoder {
         }
     }
 
+    fn cursor_key(&mut self, consumer: &str) -> String {
+        if self.id == 0 {
+            self.id = next_id();
+        }
+        format!("{}:{consumer}", self.id)
+    }
+
     fn sample_cursor(
         &mut self,
         source: &Source,
-        consumer: &str,
+        cursor: String,
         time: Time,
         next: Option<Time>,
         mode: Mode,
     ) -> Result<Option<BrowserSample>, String> {
-        if self.id == 0 {
-            self.id = next_id();
-        }
         let worker = connection(source.0.lane)?;
-        let cursor = format!("{}:{consumer}", self.id);
         if self
             .slots
             .get(&cursor)
@@ -894,20 +904,27 @@ impl BrowserDecoder {
             && (!playback || slot.queued.is_none() && (!exact || request_time != micros))
         {
             let sample = message("sample", slot.source)?;
-            set(&sample, "cursor", &cursor.into())?;
-            set(&sample, "time", &JsValue::from_f64(request_time))?;
-            set(&sample, "prores", &JsValue::from_bool(use_prores))?;
-            set(&sample, "braw", &JsValue::from_bool(use_braw))?;
+            let mode_name = match mode {
+                Mode::Scrub => "scrub",
+                Mode::Playback => "playback",
+                Mode::Export => "export",
+            };
+            set_fields(
+                &sample,
+                &[
+                    ("cursor", cursor.into()),
+                    ("time", JsValue::from_f64(request_time)),
+                    ("prores", JsValue::from_bool(use_prores)),
+                    ("braw", JsValue::from_bool(use_braw)),
+                    ("mode", mode_name.into()),
+                ],
+            )?;
             if !gpu_packet_codec {
-                set(
-                    &sample,
-                    "av1",
-                    &JsValue::from_bool(
-                        self.gpu
-                            .as_ref()
-                            .is_some_and(|g| g.queue.as_webgpu().is_some()),
-                    ),
-                )?;
+                let av1 = self
+                    .gpu
+                    .as_ref()
+                    .is_some_and(|g| g.queue.as_webgpu().is_some());
+                set(&sample, "av1", &JsValue::from_bool(av1))?;
                 let direct = self.gpu.as_mut().is_some_and(|gpu| {
                     let support = gpu.support.get_or_insert_with(|| {
                         video_frame_support(&gpu.device, &gpu.queue, self.preview)
@@ -922,23 +939,13 @@ impl BrowserDecoder {
                         .as_ref()
                         .map_or_else(wgpu::Limits::default, |g| g.device.limits())
                         .max_texture_dimension_2d;
-                    let bitmap_limits = Array::of2(
+                    let limits = Array::of2(
                         &max.into(),
                         &JsValue::from_f64(super::FRAME_PIXEL_BUDGET as f64),
                     );
-                    set(&sample, "bitmapLimits", &bitmap_limits)?;
+                    set(&sample, "bitmapLimits", &limits)?;
                 }
             }
-            set(
-                &sample,
-                "mode",
-                &match mode {
-                    Mode::Scrub => "scrub",
-                    Mode::Playback => "playback",
-                    Mode::Export => "export",
-                }
-                .into(),
-            )?;
             if let Some(previous) = &slot.current {
                 set(&sample, "previous", &JsValue::from_f64(previous.timestamp))?;
             }

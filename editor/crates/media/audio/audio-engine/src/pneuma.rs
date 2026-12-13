@@ -51,8 +51,7 @@ pub(crate) fn source(
     }
 
     let cache_dir = project_cache_directory().join("pneuma");
-    fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("Could not create Pneuma cache: {e}"))?;
+    fs::create_dir_all(&cache_dir).map_err(|e| format!("Could not create Pneuma cache: {e}"))?;
     let server_url = server_url();
     let mut input = original.path().to_path_buf();
     let mut cumulative = Vec::with_capacity(voice_changes.len());

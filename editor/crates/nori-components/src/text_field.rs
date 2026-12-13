@@ -153,8 +153,9 @@ impl<'a> TextField<'a> {
                 frame.with_clip(bounds, |ui| {
                     ui.painter
                         .rect_filled(container, fill.top_radius, fill.background);
-                    let bottom =
-                        |h: f32| Rect::from_xywh(bounds.left(), bounds.bottom() - h, bounds.width(), h);
+                    let bottom = |h: f32| {
+                        Rect::from_xywh(bounds.left(), bounds.bottom() - h, bounds.width(), h)
+                    };
                     ui.painter.rect_filled(bottom(1.), 0., fill.indicator);
                     if focus > 0. {
                         ui.painter.rect_filled(
@@ -285,7 +286,8 @@ impl<'a> TextField<'a> {
 
 impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        if !self.focused && self.entry.multiline.is_none() && !frame.is_visible_padded(bounds, 4.0) {
+        if !self.focused && self.entry.multiline.is_none() && !frame.is_visible_padded(bounds, 4.0)
+        {
             return;
         }
         let palette = frame.theme.palette();

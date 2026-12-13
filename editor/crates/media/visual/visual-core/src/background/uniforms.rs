@@ -3,7 +3,7 @@ use shrimply_background::{
     NoiseDistribution, PerlinMode, RainbowBands, RainbowFill, VoronoiFill, VoronoiMetric,
 };
 use shrimply_project_document::project::Time;
-use shrimply_render_core::background_spirv as shader;
+use shrimply_render_core::background_shader as shader;
 
 pub fn uniforms(
     width: u32,

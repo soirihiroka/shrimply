@@ -1,5 +1,7 @@
 pub(crate) mod form;
 pub(crate) mod model;
+#[cfg(not(target_arch = "wasm32"))]
+mod project_servers;
 mod properties;
 pub(crate) use properties::ProjectSetting;
 
@@ -7,10 +9,9 @@ use super::*;
 use preferences::{
     PreferenceId, PreferencePage,
     remote::{FormTarget, SettingsCommand, SettingsDocument},
-    shortcuts::Platform,
+    shortcuts::{Platform, ShortcutSettings},
 };
 use serde_json::{Value, json};
-use shrimply_settings_ffi::shortcuts::ShortcutSettings;
 use std::borrow::Cow;
 
 pub(crate) use model::{Panel, Row as SettingRow, RowControl};
@@ -244,9 +245,169 @@ impl NumberTarget {
 
 #[derive(Default)]
 pub(super) struct Settings {
-    bridge: shrimply_settings_ffi::Preferences,
+    bridge: preferences::settings::Preferences,
+    #[cfg(not(target_arch = "wasm32"))]
+    servers: project_servers::Settings,
+    #[cfg(not(target_arch = "wasm32"))]
+    project_config: Option<project_servers::Config>,
     page: Option<PreferencePage>,
     pub(super) offset: f32,
+}
+
+impl Settings {
+    fn poll_servers(&mut self) -> bool {
+        let changed = self.bridge.poll_servers();
+        #[cfg(target_arch = "wasm32")]
+        return changed;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            changed
+                || self.servers.versions_ready()
+                || self
+                    .project_config
+                    .as_ref()
+                    .is_some_and(project_servers::Config::storage_ready)
+        }
+    }
+
+    fn has_pending_changes(&self) -> bool {
+        let pending = self.bridge.has_pending_changes();
+        #[cfg(target_arch = "wasm32")]
+        return pending;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            pending || self.servers.pending()
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn poll_server_form(
+        &mut self,
+        store: &preferences::SharedPreferences,
+        signing_in: bool,
+        discovering: bool,
+    ) -> Option<SettingsDocument> {
+        self.servers
+            .form_result_ready(signing_in, discovering)
+            .then(|| self.snapshot(store))
+    }
+
+    pub(super) fn snapshot(&mut self, store: &preferences::SharedPreferences) -> SettingsDocument {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.bridge.extra_cache_bytes = shrimply_project_service::MediaCache::shared()
+                .and_then(|cache| cache.cached_bytes().map_err(|e| e.to_string()))
+                .unwrap_or_default();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let servers = &mut self.servers;
+        #[cfg(not(target_arch = "wasm32"))]
+        let project_config = &mut self.project_config;
+        self.bridge.snapshot_with(store, |document| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                servers.decorate(store, document, project_config.as_mut());
+                if let Some(config) = project_config {
+                    if preferences::snapshot(store)
+                        .project_server_urls
+                        .contains(&config.url)
+                    {
+                        document.server_config = Some(preferences::remote::ServerConfigPanel {
+                            title: shrimply_i18n::text("Project Server Config").into_owned(),
+                            groups: servers.config(config),
+                        });
+                    } else {
+                        *project_config = None;
+                    }
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = document;
+        })
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        store: &preferences::SharedPreferences,
+        command: SettingsCommand,
+    ) -> Result<SettingsDocument, String> {
+        self.apply_with_path(store, command, None)
+    }
+
+    fn apply_with_path(
+        &mut self,
+        store: &preferences::SharedPreferences,
+        command: SettingsCommand,
+        path: Option<&std::path::Path>,
+    ) -> Result<SettingsDocument, String> {
+        match command {
+            #[cfg(not(target_arch = "wasm32"))]
+            SettingsCommand::HttpCacheClear => {
+                self.bridge.apply_with_path(store, command, path)?;
+                shrimply_project_service::MediaCache::shared()?
+                    .clear()
+                    .map_err(|error| error.to_string())?;
+            }
+            SettingsCommand::PreferencesClose | SettingsCommand::ServerConfigClose => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.project_config = None;
+                }
+                self.bridge.apply_with_path(store, command, path)?;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SettingsCommand::ServerConfig {
+                kind: preferences::remote::ServerKind::Project,
+                url,
+            } => {
+                if !preferences::snapshot(store)
+                    .project_server_urls
+                    .iter()
+                    .any(|i| i == &url)
+                {
+                    return Err("Server selection is no longer available".into());
+                }
+                self.bridge
+                    .apply_with_path(store, SettingsCommand::ServerConfigClose, None)?;
+                self.servers.refresh(&url);
+                self.project_config = Some(project_servers::Config::new(url));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            SettingsCommand::ProjectServerCheck { url } => {
+                let Some(config) = &mut self.project_config else {
+                    return Err("Project server configuration is closed".into());
+                };
+                if url != config.url {
+                    return Err("Server selection is no longer available".into());
+                }
+                if config.storage_pending() || self.servers.pending() {
+                    return Err("Server request is already running".into());
+                }
+                self.servers.refresh(&config.url);
+                *config = project_servers::Config::new(config.url.clone());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            command @ (SettingsCommand::ProjectServerDiscover
+            | SettingsCommand::ProjectServerRemove { .. }
+            | SettingsCommand::ProjectServerSignIn { .. }) => {
+                self.servers.apply(store, &command)?;
+            }
+            command => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if matches!(
+                    command,
+                    SettingsCommand::ServerConfig {
+                        kind: preferences::remote::ServerKind::Inference,
+                        ..
+                    }
+                ) {
+                    self.project_config = None;
+                }
+                self.bridge.apply_with_path(store, command, path)?;
+            }
+        }
+        Ok(self.snapshot(store))
+    }
 }
 
 impl Dialog {
@@ -321,7 +482,6 @@ impl App {
                     .is_some_and(|panel| panel.server_config)
                     && let Err(error) = self
                         .settings
-                        .bridge
                         .apply(&store, SettingsCommand::ServerConfigClose)
                 {
                     self.report(error);
@@ -333,12 +493,12 @@ impl App {
                 self.settings.page = Some(category);
                 #[cfg(target_arch = "wasm32")]
                 {
-                    self.settings.bridge.video_cache_bytes = self.video_cache_bytes();
+                    self.settings.bridge.extra_cache_bytes = self.video_cache_bytes() as u64;
                 }
                 let document = if category == PreferencePage::Appearance {
                     preferences::remote::appearance_document(&store)
                 } else {
-                    self.settings.bridge.snapshot(&store)
+                    self.settings.snapshot(&store)
                 };
                 model::dialog(category, &document)
             }
@@ -540,16 +700,16 @@ impl App {
         }
         let query = query.to_owned();
         let document = if let Some(properties) = dialog.properties() {
-            shrimply_settings_ffi::category_search(properties.navigation.clone(), &query)
+            preferences::settings::category_search(properties.navigation.clone(), &query)
         } else if dialog
             .panel
             .as_ref()
             .is_some_and(|p| matches!(p.category, Page::Shortcuts(_)))
         {
-            shrimply_settings_ffi::category_search(SHORTCUTS.snapshot(&self.preferences), &query)
+            preferences::settings::category_search(SHORTCUTS.snapshot(&self.preferences), &query)
         } else {
             let store = self.preferences.clone();
-            let Ok(document) = self.settings.bridge.apply(
+            let Ok(document) = self.settings.apply(
                 &store,
                 SettingsCommand::CategorySearch {
                     query: query.clone(),
@@ -681,16 +841,13 @@ impl App {
                 self.submit_clipboard(clipboard::Request::Write(clipboard::CopyText::Selection(
                     code,
                 )));
-                self.settings.bridge.snapshot(&store)
+                self.settings.snapshot(&store)
             }
             SettingsCommand::OpenBrowserLink { url } => {
                 commands::open_external(&url)?;
-                self.settings.bridge.snapshot(&store)
+                self.settings.snapshot(&store)
             }
-            command => self
-                .settings
-                .bridge
-                .apply_with_path(&store, command, path)?,
+            command => self.settings.apply_with_path(&store, command, path)?,
         };
         if self.ui.presenter.is_some() {
             if let Some(page) = self.settings.page {
@@ -767,7 +924,7 @@ impl App {
 
     pub(super) fn poll_settings(&mut self) -> bool {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-        shrimply_settings_ffi::copilot::poll();
+        preferences::settings::copilot::poll();
         #[cfg(not(target_arch = "wasm32"))]
         if self.poll_history() {
             return true;
@@ -788,17 +945,17 @@ impl App {
         if previous.number_edit.is_some() || self.settings_search_active() {
             return false;
         }
-        let pending = self.settings.bridge.has_pending_changes();
+        let pending = self.settings.has_pending_changes();
         #[cfg(target_arch = "wasm32")]
         let pending = pending
             || page == PreferencePage::Cache && {
-                let bytes = self.video_cache_bytes();
-                std::mem::replace(&mut self.settings.bridge.video_cache_bytes, bytes) != bytes
+                let bytes = self.video_cache_bytes() as u64;
+                std::mem::replace(&mut self.settings.bridge.extra_cache_bytes, bytes) != bytes
             };
-        if !(pending || page == PreferencePage::Servers && self.settings.bridge.poll_servers()) {
+        if !(pending || page == PreferencePage::Servers && self.settings.poll_servers()) {
             return false;
         }
-        let document = self.settings.bridge.snapshot(&store);
+        let document = self.settings.snapshot(&store);
         if let Some(login) = &document.copilot_login
             && let Some(url) = &login.browser
         {
@@ -885,13 +1042,11 @@ impl App {
                 .is_some_and(|panel| panel.server_config)
             {
                 self.settings
-                    .bridge
                     .apply(&store, SettingsCommand::ServerConfigClose)?;
                 self.pop_modal();
                 return Ok(true);
             }
             self.settings
-                .bridge
                 .apply(&store, SettingsCommand::PreferencesClose)?;
             self.settings.page = None;
             self.settings.offset = 0.0;

@@ -8,7 +8,6 @@ macro_rules! keywords {
         #[derive(Clone,Copy,Debug,PartialEq,Eq)]
         pub(crate) enum Keyword { $($variant),* }
         impl Keyword {
-            pub(crate) const ALL: &'static [&'static str] = &[$($text),*];
             pub fn text(self)->&'static str {match self {$(Self::$variant=>$text),*}}
             pub fn from_name(name:&str)->Option<Self>{match name {$($text=>Some(Self::$variant)),*,_=>None}}
         }
@@ -261,24 +260,40 @@ fn parse_recovering_highlighted(
     )
 }
 
-#[derive(Default)]
-struct EditorMetadata {
-    comments: Vec<Span>,
-    highlights: Option<Vec<ebi_core::code::Highlight>>,
-    markup: Option<Vec<MarkupOpening>>,
-    type_references: Option<Vec<TypeReference>>,
-    member_references: Option<Vec<MemberReference>>,
-    declarations: Option<Vec<Declaration>>,
-    bare_call_arguments: Option<Vec<usize>>,
+macro_rules! editor_metadata {
+    ($($field:ident : $ty:ty),* $(,)?) => {
+        #[derive(Default)]
+        struct EditorMetadata {
+            comments: Vec<Span>,
+            $($field: Option<Vec<$ty>>,)*
+        }
+        #[derive(Clone, Copy)]
+        struct EditorCheckpoint {
+            comments: usize,
+            $($field: usize,)*
+        }
+        impl EditorMetadata {
+            fn checkpoint(&self) -> EditorCheckpoint {
+                EditorCheckpoint {
+                    comments: self.comments.len(),
+                    $($field: self.$field.as_ref().map_or(0, Vec::len),)*
+                }
+            }
+            fn restore(&mut self, cp: EditorCheckpoint) {
+                self.comments.truncate(cp.comments);
+                $(if let Some(v) = &mut self.$field {
+                    v.truncate(cp.$field);
+                })*
+            }
+        }
+    };
 }
-#[derive(Clone, Copy)]
-struct EditorCheckpoint {
-    comments: usize,
-    highlights: usize,
-    markup: usize,
-    type_references: usize,
-    member_references: usize,
-    declarations: usize,
+editor_metadata! {
+    highlights: ebi_core::code::Highlight,
+    markup: MarkupOpening,
+    type_references: TypeReference,
+    member_references: MemberReference,
+    declarations: Declaration,
     bare_call_arguments: usize,
 }
 impl EditorMetadata {
@@ -294,38 +309,6 @@ impl EditorMetadata {
         self.type_references = Some(Vec::new());
         self.member_references = Some(Vec::new());
         self.declarations = Some(Vec::new());
-    }
-    fn checkpoint(&self) -> EditorCheckpoint {
-        EditorCheckpoint {
-            comments: self.comments.len(),
-            highlights: self.highlights.as_ref().map_or(0, Vec::len),
-            markup: self.markup.as_ref().map_or(0, Vec::len),
-            type_references: self.type_references.as_ref().map_or(0, Vec::len),
-            member_references: self.member_references.as_ref().map_or(0, Vec::len),
-            declarations: self.declarations.as_ref().map_or(0, Vec::len),
-            bare_call_arguments: self.bare_call_arguments.as_ref().map_or(0, Vec::len),
-        }
-    }
-    fn restore(&mut self, cp: EditorCheckpoint) {
-        self.comments.truncate(cp.comments);
-        if let Some(v) = &mut self.highlights {
-            v.truncate(cp.highlights);
-        }
-        if let Some(v) = &mut self.markup {
-            v.truncate(cp.markup);
-        }
-        if let Some(v) = &mut self.type_references {
-            v.truncate(cp.type_references);
-        }
-        if let Some(v) = &mut self.member_references {
-            v.truncate(cp.member_references);
-        }
-        if let Some(v) = &mut self.declarations {
-            v.truncate(cp.declarations);
-        }
-        if let Some(v) = &mut self.bare_call_arguments {
-            v.truncate(cp.bare_call_arguments);
-        }
     }
 }
 
@@ -1299,10 +1282,9 @@ impl Parser<'_> {
                 } else if self.quoted() {
                     let literal = self.string_expression()?;
                     let ExprKind::String(value) = literal.kind else {
-                        return Err(self.error_at(
-                            "a case pattern must be a literal string",
-                            literal.span,
-                        ));
+                        return Err(
+                            self.error_at("a case pattern must be a literal string", literal.span)
+                        );
                     };
                     Pattern::String(value)
                 } else {

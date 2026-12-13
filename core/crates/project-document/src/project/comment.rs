@@ -61,10 +61,9 @@ impl CommentItem {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CommentTrack {
-    #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
-    #[serde(default = "super::default_true")]
     pub enabled: bool,
     pub items: Vec<CommentItem>,
 }

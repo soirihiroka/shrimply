@@ -1,41 +1,38 @@
-import logging
-import os
-import tempfile
 from collections.abc import Callable
 from functools import partial
 from http import HTTPStatus
-from multiprocessing.connection import Connection
+import logging
+import os
+import tempfile
 from typing import Annotated, BinaryIO, Literal
 
-import msgspec
 from fastapi import Request
 from fastapi.responses import Response
+import msgspec
 from pydantic import BaseModel, Field, TypeAdapter
 
 from api import (
     failure_handler,
     gpu,
+    log_failure,
     log_request,
+    parse_content_length,
+    public_error_message,
     register_job_or_error,
     request_content_type,
     resource,
     respond_error,
+    stream_body,
     stream_events,
 )
-from api.tts.errors import log_failure, public_error_message
+from api.protocol import ErrorEvent as Error
 
 MODEL = "PP-OCRv6-small"
 MIB = 1024**2
 MAXIMUM_PNG_BYTES = 64 * MIB
 CPU_THREADS = min(2, os.process_cpu_count() or 1)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-PROFILE = resource.ResourceProfile(
-    resident_ram=384 * MIB,
-    resident_vram=64 * MIB,
-    active_ram=512 * MIB,
-    active_vram=384 * MIB,
-    cpu_slots=CPU_THREADS,
-)
+PROFILE = resource.ResourceProfile(384 * MIB, 64 * MIB, 512 * MIB, 384 * MIB, CPU_THREADS)
 logger = logging.getLogger("shrimply.ocr")
 
 
@@ -62,42 +59,20 @@ class Progress(BaseModel):
     running: bool = False
 
 
-class Error(BaseModel):
-    kind: Literal["error"] = "error"
-    code: str
-    message: str
-
-
 WORKER_EVENT = TypeAdapter(Annotated[Result | Progress | Error, Field(discriminator="kind")])
 
 
-def run_worker(connection: Connection, device: str) -> None:
-    from api.ocr.worker import run
-
-    run(connection, device)
-
-
-def _decode_event(payload: bytes) -> Result | Progress | Error:
-    return WORKER_EVENT.validate_python(msgspec.msgpack.decode(payload))
-
-
 def recognize(
-    image: BinaryIO,
-    job: resource.ManagedJob,
-    send: Callable[[Result | Progress | Error | resource.QueuedEvent], None],
+    image: BinaryIO, job: resource.ManagedJob, send: Callable[[Result | Progress | Error | resource.QueuedEvent], None]
 ) -> None:
     key = resource.WorkerKey("ocr", MODEL)
 
-    def attempt(
-        lease: resource.WorkerLease,
-        worker: resource.ManagedProcessWorker,
-        _can_retry_oom: bool,
-    ) -> bool:
+    def attempt(lease: resource.WorkerLease, worker: resource.ManagedProcessWorker, _can_retry_oom: bool) -> bool:
         send(Progress(message="Preparing OCR…"))
         job.check_cancelled()
         worker.send_bytes(image.read())
         while True:
-            event = worker.receive(job, _decode_event)
+            event = worker.receive(job, lambda b: WORKER_EVENT.validate_python(msgspec.msgpack.decode(b)))
             if isinstance(event, Error) and event.code == "worker_failed":
                 lease.discard()
             elif isinstance(event, (Error, Result)):
@@ -109,97 +84,50 @@ def recognize(
                 return False
 
     resource.run_managed_job(
-        job,
-        key,
-        PROFILE,
-        lambda: resource.ManagedProcessWorker.spawn(
-            key,
-            PROFILE,
-            run_worker,
-            (gpu.device,),
-            name="ocr",
-            label="OCR",
-            graceful_on_ready=True,
+        job, key, PROFILE,
+        lambda: resource.ManagedProcessWorker.spawn_module(
+            key, PROFILE, "api.ocr.worker", (gpu.device,), name="ocr", label="OCR", graceful_on_ready=True
         ),
-        send,
-        attempt,
+        send, attempt,
     )
 
 
 async def handle_request(request: Request) -> Response:
     log_request(request, "preview OCR")
     if request_content_type(request) != "image/png":
-        return respond_error(
-            HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
-            "unsupported_media_type",
-            "Expected image/png",
-        )
-    try:
-        size = int(request.headers.get("content-length", ""))
-    except ValueError:
-        return respond_error(
-            HTTPStatus.LENGTH_REQUIRED,
-            "content_length_required",
-            "A valid Content-Length header is required",
-        )
-    if not 0 < size <= MAXIMUM_PNG_BYTES:
-        return respond_error(
-            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-            "invalid_content_length",
-            "OCR image must be between 1 byte and 64 MiB",
-        )
+        return respond_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type", "Expected image/png")
+    size = parse_content_length(
+        request, max_bytes=MAXIMUM_PNG_BYTES, label="OCR image", max_label="64 MiB",
+        too_large_status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+    )
+    if isinstance(size, Response):
+        return size
     job = register_job_or_error(request)
     if isinstance(job, Response):
         return job
-
     image: BinaryIO | None = None
     streaming = False
     try:
         resource.scheduler.reserve_temporary(job, size)
         image = tempfile.TemporaryFile(prefix="shrimply-ocr-")
-        remaining = size
-        async for chunk in request.stream():
-            job.check_cancelled()
-            if len(chunk) > remaining:
-                raise ValueError("OCR image exceeds Content-Length")
-            image.write(chunk)
-            remaining -= len(chunk)
-        if remaining:
-            raise ValueError("OCR image length does not match Content-Length")
+        await stream_body(request, job, size, image.write, label="OCR image")
         image.seek(0)
         if image.read(len(PNG_SIGNATURE)) != PNG_SIGNATURE:
-            return respond_error(
-                HTTPStatus.BAD_REQUEST, "invalid_image", "Expected a PNG image"
-            )
+            return respond_error(HTTPStatus.BAD_REQUEST, "invalid_image", "Expected a PNG image")
         image.seek(0)
         response = stream_events(
             partial(recognize, image, job),
-            failure_handler(
-                job,
-                logger,
-                "Preview OCR request",
-                Error,
-                sanitize=public_error_message,
-                log_error=log_failure,
-            ),
-            "ocr-request",
-            job,
-            image.close,
+            failure_handler(job, logger, "Preview OCR request", Error, sanitize=public_error_message, log_error=log_failure),
+            "ocr-request", job, image.close,
         )
         streaming = True
         return response
-    except resource.JobCancelled as exception:
-        return respond_error(HTTPStatus.CONFLICT, exception.code, str(exception))
-    except resource.TemporaryStorageUnavailable as exception:
-        return respond_error(
-            HTTPStatus.INSUFFICIENT_STORAGE,
-            "temporary_storage_unavailable",
-            str(exception),
-        )
-    except ValueError as exception:
-        return respond_error(
-            HTTPStatus.BAD_REQUEST, "invalid_content_length", str(exception)
-        )
+    except resource.JobCancelled as exc:
+        return respond_error(HTTPStatus.CONFLICT, exc.code, str(exc))
+    except resource.TemporaryStorageUnavailable as exc:
+        return respond_error(HTTPStatus.INSUFFICIENT_STORAGE, "temporary_storage_unavailable", str(exc))
+    except ValueError as exc:
+        return respond_error(HTTPStatus.BAD_REQUEST, "invalid_content_length", str(exc))
     finally:
         if not streaming:
             if image is not None:

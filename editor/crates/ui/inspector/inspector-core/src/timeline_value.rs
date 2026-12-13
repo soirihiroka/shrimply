@@ -73,8 +73,17 @@ pub(crate) fn format_vec2(value: Vec2, prefixes: [&str; 2], digits: usize, unit:
 pub(crate) fn format_vec3(value: Vec3, prefixes: [&str; 3], digits: usize, unit: &str) -> String {
     format!(
         "{} {:.*}{}  {} {:.*}{}  {} {:.*}{}",
-        prefixes[0], digits, value.x, unit,
-        prefixes[1], digits, value.y, unit,
-        prefixes[2], digits, value.z, unit,
+        prefixes[0],
+        digits,
+        value.x,
+        unit,
+        prefixes[1],
+        digits,
+        value.y,
+        unit,
+        prefixes[2],
+        digits,
+        value.z,
+        unit,
     )
 }

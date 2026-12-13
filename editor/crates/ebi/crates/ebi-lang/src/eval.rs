@@ -1426,14 +1426,13 @@ impl<'a, 's> Runtime<'a, 's> {
                         if name == "id" {
                             return Ok(Value::String(element.id.clone().into()));
                         }
-                        let property =
-                            Property::from_name(name).ok_or_else(|| {
-                                self.error(
-                                    "S305",
-                                    format!("unknown element property '{name}'"),
-                                    expr.span,
-                                )
-                            })?;
+                        let property = Property::from_name(name).ok_or_else(|| {
+                            self.error(
+                                "S305",
+                                format!("unknown element property '{name}'"),
+                                expr.span,
+                            )
+                        })?;
                         self.observe_signal_sample();
                         if let Some(node) = self.animation.reactive.binding(&element.id, property) {
                             let cells = self

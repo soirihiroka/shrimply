@@ -227,7 +227,13 @@ impl Serialize for Transitions<'_> {
                     Some(ids(&event.to.items).map_err(serde::ser::Error::custom)?),
                 ),
             };
-            sequence.serialize_element(&(event.start, event.end, event.easing, operation, items))?;
+            sequence.serialize_element(&(
+                event.start,
+                event.end,
+                event.easing,
+                operation,
+                items,
+            ))?;
         }
         sequence.end()
     }

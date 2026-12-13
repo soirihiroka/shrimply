@@ -633,7 +633,9 @@ impl Engine {
             hashes: Default::default(),
         };
         let mut statistics = Statistics::default();
-        self.viewport.validate().map_err(|e| diag("S300", e, entry))?;
+        self.viewport
+            .validate()
+            .map_err(|e| diag("S300", e, entry))?;
         let mut loaded = vec![];
         let type_budget = std::cell::Cell::new(self.limits.max_type_bytes);
         let result = (|| {
@@ -745,9 +747,8 @@ impl Engine {
                         .map_or(after.revision, |before| before.revision),
                     ..after
                 });
-                prepared.fingerprint =
-                    digest_json(&(&prepared.fingerprint, self.font_environment))
-                        .expect("native font environment serializes");
+                prepared.fingerprint = digest_json(&(&prepared.fingerprint, self.font_environment))
+                    .expect("native font environment serializes");
             }
             prepared.plan_fingerprint = prepared.fingerprint.clone();
             prepared.dependencies = snapshot.fingerprints();
@@ -934,12 +935,9 @@ impl Engine {
                 .saturating_add(elapsed_micros(started));
             statistics.checked_modules += 1;
             let cache_started = Instant::now();
-            let interface_key = digest_json(&(
-                &checked.exports,
-                &checked.dynamic_exports,
-                &checked.schemas,
-            ))
-            .expect("serializable module interface");
+            let interface_key =
+                digest_json(&(&checked.exports, &checked.dynamic_exports, &checked.schemas))
+                    .expect("serializable module interface");
             if self.limits.max_cache_entries > 0
                 && let Some(bytes) = cache::checked::retained_bytes(
                     &checked,

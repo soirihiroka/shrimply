@@ -47,7 +47,8 @@ impl Sources {
             // Dropping an in-flight import would wait on the GPU.
             self.used_videos.contains(k) || !frame.completed().expect("poll imported video frame")
         });
-        self.live_rgba.retain(|k, _| self.used_live_rgba.contains(k));
+        self.live_rgba
+            .retain(|k, _| self.used_live_rgba.contains(k));
         self.luts
             .retain(|k, (lut, _)| self.used_luts.contains(k) && lut.strong_count() > 0);
     }
@@ -60,7 +61,9 @@ impl Sources {
         let key = Arc::as_ptr(lut) as usize;
         self.used_luts.insert(key);
         if let Some((cached, buffer)) = self.luts.get(&key)
-            && cached.upgrade().is_some_and(|existing| Arc::ptr_eq(&existing, lut))
+            && cached
+                .upgrade()
+                .is_some_and(|existing| Arc::ptr_eq(&existing, lut))
         {
             return Ok(buffer.clone());
         }
@@ -104,9 +107,7 @@ impl Sources {
         target: [u32; 2],
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
-        if source.len() != layers.len()
-            || !layers.iter().all(|(p, _)| normal_rgba_layer(p))
-        {
+        if source.len() != layers.len() || !layers.iter().all(|(p, _)| normal_rgba_layer(p)) {
             return Ok(());
         }
         let mut retained_bytes = 0usize;

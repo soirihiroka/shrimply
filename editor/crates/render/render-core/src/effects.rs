@@ -147,66 +147,53 @@ pub enum Value {
 }
 
 fn push_f32s(bytes: &mut Vec<u8>, values: &[f32]) {
-    bytes.extend(values.iter().flat_map(|value| value.to_ne_bytes()));
+    bytes.extend(values.iter().flat_map(|v| v.to_ne_bytes()));
+}
+
+fn push_u32s(bytes: &mut Vec<u8>, values: &[u32]) {
+    bytes.extend(values.iter().flat_map(|v| v.to_ne_bytes()));
 }
 
 impl Value {
-    /// Encode declaration-order CUDA arguments. Metal reuses matching scalar and
-    /// vector layouts; matrix-containing blocks use named backend reflection.
-    pub fn bytes(&self, buffer_address: impl FnOnce(BufferSlot) -> u64) -> Vec<u8> {
-        let mut bytes = Vec::new();
+    /// Encode packed parameter bytes for scalar, vector, and struct uniform arguments.
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut b = Vec::new();
         match *self {
-            Self::CornerPin {
-                parameters,
-                width,
-                height,
-            } => {
-                for corner in parameters.corners {
-                    push_f32s(&mut bytes, &corner.to_array());
-                }
-                bytes.extend(buffer_address(BufferSlot::Input).to_ne_bytes());
-                bytes.extend(width.to_ne_bytes());
-                bytes.extend(height.to_ne_bytes());
-                push_f32s(&mut bytes, &parameters.inverse_homography.to_cols_array());
-                bytes.extend(parameters.perspective.to_ne_bytes());
+            Self::CornerPin { .. } | Self::Buffer(_) => {
+                unreachable!("CornerPin and Buffer are bound via named reflection")
             }
-            Self::DropShadow(params) => {
-                push_f32s(&mut bytes, &params.offset.to_array());
-                bytes.extend(params.radius.to_ne_bytes());
-                bytes.extend(params.color.to_ne_bytes());
+            Self::DropShadow(p) => {
+                push_f32s(&mut b, &p.offset.to_array());
+                push_u32s(&mut b, &[p.radius, p.color]);
             }
-            Self::Kaleidoscope(params) => {
-                push_f32s(&mut bytes, &params.center.to_array());
-                bytes.extend(params.segments.to_ne_bytes());
-                bytes.extend(params.rotation.to_ne_bytes());
+            Self::Kaleidoscope(p) => {
+                push_f32s(&mut b, &p.center.to_array());
+                push_u32s(&mut b, &[p.segments]);
+                push_f32s(&mut b, &[p.rotation]);
             }
-            Self::ChannelMixer(matrix) => push_f32s(&mut bytes, &matrix.to_cols_array()),
-            Self::Halftone(params) => {
-                push_f32s(&mut bytes, &[params.size, params.angle, params.contrast]);
-                bytes.extend(params.mode.to_ne_bytes());
-                push_f32s(
-                    &mut bytes,
-                    &[params.channel_offset, params.channel_angle_offset],
-                );
+            Self::ChannelMixer(m) => push_f32s(&mut b, &m.to_cols_array()),
+            Self::Halftone(p) => {
+                push_f32s(&mut b, &[p.size, p.angle, p.contrast]);
+                push_u32s(&mut b, &[p.mode]);
+                push_f32s(&mut b, &[p.channel_offset, p.channel_angle_offset]);
             }
-            Self::Buffer(slot) => bytes.extend(buffer_address(slot).to_ne_bytes()),
-            Self::U32(value) => bytes.extend(value.to_ne_bytes()),
-            Self::U64(value) => bytes.extend(value.to_ne_bytes()),
-            Self::F32(value) => bytes.extend(value.to_ne_bytes()),
-            Self::Floats(ref values) => push_f32s(&mut bytes, values),
+            Self::U32(v) => push_u32s(&mut b, &[v]),
+            Self::U64(v) => b.extend(v.to_ne_bytes()),
+            Self::F32(v) => push_f32s(&mut b, &[v]),
+            Self::Floats(ref values) => push_f32s(&mut b, values),
             Self::SampledBlur {
                 center,
                 amount,
                 samples,
             } => {
-                push_f32s(&mut bytes, &[center.x, center.y, amount]);
-                bytes.extend(samples.to_ne_bytes());
+                push_f32s(&mut b, &[center.x, center.y, amount]);
+                push_u32s(&mut b, &[samples]);
             }
-            Self::Bool(value) => bytes.push(u8::from(value)),
+            Self::Bool(v) => b.push(u8::from(v)),
             Self::TransitionMask(p) => {
-                bytes.extend((p.kind as u32).to_ne_bytes());
+                push_u32s(&mut b, &[p.kind as u32]);
                 push_f32s(
-                    &mut bytes,
+                    &mut b,
                     &[
                         p.visibility,
                         p.angle_degrees,
@@ -215,9 +202,9 @@ impl Value {
                         p.center.y,
                     ],
                 );
-                bytes.extend(p.grain_size.to_ne_bytes());
+                push_u32s(&mut b, &[p.grain_size]);
                 push_f32s(
-                    &mut bytes,
+                    &mut b,
                     &[
                         p.line_variation,
                         p.circle_direction.x,
@@ -227,7 +214,7 @@ impl Value {
                 );
             }
             Self::ColorCorrection(p) => push_f32s(
-                &mut bytes,
+                &mut b,
                 &[
                     p.exposure,
                     p.gamma,
@@ -241,7 +228,7 @@ impl Value {
                 ],
             ),
         }
-        bytes
+        b
     }
 }
 
@@ -410,7 +397,7 @@ pub fn materialization(
     source.blend_mode = crate::LayerBlendMode::Normal;
     baked.source_width = width;
     baked.source_height = height;
-    baked.rgba_pitch = width as usize * size_of::<u32>();
+    baked.rgba_pitch = width * size_of::<u32>() as u32;
     baked.inverse = crate::math::Mat3::IDENTITY;
     baked.crop = [0.0; 4];
     baked.padding = [0.0; 4];

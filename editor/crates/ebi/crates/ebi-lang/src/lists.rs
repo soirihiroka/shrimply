@@ -53,13 +53,41 @@ fn copied_path_bytes(len: usize, paths: usize) -> Result<usize, String> {
 }
 
 const EDITS: &[(&str, &str, &[&str])] = &[
-    ("append", "Return the list with a value added at the end.", &["items", "value"]),
-    ("appendleft", "Return the list with a value added at the front.", &["items", "value"]),
-    ("insert", "Return the list with a value inserted at the requested index.", &["items", "index", "value"]),
-    ("pop", "Return the list with its last item removed. Supply an index to remove a different item.", &["items", "index"]),
-    ("popleft", "Return the list with its first item removed.", &["items"]),
-    ("replace_at", "Return the list with the value at an index replaced.", &["items", "index", "value"]),
-    ("move_item", "Return the list with one item relocated to another index.", &["items", "from_index", "to_index"]),
+    (
+        "append",
+        "Return the list with a value added at the end.",
+        &["items", "value"],
+    ),
+    (
+        "appendleft",
+        "Return the list with a value added at the front.",
+        &["items", "value"],
+    ),
+    (
+        "insert",
+        "Return the list with a value inserted at the requested index.",
+        &["items", "index", "value"],
+    ),
+    (
+        "pop",
+        "Return the list with its last item removed. Supply an index to remove a different item.",
+        &["items", "index"],
+    ),
+    (
+        "popleft",
+        "Return the list with its first item removed.",
+        &["items"],
+    ),
+    (
+        "replace_at",
+        "Return the list with the value at an index replaced.",
+        &["items", "index", "value"],
+    ),
+    (
+        "move_item",
+        "Return the list with one item relocated to another index.",
+        &["items", "from_index", "to_index"],
+    ),
 ];
 
 pub(crate) fn edit_names() -> impl Iterator<Item = &'static str> {
@@ -77,7 +105,11 @@ pub(crate) fn register(builtins: &mut Vec<Builtin>) {
                     .map(|&name| {
                         parameter(
                             name,
-                            if name.ends_with("index") { Type::number() } else { Type::Unknown },
+                            if name.ends_with("index") {
+                                Type::number()
+                            } else {
+                                Type::Unknown
+                            },
                             !(operation == "pop" && name == "index"),
                         )
                     })
@@ -140,7 +172,11 @@ pub(crate) fn execute(
         a.usize(p)
             .map_err(|reason| format!("{name}: {p} must be a nonnegative integer; {reason}"))
     };
-    let value = || a.req("value").cloned().map_err(|_| format!("{name}: missing 'value'"));
+    let value = || {
+        a.req("value")
+            .cloned()
+            .map_err(|_| format!("{name}: missing 'value'"))
+    };
     if matches!(name, "pop" | "popleft") && items.is_empty() {
         return Err(format!(
             "{name}: cannot remove an item; the list is empty (length 0)"

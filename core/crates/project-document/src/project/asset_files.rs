@@ -158,38 +158,6 @@ impl Project {
         Ok(())
     }
 
-    pub fn rename_project_file(&mut self, from: &str, to: &str) -> Result<(), String> {
-        validate_text_path(to)?;
-        let text = self.text_files.get(from);
-        if text.is_none() && !self.asset_files.contains_key(from) {
-            return Err(format!("Project file {from:?} no longer exists"));
-        }
-        if from == to {
-            return Ok(());
-        }
-        if conflicts(&self.asset_files, &self.text_files, to, Some(from)) {
-            return Err(format!("Project path {to:?} is already in use"));
-        }
-        if let Some(text) = text {
-            return self.move_text_file(from, to.to_owned(), &super::text_digest(text));
-        }
-        let files = Arc::make_mut(&mut self.asset_files);
-        let asset = files.remove(from).expect("located project file");
-        files.insert(to.to_owned(), asset);
-        let id = self.asset_id(from);
-        let ids = Arc::make_mut(&mut self.asset_ids);
-        ids.remove(from);
-        ids.insert(to.to_owned(), id);
-        rename_entry(&mut self.asset_originals, from, to);
-        rename_entry(&mut self.asset_origins, from, to);
-        self.visit_timeline_assets_mut(|asset| {
-            if asset.project_path() == Some(from) {
-                *asset = asset.clone().with_project_path(to);
-            }
-        });
-        Ok(())
-    }
-
     pub fn replace_asset_backing(
         &mut self,
         path: &str,
@@ -207,7 +175,7 @@ impl Project {
     }
 
     pub fn project_path_conflicts(&self, path: &str) -> bool {
-        conflicts(&self.asset_files, &self.text_files, path, None)
+        conflicts(&self.asset_files, &self.text_files, path)
     }
 
     pub fn bind_project_files(&mut self) {
@@ -288,24 +256,12 @@ fn paths_overlap(a: &str, b: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-fn rename_entry<T: Clone>(map: &mut Arc<BTreeMap<String, T>>, from: &str, to: &str) {
-    let map = Arc::make_mut(map);
-    if let Some(value) = map.remove(from) {
-        map.insert(to.to_owned(), value);
-    }
-}
-
-fn conflicts(
-    files: &BTreeMap<String, Asset>,
-    text: &TextFiles,
-    path: &str,
-    ignore: Option<&str>,
-) -> bool {
+fn conflicts(files: &BTreeMap<String, Asset>, text: &TextFiles, path: &str) -> bool {
     files
         .keys()
         .map(String::as_str)
         .chain(text.iter().map(|(existing, _)| existing))
-        .any(|existing| ignore != Some(existing) && paths_overlap(existing, path))
+        .any(|existing| paths_overlap(existing, path))
 }
 
 fn register(
@@ -359,7 +315,7 @@ fn register(
             Some(extension) => format!("{directory}/{name}.{extension}"),
             None => format!("{directory}/{name}"),
         };
-        if !conflicts(files, text, &path, None) {
+        if !conflicts(files, text, &path) {
             validate_text_path(&path)?;
             Arc::make_mut(files).insert(path.clone(), asset);
             return Ok(path);

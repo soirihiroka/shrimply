@@ -1,15 +1,15 @@
 use panko::Vec2;
+use panko_geometry::EllipseSegment;
 use shrimply_preview_provider_nori::{
-    Color, Cursor, CursorUpdate, Modifiers, Paint, PointerButton, PointerEvent, PreviewBuilder,
-    PreviewCanvas, PreviewContext, PreviewEditSink, PreviewFacetKey, PreviewItemGeometry,
-    PreviewProvider, PreviewResponse, PreviewTarget, Rect, Stroke, draw_control_line,
-    draw_control_rect, draw_keypoint, hit_keypoint, selection_color,
+    Color, Cursor, Modifiers, Paint, PointerButton, PreviewBuilder, PreviewCanvas, PreviewContext,
+    PreviewEditSink, PreviewFacetKey, PreviewItemGeometry, PreviewProvider, PreviewResponse,
+    PreviewTarget, Rect, Stroke, draw_control_line, draw_keypoint, hit_keypoint, selection_color,
 };
 
 use super::super::{ShapeItem, ShapeKind};
 use super::{
-    DragPreview, apply_shadow_drag, dispatch_pointer, draw_shadow_control, edit_outcome, editable,
-    screen_map, screen_to_local, set_scalar, shadow_offset, target_mut,
+    AppearanceControls, DragPreview, DragProvider, editable, finish_drag_response, screen_map,
+    screen_to_local, set_value, target_mut,
 };
 
 pub const CONTENT_FACET: PreviewFacetKey = PreviewFacetKey::new("shape.content");
@@ -20,6 +20,7 @@ const MAXIMUM_PERCENT: f32 = 95.0;
 const FULL_ELLIPSE_DEGREES: f32 = 360.0;
 const GUIDE_WIDTH: f32 = 1.5;
 const ELLIPSE_SEGMENTS: usize = 48;
+const ACCENT_YELLOW: Color = Color::new(1.0, 0.82, 0.24, 1.0);
 
 pub fn provider(
     shape: &ShapeItem,
@@ -28,38 +29,46 @@ pub fn provider(
     builder: &impl PreviewBuilder,
 ) -> Box<dyn PreviewProvider> {
     assert!(matches!(target.facet(), CONTENT_FACET | APPEARANCE_FACET));
-    Box::new(ShapeHandler {
+    Box::new(DragProvider(ShapeHandler {
         target,
         geometry,
         controls: Controls::new(shape, geometry, builder),
         drag: None,
-    })
+    }))
+}
+
+#[derive(Clone, Copy)]
+struct ScalarControl {
+    value: f32,
+    editable: bool,
+}
+
+impl ScalarControl {
+    fn resolve(
+        prop: &crate::project::TimelineValue<f32>,
+        min: f32,
+        max: f32,
+        builder: &impl PreviewBuilder,
+    ) -> Self {
+        Self {
+            value: builder.resolve(prop).clamp(min, max),
+            editable: editable(prop),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Controls {
     shape: ShapeKind,
     star_points: u32,
-    star_inner_radius_percent: f32,
-    star_inner_editable: bool,
-    arrow_shaft_width_percent: f32,
-    arrow_shaft_editable: bool,
-    arrow_head_length_percent: f32,
-    arrow_head_editable: bool,
-    cross_arm_thickness_percent: f32,
-    cross_arm_editable: bool,
-    ellipse_inner_radius_percent: f32,
-    ellipse_inner_editable: bool,
+    star_inner: ScalarControl,
+    arrow_shaft: ScalarControl,
+    arrow_head: ScalarControl,
+    cross_arm: ScalarControl,
+    ellipse_inner: ScalarControl,
     ellipse_completion_degrees: f32,
-    outline_width: f32,
-    corner_radius: f32,
-    corner_editable: bool,
-    shadow_distance: f32,
-    shadow_distance_editable: bool,
-    shadow_direction_degrees: f32,
-    shadow_direction_editable: bool,
-    shadow_width: f32,
-    shadow_blur: f32,
+    corner: ScalarControl,
+    appearance: AppearanceControls,
 }
 
 impl Controls {
@@ -68,36 +77,52 @@ impl Controls {
         geometry: PreviewItemGeometry,
         builder: &impl PreviewBuilder,
     ) -> Self {
-        let pct = |v: &_| builder.resolve(v).clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT);
-        let nonneg = |v: &_| builder.resolve(v).max(0.0);
-        let size = geometry.bounds.size();
+        let max_corner = geometry.bounds.size().min_element().max(0.0) * 0.5;
         Self {
             shape: builder.resolve(&shape.shape),
             star_points: builder.resolve(&shape.star_points).clamp(3, 32),
-            star_inner_radius_percent: pct(&shape.star_inner_radius_percent),
-            star_inner_editable: editable(&shape.star_inner_radius_percent),
-            arrow_shaft_width_percent: pct(&shape.arrow_shaft_width_percent),
-            arrow_shaft_editable: editable(&shape.arrow_shaft_width_percent),
-            arrow_head_length_percent: pct(&shape.arrow_head_length_percent),
-            arrow_head_editable: editable(&shape.arrow_head_length_percent),
-            cross_arm_thickness_percent: pct(&shape.cross_arm_thickness_percent),
-            cross_arm_editable: editable(&shape.cross_arm_thickness_percent),
-            ellipse_inner_radius_percent: builder
-                .resolve(&shape.ellipse_inner_radius_percent)
-                .clamp(0.0, MAXIMUM_PERCENT),
-            ellipse_inner_editable: editable(&shape.ellipse_inner_radius_percent),
+            star_inner: ScalarControl::resolve(
+                &shape.star_inner_radius_percent,
+                MINIMUM_PERCENT,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
+            arrow_shaft: ScalarControl::resolve(
+                &shape.arrow_shaft_width_percent,
+                MINIMUM_PERCENT,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
+            arrow_head: ScalarControl::resolve(
+                &shape.arrow_head_length_percent,
+                MINIMUM_PERCENT,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
+            cross_arm: ScalarControl::resolve(
+                &shape.cross_arm_thickness_percent,
+                MINIMUM_PERCENT,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
+            ellipse_inner: ScalarControl::resolve(
+                &shape.ellipse_inner_radius_percent,
+                0.0,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
             ellipse_completion_degrees: builder
                 .resolve(&shape.ellipse_completion_degrees)
                 .clamp(0.0, FULL_ELLIPSE_DEGREES),
-            outline_width: nonneg(&shape.outline_width),
-            corner_radius: nonneg(&shape.corner_radius).min(size.min_element().max(0.0) * 0.5),
-            corner_editable: editable(&shape.corner_radius),
-            shadow_distance: nonneg(&shape.shadow_distance),
-            shadow_distance_editable: editable(&shape.shadow_distance),
-            shadow_direction_degrees: builder.resolve(&shape.shadow_direction_degrees),
-            shadow_direction_editable: editable(&shape.shadow_direction_degrees),
-            shadow_width: nonneg(&shape.shadow_width),
-            shadow_blur: nonneg(&shape.shadow_blur),
+            corner: ScalarControl::resolve(&shape.corner_radius, 0.0, max_corner, builder),
+            appearance: AppearanceControls::resolve(
+                &shape.outline_width,
+                &shape.shadow_distance,
+                &shape.shadow_direction_degrees,
+                &shape.shadow_width,
+                &shape.shadow_blur,
+                builder,
+            ),
         }
     }
 }
@@ -144,188 +169,156 @@ impl ShapeHandler {
         self.origin() + self.size() * 0.5
     }
 
-    fn shadow_offset(&self) -> Vec2 {
-        shadow_offset(
-            self.controls.shadow_direction_degrees,
-            self.geometry.transform.rotation_degrees,
-            self.controls.shadow_distance,
-        )
-    }
-
-    fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> Option<Control> {
-        let hit = |local| hit_keypoint(point, self.local_to_screen(local, context));
-        if self.target.facet() == CONTENT_FACET {
-            return match self.controls.shape {
-                ShapeKind::Star if self.controls.star_inner_editable => hit(self.center()
-                    + Vec2::X
-                        * self.size().min_element()
-                        * 0.5
-                        * self.controls.star_inner_radius_percent
-                        / 100.0)
-                .then_some(Control::StarInnerRadius),
-                ShapeKind::Arrow => {
-                    let head = Vec2::new(
-                        self.origin().x
-                            + self.size().x
-                                * (1.0 - self.controls.arrow_head_length_percent / 100.0),
-                        self.center().y,
-                    );
-                    let shaft = Vec2::new(
-                        self.origin().x + self.size().x * 0.35,
-                        self.center().y
-                            - self.size().y * self.controls.arrow_shaft_width_percent / 200.0,
-                    );
-                    if self.controls.arrow_head_editable && hit(head) {
-                        Some(Control::ArrowHeadLength)
-                    } else {
-                        (self.controls.arrow_shaft_editable && hit(shaft))
-                            .then_some(Control::ArrowShaftWidth)
-                    }
-                }
-                ShapeKind::Cross if self.controls.cross_arm_editable => hit(Vec2::new(
-                    self.center().x
-                        + self.size().x * self.controls.cross_arm_thickness_percent / 200.0,
-                    self.center().y,
-                ))
-                .then_some(Control::CrossArmThickness),
-                ShapeKind::Ellipse if self.controls.ellipse_inner_editable => self
-                    .ellipse_inner_handle()
-                    .is_some_and(hit)
-                    .then_some(Control::EllipseInnerRadius),
-                _ => None,
-            };
-        }
-        let corner = Vec2::new(
-            self.origin().x + self.controls.corner_radius,
-            self.origin().y,
-        );
-        if self.controls.corner_editable && hit(corner) {
-            return Some(Control::CornerRadius);
-        }
-        ((self.controls.shadow_distance_editable || self.controls.shadow_direction_editable)
-            && hit(self.center() + self.shadow_offset()))
-        .then_some(Control::Shadow)
-    }
-
-    fn ellipse_geometry(&self) -> Option<EllipseGeometry> {
-        let ellipse = panko_geometry::ellipse_segment(
+    fn ellipse_geometry(&self) -> Option<EllipseSegment> {
+        let mut ellipse = panko_geometry::ellipse_segment(
             self.size(),
             self.controls.ellipse_completion_degrees.max(f32::EPSILON),
         )?;
-        Some(EllipseGeometry {
-            center: self.origin() + ellipse.center,
-            radius: ellipse.radius,
-            start_radians: ellipse.start_radians,
-            sweep_radians: ellipse.sweep_radians,
-        })
+        ellipse.center += self.origin();
+        Some(ellipse)
     }
 
-    fn ellipse_inner_handle(&self) -> Option<Vec2> {
-        let ellipse = self.ellipse_geometry()?;
-        let angle = ellipse.start_radians + ellipse.sweep_radians * 0.5;
-        Some(
-            ellipse.center
-                + Vec2::new(angle.cos(), angle.sin())
-                    * ellipse.radius
-                    * (self.controls.ellipse_inner_radius_percent / 100.0),
-        )
+    fn handle_pos(&self, control: Control) -> Option<Vec2> {
+        let (origin, size, center) = (self.origin(), self.size(), self.center());
+        match control {
+            Control::StarInnerRadius => Some(
+                center + Vec2::X * size.min_element() * 0.5 * self.controls.star_inner.value / 100.0,
+            ),
+            Control::ArrowHeadLength => Some(Vec2::new(
+                origin.x + size.x * (1.0 - self.controls.arrow_head.value / 100.0),
+                center.y,
+            )),
+            Control::ArrowShaftWidth => Some(Vec2::new(
+                origin.x + size.x * 0.35,
+                center.y - size.y * self.controls.arrow_shaft.value / 200.0,
+            )),
+            Control::CrossArmThickness => Some(Vec2::new(
+                center.x + size.x * self.controls.cross_arm.value / 200.0,
+                center.y,
+            )),
+            Control::EllipseInnerRadius => {
+                let ellipse = self.ellipse_geometry()?;
+                let angle = ellipse.start_radians + ellipse.sweep_radians * 0.5;
+                Some(
+                    ellipse.center
+                        + Vec2::from_angle(angle)
+                            * ellipse.radius
+                            * (self.controls.ellipse_inner.value / 100.0),
+                )
+            }
+            Control::CornerRadius => Some(Vec2::new(origin.x + self.controls.corner.value, origin.y)),
+            Control::Shadow => Some(
+                center
+                    + self
+                        .controls
+                        .appearance
+                        .shadow_offset(self.geometry.transform.rotation_degrees),
+            ),
+        }
+    }
+
+    fn control_editable(&self, control: Control) -> bool {
+        match control {
+            Control::StarInnerRadius => self.controls.star_inner.editable,
+            Control::ArrowShaftWidth => self.controls.arrow_shaft.editable,
+            Control::ArrowHeadLength => self.controls.arrow_head.editable,
+            Control::CrossArmThickness => self.controls.cross_arm.editable,
+            Control::EllipseInnerRadius => self.controls.ellipse_inner.editable,
+            Control::CornerRadius => self.controls.corner.editable,
+            Control::Shadow => self.controls.appearance.shadow_editable(),
+        }
+    }
+
+    fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> Option<Control> {
+        let candidates: &[Control] = if self.target.facet() == CONTENT_FACET {
+            match self.controls.shape {
+                ShapeKind::Star => &[Control::StarInnerRadius],
+                ShapeKind::Arrow => &[Control::ArrowHeadLength, Control::ArrowShaftWidth],
+                ShapeKind::Cross => &[Control::CrossArmThickness],
+                ShapeKind::Ellipse => &[Control::EllipseInnerRadius],
+                _ => &[],
+            }
+        } else {
+            &[Control::CornerRadius, Control::Shadow]
+        };
+        candidates.iter().copied().find(|&control| {
+            self.control_editable(control)
+                && self
+                    .handle_pos(control)
+                    .is_some_and(|local| hit_keypoint(point, self.local_to_screen(local, context)))
+        })
     }
 
     fn draw_content(&self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
         let color = selection_color();
         let guide = Color::new(0.88, 0.88, 0.88, 0.6);
+        let (origin, size, center) = (self.origin(), self.size(), self.center());
         match self.controls.shape {
             ShapeKind::Star => {
-                let outer = self.size().min_element() * 0.5;
-                let inner = outer * self.controls.star_inner_radius_percent / 100.0;
-                self.draw_local_circle(painter, self.center(), outer, guide, context);
-                self.draw_local_circle(painter, self.center(), inner, color, context);
+                let outer = size.min_element() * 0.5;
+                let inner = outer * self.controls.star_inner.value / 100.0;
+                self.draw_local_circle(painter, center, outer, guide, context);
+                self.draw_local_circle(painter, center, inner, color, context);
                 for index in 0..self.controls.star_points {
                     let angle = -core::f32::consts::FRAC_PI_2
                         + index as f32 * core::f32::consts::TAU / self.controls.star_points as f32;
                     self.draw_local_line(
                         painter,
-                        self.center(),
-                        self.center() + Vec2::from_angle(angle) * outer,
+                        center,
+                        center + Vec2::from_angle(angle) * outer,
                         guide,
                         context,
                     );
                 }
-                draw_keypoint(
-                    painter,
-                    self.local_to_screen(self.center() + Vec2::X * inner, context),
-                    color,
-                );
+                self.draw_handle(painter, Control::StarInnerRadius, color, context);
             }
             ShapeKind::Arrow => {
-                let head_x = self.origin().x
-                    + self.size().x * (1.0 - self.controls.arrow_head_length_percent / 100.0);
-                let half_shaft = self.size().y * self.controls.arrow_shaft_width_percent / 200.0;
-                for y in [self.center().y - half_shaft, self.center().y + half_shaft] {
-                    self.draw_local_line(
-                        painter,
-                        Vec2::new(self.origin().x, y),
-                        Vec2::new(head_x, y),
-                        guide,
-                        context,
-                    );
+                let head_x = self.handle_pos(Control::ArrowHeadLength).unwrap().x;
+                let half_shaft = size.y * self.controls.arrow_shaft.value / 200.0;
+                for y in [center.y - half_shaft, center.y + half_shaft] {
+                    self.draw_local_line(painter, Vec2::new(origin.x, y), Vec2::new(head_x, y), guide, context);
                 }
                 self.draw_local_line(
                     painter,
-                    Vec2::new(head_x, self.origin().y),
-                    Vec2::new(head_x, self.origin().y + self.size().y),
+                    Vec2::new(head_x, origin.y),
+                    Vec2::new(head_x, origin.y + size.y),
                     color,
                     context,
                 );
-                draw_keypoint(
-                    painter,
-                    self.local_to_screen(Vec2::new(head_x, self.center().y), context),
-                    color,
-                );
-                draw_keypoint(
-                    painter,
-                    self.local_to_screen(
-                        Vec2::new(self.origin().x + self.size().x * 0.35, self.center().y - half_shaft),
-                        context,
-                    ),
-                    Color::new(1.0, 0.82, 0.24, 1.0),
-                );
+                self.draw_handle(painter, Control::ArrowHeadLength, color, context);
+                self.draw_handle(painter, Control::ArrowShaftWidth, ACCENT_YELLOW, context);
             }
             ShapeKind::Cross => {
-                let half = self.size() * self.controls.cross_arm_thickness_percent / 200.0;
+                let half = size * self.controls.cross_arm.value / 200.0;
                 for (start, end) in [
-                    (Vec2::new(self.center().x - half.x, self.origin().y), Vec2::new(self.center().x - half.x, self.origin().y + self.size().y)),
-                    (Vec2::new(self.center().x + half.x, self.origin().y), Vec2::new(self.center().x + half.x, self.origin().y + self.size().y)),
-                    (Vec2::new(self.origin().x, self.center().y - half.y), Vec2::new(self.origin().x + self.size().x, self.center().y - half.y)),
-                    (Vec2::new(self.origin().x, self.center().y + half.y), Vec2::new(self.origin().x + self.size().x, self.center().y + half.y)),
+                    (Vec2::new(center.x - half.x, origin.y), Vec2::new(center.x - half.x, origin.y + size.y)),
+                    (Vec2::new(center.x + half.x, origin.y), Vec2::new(center.x + half.x, origin.y + size.y)),
+                    (Vec2::new(origin.x, center.y - half.y), Vec2::new(origin.x + size.x, center.y - half.y)),
+                    (Vec2::new(origin.x, center.y + half.y), Vec2::new(origin.x + size.x, center.y + half.y)),
                 ] {
                     self.draw_local_line(painter, start, end, guide, context);
                 }
-                draw_keypoint(
-                    painter,
-                    self.local_to_screen(Vec2::new(self.center().x + half.x, self.center().y), context),
-                    color,
-                );
+                self.draw_handle(painter, Control::CrossArmThickness, color, context);
             }
             ShapeKind::Ellipse => {
                 if let Some(ellipse) = self.ellipse_geometry() {
-                    let points = (0..=ELLIPSE_SEGMENTS)
+                    let points: Vec<_> = (0..=ELLIPSE_SEGMENTS)
                         .map(|index| {
                             let angle = ellipse.start_radians
                                 + ellipse.sweep_radians * (index as f32 / ELLIPSE_SEGMENTS as f32);
                             self.local_to_screen(
-                                ellipse.center + Vec2::new(angle.cos(), angle.sin()) * ellipse.radius,
+                                ellipse.center + Vec2::from_angle(angle) * ellipse.radius,
                                 context,
                             )
                         })
-                        .collect::<Vec<_>>();
+                        .collect();
                     shrimply_preview_provider_nori::drawing::polyline(
                         painter,
                         &points,
                         ellipse.sweep_radians >= core::f32::consts::TAU - f32::EPSILON,
                         Paint::stroke(Stroke::new(guide, GUIDE_WIDTH)),
                     );
-                    if let Some(handle) = self.ellipse_inner_handle() {
+                    if let Some(handle) = self.handle_pos(Control::EllipseInnerRadius) {
                         self.draw_local_line(painter, ellipse.center, handle, guide, context);
                         draw_keypoint(painter, self.local_to_screen(handle, context), color);
                     }
@@ -338,40 +331,37 @@ impl ShapeHandler {
     fn draw_appearance(&self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
         let map = screen_map(self.geometry, context);
         let content_bounds = Rect::from_min_size(self.origin(), self.size());
-        let outline = Vec2::splat(self.controls.outline_width);
-        draw_control_rect(
+        self.controls.appearance.draw(
             painter,
             map,
-            Rect {
-                min: content_bounds.min - outline,
-                max: content_bounds.max + outline,
-            },
-            selection_color(),
+            content_bounds,
+            self.geometry.transform.rotation_degrees,
+            Color::new(0.86, 0.31, 1.0, 0.43),
+            true,
         );
-        let corner_radius = self.controls.corner_radius;
+        let corner_radius = self.controls.corner.value;
         if corner_radius > 0.0 {
             self.draw_local_circle(
                 painter,
                 self.origin() + Vec2::splat(corner_radius),
                 corner_radius,
-                Color::new(1.0, 0.82, 0.24, 0.6),
+                ACCENT_YELLOW.with_alpha(0.6),
                 context,
             );
         }
-        draw_keypoint(
-            painter,
-            self.local_to_screen(Vec2::new(self.origin().x + corner_radius, self.origin().y), context),
-            Color::new(1.0, 0.82, 0.24, 1.0),
-        );
-        draw_shadow_control(
-            painter,
-            map,
-            content_bounds,
-            self.shadow_offset(),
-            self.controls.shadow_width + self.controls.shadow_blur,
-            Color::new(0.86, 0.31, 1.0, 0.43),
-            true,
-        );
+        self.draw_handle(painter, Control::CornerRadius, ACCENT_YELLOW, context);
+    }
+
+    fn draw_handle(
+        &self,
+        painter: &PreviewCanvas,
+        control: Control,
+        color: Color,
+        context: &dyn PreviewContext,
+    ) {
+        if let Some(pos) = self.handle_pos(control) {
+            draw_keypoint(painter, self.local_to_screen(pos, context), color);
+        }
     }
 
     fn draw_local_line(
@@ -410,6 +400,14 @@ impl ShapeHandler {
 }
 
 impl DragPreview for ShapeHandler {
+    fn draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
+        if self.target.facet() == CONTENT_FACET {
+            self.draw_content(painter, context);
+        } else {
+            self.draw_appearance(painter, context);
+        }
+    }
+
     fn hover(
         &mut self,
         point: Vec2,
@@ -457,33 +455,33 @@ impl DragPreview for ShapeHandler {
             .then(|| self.ellipse_geometry())
             .flatten();
         let shape = target_mut::<ShapeItem>(edits, self.target);
-        let update = |prop: &mut _, field: &mut f32, value: f32| {
-            let changed = set_scalar(prop, time, value);
-            *field = value;
+        let update = |prop: &mut _, slot: &mut ScalarControl, value: f32| {
+            let changed = set_value(prop, time, value);
+            slot.value = value;
             changed
         };
         let changed = match control {
             Control::StarInnerRadius => update(
                 &mut shape.star_inner_radius_percent,
-                &mut self.controls.star_inner_radius_percent,
+                &mut self.controls.star_inner,
                 ((local - center).length() / (size.min_element() * 0.5).max(1.0) * 100.0)
                     .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
             ),
             Control::ArrowShaftWidth => update(
                 &mut shape.arrow_shaft_width_percent,
-                &mut self.controls.arrow_shaft_width_percent,
+                &mut self.controls.arrow_shaft,
                 ((local.y - center.y).abs() / (size.y * 0.5).max(1.0) * 100.0)
                     .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
             ),
             Control::ArrowHeadLength => update(
                 &mut shape.arrow_head_length_percent,
-                &mut self.controls.arrow_head_length_percent,
+                &mut self.controls.arrow_head,
                 ((1.0 - (local.x - origin.x) / size.x.max(1.0)) * 100.0)
                     .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
             ),
             Control::CrossArmThickness => update(
                 &mut shape.cross_arm_thickness_percent,
-                &mut self.controls.cross_arm_thickness_percent,
+                &mut self.controls.cross_arm,
                 ((local.x - center.x).abs() / (size.x * 0.5).max(1.0) * 100.0)
                     .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
             ),
@@ -494,24 +492,20 @@ impl DragPreview for ShapeHandler {
                 let normalized = (local - ellipse.center) / ellipse.radius.max(Vec2::ONE);
                 update(
                     &mut shape.ellipse_inner_radius_percent,
-                    &mut self.controls.ellipse_inner_radius_percent,
+                    &mut self.controls.ellipse_inner,
                     (normalized.length() * 100.0).clamp(0.0, MAXIMUM_PERCENT),
                 )
             }
             Control::CornerRadius => update(
                 &mut shape.corner_radius,
-                &mut self.controls.corner_radius,
+                &mut self.controls.corner,
                 (local.x - origin.x).clamp(0.0, size.min_element() * 0.5),
             ),
-            Control::Shadow => apply_shadow_drag(
+            Control::Shadow => self.controls.appearance.drag_shadow(
                 local - center,
                 self.geometry.transform.rotation_degrees,
-                self.controls.shadow_distance_editable,
-                self.controls.shadow_direction_editable,
                 &mut shape.shadow_distance,
                 &mut shape.shadow_direction_degrees,
-                &mut self.controls.shadow_distance,
-                &mut self.controls.shadow_direction_degrees,
                 time,
                 true,
             ),
@@ -526,12 +520,7 @@ impl DragPreview for ShapeHandler {
         let Some(drag) = self.drag.take() else {
             return PreviewResponse::IGNORED;
         };
-        PreviewResponse {
-            handled: true,
-            redraw: drag.changed,
-            cursor: CursorUpdate::Clear,
-            edit: edit_outcome(drag.changed, true),
-        }
+        finish_drag_response(drag.changed, true, drag.changed)
     }
 
     fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse {
@@ -542,38 +531,6 @@ impl DragPreview for ShapeHandler {
             *target_mut::<ShapeItem>(edits, self.target) = drag.snapshot;
             self.controls = drag.controls;
         }
-        PreviewResponse {
-            handled: true,
-            redraw: drag.changed,
-            cursor: CursorUpdate::Clear,
-            edit: edit_outcome(drag.changed, false),
-        }
+        finish_drag_response(drag.changed, false, drag.changed)
     }
-}
-
-impl PreviewProvider for ShapeHandler {
-    fn on_draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
-        if self.target.facet() == CONTENT_FACET {
-            self.draw_content(painter, context);
-        } else {
-            self.draw_appearance(painter, context);
-        }
-    }
-
-    fn on_pointer(
-        &mut self,
-        event: PointerEvent<'_>,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> PreviewResponse {
-        dispatch_pointer(self, event, context, edits)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct EllipseGeometry {
-    center: Vec2,
-    radius: Vec2,
-    start_radians: f32,
-    sweep_radians: f32,
 }

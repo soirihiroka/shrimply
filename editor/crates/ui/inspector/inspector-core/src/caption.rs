@@ -4,345 +4,150 @@ use shrimply_project_document::project::{
 };
 
 use crate::{
-    ControlKind, InspectorCommit, InspectorControl, InspectorController, InspectorTarget,
+    ControlKind, InspectorCommit, InspectorControl, InspectorController, InspectorSection,
+    InspectorTarget, NumberSpec,
     model::{EditKind, parsed_value, target_value},
 };
 
-#[derive(Clone, Copy)]
-pub struct CaptionChoice<T> {
-    pub value: T,
-    pub key: &'static str,
-    pub label: &'static str,
-    pub icon: Option<CaptionChoiceIcon>,
-}
-
-#[derive(Clone, Copy)]
-pub struct CaptionChoiceIcon {
-    pub gtk: &'static str,
-    pub qt: &'static str,
-}
-
-#[derive(Clone, Copy)]
-pub struct CaptionNumberPresentation {
-    pub label: &'static str,
-    pub minimum: u16,
-    pub maximum: u16,
-    pub drag_step: f64,
-    pub digits: usize,
-    pub unit: &'static str,
-}
-
-#[derive(Clone)]
-pub struct CaptionText {
-    pub text: String,
-    pub writing_direction: CaptionWritingDirection,
-}
-
-impl Default for CaptionText {
-    fn default() -> Self {
-        let caption = default_caption();
-        Self {
-            text: caption.text,
-            writing_direction: caption.writing_direction,
-        }
-    }
-}
-
-impl From<&CaptionItem> for CaptionText {
-    fn from(caption: &CaptionItem) -> Self {
-        Self {
-            text: caption.text.clone(),
-            writing_direction: caption.writing_direction,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct CaptionLayout {
-    pub enabled: bool,
-    pub horizontal_align: HorizontalAlign,
-    pub vertical_align: VerticalAlign,
-    pub position_x: u8,
-    pub position_y: u8,
-}
-
-impl Default for CaptionLayout {
-    fn default() -> Self {
-        Self::from(&default_caption())
-    }
-}
-
-impl From<&CaptionItem> for CaptionLayout {
-    fn from(caption: &CaptionItem) -> Self {
-        Self {
-            enabled: caption.layout_enabled,
-            horizontal_align: caption.h_align,
-            vertical_align: caption.v_align,
-            position_x: caption.position_x,
-            position_y: caption.position_y,
-        }
-    }
-}
-
-impl CaptionLayout {
-    pub fn apply(self, caption: &mut CaptionItem) {
-        caption.layout_enabled = self.enabled;
-        caption.h_align = self.horizontal_align;
-        caption.v_align = self.vertical_align;
-        caption.position_x = self.position_x;
-        caption.position_y = self.position_y;
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct CaptionAppearance {
-    pub enabled: bool,
-    pub font_scale: u16,
-    pub font: CaptionFont,
-    pub edge_style: CaptionEdgeStyle,
-    pub text_color: Color<u8>,
-    pub background_color: Color<u8>,
-    pub edge_color: Color<u8>,
-}
-
-impl Default for CaptionAppearance {
-    fn default() -> Self {
-        Self::from(&default_caption())
-    }
-}
-
-impl From<&CaptionItem> for CaptionAppearance {
-    fn from(caption: &CaptionItem) -> Self {
-        Self {
-            enabled: caption.styling_enabled,
-            font_scale: caption.font_scale,
-            font: caption.font,
-            edge_style: caption.edge_style,
-            text_color: caption.text_color,
-            background_color: caption.background_color,
-            edge_color: caption.edge_color,
-        }
-    }
-}
-
-impl CaptionAppearance {
-    pub fn apply(self, caption: &mut CaptionItem) {
-        caption.styling_enabled = self.enabled;
-        caption.font_scale = self.font_scale;
-        caption.font = self.font;
-        caption.edge_style = self.edge_style;
-        caption.text_color = self.text_color;
-        caption.background_color = self.background_color;
-        caption.edge_color = self.edge_color;
-    }
-}
+pub const EDIT_COMMIT: &str = "caption";
 
 pub fn default_caption() -> CaptionItem {
     CaptionItem::new(Time::ZERO, Time::ZERO, String::new())
 }
 
-pub fn choice<T: Copy + Eq>(choices: &[CaptionChoice<T>], value: T) -> &CaptionChoice<T> {
-    choices
+fn selector<T: Copy + Eq>(
+    path: &str,
+    label: &str,
+    selected: T,
+    choices: &[(T, &str, &str, Option<&str>)],
+) -> InspectorControl {
+    let key = choices
         .iter()
-        .find(|choice| choice.value == value)
+        .find(|(v, ..)| *v == selected)
         .expect("caption value must have a declared choice")
+        .1;
+    crate::selector::step_selector(
+        path,
+        label,
+        key,
+        choices
+            .iter()
+            .map(|&(_, k, l, icon)| (k.to_string(), l.to_string(), icon.map(str::to_string))),
+    )
+    .live_commit(EDIT_COMMIT)
 }
 
-pub const POSITION_X: CaptionNumberPresentation = CaptionNumberPresentation {
-    label: "Position X",
-    minimum: 0,
-    maximum: 100,
-    drag_step: 1.0,
-    digits: 0,
-    unit: "%",
-};
+fn number(path: &str, label: &str, value: u16, min: u16, max: u16) -> InspectorControl {
+    InspectorControl::new(ControlKind::Number, path, label)
+        .value(value.to_string())
+        .number(NumberSpec {
+            minimum: f64::from(min),
+            maximum: f64::from(max),
+            drag_step: 1.0,
+            digits: 0,
+            unit: "%",
+        })
+        .accepted_range(f64::from(min), f64::from(max))
+        .width_characters(6)
+        .live_commit(EDIT_COMMIT)
+}
 
-pub const POSITION_Y: CaptionNumberPresentation = CaptionNumberPresentation {
-    label: "Position Y",
-    ..POSITION_X
-};
+fn color(path: &str, label: &str, color: Color<u8>) -> InspectorControl {
+    InspectorControl::new(ControlKind::Color, path, label)
+        .components(
+            [color.r, color.g, color.b, color.a]
+                .map(|c| c.to_string())
+                .to_vec(),
+        )
+        .tooltip("Caption text color")
+        .live_commit(EDIT_COMMIT)
+}
 
-pub const FONT_SCALE: CaptionNumberPresentation = CaptionNumberPresentation {
-    label: "Font size",
-    minimum: 75,
-    maximum: 300,
-    drag_step: 1.0,
-    digits: 0,
-    unit: "%",
-};
+pub fn text_section(caption: &CaptionItem) -> InspectorSection {
+    let mut section = InspectorSection::default();
+    section.add(
+        InspectorControl::new(ControlKind::MultilineText, "/text", "Text")
+            .value(&caption.text)
+            .live_commit(EDIT_COMMIT),
+    );
+    section.add(selector(
+        "/writing_direction",
+        "Writing",
+        caption.writing_direction,
+        &[
+            (CaptionWritingDirection::Horizontal, "horizontal", "Horizontal", None),
+            (CaptionWritingDirection::VerticalRightToLeft, "vertical_right_to_left", "Vertical RTL", None),
+            (CaptionWritingDirection::VerticalLeftToRight, "vertical_left_to_right", "Vertical LTR", None),
+            (CaptionWritingDirection::RotatedLeftToRight, "rotated_left_to_right", "Rotated LTR", None),
+            (CaptionWritingDirection::RotatedRightToLeft, "rotated_right_to_left", "Rotated RTL", None),
+        ],
+    ));
+    section
+}
 
-pub const HORIZONTAL_ALIGNMENTS: &[CaptionChoice<HorizontalAlign>] = &[
-    CaptionChoice {
-        value: HorizontalAlign::Left,
-        key: "left",
-        label: "Left",
-        icon: Some(CaptionChoiceIcon {
-            gtk: "text-left-symbolic",
-            qt: "format-justify-left",
-        }),
-    },
-    CaptionChoice {
-        value: HorizontalAlign::Center,
-        key: "center",
-        label: "Center",
-        icon: Some(CaptionChoiceIcon {
-            gtk: "text-center-symbolic",
-            qt: "format-justify-center",
-        }),
-    },
-    CaptionChoice {
-        value: HorizontalAlign::Right,
-        key: "right",
-        label: "Right",
-        icon: Some(CaptionChoiceIcon {
-            gtk: "text-right-symbolic",
-            qt: "format-justify-right",
-        }),
-    },
-];
+pub fn layout_section(caption: &CaptionItem) -> InspectorSection {
+    let mut section = InspectorSection::default();
+    section.add(selector(
+        "/h_align",
+        "H align",
+        caption.h_align,
+        &[
+            (HorizontalAlign::Left, "left", "Left", Some("text-left-symbolic")),
+            (HorizontalAlign::Center, "center", "Center", Some("text-center-symbolic")),
+            (HorizontalAlign::Right, "right", "Right", Some("text-right-symbolic")),
+        ],
+    ));
+    section.add(selector(
+        "/v_align",
+        "V align",
+        caption.v_align,
+        &[
+            (VerticalAlign::Top, "top", "Top", Some("valign-start-symbolic")),
+            (VerticalAlign::Middle, "middle", "Middle", Some("valign-center-symbolic")),
+            (VerticalAlign::Bottom, "bottom", "Bottom", Some("valign-end-symbolic")),
+        ],
+    ));
+    section.add(number("/position_x", "Position X", u16::from(caption.position_x), 0, 100));
+    section.add(number("/position_y", "Position Y", u16::from(caption.position_y), 0, 100));
+    section.set_sensitive(caption.layout_enabled);
+    section
+}
 
-pub const VERTICAL_ALIGNMENTS: &[CaptionChoice<VerticalAlign>] = &[
-    CaptionChoice {
-        value: VerticalAlign::Top,
-        key: "top",
-        label: "Top",
-        icon: Some(CaptionChoiceIcon {
-            gtk: "valign-start-symbolic",
-            qt: "align-vertical-top",
-        }),
-    },
-    CaptionChoice {
-        value: VerticalAlign::Middle,
-        key: "middle",
-        label: "Middle",
-        icon: Some(CaptionChoiceIcon {
-            gtk: "valign-center-symbolic",
-            qt: "align-vertical-center",
-        }),
-    },
-    CaptionChoice {
-        value: VerticalAlign::Bottom,
-        key: "bottom",
-        label: "Bottom",
-        icon: Some(CaptionChoiceIcon {
-            gtk: "valign-end-symbolic",
-            qt: "align-vertical-bottom",
-        }),
-    },
-];
-
-pub const FONTS: &[CaptionChoice<CaptionFont>] = &[
-    CaptionChoice {
-        value: CaptionFont::Roboto,
-        key: "roboto",
-        label: "Roboto",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionFont::MonospaceSerif,
-        key: "monospace_serif",
-        label: "Monospace Serif",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionFont::Serif,
-        key: "serif",
-        label: "Serif",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionFont::MonospaceSans,
-        key: "monospace_sans",
-        label: "Monospace Sans",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionFont::Casual,
-        key: "casual",
-        label: "Casual",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionFont::Cursive,
-        key: "cursive",
-        label: "Cursive",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionFont::SmallCapitals,
-        key: "small_capitals",
-        label: "Small Capitals",
-        icon: None,
-    },
-];
-
-pub const WRITING_DIRECTIONS: &[CaptionChoice<CaptionWritingDirection>] = &[
-    CaptionChoice {
-        value: CaptionWritingDirection::Horizontal,
-        key: "horizontal",
-        label: "Horizontal",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionWritingDirection::VerticalRightToLeft,
-        key: "vertical_right_to_left",
-        label: "Vertical RTL",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionWritingDirection::VerticalLeftToRight,
-        key: "vertical_left_to_right",
-        label: "Vertical LTR",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionWritingDirection::RotatedLeftToRight,
-        key: "rotated_left_to_right",
-        label: "Rotated LTR",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionWritingDirection::RotatedRightToLeft,
-        key: "rotated_right_to_left",
-        label: "Rotated RTL",
-        icon: None,
-    },
-];
-
-pub const EDGE_STYLES: &[CaptionChoice<CaptionEdgeStyle>] = &[
-    CaptionChoice {
-        value: CaptionEdgeStyle::None,
-        key: "none",
-        label: "None",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionEdgeStyle::HardShadow,
-        key: "hard_shadow",
-        label: "Hard shadow",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionEdgeStyle::Bevel,
-        key: "bevel",
-        label: "Bevel",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionEdgeStyle::Glow,
-        key: "glow",
-        label: "Glow / outline",
-        icon: None,
-    },
-    CaptionChoice {
-        value: CaptionEdgeStyle::SoftShadow,
-        key: "soft_shadow",
-        label: "Soft shadow",
-        icon: None,
-    },
-];
-
-pub const EDIT_COMMIT: &str = "caption";
+pub fn appearance_section(caption: &CaptionItem) -> InspectorSection {
+    let mut section = InspectorSection::default();
+    section.add(number("/font_scale", "Font size", caption.font_scale, 75, 300));
+    section.add(selector(
+        "/font",
+        "Font",
+        caption.font,
+        &[
+            (CaptionFont::Roboto, "roboto", "Roboto", None),
+            (CaptionFont::MonospaceSerif, "monospace_serif", "Monospace Serif", None),
+            (CaptionFont::Serif, "serif", "Serif", None),
+            (CaptionFont::MonospaceSans, "monospace_sans", "Monospace Sans", None),
+            (CaptionFont::Casual, "casual", "Casual", None),
+            (CaptionFont::Cursive, "cursive", "Cursive", None),
+            (CaptionFont::SmallCapitals, "small_capitals", "Small Capitals", None),
+        ],
+    ));
+    section.add(selector(
+        "/edge_style",
+        "Edge",
+        caption.edge_style,
+        &[
+            (CaptionEdgeStyle::None, "none", "None", None),
+            (CaptionEdgeStyle::HardShadow, "hard_shadow", "Hard shadow", None),
+            (CaptionEdgeStyle::Bevel, "bevel", "Bevel", None),
+            (CaptionEdgeStyle::Glow, "glow", "Glow / outline", None),
+            (CaptionEdgeStyle::SoftShadow, "soft_shadow", "Soft shadow", None),
+        ],
+    ));
+    section.add(color("/text_color", "Text color", caption.text_color));
+    section.add(color("/background_color", "Background", caption.background_color));
+    section.add(color("/edge_color", "Edge color", caption.edge_color));
+    section.set_sensitive(caption.styling_enabled);
+    section
+}
 
 impl InspectorController {
     pub(crate) fn set_caption_control_value(
@@ -408,7 +213,7 @@ impl InspectorController {
             };
             if values
                 .iter()
-                .any(|value| !value.is_finite() || !(0.0..=f64::from(u8::MAX)).contains(value))
+                .any(|v| !v.is_finite() || !(0.0..=f64::from(u8::MAX)).contains(v))
             {
                 return Err("caption color components must be between 0 and 255".into());
             }

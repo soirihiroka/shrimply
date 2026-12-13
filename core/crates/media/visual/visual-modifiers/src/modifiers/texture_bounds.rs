@@ -7,9 +7,10 @@ use shrimply_property_model::{TextureAddressMode, VisualEdges, timeline_value::*
 use super::preview::{self, BoundsEdges, Handle};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TextureBoundsModifier {
     pub edges: VisualEdges,
-    #[serde(default, deserialize_with = "deserialize_timeline_value")]
+    #[serde(deserialize_with = "deserialize_timeline_value")]
     pub address_mode: TimelineValue<TextureAddressMode>,
 }
 

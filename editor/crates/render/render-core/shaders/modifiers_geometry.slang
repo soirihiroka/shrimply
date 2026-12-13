@@ -3,7 +3,7 @@ import color;
 import common;
 import math;
 
-uint sample_clamped(uint *input, uint w, uint h, float x, float y) {
+uint sample_clamped(StructuredBuffer<uint> input, uint w, uint h, float x, float y) {
   uint sx = uint(clamp(rust_round(x), 0.0f, float(w > 0u ? w - 1u : 0u)));
   uint sy = uint(clamp(rust_round(y), 0.0f, float(h > 0u ? h - 1u : 0u)));
   return input[sy * w + sx];
@@ -14,8 +14,8 @@ float2 center_px(uint w, uint h, Vec2 c) {
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void bulge_pinch(uniform uint *input, uniform uint w, uniform uint h,
-                 uniform uint *out, uniform BufferIndex out_len,
+void bulge_pinch(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+                 RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
                  uniform BulgePinchParams params, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
@@ -31,8 +31,8 @@ void bulge_pinch(uniform uint *input, uniform uint w, uniform uint h,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void displacement_map(uniform uint *input, uniform uint w, uniform uint h,
-                      uniform uint *out, uniform BufferIndex out_len,
+void displacement_map(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+                      RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
                       uniform float amount, uniform float scale, uniform float phase,
                       uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
@@ -44,8 +44,8 @@ void displacement_map(uniform uint *input, uniform uint w, uniform uint h,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void fisheye(uniform uint *input, uniform uint width, uniform uint height,
-             uniform uint *out, uniform BufferIndex out_len, uniform float intensity,
+void fisheye(StructuredBuffer<uint> input, uniform uint width, uniform uint height,
+             RWStructuredBuffer<uint> out, uniform BufferIndex out_len, uniform float intensity,
              uniform Vec2 center_value, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
@@ -59,8 +59,8 @@ void fisheye(uniform uint *input, uniform uint width, uniform uint height,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void kaleidoscope(uniform uint *input, uniform uint w, uniform uint h,
-                  uniform uint *out, uniform BufferIndex out_len,
+void kaleidoscope(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+                  RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
                   uniform KaleidoscopeParams params, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
@@ -74,8 +74,8 @@ void kaleidoscope(uniform uint *input, uniform uint w, uniform uint h,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void lens_distortion(uniform uint *input, uniform uint w, uniform uint h,
-                     uniform uint *out, uniform BufferIndex out_len,
+void lens_distortion(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+                     RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
                      uniform float distortion, uniform Vec2 center,
                      uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
@@ -88,8 +88,8 @@ void lens_distortion(uniform uint *input, uniform uint w, uniform uint h,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void mirror(uniform uint *input, uniform uint w, uniform uint h,
-            uniform uint *out, uniform BufferIndex out_len, uniform uint horizontal,
+void mirror(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+            RWStructuredBuffer<uint> out, uniform BufferIndex out_len, uniform uint horizontal,
             uniform uint vertical, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
@@ -98,8 +98,8 @@ void mirror(uniform uint *input, uniform uint w, uniform uint h,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void pixelate_mosaic(uniform uint *input, uniform uint width, uniform uint height,
-                     uniform uint *out, uniform BufferIndex out_len,
+void pixelate_mosaic(StructuredBuffer<uint> input, uniform uint width, uniform uint height,
+                     RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
                      uniform uint block_width, uniform uint block_height,
                      uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
@@ -109,8 +109,8 @@ void pixelate_mosaic(uniform uint *input, uniform uint width, uniform uint heigh
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void twirl(uniform uint *input, uniform uint w, uniform uint h,
-           uniform uint *out, uniform BufferIndex out_len,
+void twirl(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+           RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
            uniform TwirlParams params, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
@@ -125,8 +125,8 @@ void twirl(uniform uint *input, uniform uint w, uniform uint h,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void wave_ripple(uniform uint *input, uniform uint w, uniform uint h,
-                 uniform uint *out, uniform BufferIndex out_len,
+void wave_ripple(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+                 RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
                  uniform WaveRippleParams params, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
@@ -137,8 +137,9 @@ void wave_ripple(uniform uint *input, uniform uint w, uniform uint h,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void corner_pin(uniform CornerPinParams params, uniform uint *out,
-                uniform BufferIndex out_len, uint3 id : SV_DispatchThreadID) {
+void corner_pin(StructuredBuffer<uint> input, uniform CornerPinParams params,
+                RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
+                uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
   float2 extent = float2(params.width > 0u ? params.width - 1u : 0u,
@@ -161,6 +162,6 @@ void corner_pin(uniform CornerPinParams params, uniform uint *out,
     }
     source = clamp(lerp(bilinear, projective, clamp(params.perspective, 0.0f, 1.0f)), float2(0.0f), float2(1.0f));
   }
-  out[i] = sample_bilinear_rgba((uint *)params.input, params.width, params.height,
+  out[i] = sample_bilinear_rgba(input, params.width, params.height,
                                 source.x * extent.x, source.y * extent.y);
 }

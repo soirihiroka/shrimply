@@ -79,16 +79,10 @@ impl Context<'_> {
 pub(crate) fn configuration_builtin(
     operation: ebi_core::code::values::Native,
 ) -> crate::prelude::Builtin {
-    use crate::prelude::{Builtin, parameter};
-    let (parameters, result) = operation.signature();
-    Builtin::pure(
+    crate::prelude::op_builtin(
         operation.name(),
         operation.documentation(),
-        parameters
-            .into_iter()
-            .map(|(name, ty, required)| parameter(name, ty, required))
-            .collect(),
-        result,
+        operation.signature(),
         configuration,
     )
     .with_check(|builtin, actuals| {
@@ -194,7 +188,11 @@ pub(crate) fn range(
     context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
-    let (end, start, step) = (a.usize("end")?, a.usize_or("start", 0)?, a.usize_or("step", 1)?);
+    let (end, start, step) = (
+        a.usize("end")?,
+        a.usize_or("start", 0)?,
+        a.usize_or("step", 1)?,
+    );
     let count = math::range_count(start, end, step)?;
     if count > context.limits.max_iterations {
         return Err(format!(
@@ -235,9 +233,12 @@ pub(crate) fn keys(
 ) -> Result<Value, String> {
     let keys: Vec<String> = match Args::new(args).req("value")? {
         Value::Dict(values) => values.keys().cloned().collect(),
-        Value::Data(values) if values.is_object() => {
-            values.as_object().expect("object").keys().cloned().collect()
-        }
+        Value::Data(values) if values.is_object() => values
+            .as_object()
+            .expect("object")
+            .keys()
+            .cloned()
+            .collect(),
         _ => return Err("keys requires Dict or object Data".into()),
     };
     Ok(Value::List(List::typed(
@@ -477,7 +478,12 @@ pub(crate) fn make_element_with_geometry(
     }
     let fill = match a.get("fill") {
         Some(value) => Paint::from_value(value)?,
-        None => Color::parse(if name == "Box" { "transparent" } else { "light1" })?.into(),
+        None => Color::parse(if name == "Box" {
+            "transparent"
+        } else {
+            "light1"
+        })?
+        .into(),
     };
     let opacity = number(args, "opacity", 1.into())?;
     if !(Fraction::from(0)..=Fraction::from(1)).contains(&opacity) {
@@ -486,18 +492,36 @@ pub(crate) fn make_element_with_geometry(
     let default_align = if group { Align::Start } else { Align::Center };
     let mut layout = Layout {
         text: text::Layout {
-            cursors: a.get("cursors").map(text::Cursor::list).transpose()?.unwrap_or_default(),
-            white_space: a.opt_str("white_space")?.map(text::WhiteSpace::parse).transpose()?,
-            overflow_wrap: a.opt_str("overflow_wrap")?.map(text::OverflowWrap::parse).transpose()?,
+            cursors: a
+                .get("cursors")
+                .map(text::Cursor::list)
+                .transpose()?
+                .unwrap_or_default(),
+            white_space: a
+                .opt_str("white_space")?
+                .map(text::WhiteSpace::parse)
+                .transpose()?,
+            overflow_wrap: a
+                .opt_str("overflow_wrap")?
+                .map(text::OverflowWrap::parse)
+                .transpose()?,
             ..Default::default()
         },
         x_align: a.enum_or("x_align", default_align)?,
         y_align: a.enum_or("y_align", default_align)?,
-        position_mode: a.parsed("position_mode", PositionMode::default(), PositionMode::parse)?,
+        position_mode: a.parsed(
+            "position_mode",
+            PositionMode::default(),
+            PositionMode::parse,
+        )?,
         direction: match a.opt_str("flex_direction")? {
             Some("row") => Some(Direction::Row),
             Some("column") => Some(Direction::Column),
-            Some(other) => return Err(format!("unknown flex_direction {other:?}; use row or column")),
+            Some(other) => {
+                return Err(format!(
+                    "unknown flex_direction {other:?}; use row or column"
+                ));
+            }
             None => (name == "Box").then_some(Direction::Column),
         },
         flex: args.contains_key("flex_direction"),
@@ -507,13 +531,21 @@ pub(crate) fn make_element_with_geometry(
         gap: number(args, "gap", 0.into())?,
         padding: number(args, "padding", 0.into())?,
         corner_style: a.parsed("corner_style", CornerStyle::default(), CornerStyle::parse)?,
-        material: a.get("material").map(Material::from_value).transpose()?.map(Arc::new),
+        material: a
+            .get("material")
+            .map(Material::from_value)
+            .transpose()?
+            .map(Arc::new),
         effects: a.get("effects").map(effect::list).transpose()?.flatten(),
         justify: a.enum_or("justify", Justify::Start)?,
         align: a.enum_or("align", Align::Start)?,
         wrap: a.bool_or("wrap", false)?,
         stroke_style: paint::StrokeStyle::from_values(a.get("cap"), a.get("join"))?,
-        width: if name == "Path" { None } else { a.opt_number("width")? },
+        width: if name == "Path" {
+            None
+        } else {
+            a.opt_number("width")?
+        },
         height: a.opt_number("height")?,
         ..Default::default()
     };
@@ -547,7 +579,11 @@ pub(crate) fn make_element_with_geometry(
     let border_width = number(
         args,
         "border_width",
-        if args.contains_key("border_color") { 1.into() } else { 0.into() },
+        if args.contains_key("border_color") {
+            1.into()
+        } else {
+            0.into()
+        },
     )?;
     if !math::finite(&border_width) || border_width < 0.into() {
         return Err("border_width must be finite and nonnegative".into());
@@ -736,8 +772,8 @@ pub(crate) fn timecode(
             rate,
         )?));
     }
-    let frame = math::integer_i64(a.number("frame")?.value)
-        .ok_or("timecode frame is out of range")?;
+    let frame =
+        math::integer_i64(a.number("frame")?.value).ok_or("timecode frame is out of range")?;
     let value = temporal::smpte_timecode(frame, rate, a.bool_or("drop_frame", false)?)
         .ok_or("timecode requires a nonnegative frame and positive rate in range")?;
     if name == "timecode" {

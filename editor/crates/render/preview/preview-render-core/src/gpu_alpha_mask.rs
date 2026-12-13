@@ -10,7 +10,8 @@ pub(super) fn video(
     mask_size: (u32, u32),
     submissions: &mut Vec<Submission>,
 ) -> Result<Buffer, String> {
-    let (count, output_count, output) = super::effects::alloc_rgba(renderer, input_size, "Video mask")?;
+    let (count, output_count, output) =
+        super::effects::alloc_rgba(renderer, input_size, "Video mask")?;
     let mut args = renderer.arguments("alpha_mask")?;
     args.set("input", &input.address().to_ne_bytes())?
         .set("output", &output.address().to_ne_bytes())?
@@ -130,14 +131,26 @@ fn dispatch(
     args.set("input", &input.address().to_ne_bytes())?
         .set("output", &output.address().to_ne_bytes())?
         .set("output_count", &output_count.to_ne_bytes())?
-        .set("params.base", &base.as_ref().map_or(0, Buffer::address).to_ne_bytes())?
+        .set(
+            "params.base",
+            &base.as_ref().map_or(0, Buffer::address).to_ne_bytes(),
+        )?
         .set("params.input_width", &size.0.to_ne_bytes())?
         .set_matrix3("params.canvas_to_local", canvas_to_local)?
         .set("params.local_width", &local_size.x.to_ne_bytes())?
         .set("params.local_height", &local_size.y.to_ne_bytes())?
-        .set("params.center", mask.center.to_array().map(f32::to_ne_bytes).as_flattened())?
-        .set("params.size", mask.size.to_array().map(f32::to_ne_bytes).as_flattened())?
-        .set("params.rotation_degrees", &mask.rotation_degrees.to_ne_bytes())?
+        .set(
+            "params.center",
+            mask.center.to_array().map(f32::to_ne_bytes).as_flattened(),
+        )?
+        .set(
+            "params.size",
+            mask.size.to_array().map(f32::to_ne_bytes).as_flattened(),
+        )?
+        .set(
+            "params.rotation_degrees",
+            &mask.rotation_degrees.to_ne_bytes(),
+        )?
         .set("params.feather", &mask.feather.to_ne_bytes())?
         .set("params.rounding", &mask.rounding.to_ne_bytes())?
         .set("params.shape", &(mask.shape as u32).to_ne_bytes())?

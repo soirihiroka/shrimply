@@ -38,7 +38,11 @@ fn project(edits: &[Projection], offset: usize, after: bool) -> usize {
 
 impl DisplayText {
     pub fn inlay_color(dark: bool) -> [u8; 3] {
-        if dark { [183, 183, 190] } else { [100, 100, 105] }
+        if dark {
+            [183, 183, 190]
+        } else {
+            [100, 100, 105]
+        }
     }
 
     fn preceding_edit(&self, offset: usize) -> Option<&Projection> {
@@ -47,7 +51,10 @@ impl DisplayText {
     }
 
     pub(super) fn inlay_type(&self, offset: usize) -> Option<&Type> {
-        self.preceding_edit(offset).filter(|e| e.display.contains(&offset))?.ty.as_ref()
+        self.preceding_edit(offset)
+            .filter(|e| e.display.contains(&offset))?
+            .ty
+            .as_ref()
     }
 
     pub(super) fn glyph_source_offset(&self, offset: usize) -> Option<usize> {
@@ -58,11 +65,17 @@ impl DisplayText {
 
     pub fn source_offset(&self, offset: usize) -> usize {
         self.preceding_edit(offset).map_or(offset, |e| {
-            if offset < e.display.end { e.source.start } else { e.source.end + offset - e.display.end }
+            if offset < e.display.end {
+                e.source.start
+            } else {
+                e.source.end + offset - e.display.end
+            }
         })
     }
 
-    pub fn offset(&self, offset: usize, after: bool) -> usize { project(&self.edits, offset, after) }
+    pub fn offset(&self, offset: usize, after: bool) -> usize {
+        project(&self.edits, offset, after)
+    }
 
     pub fn range(&self, source: Range<usize>) -> Range<usize> {
         if source.is_empty() {
@@ -80,31 +93,50 @@ impl EditorBuffer {
             let _ = self.presentation();
             let (recovery, _) = self.parsed.as_ref().expect("editor syntax");
             let source = &self.text.source;
-            let highlights = &self.presentation.as_ref().expect("editor presentation").highlights;
+            let highlights = &self
+                .presentation
+                .as_ref()
+                .expect("editor presentation")
+                .highlights;
             const ENTRY: &str = "editor.ebi";
-            let (mut engine, mut sources) = (Engine::new(Default::default()), MemorySources::default());
+            let (mut engine, mut sources) =
+                (Engine::new(Default::default()), MemorySources::default());
             sources.insert(ENTRY, source);
             let checked = engine
                 .lint(ENTRY, &sources)
                 .or_else(|diagnostic| {
                     let end = recovery_prefix(recovery, &diagnostic, ENTRY);
-                    if end == 0 { return Err(diagnostic); }
+                    if end == 0 {
+                        return Err(diagnostic);
+                    }
                     sources.insert(ENTRY, &source[..end]);
                     engine.lint(ENTRY, &sources)
                 })
                 .ok()
                 .and_then(|mut report| report.modules.remove(ENTRY));
-            let (mut visual, mut prev, mut src_u16, mut disp_u16) = (String::with_capacity(source.len()), 0, 0, 0);
+            let (mut visual, mut prev, mut src_u16, mut disp_u16) =
+                (String::with_capacity(source.len()), 0, 0, 0);
             let (mut projections, mut bytes, mut styled) = (vec![], vec![], vec![]);
-            let mut edits: Vec<_> = self.folds.iter().cloned().map(|r| (r, " …".into(), None)).collect();
+            let mut edits: Vec<_> = self
+                .folds
+                .iter()
+                .cloned()
+                .map(|r| (r, " …".into(), None))
+                .collect();
             if let Some(module) = &checked {
                 for (span, ty) in inferred_bindings(&module.ast, &module.checked) {
-                    edits.push((span.end..span.end, format!(": {}", type_display::compact(&module.checked, ty)), Some(ty.clone())));
+                    edits.push((
+                        span.end..span.end,
+                        format!(": {}", type_display::compact(&module.checked, ty)),
+                        Some(ty.clone()),
+                    ));
                 }
             }
             edits.sort_by_key(|(r, _, _)| (r.start, Reverse(r.end)));
             for (range, label, ty) in edits {
-                if range.start < prev { continue; }
+                if range.start < prev {
+                    continue;
+                }
                 let chunk = &source[prev..range.start];
                 visual.push_str(chunk);
                 let chunk_u16 = chunk.encode_utf16().count();
@@ -113,11 +145,26 @@ impl EditorBuffer {
                 let start = visual.len();
                 visual.push_str(&label);
                 let end = visual.len();
-                styled.push(Highlight { start, end, kind: "inlay".into() });
+                styled.push(Highlight {
+                    start,
+                    end,
+                    kind: "inlay".into(),
+                });
                 prev = range.end;
-                let (hidden, inserted) = (source[range.clone()].encode_utf16().count(), label.encode_utf16().count());
-                bytes.push(Projection { source: range, display: start..end, ty: None });
-                projections.push(Projection { source: src_u16..src_u16 + hidden, display: disp_u16..disp_u16 + inserted, ty });
+                let (hidden, inserted) = (
+                    source[range.clone()].encode_utf16().count(),
+                    label.encode_utf16().count(),
+                );
+                bytes.push(Projection {
+                    source: range,
+                    display: start..end,
+                    ty: None,
+                });
+                projections.push(Projection {
+                    source: src_u16..src_u16 + hidden,
+                    display: disp_u16..disp_u16 + inserted,
+                    ty,
+                });
                 src_u16 += hidden;
                 disp_u16 += inserted;
             }

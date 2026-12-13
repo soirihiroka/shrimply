@@ -2,11 +2,12 @@
 use super::video::ebi_inspection::{Inspection, Node, Source};
 use crate::{
     ControlKind, InspectorControl, InspectorController, InspectorSection, InspectorTarget,
-    NumberSpec, VideoCard,
+    NumberSpec, VideoCard, present,
 };
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{
-    Color, ItemAddress, ProjectSources, VideoItem, VideoItemContent,
+    Color, DynamicControl, ItemAddress, ManimParameterValue, ProjectSources, VideoItem,
+    VideoItemContent,
 };
 use shrimply_visual_core::ebi::{Viewport, reflection as source};
 #[cfg(not(target_arch = "wasm32"))]
@@ -415,31 +416,53 @@ fn message(text: &str) -> InspectorControl {
 }
 fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
     let path = format!("{PARAMETER_PATH_PREFIX}{}", input.key);
-    let base = |kind| {
-        InspectorControl::new(kind, path.clone(), &input.label)
-            .tooltip(format!(
-                "{}\n{}\n{}:{}",
-                input.key, input.ty, input.source, input.span.line
-            ))
-            .immediate_commit(COMMIT)
+    let tooltip = format!(
+        "{}\n{}\n{}:{}",
+        input.key, input.ty, input.source, input.span.line
+    );
+    let emit = |ctrl: DynamicControl, value: ManimParameterValue| {
+        present::dynamic_control(path.clone(), &input.label, &ctrl, &value, COMMIT)
+            .expect("matched dynamic control")
+            .tooltip(tooltip.clone())
+    };
+    let text_fallback = |value: &source::Value| -> Result<InspectorControl, String> {
+        let json = source::to_json(value)?;
+        let text = json
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| json.to_string());
+        Ok(emit(
+            DynamicControl::Text,
+            ManimParameterValue::String(text),
+        ))
     };
     if matches!(input.ty.as_ref(), source::Type::Union(_)) {
-        return Ok(base(ControlKind::Text).value(
-            serde_json::to_string(&source::to_json(&input.value)?)
-                .map_err(|error| error.to_string())?,
+        return Ok(emit(
+            DynamicControl::Text,
+            ManimParameterValue::String(
+                serde_json::to_string(&source::to_json(&input.value)?)
+                    .map_err(|error| error.to_string())?,
+            ),
         ));
     }
     Ok(match &input.value {
-        source::Value::Color(color) => base(ControlKind::Color).components(
-            color
-                .0
-                .to_array()
-                .iter()
-                .map(|v| source::math::to_f64(*v).map(|v| (v * 255.).round().to_string()))
-                .collect::<Result<Vec<_>, _>>()?,
+        source::Value::Color(color) => {
+            let [r, g, b, a] = color.0.to_array();
+            let ch =
+                |v| source::math::to_f64(v).map(|v| (v * 255.).round().clamp(0.0, 255.0) as u8);
+            emit(
+                DynamicControl::Color { alpha: true },
+                ManimParameterValue::Color(Color::new(ch(r)?, ch(g)?, ch(b)?, ch(a)?)),
+            )
+        }
+        source::Value::Bool(value) => emit(
+            DynamicControl::Boolean,
+            ManimParameterValue::Boolean(*value),
         ),
-        source::Value::Bool(value) => base(ControlKind::Boolean).value(value.to_string()),
-        source::Value::String(value) => base(ControlKind::Text).value(value.to_string()),
+        source::Value::String(value) => emit(
+            DynamicControl::Text,
+            ManimParameterValue::String(value.to_string()),
+        ),
         source::Value::Number(value) => {
             let (display, suffix) = value.display_parts()?;
             let spec = match input.ty.as_ref() {
@@ -479,13 +502,21 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
                     })
                 },
             );
-            numeric_control(base, display, &input.value, spec)?
+            numeric_control(&emit, &text_fallback, display, &input.value, spec)?
         }
-        source::Value::Fraction(value) => {
-            numeric_control(base, *value, &input.value, Some(fraction_spec("")))?
-        }
-        _ => base(ControlKind::Text).value(
-            serde_json::to_string(&source::to_json(&input.value)?).map_err(|e| e.to_string())?,
+        source::Value::Fraction(value) => numeric_control(
+            &emit,
+            &text_fallback,
+            *value,
+            &input.value,
+            Some(fraction_spec("")),
+        )?,
+        _ => emit(
+            DynamicControl::Text,
+            ManimParameterValue::String(
+                serde_json::to_string(&source::to_json(&input.value)?)
+                    .map_err(|e| e.to_string())?,
+            ),
         ),
     })
 }
@@ -500,27 +531,26 @@ fn fraction_spec(unit: &'static str) -> NumberSpec {
 }
 
 fn numeric_control(
-    base: impl Fn(ControlKind) -> InspectorControl,
+    emit: &impl Fn(DynamicControl, ManimParameterValue) -> InspectorControl,
+    text_fallback: &impl Fn(&source::Value) -> Result<InspectorControl, String>,
     value: panko_core::Fraction,
     original: &source::Value,
     spec: Option<NumberSpec>,
 ) -> Result<InspectorControl, String> {
     let text = value.to_string();
-    let (numerator, denominator) = text.split_once('/').unwrap_or((&text, "1"));
+    let (num_s, den_s) = text.split_once('/').unwrap_or((&text, "1"));
     if let Some(spec) = spec
-        && numerator.parse::<i64>().is_ok()
-        && denominator.parse::<i64>().is_ok()
+        && let (Ok(numerator), Ok(denominator)) = (num_s.parse::<i64>(), den_s.parse::<i64>())
     {
-        Ok(base(ControlKind::Fraction)
-            .components(vec![numerator.into(), denominator.into()])
-            .suffix(spec.unit)
-            .number(spec))
+        Ok(emit(
+            DynamicControl::Fraction,
+            ManimParameterValue::Fraction {
+                numerator,
+                denominator,
+            },
+        )
+        .number(spec))
     } else {
-        let json = source::to_json(original)?;
-        Ok(base(ControlKind::Text).value(
-            json.as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| json.to_string()),
-        ))
+        text_fallback(original)
     }
 }

@@ -293,7 +293,10 @@ fn draw_caption(
         canvas.fill(&path, color, FillRule::NonZero);
         canvas.restore();
         for line in layout.paragraph.lines() {
-            for PositionedLayoutItem::GlyphRun(run) in line.items() {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
                 let Some(underline) = &run.style().underline else {
                     continue;
                 };
@@ -382,10 +385,7 @@ fn caption_position(
         }
     };
     let min = preview_rect.min + Vec2::splat(margin);
-    let max = (preview_rect.max
-        - Vec2::splat(margin)
-        - vec2(0.0, bottom_inset.max(0.0))
-        - size)
-        .max(min);
+    let max =
+        (preview_rect.max - Vec2::splat(margin) - vec2(0.0, bottom_inset.max(0.0)) - size).max(min);
     vec2(x, y).clamp(min, max)
 }

@@ -1,14 +1,14 @@
 use panko::Vec2;
 use shrimply_preview_provider_nori::{
-    Cursor, Modifiers, PointerButton, PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext,
+    Cursor, Modifiers, PointerButton, PreviewBuilder, PreviewCanvas, PreviewContext,
     PreviewEditSink, PreviewFacetKey, PreviewItemGeometry, PreviewProvider, PreviewResponse,
-    PreviewTarget, Rect, draw_control_rect, hit_keypoint, selection_color,
+    PreviewTarget, Rect, hit_keypoint,
 };
 
 use super::super::TextItem;
 use super::{
-    DragPreview, SHADOW_CONTROL_COLOR, apply_shadow_drag, dispatch_pointer, draw_shadow_control,
-    edit_outcome, editable, screen_map, screen_to_local, shadow_offset, target_mut,
+    AppearanceControls, DragPreview, DragProvider, SHADOW_CONTROL_COLOR, decorated_bounds,
+    edit_outcome, screen_map, screen_to_local, shadow_offset, target_mut,
 };
 
 pub const APPEARANCE_FACET: PreviewFacetKey = PreviewFacetKey::new("text.appearance");
@@ -55,7 +55,7 @@ pub(super) fn bounds(
         rotation_degrees,
         builder.resolve(&text.shadow_distance),
     );
-    let bounds = super::math::decorated_bounds(
+    let bounds = decorated_bounds(
         content,
         builder.resolve(&text.outline_width),
         offset,
@@ -72,32 +72,27 @@ pub fn provider(
     geometry: PreviewItemGeometry,
     builder: &impl PreviewBuilder,
 ) -> Box<dyn PreviewProvider> {
-    Box::new(TextAppearanceHandler {
+    Box::new(DragProvider(TextAppearanceHandler {
         target,
         snapshot: text.clone(),
         geometry,
-        outline_width: builder.resolve(&text.outline_width).max(0.0),
-        shadow_distance: builder.resolve(&text.shadow_distance).max(0.0),
-        shadow_direction_degrees: builder.resolve(&text.shadow_direction_degrees),
-        shadow_width: builder.resolve(&text.shadow_width).max(0.0),
-        shadow_blur: builder.resolve(&text.shadow_blur).max(0.0),
-        distance_editable: editable(&text.shadow_distance),
-        direction_editable: editable(&text.shadow_direction_degrees),
+        appearance: AppearanceControls::resolve(
+            &text.outline_width,
+            &text.shadow_distance,
+            &text.shadow_direction_degrees,
+            &text.shadow_width,
+            &text.shadow_blur,
+            builder,
+        ),
         drag: None,
-    })
+    }))
 }
 
 struct TextAppearanceHandler {
     target: PreviewTarget,
     snapshot: TextItem,
     geometry: PreviewItemGeometry,
-    outline_width: f32,
-    shadow_distance: f32,
-    shadow_direction_degrees: f32,
-    shadow_width: f32,
-    shadow_blur: f32,
-    distance_editable: bool,
-    direction_editable: bool,
+    appearance: AppearanceControls,
     drag: Option<bool>,
 }
 
@@ -106,22 +101,28 @@ impl TextAppearanceHandler {
         Rect::from_min_size(-self.geometry.anchor_offset, self.geometry.source_size)
     }
 
-    fn shadow_offset(&self) -> Vec2 {
-        shadow_offset(
-            self.shadow_direction_degrees,
-            self.geometry.transform.rotation_degrees,
-            self.shadow_distance,
-        )
-    }
-
     fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> bool {
-        let handle = screen_map(self.geometry, context)
-            .transform_point2(self.content_bounds().center() + self.shadow_offset());
-        (self.distance_editable || self.direction_editable) && hit_keypoint(point, handle)
+        let offset = self
+            .appearance
+            .shadow_offset(self.geometry.transform.rotation_degrees);
+        let handle =
+            screen_map(self.geometry, context).transform_point2(self.content_bounds().center() + offset);
+        self.appearance.shadow_editable() && hit_keypoint(point, handle)
     }
 }
 
 impl DragPreview for TextAppearanceHandler {
+    fn draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
+        self.appearance.draw(
+            painter,
+            screen_map(self.geometry, context),
+            self.content_bounds(),
+            self.geometry.transform.rotation_degrees,
+            SHADOW_CONTROL_COLOR,
+            false,
+        );
+    }
+
     fn hover(
         &mut self,
         point: Vec2,
@@ -160,15 +161,11 @@ impl DragPreview for TextAppearanceHandler {
         };
         let time = edits.keyframe_time();
         let text = target_mut::<TextItem>(edits, self.target);
-        let changed = apply_shadow_drag(
+        let changed = self.appearance.drag_shadow(
             local - self.content_bounds().center(),
             self.geometry.transform.rotation_degrees,
-            self.distance_editable,
-            self.direction_editable,
             &mut text.shadow_distance,
             &mut text.shadow_direction_degrees,
-            &mut self.shadow_distance,
-            &mut self.shadow_direction_degrees,
             time,
             false,
         );
@@ -179,52 +176,14 @@ impl DragPreview for TextAppearanceHandler {
     }
 
     fn end(&mut self, _point: Vec2, _context: &dyn PreviewContext) -> PreviewResponse {
-        PreviewResponse::edited(edit_outcome(
-            self.drag.take().is_some_and(|changed| changed),
-            true,
-        ))
+        PreviewResponse::edited(edit_outcome(self.drag.take().unwrap_or(false), true))
     }
 
     fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse {
-        let changed = self.drag.take().is_some_and(|changed| changed);
+        let changed = self.drag.take().unwrap_or(false);
         if changed {
             *target_mut::<TextItem>(edits, self.target) = self.snapshot.clone();
         }
         PreviewResponse::edited(edit_outcome(changed, false))
-    }
-}
-
-impl PreviewProvider for TextAppearanceHandler {
-    fn on_draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
-        let map = screen_map(self.geometry, context);
-        let content_bounds = self.content_bounds();
-        let outline = Vec2::splat(self.outline_width);
-        draw_control_rect(
-            painter,
-            map,
-            Rect {
-                min: content_bounds.min - outline,
-                max: content_bounds.max + outline,
-            },
-            selection_color(),
-        );
-        draw_shadow_control(
-            painter,
-            map,
-            content_bounds,
-            self.shadow_offset(),
-            self.shadow_width + self.shadow_blur,
-            SHADOW_CONTROL_COLOR,
-            false,
-        );
-    }
-
-    fn on_pointer(
-        &mut self,
-        event: PointerEvent<'_>,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> PreviewResponse {
-        dispatch_pointer(self, event, context, edits)
     }
 }

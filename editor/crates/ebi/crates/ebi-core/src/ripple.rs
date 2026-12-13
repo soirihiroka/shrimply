@@ -50,14 +50,22 @@ impl Ripple {
     }
 
     pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
-        Self::read(value.fields().map_err(|_| "ripple effect requires its settings")?)
+        Self::read(
+            value
+                .fields()
+                .map_err(|_| "ripple effect requires its settings")?,
+        )
     }
 
     fn read(fields: &OrdMap<String, Value>) -> Result<Self, String> {
         let tint = match fields.get("tint") {
             Some(Value::Color(color)) if color.has_valid_channels() => color.clone(),
             Some(_) => return Err("ripple tint requires a valid Color".into()),
-            None => Color(Color::parse("blue2")?.0.with_alpha(Fraction::new(176u64, 255u64))),
+            None => Color(
+                Color::parse("blue2")?
+                    .0
+                    .with_alpha(Fraction::new(176u64, 255u64)),
+            ),
         };
         let origin = match fields.get("origin") {
             Some(value) => {
@@ -65,7 +73,10 @@ impl Ripple {
                 if values.len() != 2 {
                     return Err("ripple origin requires two Numbers in [0, 1]".into());
                 }
-                [normalized(&values[0], "origin")?, normalized(&values[1], "origin")?]
+                [
+                    normalized(&values[0], "origin")?,
+                    normalized(&values[1], "origin")?,
+                ]
             }
             None => [Fraction::new(1u64, 2u64); 2],
         };
@@ -75,14 +86,19 @@ impl Ripple {
             origin,
             grain: norm_or("grain", 1.into())?,
             phase: norm_or("phase", 0.into())?,
-            elapsed: fields.get("elapsed").map_or(Ok(0.into()), |v| Ok(v.number()?.value))?,
+            elapsed: fields
+                .get("elapsed")
+                .map_or(Ok(0.into()), |v| Ok(v.number()?.value))?,
         })
     }
 }
 
 fn normalized(value: &Value, field: &str) -> Result<Fraction, String> {
     let n = value.number()?;
-    if n.unit != Unit::Number || !math::finite(&n.value) || !(0.into()..=1.into()).contains(&n.value) {
+    if n.unit != Unit::Number
+        || !math::finite(&n.value)
+        || !(0.into()..=1.into()).contains(&n.value)
+    {
         return Err(format!("ripple {field} requires Numbers in [0, 1]"));
     }
     Ok(n.value)
@@ -109,6 +125,9 @@ pub(crate) fn sample(track: &Track, time: Fraction) -> Result<Value, String> {
         return Ok(Value::None);
     }
     fields.insert("phase".into(), Value::Fraction(phase));
-    fields.insert("elapsed".into(), Value::Fraction(math::arithmetic("-", local_time, start)?));
+    fields.insert(
+        "elapsed".into(),
+        Value::Fraction(math::arithmetic("-", local_time, start)?),
+    );
     Ok(Value::Record(fields))
 }

@@ -45,7 +45,8 @@ impl PlaybackControls {
                 // The live FPS changes on almost every rendered frame.
                 if let (Some(tools), Some(y)) = (&props.tools, fps_y) {
                     let side = SideRail::GTK.slot_size as f32;
-                    let rect = Rect::from_xywh(area.center().x - side / 2., area.top() + y, side, side);
+                    let rect =
+                        Rect::from_xywh(area.center().x - side / 2., area.top() + y, side, side);
                     frame_rate(ui, rect, &bar.frame_rate, tools.performance);
                 }
                 self.rail.draw(ui, area, &props);

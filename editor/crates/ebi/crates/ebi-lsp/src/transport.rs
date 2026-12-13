@@ -14,7 +14,11 @@ pub fn read(input: &mut impl BufRead) -> Result<Option<Value>, String> {
             .read_line(&mut line)
             .map_err(|e| e.to_string())?;
         if read == 0 {
-            return if header_bytes == 0 { Ok(None) } else { Err("incomplete LSP header".into()) };
+            return if header_bytes == 0 {
+                Ok(None)
+            } else {
+                Err("incomplete LSP header".into())
+            };
         }
         header_bytes += read;
         if header_bytes > MAX_HEADER_BYTES {
@@ -23,12 +27,20 @@ pub fn read(input: &mut impl BufRead) -> Result<Option<Value>, String> {
         if line == "\r\n" || line == "\n" {
             break;
         }
-        let (name, value) = line.trim_end().split_once(':').ok_or("malformed LSP header")?;
+        let (name, value) = line
+            .trim_end()
+            .split_once(':')
+            .ok_or("malformed LSP header")?;
         if name.eq_ignore_ascii_case("content-length") {
             if length.is_some() {
                 return Err("duplicate Content-Length header".into());
             }
-            length = Some(value.trim().parse::<usize>().map_err(|_| "invalid Content-Length")?);
+            length = Some(
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| "invalid Content-Length")?,
+            );
         }
     }
     let length = length.ok_or("missing Content-Length header")?;
@@ -36,7 +48,9 @@ pub fn read(input: &mut impl BufRead) -> Result<Option<Value>, String> {
         return Err("LSP message exceeds limit".into());
     }
     let mut bytes = vec![0; length];
-    input.read_exact(&mut bytes).map_err(|e| format!("incomplete LSP body: {e}"))?;
+    input
+        .read_exact(&mut bytes)
+        .map_err(|e| format!("incomplete LSP body: {e}"))?;
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|e| format!("invalid LSP JSON: {e}"))

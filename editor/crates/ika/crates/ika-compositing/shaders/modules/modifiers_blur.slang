@@ -15,7 +15,7 @@ uint gaussian_output(float4 value, uint original, bool blur_rgb, bool blur_alpha
 
 #include "gaussian_fft.slang"
 
-uint gaussian_horizontal(uint *input, uint index, uint width, uint radius_u) {
+uint gaussian_horizontal(StructuredBuffer<uint> input, uint index, uint width, uint radius_u) {
   int x = int(index % width);
   uint y = index / width;
   int radius = int(min(radius_u, MAX_GAUSSIAN_RADIUS));
@@ -31,7 +31,7 @@ uint gaussian_horizontal(uint *input, uint index, uint width, uint radius_u) {
   return color_to_rgba(
       color(sum.x / total, sum.y / total, sum.z / total, sum.w / total));
 }
-float4 gaussian_vertical(uint *input, uint index, uint width, uint height,
+float4 gaussian_vertical(StructuredBuffer<uint> input, uint index, uint width, uint height,
                        uint radius_u) {
   uint x = index % width;
   int y = int(index / width), radius = int(min(radius_u, MAX_GAUSSIAN_RADIUS));
@@ -46,7 +46,7 @@ float4 gaussian_vertical(uint *input, uint index, uint width, uint height,
   }
   return sum / total;
 }
-Color sample_premultiplied(uint *input, uint width, uint height, float x,
+Color sample_premultiplied(StructuredBuffer<uint> input, uint width, uint height, float x,
                            float y) {
   x = clamp(x, 0.0f, float(width - 1u));
   y = clamp(y, 0.0f, float(height - 1u));
@@ -61,8 +61,8 @@ Color sample_premultiplied(uint *input, uint width, uint height, float x,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void directional_blur(uint3 id : SV_DispatchThreadID,
-                                   uniform uint *input, uniform uint width,
-                                   uniform uint height, uniform uint *output,
+                                   StructuredBuffer<uint> input, uniform uint width,
+                                   uniform uint height, RWStructuredBuffer<uint> output,
                                    uniform BufferIndex output_count,
                                    uniform uint radius, uniform float angle) {
   uint i = id.x;
@@ -85,7 +85,7 @@ Color sample_premultiplied(uint *input, uint width, uint height, float x,
                           sum.w / float(radius * 2u + 1u)));
 }
 
-void morphology_horizontal(uint3 id, uint *input, uint width, float *output,
+void morphology_horizontal(uint3 id, StructuredBuffer<uint> input, uint width, RWStructuredBuffer<float> output,
                            BufferIndex output_count, uint radius_u, bool erode) {
   uint i = id.x;
   if (i >= output_count)
@@ -103,20 +103,20 @@ void morphology_horizontal(uint3 id, uint *input, uint width, float *output,
   output[i] = alpha;
 }
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void erode_horizontal(uint3 id : SV_DispatchThreadID,
-                                   uniform uint *input, uniform uint width,
-                                   uniform float *output,
+                                   StructuredBuffer<uint> input, uniform uint width,
+                                   RWStructuredBuffer<float> output,
                                    uniform BufferIndex output_count,
                                    uniform uint radius) {
   morphology_horizontal(id, input, width, output, output_count, radius, true);
 }[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void dilate_horizontal(uint3 id : SV_DispatchThreadID,
-                                     uniform uint *input, uniform uint width,
-                                     uniform float *output,
+                                     StructuredBuffer<uint> input, uniform uint width,
+                                     RWStructuredBuffer<float> output,
                                      uniform BufferIndex output_count,
                                      uniform uint radius) {
   morphology_horizontal(id, input, width, output, output_count, radius, false);
 }
-void morphology_vertical(uint3 id, uint *source, float *horizontal, uint width,
-                         uint height, uint *output, BufferIndex output_count,
+void morphology_vertical(uint3 id, StructuredBuffer<uint> source, StructuredBuffer<float> horizontal, uint width,
+                         uint height, RWStructuredBuffer<uint> output, BufferIndex output_count,
                          uint radius_u, bool erode) {
   uint i = id.x;
   if (i >= output_count)
@@ -133,18 +133,18 @@ void morphology_vertical(uint3 id, uint *source, float *horizontal, uint width,
   output[i] = color_to_rgba(color(value.r, value.g, value.b, alpha));
 }
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void erode_vertical(uint3 id : SV_DispatchThreadID,
-                                 uniform uint *source,
-                                 uniform float *horizontal, uniform uint width,
-                                 uniform uint height, uniform uint *output,
+                                 StructuredBuffer<uint> source,
+                                 StructuredBuffer<float> horizontal, uniform uint width,
+                                 uniform uint height, RWStructuredBuffer<uint> output,
                                  uniform BufferIndex output_count,
                                  uniform uint radius) {
   morphology_vertical(id, source, horizontal, width, height, output,
                       output_count, radius, true);
 }[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void dilate_vertical(uint3 id : SV_DispatchThreadID,
-                                   uniform uint *source,
-                                   uniform float *horizontal,
+                                   StructuredBuffer<uint> source,
+                                   StructuredBuffer<float> horizontal,
                                    uniform uint width, uniform uint height,
-                                   uniform uint *output,
+                                   RWStructuredBuffer<uint> output,
                                    uniform BufferIndex output_count,
                                    uniform uint radius) {
   morphology_vertical(id, source, horizontal, width, height, output,
@@ -152,18 +152,18 @@ void morphology_vertical(uint3 id, uint *source, float *horizontal, uint width,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void
-gaussian_blur_horizontal(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                         uniform uint width, uniform uint *output,
+gaussian_blur_horizontal(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                         uniform uint width, RWStructuredBuffer<uint> output,
                          uniform BufferIndex output_count, uniform uint radius) {
   uint i = id.x;
   if (i < output_count)
     output[i] = gaussian_horizontal(input, i, width, radius);
 }[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void gaussian_blur_vertical(uint3 id : SV_DispatchThreadID,
-                                          uniform uint *input,
-                                          uniform uint *original,
+                                          StructuredBuffer<uint> input,
+                                          StructuredBuffer<uint> original,
                                           uniform uint width,
                                           uniform uint height,
-                                          uniform uint *output,
+                                          RWStructuredBuffer<uint> output,
                                           uniform BufferIndex output_count,
                                           uniform uint radius,
                                           uniform bool blur_rgb,
@@ -176,8 +176,8 @@ gaussian_blur_horizontal(uint3 id : SV_DispatchThreadID, uniform uint *input,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void glow_bloom_horizontal(uint3 id : SV_DispatchThreadID,
-                                        uniform uint *input, uniform uint width,
-                                        uniform Color *output,
+                                        StructuredBuffer<uint> input, uniform uint width,
+                                        RWStructuredBuffer<Color> output,
                                         uniform BufferIndex output_count,
                                         uniform float threshold,
                                         uniform uint radius_u) {
@@ -201,10 +201,10 @@ gaussian_blur_horizontal(uint3 id : SV_DispatchThreadID, uniform uint *input,
   output[i] =
       color(glow.r * scale, glow.g * scale, glow.b * scale, glow.a * scale);
 }[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void glow_bloom_vertical(uint3 id : SV_DispatchThreadID,
-                                       uniform uint *input,
-                                       uniform Color *horizontal,
+                                       StructuredBuffer<uint> input,
+                                       StructuredBuffer<Color> horizontal,
                                        uniform uint width, uniform uint height,
-                                       uniform uint *output,
+                                       RWStructuredBuffer<uint> output,
                                        uniform BufferIndex output_count,
                                        uniform uint radius_u,
                                        uniform float intensity) {
@@ -238,8 +238,8 @@ void accumulate(inout float4 value, uint pixel) {
   value += float4(c.r, c.g, c.b, rec709_luma(c) * rec709_luma(c));
 }
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void kuwahara_horizontal_statistics(
-    uint3 id : SV_DispatchThreadID, uniform uint *input, uniform uint width,
-    uniform float *output, uniform BufferIndex output_count, uniform uint radius) {
+    uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input, uniform uint width,
+    RWStructuredBuffer<float> output, uniform BufferIndex output_count, uniform uint radius) {
   uint i = id.x;
   if (i >= output_count)
     return;
@@ -267,9 +267,9 @@ void accumulate(inout float4 value, uint pixel) {
   return max(region.w / area - mean * mean, 0.0f);
 }
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void
-kuwahara_vertical(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                  uniform float *statistics, uniform uint width,
-                  uniform uint height, uniform uint *output,
+kuwahara_vertical(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                  StructuredBuffer<float> statistics, uniform uint width,
+                  uniform uint height, RWStructuredBuffer<uint> output,
                   uniform BufferIndex output_count, uniform uint radius,
                   uniform bool generalized) {
   uint i = id.x;
@@ -318,9 +318,9 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, uniform uint *input,
   output[i] = color_to_rgba(color(rgb.x, rgb.y, rgb.z, alpha));
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void radial_blur(uint3 id : SV_DispatchThreadID,
-                                  uniform uint *input, uniform uint width,
-                                  uniform uint height, uniform uint *output,
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void radial_blur(uint3 id : SV_DispatchThreadID,
+                                  StructuredBuffer<uint> input, uniform uint width,
+                                  uniform uint height, RWStructuredBuffer<uint> output,
                                   uniform BufferIndex output_count,
                                   uniform RadialBlurParams params) {
   uint i = id.x;
@@ -344,9 +344,9 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, uniform uint *input,
   output[i] = color_to_rgba(
       color(sum.x / divisor, sum.y / divisor, sum.z / divisor, alpha));
 }
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void zoom_blur(uint3 id : SV_DispatchThreadID, uniform uint *input,
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void zoom_blur(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
                             uniform uint width, uniform uint height,
-                            uniform uint *output, uniform BufferIndex output_count,
+                            RWStructuredBuffer<uint> output, uniform BufferIndex output_count,
                             uniform ZoomBlurParams params) {
   uint i = id.x;
   if (i >= output_count)
@@ -367,9 +367,9 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, uniform uint *input,
   output[i] = color_to_rgba(
       color(sum.x / divisor, sum.y / divisor, sum.z / divisor, alpha));
 }[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void sharpen_blur_horizontal(uint3 id : SV_DispatchThreadID,
-                                           uniform uint *input,
+                                           StructuredBuffer<uint> input,
                                            uniform uint width,
-                                           uniform uint *output,
+                                           RWStructuredBuffer<uint> output,
                                            uniform BufferIndex output_count,
                                            uniform uint radius) {
   uint i = id.x;
@@ -377,9 +377,9 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, uniform uint *input,
     output[i] = gaussian_horizontal(input, i, width, radius);
 }
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void sharpen_blur_vertical(uint3 id : SV_DispatchThreadID,
-                                        uniform uint *input, uniform uint width,
+                                        StructuredBuffer<uint> input, uniform uint width,
                                         uniform uint height,
-                                        uniform uint *output,
+                                        RWStructuredBuffer<uint> output,
                                         uniform BufferIndex output_count,
                                         uniform uint radius) {
   uint i = id.x;
@@ -387,8 +387,8 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, uniform uint *input,
     output[i] = gaussian_output(
         gaussian_vertical(input, i, width, height, radius), input[i], true, true);
 }[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void unsharp_mask(uint3 id : SV_DispatchThreadID,
-                                uniform uint *original, uniform uint *blurred,
-                                uniform uint *output,
+                                StructuredBuffer<uint> original, StructuredBuffer<uint> blurred,
+                                RWStructuredBuffer<uint> output,
                                 uniform BufferIndex output_count,
                                 uniform float amount) {
   uint i = id.x;

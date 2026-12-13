@@ -473,7 +473,11 @@ mod codec_impl {
             encoder.set_bit_rate(bitrate);
             encoder.set_max_bit_rate(bitrate);
             encoder.set_max_b_frames(0);
-            encoder.set_gop((fps as u32).saturating_mul(KEYFRAME_INTERVAL_SECONDS).max(1));
+            encoder.set_gop(
+                (fps as u32)
+                    .saturating_mul(KEYFRAME_INTERVAL_SECONDS)
+                    .max(1),
+            );
 
             let mut options = ffmpeg::Dictionary::new();
             options.set("minrate", &bitrate.to_string());
@@ -483,28 +487,49 @@ mod codec_impl {
             }
             let extra: &[(&str, &str)] = match cand_name {
                 "hevc_nvenc" | "h264_nvenc" => &[
-                    ("preset", "p1"), ("tune", "ull"), ("rc", "cbr"),
-                    ("zerolatency", "1"), ("delay", "0"), ("bf", "0"), ("forced-idr", "1"),
+                    ("preset", "p1"),
+                    ("tune", "ull"),
+                    ("rc", "cbr"),
+                    ("zerolatency", "1"),
+                    ("delay", "0"),
+                    ("bf", "0"),
+                    ("forced-idr", "1"),
                 ],
                 "hevc_videotoolbox" | "h264_videotoolbox" => &[
-                    ("realtime", "1"), ("allow_sw", "0"), ("prio_speed", "1"), ("constant_bit_rate", "1"),
+                    ("realtime", "1"),
+                    ("allow_sw", "0"),
+                    ("prio_speed", "1"),
+                    ("constant_bit_rate", "1"),
                 ],
                 "hevc_amf" | "h264_amf" => &[
-                    ("usage", "ultralowlatency"), ("quality", "speed"), ("rc", "cbr"),
-                    ("async_depth", "1"), ("header_insertion_mode", "idr"),
+                    ("usage", "ultralowlatency"),
+                    ("quality", "speed"),
+                    ("rc", "cbr"),
+                    ("async_depth", "1"),
+                    ("header_insertion_mode", "idr"),
                 ],
                 "hevc_qsv" | "h264_qsv" => &[
-                    ("preset", "veryfast"), ("async_depth", "1"), ("low_delay_brc", "1"),
+                    ("preset", "veryfast"),
+                    ("async_depth", "1"),
+                    ("low_delay_brc", "1"),
                 ],
                 "hevc_mediacodec" | "h264_mediacodec" => &[
-                    ("bitrate_mode", "cbr"), ("ndk_codec", "1"), ("repeat_headers", "1"),
+                    ("bitrate_mode", "cbr"),
+                    ("ndk_codec", "1"),
+                    ("repeat_headers", "1"),
                 ],
                 "libvpx-vp9" => &[
-                    ("deadline", "realtime"), ("cpu-used", "8"), ("lag-in-frames", "0"),
-                    ("error-resilient", "1"), ("row-mt", "1"),
+                    ("deadline", "realtime"),
+                    ("cpu-used", "8"),
+                    ("lag-in-frames", "0"),
+                    ("error-resilient", "1"),
+                    ("row-mt", "1"),
                 ],
                 "libx264" => &[
-                    ("preset", "ultrafast"), ("tune", "zerolatency"), ("nal-hrd", "cbr"), ("forced-idr", "1"),
+                    ("preset", "ultrafast"),
+                    ("tune", "zerolatency"),
+                    ("nal-hrd", "cbr"),
+                    ("forced-idr", "1"),
                 ],
                 _ => &[],
             };

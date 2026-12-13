@@ -21,9 +21,20 @@ unsafe extern "C" {
     fn eglGetCurrentContext() -> Handle;
     fn eglGetDisplay(display: Handle) -> Handle;
     fn eglInitialize(display: Handle, major: *mut i32, minor: *mut i32) -> u32;
-    fn eglChooseConfig(display: Handle, attrs: *const i32, cfg: *mut Handle, count: i32, matched: *mut i32) -> u32;
+    fn eglChooseConfig(
+        display: Handle,
+        attrs: *const i32,
+        cfg: *mut Handle,
+        count: i32,
+        matched: *mut i32,
+    ) -> u32;
     fn eglCreateContext(display: Handle, cfg: Handle, share: Handle, attrs: *const i32) -> Handle;
-    fn eglCreateWindowSurface(display: Handle, cfg: Handle, window: Handle, attrs: *const i32) -> Handle;
+    fn eglCreateWindowSurface(
+        display: Handle,
+        cfg: Handle,
+        window: Handle,
+        attrs: *const i32,
+    ) -> Handle;
     fn eglPresentationTimeANDROID(display: Handle, surface: Handle, timestamp: i64) -> u32;
     fn eglSwapBuffers(display: Handle, surface: Handle) -> u32;
     fn eglReleaseThread() -> u32;
@@ -31,7 +42,13 @@ unsafe extern "C" {
     fn eglMakeCurrent(display: Handle, draw: Handle, read: Handle, context: Handle) -> u32;
     fn eglGetNativeClientBufferANDROID(buffer: Handle) -> Handle;
     fn eglGetProcAddress(name: *const c_char) -> *const c_void;
-    fn eglCreateImageKHR(display: Handle, ctx: Handle, target: u32, buf: Handle, attrs: *const i32) -> Handle;
+    fn eglCreateImageKHR(
+        display: Handle,
+        ctx: Handle,
+        target: u32,
+        buf: Handle,
+        attrs: *const i32,
+    ) -> Handle;
     fn eglDestroyImageKHR(display: Handle, image: Handle) -> u32;
     fn eglDestroySurface(display: Handle, surface: Handle) -> u32;
     fn eglDestroyContext(display: Handle, context: Handle) -> u32;
@@ -42,7 +59,9 @@ fn check(success: bool, operation: &str) -> Result<(), String> {
     if success {
         Ok(())
     } else {
-        Err(format!("{operation}: EGL error {:#x}", unsafe { eglGetError() }))
+        Err(format!("{operation}: EGL error {:#x}", unsafe {
+            eglGetError()
+        }))
     }
 }
 
@@ -75,12 +94,28 @@ impl Context {
         const EGL_RECORDABLE_ANDROID: i32 = 0x3142;
         let attrs: &[i32] = if window.is_some() {
             &[
-                EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-                EGL_RECORDABLE_ANDROID, 1, EGL_NONE,
+                EGL_SURFACE_TYPE,
+                EGL_WINDOW_BIT,
+                EGL_RENDERABLE_TYPE,
+                EGL_OPENGL_ES2_BIT,
+                EGL_RED_SIZE,
+                8,
+                EGL_GREEN_SIZE,
+                8,
+                EGL_BLUE_SIZE,
+                8,
+                EGL_RECORDABLE_ANDROID,
+                1,
+                EGL_NONE,
             ]
         } else {
-            &[EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE]
+            &[
+                EGL_SURFACE_TYPE,
+                EGL_PBUFFER_BIT,
+                EGL_RENDERABLE_TYPE,
+                EGL_OPENGL_ES2_BIT,
+                EGL_NONE,
+            ]
         };
         unsafe {
             let display = eglGetDisplay(null_mut());
@@ -90,7 +125,8 @@ impl Context {
             )?;
             let (mut config, mut count) = (null_mut(), 0);
             check(
-                eglChooseConfig(display, attrs.as_ptr(), &mut config, 1, &mut count) != 0 && count > 0,
+                eglChooseConfig(display, attrs.as_ptr(), &mut config, 1, &mut count) != 0
+                    && count > 0,
                 "Choose an Android EGL configuration",
             )?;
             let mut egl = Self {
@@ -108,7 +144,11 @@ impl Context {
             check(!egl.context.is_null(), "Create Android EGL context")?;
             egl.surface = match window {
                 Some(window) => eglCreateWindowSurface(display, config, window.as_ptr(), null()),
-                None => eglCreatePbufferSurface(display, config, [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE].as_ptr()),
+                None => eglCreatePbufferSurface(
+                    display,
+                    config,
+                    [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE].as_ptr(),
+                ),
             };
             check(!egl.surface.is_null(), "Create Android EGL surface")?;
             egl.make_current()?;
@@ -119,7 +159,10 @@ impl Context {
     pub(super) unsafe fn proc_fn<T>(name: &CStr) -> Result<T, String> {
         let entry = unsafe { eglGetProcAddress(name.as_ptr()) };
         if entry.is_null() {
-            return Err(format!("Android graphics driver lacks {}", name.to_string_lossy()));
+            return Err(format!(
+                "Android graphics driver lacks {}",
+                name.to_string_lossy()
+            ));
         }
         Ok(unsafe { std::mem::transmute_copy(&entry) })
     }
@@ -140,7 +183,10 @@ impl Context {
                 eglPresentationTimeANDROID(self.display, self.surface, timestamp) != 0,
                 "Timestamp encoder surface frame",
             )?;
-            check(eglSwapBuffers(self.display, self.surface) != 0, "Submit encoder surface frame")
+            check(
+                eglSwapBuffers(self.display, self.surface) != 0,
+                "Submit encoder surface frame",
+            )
         }
     }
 
@@ -156,7 +202,10 @@ impl Context {
                 [EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE].as_ptr(),
             );
             check(!handle.is_null(), "Import Android buffer into EGL")?;
-            Ok(Image { display: self.display, handle })
+            Ok(Image {
+                display: self.display,
+                handle,
+            })
         }
     }
 
@@ -166,12 +215,21 @@ impl Context {
         unsafe { (self.bind_image)(target, image.handle) }
     }
 
-    pub fn external_video(&self, vertex: &str, fragment: &str, filter: u32) -> Result<ExternalVideo, String> {
+    pub fn external_video(
+        &self,
+        vertex: &str,
+        fragment: &str,
+        filter: u32,
+    ) -> Result<ExternalVideo, String> {
         self.make_current()?;
         unsafe {
-            let gl = glow::Context::from_loader_function_cstr(|name| eglGetProcAddress(name.as_ptr()));
+            let gl =
+                glow::Context::from_loader_function_cstr(|name| eglGetProcAddress(name.as_ptr()));
             let program = gl.create_program()?;
-            for (stage, source) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment)] {
+            for (stage, source) in [
+                (glow::VERTEX_SHADER, vertex),
+                (glow::FRAGMENT_SHADER, fragment),
+            ] {
                 let shader = gl.create_shader(stage)?;
                 gl.shader_source(shader, source);
                 gl.compile_shader(shader);
@@ -190,7 +248,11 @@ impl Context {
             let crop = gl.get_uniform_location(program, "crop");
             let vertices = [-1.0_f32, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0].map(f32::to_ne_bytes);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(gl.create_buffer()?));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, vertices.as_flattened(), glow::STATIC_DRAW);
+            gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                vertices.as_flattened(),
+                glow::STATIC_DRAW,
+            );
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
             let texture = gl.create_texture()?;
@@ -204,7 +266,12 @@ impl Context {
                 gl.tex_parameter_i32(TEXTURE_EXTERNAL, parameter, value as i32);
             }
             gl.disable(glow::DITHER);
-            Ok(ExternalVideo { gl, program, crop, texture })
+            Ok(ExternalVideo {
+                gl,
+                program,
+                crop,
+                texture,
+            })
         }
     }
 }

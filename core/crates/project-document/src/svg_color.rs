@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::project::{Color, SvgColorOverride, SvgPaintKind};
 
 pub const SVG_COLOR_LIMIT: usize = 32;
@@ -94,26 +96,53 @@ fn collect_style_colors(svg: &str, colors: &mut Vec<SvgPaintColor>) {
     }
 }
 
-fn rewrite_tag(
-    tag: &str,
+fn rewrite_tag<'a>(
+    tag: &'a str,
     overrides: &[SvgColorOverride],
     default_fill: Option<Color<u8>>,
-) -> String {
-    let with_fill = rewrite_attr(tag, "fill", SvgPaintKind::Fill, overrides);
-    let with_stroke = rewrite_attr(&with_fill, "stroke", SvgPaintKind::Stroke, overrides);
-    let rewritten = rewrite_style_attr(&with_stroke, overrides);
+) -> Cow<'a, str> {
+    let t1 = rewrite_attr_value(tag, "fill", |v| {
+        replaced_color_str(v, SvgPaintKind::Fill, overrides)
+    });
+    let t2 = match t1 {
+        Cow::Borrowed(s) => rewrite_attr_value(s, "stroke", |v| {
+            replaced_color_str(v, SvgPaintKind::Stroke, overrides)
+        }),
+        Cow::Owned(s) => Cow::Owned(
+            rewrite_attr_value(&s, "stroke", |v| {
+                replaced_color_str(v, SvgPaintKind::Stroke, overrides)
+            })
+            .into_owned(),
+        ),
+    };
+    let rewritten = match t2 {
+        Cow::Borrowed(s) => rewrite_attr_value(s, "style", |v| rewrite_style(v, overrides)),
+        Cow::Owned(s) => Cow::Owned(
+            rewrite_attr_value(&s, "style", |v| rewrite_style(v, overrides)).into_owned(),
+        ),
+    };
     if let Some(default_fill) = default_fill
         && tag_name(&rewritten) == Some("path")
     {
         let end = rewritten.len() - if rewritten.ends_with("/>") { 2 } else { 1 };
-        return format!(
+        return Cow::Owned(format!(
             "{} fill=\"{}\"{}",
             &rewritten[..end],
             svg_color_string(default_fill),
             &rewritten[end..]
-        );
+        ));
     }
     rewritten
+}
+
+fn replaced_color_str(
+    value: &str,
+    kind: SvgPaintKind,
+    overrides: &[SvgColorOverride],
+) -> Option<String> {
+    parse_svg_color(value)
+        .and_then(|color| override_color(overrides, kind, color))
+        .map(svg_color_string)
 }
 
 fn uses_default_fill(svg: &str) -> bool {
@@ -130,10 +159,18 @@ fn tag_name(tag: &str) -> Option<&str> {
         .next()
 }
 
-fn rewrite_attr_value(tag: &str, attr: &str, mut replace: impl FnMut(&str) -> Option<String>) -> String {
+fn rewrite_attr_value<'a>(
+    tag: &'a str,
+    attr: &str,
+    mut replace: impl FnMut(&str) -> Option<String>,
+) -> Cow<'a, str> {
+    let Some((first_prefix, first_val, first_next)) = find_attr(tag, attr) else {
+        return Cow::Borrowed(tag);
+    };
     let mut output = String::with_capacity(tag.len());
     let mut rest = tag;
-    while let Some((prefix_len, value, next)) = find_attr(rest, attr) {
+    let mut next_match = Some((first_prefix, first_val, first_next));
+    while let Some((prefix_len, value, next)) = next_match {
         output.push_str(&rest[..prefix_len]);
         let quote = rest[prefix_len..].chars().next().unwrap_or('"');
         output.push(quote);
@@ -143,30 +180,15 @@ fn rewrite_attr_value(tag: &str, attr: &str, mut replace: impl FnMut(&str) -> Op
         }
         output.push(quote);
         rest = next;
+        next_match = find_attr(rest, attr);
     }
     output.push_str(rest);
-    output
+    Cow::Owned(output)
 }
 
-fn rewrite_attr(
-    tag: &str,
-    attr: &'static str,
-    kind: SvgPaintKind,
-    overrides: &[SvgColorOverride],
-) -> String {
-    rewrite_attr_value(tag, attr, |value| {
-        parse_svg_color(value)
-            .and_then(|color| override_color(overrides, kind, color))
-            .map(svg_color_string)
-    })
-}
-
-fn rewrite_style_attr(tag: &str, overrides: &[SvgColorOverride]) -> String {
-    rewrite_attr_value(tag, "style", |value| Some(rewrite_style(value, overrides)))
-}
-
-fn rewrite_style(style: &str, overrides: &[SvgColorOverride]) -> String {
+fn rewrite_style(style: &str, overrides: &[SvgColorOverride]) -> Option<String> {
     let mut output = String::with_capacity(style.len());
+    let mut changed = false;
     for (index, declaration) in style.split(';').enumerate() {
         if index > 0 {
             output.push(';');
@@ -185,15 +207,14 @@ fn rewrite_style(style: &str, overrides: &[SvgColorOverride]) -> String {
         };
         output.push_str(name);
         output.push(':');
-        if let Some(color) =
-            parse_svg_color(value).and_then(|color| override_color(overrides, kind, color))
-        {
-            output.push_str(&svg_color_string(color));
+        if let Some(color) = replaced_color_str(value, kind, overrides) {
+            output.push_str(&color);
+            changed = true;
         } else {
             output.push_str(value);
         }
     }
-    output
+    changed.then_some(output)
 }
 
 fn find_attr<'a>(input: &'a str, attr: &str) -> Option<(usize, &'a str, &'a str)> {
@@ -287,33 +308,29 @@ fn parse_hex_color(hex: &str) -> Option<Color<u8>> {
 }
 
 fn parse_rgb_function(value: &str) -> Option<Color<u8>> {
-    let (alpha, body) = if let Some(body) = value
+    let (alpha, body) = value
         .strip_prefix("rgba(")
-        .and_then(|value| value.strip_suffix(')'))
-    {
-        (true, body)
-    } else {
-        (
-            false,
+        .and_then(|v| v.strip_suffix(')'))
+        .map(|b| (true, b))
+        .or_else(|| {
             value
                 .strip_prefix("rgb(")
-                .and_then(|value| value.strip_suffix(')'))?,
-        )
+                .and_then(|v| v.strip_suffix(')'))
+                .map(|b| (false, b))
+        })?;
+    let mut parts = body.split(',').map(str::trim);
+    let r = parse_channel(parts.next()?, false)?;
+    let g = parse_channel(parts.next()?, false)?;
+    let b = parse_channel(parts.next()?, false)?;
+    let a = if alpha {
+        parse_channel(parts.next()?, true)?
+    } else {
+        u8::MAX
     };
-    let parts: Vec<&str> = body.split(',').map(str::trim).collect();
-    if parts.len() != if alpha { 4 } else { 3 } {
-        return None;
-    }
-    Some(Color::<u8>::from_rgba(
-        parse_channel(parts[0], false)?,
-        parse_channel(parts[1], false)?,
-        parse_channel(parts[2], false)?,
-        if alpha {
-            parse_channel(parts[3], true)?
-        } else {
-            u8::MAX
-        },
-    ))
+    parts
+        .next()
+        .is_none()
+        .then(|| Color::<u8>::from_rgba(r, g, b, a))
 }
 
 fn parse_channel(value: &str, normalized_alpha: bool) -> Option<u8> {

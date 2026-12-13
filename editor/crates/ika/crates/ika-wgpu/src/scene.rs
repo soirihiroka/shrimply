@@ -1,9 +1,10 @@
 //! WebGPU scene rendering for native textures and browser canvases.
+use crate::{RgbaReadback, gpu, texture_2d};
 use bytemuck::{Pod, Zeroable};
 use panko::{Affine2, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{collections::HashMap, ops::Range, sync::Arc};
-use wgpu::util::DeviceExt;
+use wgpu::{AddressMode, BufferBindingType, BufferUsages, LoadOp, ShaderStages, StoreOp};
 
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -19,8 +20,6 @@ mod surface;
 #[cfg(not(target_arch = "wasm32"))]
 pub use headless::{bake_shader, copy_headless_frame, set_shared_device};
 pub use surface::SurfacePresenter;
-
-use crate::{RgbaReadback, texture_2d};
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -60,34 +59,10 @@ struct CachedStroke {
     segments: wgpu::Buffer,
 }
 
-#[derive(Clone, Copy, Pod, Zeroable)]
-#[repr(C)]
-struct Paint {
-    axis_opacity: [f32; 4],
-    radial: [[f32; 4]; 2],
-    depth: [f32; 4],
-    normal: [f32; 4],
-    projection: [[f32; 4]; 4],
-    stops: [u32; 2],
-    clips: [u32; 2],
-    image: [u32; 4],
-}
-
-#[derive(Clone, Copy, Pod, Zeroable)]
-#[repr(C)]
-struct Stop {
-    color: [f32; 4],
-    offset: f32,
-    padding: [f32; 3],
-}
-
-#[derive(Clone, Copy, Pod, Zeroable)]
-#[repr(C)]
-struct PackedClip {
-    bounds: [f32; 4],
-    x_axis: [f32; 4],
-    y_axis: [f32; 4],
-}
+use crate::shaders::{
+    geometry::{self as geometry_bindings, Clip as PackedClip, Paint, Stop},
+    stroke as stroke_bindings,
+};
 
 struct Draw {
     indices: Range<u32>,
@@ -189,56 +164,18 @@ struct Pass {
     filter: Option<(ika_compositing::PixelEffect, wgpu::TextureView)>,
 }
 
-#[allow(dead_code)]
-mod geometry_bindings {
-    include!(concat!(env!("OUT_DIR"), "/geometry_bindings.rs"));
-}
-#[allow(dead_code)]
-mod stroke_bindings {
-    include!(concat!(env!("OUT_DIR"), "/stroke_bindings.rs"));
-}
-
 const SCENE_BINDINGS: [u32; 3] = [
     geometry_bindings::DRAWS_BINDING,
     geometry_bindings::STOPS_BINDING,
     geometry_bindings::CLIPS_BINDING,
 ];
-const _: () = {
-    use geometry_bindings::*;
-    use std::mem::{offset_of, size_of};
-    assert!(DRAWS_SIZE == size_of::<Paint>());
-    assert!(DRAWS_AXIS_OPACITY_OFFSET == offset_of!(Paint, axis_opacity));
-    assert!(DRAWS_RADIAL_OFFSET == offset_of!(Paint, radial));
-    assert!(DRAWS_DEPTH_OFFSET == offset_of!(Paint, depth));
-    assert!(DRAWS_NORMAL_OFFSET == offset_of!(Paint, normal));
-    assert!(DRAWS_PROJECTION_OFFSET == offset_of!(Paint, projection));
-    assert!(DRAWS_STOPS_OFFSET == offset_of!(Paint, stops));
-    assert!(DRAWS_CLIPS_OFFSET == offset_of!(Paint, clips));
-    assert!(DRAWS_IMAGE_OFFSET == offset_of!(Paint, image));
-    assert!(STOPS_SIZE == size_of::<Stop>());
-    assert!(STOPS_COLOR_OFFSET == offset_of!(Stop, color));
-    assert!(STOPS_OFFSET_OFFSET == offset_of!(Stop, offset));
-    assert!(CLIPS_SIZE == size_of::<PackedClip>());
-    assert!(CLIPS_BOUNDS_OFFSET == offset_of!(PackedClip, bounds));
-    assert!(CLIPS_X_AXIS_OFFSET == offset_of!(PackedClip, x_axis));
-    assert!(CLIPS_Y_AXIS_OFFSET == offset_of!(PackedClip, y_axis));
-    assert!(geometry_bindings::DRAWS_GROUP == 0);
-    assert!(geometry_bindings::STOPS_GROUP == geometry_bindings::DRAWS_GROUP);
-    assert!(geometry_bindings::CLIPS_GROUP == geometry_bindings::DRAWS_GROUP);
-    assert!(geometry_bindings::IMAGE_GROUP == 1);
-    assert!(geometry_bindings::IMAGE_SAMPLER_GROUP == geometry_bindings::IMAGE_GROUP);
-};
-
-pub(super) fn slang_shader(
-    device: &wgpu::Device,
-    label: &'static str,
-    source: &'static str,
-) -> wgpu::ShaderModule {
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.trim_end_matches('\0').into()),
-    })
-}
+const _: () = assert!(
+    geometry_bindings::DRAWS_GROUP == 0
+        && geometry_bindings::STOPS_GROUP == 0
+        && geometry_bindings::CLIPS_GROUP == 0
+        && geometry_bindings::IMAGE_GROUP == 1
+        && geometry_bindings::IMAGE_SAMPLER_GROUP == 1
+);
 
 #[derive(Default)]
 struct LayerOptions {
@@ -353,7 +290,7 @@ pub struct GpuRenderer {
     #[cfg(target_arch = "wasm32")]
     video_uploads: Cache<u32, CachedImage, std::rc::Rc<CachedImage>>,
     strokes: Cache<usize, CachedStroke>,
-    shaders: Cache<String, wgpu::ComputePipeline>,
+    shaders: Cache<[u8; 32], wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
     scratch: scratch::Scratch,
 }
@@ -361,28 +298,22 @@ pub struct GpuRenderer {
 impl GpuRenderer {
     /// The caller supplies the device and the format of its render attachment.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Ika scene layout"),
-            entries: &SCENE_BINDINGS.map(|binding| wgpu::BindGroupLayoutEntry {
+        let scene_entries = SCENE_BINDINGS.map(|binding| {
+            let stages = if binding == geometry_bindings::DRAWS_BINDING {
+                ShaderStages::VERTEX_FRAGMENT
+            } else {
+                ShaderStages::FRAGMENT
+            };
+            gpu::bgl_buffer(
                 binding,
-                visibility: if binding == geometry_bindings::DRAWS_BINDING {
-                    wgpu::ShaderStages::VERTEX_FRAGMENT
-                } else {
-                    wgpu::ShaderStages::FRAGMENT
-                },
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }),
+                stages,
+                BufferBindingType::Storage { read_only: true },
+                false,
+                None,
+            )
         });
-        let geometry_shader = slang_shader(
-            &device,
-            "Ika geometry",
-            include_str!(concat!(env!("OUT_DIR"), "/geometry.wgsl")),
-        );
+        let scene_layout = gpu::bind_group_layout(&device, "Ika scene layout", &scene_entries);
+        let geometry_shader = gpu::wgsl_module(&device, "Ika geometry", geometry_bindings::WGSL);
         let (image_layout, layout, pipeline) = image_pipeline(
             &device,
             &scene_layout,
@@ -394,28 +325,17 @@ impl GpuRenderer {
                 multisampled: false,
             },
         );
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
-        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Ika linear image"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Ika trilinear image"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        let repeat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Ika repeating image"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        let clamp = [AddressMode::ClampToEdge; 2];
+        let sampler = gpu::sampler(&device, "Ika nearest image", false, false, clamp);
+        let linear_sampler = gpu::sampler(&device, "Ika linear image", true, false, clamp);
+        let mip_sampler = gpu::sampler(&device, "Ika trilinear image", true, true, clamp);
+        let repeat_sampler = gpu::sampler(
+            &device,
+            "Ika repeating image",
+            true,
+            false,
+            [AddressMode::Repeat; 2],
+        );
         let white = image_view(&device, &queue, [1, 1], &[255; 4], RGBA);
         let materials = materials::Renderer::new(&device, &scene_layout, white.clone());
         let meshes = mesh::Renderer::new(white.clone());
@@ -480,24 +400,36 @@ impl GpuRenderer {
 
     fn backdrop_composite_pipeline(&self) -> &wgpu::RenderPipeline {
         self.backdrop_composite.get_or_init(|| {
-            let weighted = wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Constant,
-                dst_factor: wgpu::BlendFactor::OneMinusConstant,
-                operation: wgpu::BlendOperation::Add,
-            };
             self.scene_pipeline(
                 geometry_bindings::FRAGMENT_ENTRY,
                 None,
-                &[Some(wgpu::ColorTargetState {
-                    format: self.format,
-                    blend: Some(wgpu::BlendState {
-                        color: weighted,
-                        alpha: weighted,
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                &[Some(gpu::color_target(
+                    self.format,
+                    Some(gpu::uniform_blend(
+                        wgpu::BlendFactor::Constant,
+                        wgpu::BlendFactor::OneMinusConstant,
+                    )),
+                ))],
             )
         })
+    }
+
+    fn scratch_target(
+        &self,
+        kind: scratch::Kind,
+        size: [u32; 2],
+        slot: usize,
+    ) -> Arc<scratch::Target> {
+        self.scratch
+            .target(&self.device, self.format, kind, size, slot)
+    }
+
+    pub(super) fn bind_image(
+        &self,
+        sampler: &wgpu::Sampler,
+        view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        bind_image(&self.device, &self.image_layout, sampler, view)
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -554,16 +486,10 @@ impl GpuRenderer {
         clear: wgpu::Color,
         textures: impl IntoIterator<Item = (u64, wgpu::TextureView)>,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
-        self.input_textures
-            .extend(textures.into_iter().map(|(id, view)| {
-                let group = bind_image(
-                    &self.device,
-                    &self.image_layout,
-                    &self.linear_sampler,
-                    &view,
-                );
-                (id, Arc::new(group))
-            }));
+        for (id, view) in textures {
+            let bind = Arc::new(self.bind_image(&self.linear_sampler, &view));
+            self.input_textures.insert(id, bind);
+        }
         let result = self.render(size, commands, target, clear);
         self.input_textures.clear();
         result
@@ -647,9 +573,9 @@ impl GpuRenderer {
         self.check_dimensions(size)?;
         self.materials.begin_frame();
         // Child render passes resolve before the parent draws their textures.
-        let mut root = Vec::new();
+        let mut root = Vec::with_capacity(slices.iter().map(|s| s.len()).sum());
         if let Some(background) = background {
-            let image = bind_image(&self.device, &self.image_layout, &self.sampler, background);
+            let image = self.bind_image(&self.sampler, background);
             append_draw(
                 &mut root,
                 frame.composite(1., region, region, region)?,
@@ -676,12 +602,7 @@ impl GpuRenderer {
                 &mut encoder,
             )?;
         }
-        if root
-            .iter()
-            .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. } | DrawKind::Mesh(_)))
-        {
-            return Err("programmable meshes and retained strokes require a depth layer".into());
-        }
+        check_pass_draws(None, false, &root)?;
         frame.passes.push(Pass {
             depth: None,
             inherited: false,
@@ -697,35 +618,35 @@ impl GpuRenderer {
             &self.queue,
             "Ika vertices",
             &frame.vertices,
-            wgpu::BufferUsages::VERTEX,
+            BufferUsages::VERTEX,
         )?;
         let index = indices.write(
             &self.device,
             &self.queue,
             "Ika indices",
             &frame.indices,
-            wgpu::BufferUsages::INDEX,
+            BufferUsages::INDEX,
         )?;
-        let paint = paints.write(
+        let paint = paints.write_raw(
             &self.device,
             &self.queue,
             "Ika paints",
             &frame.paints,
-            wgpu::BufferUsages::STORAGE,
+            BufferUsages::STORAGE,
         )?;
-        let stops = stops.write(
+        let stops = stops.write_raw(
             &self.device,
             &self.queue,
             "Ika gradient stops",
             &frame.stops,
-            wgpu::BufferUsages::STORAGE,
+            BufferUsages::STORAGE,
         )?;
-        let clips = clips.write(
+        let clips = clips.write_raw(
             &self.device,
             &self.queue,
             "Ika clips",
             &frame.clips,
-            wgpu::BufferUsages::STORAGE,
+            BufferUsages::STORAGE,
         )?;
         let storage = [paint, stops, clips];
         if self
@@ -733,14 +654,14 @@ impl GpuRenderer {
             .as_ref()
             .is_none_or(|(previous, _)| *previous != storage)
         {
-            let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Ika frame buffers"),
-                layout: &self.scene_layout,
-                entries: &std::array::from_fn::<_, 3, _>(|binding| wgpu::BindGroupEntry {
-                    binding: SCENE_BINDINGS[binding],
-                    resource: storage[binding].as_entire_binding(),
-                }),
-            });
+            let entries =
+                std::array::from_fn::<_, 3, _>(|i| gpu::bg_buf(SCENE_BINDINGS[i], &storage[i]));
+            let bindings = gpu::bind_group(
+                &self.device,
+                "Ika frame buffers",
+                &self.scene_layout,
+                &entries,
+            );
             self.scene_bindings = Some((storage, bindings));
         }
         let buffers = FrameBuffers {
@@ -764,14 +685,7 @@ impl GpuRenderer {
                 wgpu::Color::TRANSPARENT
             };
             let Some([width, height]) = pass.depth else {
-                let kind = if pass.draws.iter().any(Draw::reads_backdrop) {
-                    scratch::Kind::Multisample
-                } else {
-                    scratch::Kind::TransientMultisample
-                };
-                let msaa = self
-                    .scratch
-                    .target(&self.device, self.format, kind, pass.size, 0);
+                let msaa = self.scratch_target(msaa_kind(&pass.draws), pass.size, 0);
                 flat.render(&mut encoder, index_pass, &msaa.view, clear, None, 0);
                 continue;
             };
@@ -779,20 +693,21 @@ impl GpuRenderer {
                 .draws
                 .iter()
                 .any(|draw| draw.coverage() != Coverage::Opaque);
-            let (msaa_kind, depth_kind) = if translucent {
-                (scratch::Kind::Multisample, scratch::Kind::Depth)
+            let (msaa_kind, depth_kind, store) = if translucent {
+                (
+                    scratch::Kind::Multisample,
+                    scratch::Kind::Depth,
+                    StoreOp::Store,
+                )
             } else {
                 (
                     scratch::Kind::TransientMultisample,
                     scratch::Kind::TransientDepth,
+                    StoreOp::Discard,
                 )
             };
-            let msaa = self
-                .scratch
-                .target(&self.device, self.format, msaa_kind, pass.size, 0);
-            let depth = self
-                .scratch
-                .target(&self.device, self.format, depth_kind, pass.size, 0);
+            let msaa = self.scratch_target(msaa_kind, pass.size, 0);
+            let depth = self.scratch_target(depth_kind, pass.size, 0);
             let spatial_pipeline = self.spatial_pipeline.get_or_init(|| {
                 self.scene_pipeline(
                     geometry_bindings::SPATIAL_OPAQUE_ENTRY,
@@ -801,35 +716,18 @@ impl GpuRenderer {
                 )
             });
             {
-                let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Ika layer"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &msaa.view,
-                        depth_slice: None,
-                        resolve_target: (!translucent).then_some(&pass.target),
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(clear),
-                            store: if translucent {
-                                wgpu::StoreOp::Store
-                            } else {
-                                wgpu::StoreOp::Discard
-                            },
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &depth.view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.),
-                            store: if translucent {
-                                wgpu::StoreOp::Store
-                            } else {
-                                wgpu::StoreOp::Discard
-                            },
-                        }),
-                        stencil_ops: None,
-                    }),
-                    ..Default::default()
-                });
+                let color = [Some(gpu::color_attachment(
+                    &msaa.view,
+                    (!translucent).then_some(&pass.target),
+                    LoadOp::Clear(clear),
+                    store,
+                ))];
+                let mut gpu_pass = gpu::render_pass(
+                    &mut encoder,
+                    "Ika layer",
+                    &color,
+                    Some(gpu::depth_attachment(&depth.view, LoadOp::Clear(1.), store)),
+                );
                 gpu_pass.set_scissor_rect(0, 0, width, height);
                 buffers.draw(
                     &mut gpu_pass,
@@ -857,19 +755,17 @@ impl GpuRenderer {
                 let layer =
                     transparency::Layer::new(&self.scratch, &self.device, self.format, pass.size);
                 {
-                    let mut gpu_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Ika translucent geometry"),
-                        color_attachments: &layer.attachments(),
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: &depth.view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Discard,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        ..Default::default()
-                    });
+                    let color = layer.attachments();
+                    let mut gpu_pass = gpu::render_pass(
+                        &mut encoder,
+                        "Ika translucent geometry",
+                        &color,
+                        Some(gpu::depth_attachment(
+                            &depth.view,
+                            LoadOp::Load,
+                            StoreOp::Discard,
+                        )),
+                    );
                     gpu_pass.set_scissor_rect(0, 0, width, height);
                     buffers.draw(
                         &mut gpu_pass,
@@ -896,13 +792,7 @@ impl GpuRenderer {
     }
 
     fn check_dimensions(&self, size: [u32; 2]) -> Result<(), String> {
-        let max_texture = self.device.limits().max_texture_dimension_2d;
-        if size.iter().any(|&side| side == 0 || side > max_texture) {
-            return Err(format!(
-                "WebGPU output dimensions must be between 1 and {max_texture}"
-            ));
-        }
-        Ok(())
+        gpu::check_dimensions(&self.device, size)
     }
 
     fn apply_filter(&self, encoder: &mut wgpu::CommandEncoder, pass: &Pass) {
@@ -933,16 +823,10 @@ impl GpuRenderer {
             return Err("RGBA readback requires an RGBA8 WebGPU renderer".into());
         }
         self.check_dimensions(size)?;
-        let target =
-            self.scratch
-                .target(&self.device, self.format, scratch::Kind::Readback, size, 0);
+        let target = self.scratch_target(scratch::Kind::Readback, size, 0);
         let background = background
             .map(|pixels| {
-                if Some(pixels.len())
-                    != (size[0] as usize)
-                        .checked_mul(size[1] as usize)
-                        .and_then(|area| area.checked_mul(4))
-                {
+                if gpu::rgba_bytes(size) != Some(pixels.len()) {
                     return Err("Ika backdrop dimensions do not match its RGBA pixels");
                 }
                 Ok(image_view(&self.device, &self.queue, size, pixels, RGBA))
@@ -1042,7 +926,7 @@ impl GpuRenderer {
                         #[cfg(target_arch = "wasm32")]
                         Some(Image::ExternalVideo(video, sampling)) => {
                             let (layout, pipeline) = self.external_pipeline.get_or_init(|| {
-                                let module = slang_shader(
+                                let module = gpu::wgsl_module(
                                     &self.device,
                                     "Ika WebGPU video",
                                     include_str!(concat!(
@@ -1084,7 +968,7 @@ impl GpuRenderer {
                             premultiplied,
                         }) => (
                             self.image(revision, size, pixels, false, sampling)?,
-                            sampling.mode() | (u32::from(premultiplied) << 8),
+                            image_flags(sampling, premultiplied),
                             None,
                         ),
                         Some(Image::Texture {
@@ -1092,13 +976,8 @@ impl GpuRenderer {
                             sampling,
                             premultiplied,
                         }) => (
-                            Arc::new(bind_image(
-                                &self.device,
-                                &self.image_layout,
-                                self.image_sampler(sampling),
-                                view,
-                            )),
-                            sampling.mode() | (u32::from(premultiplied) << 8),
+                            Arc::new(self.bind_image(self.image_sampler(sampling), view)),
+                            image_flags(sampling, premultiplied),
                             None,
                         ),
                         Some(Image::Input(id)) => (
@@ -1167,21 +1046,27 @@ impl GpuRenderer {
                             normal: pack_normal(normal),
                         });
                     let indices = frame.mesh(vertices, mesh.indices)?;
-                    let textures = mesh
-                        .textures
-                        .into_iter()
-                        .map(|texture| {
-                            let (pixels, format) = match texture.pixels {
-                                MeshPixels::Srgb8(pixels) => {
-                                    (pixels, wgpu::TextureFormat::Rgba8UnormSrgb)
-                                }
-                                MeshPixels::Linear16(pixels) => {
-                                    (pixels, wgpu::TextureFormat::Rgba16Float)
-                                }
-                            };
-                            self.cached_image(texture.revision, texture.size, pixels, format)
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                    if mesh.textures.len() > mesh::TEXTURE_BINDINGS.len() {
+                        return Err("too many mesh fragment textures".into());
+                    }
+                    let mut textures: [Option<Arc<CachedImage>>; mesh::TEXTURE_BINDINGS.len()] =
+                        Default::default();
+                    for (slot, texture) in textures.iter_mut().zip(mesh.textures) {
+                        let (pixels, format) = match texture.pixels {
+                            MeshPixels::Srgb8(pixels) => {
+                                (pixels, wgpu::TextureFormat::Rgba8UnormSrgb)
+                            }
+                            MeshPixels::Linear16(pixels) => {
+                                (pixels, wgpu::TextureFormat::Rgba16Float)
+                            }
+                        };
+                        *slot = Some(self.cached_image(
+                            texture.revision,
+                            texture.size,
+                            pixels,
+                            format,
+                        )?);
+                    }
                     let mut program = self.meshes.prepare(
                         &self.device,
                         &self.scene_layout,
@@ -1308,7 +1193,7 @@ impl GpuRenderer {
                                 TileSampling::Repeat => &self.repeat_sampler,
                                 _ => &self.linear_sampler,
                             };
-                            Arc::new(bind_image(&self.device, &self.image_layout, sampler, &view))
+                            Arc::new(self.bind_image(sampler, &view))
                         };
                         let bytes = area * self.format.block_copy_size(None).unwrap_or(4) as usize;
                         let image = if retained {
@@ -1338,8 +1223,8 @@ impl GpuRenderer {
                         image
                     };
                     let mode = match sampling {
-                        TileSampling::Retained => ImageSampling::Nearest.mode() | (1 << 8),
-                        TileSampling::RetainedLinear => ImageSampling::Linear.mode() | (1 << 8),
+                        TileSampling::Retained => image_flags(ImageSampling::Nearest, true),
+                        TileSampling::RetainedLinear => image_flags(ImageSampling::Linear, true),
                         TileSampling::CachedMask4x => 7,
                         TileSampling::RetainedMask => 8,
                         TileSampling::Resolve4x | TileSampling::CachedResolve4x => 6,
@@ -1406,14 +1291,7 @@ impl GpuRenderer {
                     if let LayerEffect::Pixel(effect) = effect {
                         effect.validate()?;
                         view = self
-                            .scratch
-                            .target(
-                                &self.device,
-                                self.format,
-                                scratch::Kind::FilteredLayer,
-                                child_target.size,
-                                pass,
-                            )
+                            .scratch_target(scratch::Kind::FilteredLayer, child_target.size, pass)
                             .view
                             .clone();
                         frame.passes[pass].filter = Some((effect, view.clone()));
@@ -1432,12 +1310,7 @@ impl GpuRenderer {
                         });
                         continue;
                     }
-                    let image = Arc::new(bind_image(
-                        &self.device,
-                        &self.image_layout,
-                        &self.sampler,
-                        &view,
-                    ));
+                    let image = Arc::new(self.bind_image(&self.sampler, &view));
                     if inherited {
                         draws.push(Draw {
                             indices: frame.composite(1., region, child_region, child_target)?,
@@ -1476,26 +1349,9 @@ impl GpuRenderer {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(usize, wgpu::TextureView), String> {
         self.check_dimensions(target.size)?;
-        let mut draws = Vec::new();
+        let mut draws = Vec::with_capacity(commands.len());
         self.collect(commands, target, inherited, frame, &mut draws, encoder)?;
-        if depth.is_none()
-            && draws
-                .iter()
-                .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. } | DrawKind::Mesh(_)))
-        {
-            return Err("programmable meshes and retained strokes require a depth layer".into());
-        }
-        #[cfg(target_arch = "wasm32")]
-        if depth.is_some()
-            && draws
-                .iter()
-                .any(|draw| matches!(draw.kind, DrawKind::External { .. }))
-        {
-            return Err("external video requires a 2D layer".into());
-        }
-        if depth.is_some() && (inherited || draws.iter().any(|draw| draw.material().is_some())) {
-            return Err("surface materials require a 2D layer".into());
-        }
+        check_pass_draws(depth, inherited, &draws)?;
         let pass = frame.passes.len();
         let view = if let Some(view) = reuse {
             view
@@ -1510,14 +1366,7 @@ impl GpuRenderer {
             )
             .create_view(&Default::default())
         } else {
-            self.scratch
-                .target(
-                    &self.device,
-                    self.format,
-                    scratch::Kind::ResolvedLayer,
-                    target.size,
-                    pass,
-                )
+            self.scratch_target(scratch::Kind::ResolvedLayer, target.size, pass)
                 .view
                 .clone()
         };
@@ -1619,16 +1468,12 @@ impl GpuRenderer {
         sampling: ImageSampling,
     ) -> Arc<wgpu::BindGroup> {
         let binding = image.bindings[sampling as usize].get_or_init(|| {
-            Arc::new(bind_image(
-                &self.device,
-                &self.image_layout,
-                if repeat {
-                    &self.repeat_sampler
-                } else {
-                    self.image_sampler(sampling)
-                },
-                &image.view,
-            ))
+            let sampler = if repeat {
+                &self.repeat_sampler
+            } else {
+                self.image_sampler(sampling)
+            };
+            Arc::new(self.bind_image(sampler, &image.view))
         });
         binding.clone()
     }
@@ -1679,13 +1524,12 @@ impl GpuRenderer {
         let path = Arc::new(CachedStroke {
             // Keep the allocation identity reserved for the lifetime of this cache entry.
             _points: Arc::downgrade(points),
-            segments: self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Ika retained stroke segments"),
-                    contents: bytemuck::cast_slice(&segments),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
+            segments: gpu::buffer_init(
+                &self.device,
+                "Ika retained stroke segments",
+                &segments,
+                BufferUsages::VERTEX,
+            ),
         });
         self.strokes.insert(key, path.clone(), bytes);
         Ok(path)
@@ -1727,11 +1571,8 @@ impl GpuRenderer {
 
     fn prepare_strokes(&mut self) {
         self.stroke_pipeline.get_or_insert_with(|| {
-            let shader = slang_shader(
-                &self.device,
-                "Ika retained strokes",
-                include_str!(concat!(env!("OUT_DIR"), "/stroke.wgsl")),
-            );
+            let shader =
+                gpu::wgsl_module(&self.device, "Ika retained strokes", stroke_bindings::WGSL);
             geometry_pipeline(
                 &self.device,
                 &self.pipeline_layout,
@@ -1749,11 +1590,7 @@ impl GpuRenderer {
 }
 
 fn color_target(format: wgpu::TextureFormat) -> wgpu::ColorTargetState {
-    wgpu::ColorTargetState {
-        format,
-        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-        write_mask: wgpu::ColorWrites::ALL,
-    }
+    gpu::color_target(format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING))
 }
 
 fn depth_state(write: bool) -> wgpu::DepthStencilState {
@@ -1778,16 +1615,102 @@ struct FrameBuffers<'a> {
     bindings: &'a wgpu::BindGroup,
 }
 
-impl FrameBuffers<'_> {
-    fn bind(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
-        pass.set_pipeline(pipeline);
-        self.bind_buffers(pass);
+pub(super) struct PassState {
+    pipeline: Option<usize>,
+    group1: Option<usize>,
+    stroke_vb: bool,
+}
+
+impl PassState {
+    pub(super) fn set_pipeline(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
+        let id = std::ptr::from_ref(pipeline) as usize;
+        if self.pipeline != Some(id) {
+            pass.set_pipeline(pipeline);
+            self.pipeline = Some(id);
+        }
     }
 
-    fn bind_buffers(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn set_group1(&mut self, pass: &mut wgpu::RenderPass<'_>, group: &wgpu::BindGroup) {
+        let id = std::ptr::from_ref(group) as usize;
+        if self.group1 != Some(id) {
+            pass.set_bind_group(geometry_bindings::IMAGE_GROUP, group, &[]);
+            self.group1 = Some(id);
+        }
+    }
+
+    pub(super) fn clear_group1(&mut self) {
+        self.group1 = None;
+    }
+}
+
+impl FrameBuffers<'_> {
+    pub(super) fn begin(&self, pass: &mut wgpu::RenderPass<'_>) -> PassState {
         pass.set_bind_group(geometry_bindings::DRAWS_GROUP, self.bindings, &[]);
         pass.set_vertex_buffer(0, self.vertex.slice(..));
         pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
+        PassState {
+            pipeline: None,
+            group1: None,
+            stroke_vb: false,
+        }
+    }
+
+    pub(super) fn draw_one(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        state: &mut PassState,
+        pipeline: &wgpu::RenderPipeline,
+        draw: &Draw,
+        stroke: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>,
+        translucent: bool,
+    ) {
+        if state.stroke_vb && !matches!(draw.kind, DrawKind::Stroke { .. }) {
+            pass.set_vertex_buffer(0, self.vertex.slice(..));
+            state.stroke_vb = false;
+        }
+        match &draw.kind {
+            #[cfg(target_arch = "wasm32")]
+            DrawKind::External {
+                image,
+                pipeline: video,
+            } => {
+                state.set_pipeline(pass, video);
+                state.set_group1(pass, image);
+                pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+            }
+            DrawKind::Geometry { texture, .. } => {
+                state.set_pipeline(pass, pipeline);
+                state.set_group1(pass, texture);
+                pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+            }
+            DrawKind::Stroke { path, points } => {
+                let (pipeline, white) = stroke.expect("retained strokes use the opaque depth pass");
+                state.set_pipeline(pass, pipeline);
+                state.set_group1(pass, white);
+                pass.set_vertex_buffer(0, path.segments.slice(..));
+                state.stroke_vb = true;
+                pass.draw(draw.indices.clone(), 0..*points);
+            }
+            DrawKind::Mesh(mesh) => {
+                mesh.bind(pass, translucent);
+                state.pipeline = None;
+                state.clear_group1();
+                if let Some(generated) = &mesh.generated {
+                    pass.set_vertex_buffer(0, generated.vertices.slice(..));
+                    pass.set_index_buffer(generated.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed_indirect(&generated.indirect, 0);
+                    pass.set_vertex_buffer(0, self.vertex.slice(..));
+                    pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
+                } else {
+                    pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+                }
+            }
+            _ => unreachable!("material must bind its own pipeline"),
+        }
     }
 
     fn draw<'a>(
@@ -1798,63 +1721,9 @@ impl FrameBuffers<'_> {
         stroke: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>,
         translucent: bool,
     ) {
-        self.bind_buffers(pass);
-        let mut stroke_bound = false;
-        let mut geometry_bound = false;
+        let mut state = self.begin(pass);
         for draw in draws {
-            if stroke_bound && !matches!(draw.kind, DrawKind::Stroke { .. }) {
-                pass.set_vertex_buffer(0, self.vertex.slice(..));
-                stroke_bound = false;
-            }
-            match &draw.kind {
-                #[cfg(target_arch = "wasm32")]
-                DrawKind::External {
-                    image,
-                    pipeline: video,
-                } => {
-                    pass.set_pipeline(video);
-                    pass.set_bind_group(geometry_bindings::IMAGE_GROUP, image, &[]);
-                    pass.draw_indexed(draw.indices.clone(), 0, 0..1);
-                    geometry_bound = false;
-                }
-                DrawKind::Geometry { texture, .. } => {
-                    if !geometry_bound {
-                        pass.set_pipeline(pipeline);
-                        geometry_bound = true;
-                    }
-                    pass.set_bind_group(geometry_bindings::IMAGE_GROUP, &**texture, &[]);
-                    pass.draw_indexed(draw.indices.clone(), 0, 0..1);
-                }
-                DrawKind::Stroke { path, points } => {
-                    let (pipeline, white) =
-                        stroke.expect("retained strokes use the opaque depth pass");
-                    if !stroke_bound {
-                        pass.set_pipeline(pipeline);
-                        pass.set_bind_group(geometry_bindings::IMAGE_GROUP, white, &[]);
-                        stroke_bound = true;
-                        geometry_bound = false;
-                    }
-                    pass.set_vertex_buffer(0, path.segments.slice(..));
-                    pass.draw(draw.indices.clone(), 0..*points);
-                }
-                DrawKind::Mesh(mesh) => {
-                    mesh.bind(pass, translucent);
-                    if let Some(generated) = &mesh.generated {
-                        pass.set_vertex_buffer(0, generated.vertices.slice(..));
-                        pass.set_index_buffer(
-                            generated.indices.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        pass.draw_indexed_indirect(&generated.indirect, 0);
-                        pass.set_vertex_buffer(0, self.vertex.slice(..));
-                        pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
-                    } else {
-                        pass.draw_indexed(draw.indices.clone(), 0, 0..1);
-                    }
-                    geometry_bound = false;
-                }
-                _ => unreachable!("material must bind its own pipeline"),
-            }
+            self.draw_one(pass, &mut state, pipeline, draw, stroke, translucent);
         }
     }
 }
@@ -1894,28 +1763,23 @@ fn image_pipeline(
     wgpu::PipelineLayout,
     wgpu::RenderPipeline,
 ) {
-    let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Ika image layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: geometry_bindings::IMAGE_BINDING,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: image_type,
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: geometry_bindings::IMAGE_SAMPLER_BINDING,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("Ika WebGPU layout"),
-        bind_group_layouts: &[Some(scene_layout), Some(&image_layout)],
-        immediate_size: 0,
-    });
+    let entries = [
+        gpu::bgl_entry(
+            geometry_bindings::IMAGE_BINDING,
+            ShaderStages::FRAGMENT,
+            image_type,
+        ),
+        gpu::bgl_sampler(
+            geometry_bindings::IMAGE_SAMPLER_BINDING,
+            ShaderStages::FRAGMENT,
+        ),
+    ];
+    let image_layout = gpu::bind_group_layout(device, "Ika image layout", &entries);
+    let layout = gpu::pipeline_layout(
+        device,
+        "Ika WebGPU layout",
+        &[Some(scene_layout), Some(&image_layout)],
+    );
     let pipeline = geometry_pipeline(
         device,
         &layout,
@@ -1931,39 +1795,65 @@ fn image_pipeline(
     (image_layout, layout, pipeline)
 }
 
+fn image_flags(sampling: ImageSampling, premultiplied: bool) -> u32 {
+    sampling.mode() | (u32::from(premultiplied) << 8)
+}
+
+fn msaa_kind(draws: &[Draw]) -> scratch::Kind {
+    if draws.iter().any(Draw::reads_backdrop) {
+        scratch::Kind::Multisample
+    } else {
+        scratch::Kind::TransientMultisample
+    }
+}
+
+fn check_pass_draws(
+    depth: Option<[u32; 2]>,
+    inherited: bool,
+    draws: &[Draw],
+) -> Result<(), String> {
+    if depth.is_none() {
+        if draws
+            .iter()
+            .any(|draw| matches!(draw.kind, DrawKind::Stroke { .. } | DrawKind::Mesh(_)))
+        {
+            return Err("programmable meshes and retained strokes require a depth layer".into());
+        }
+        return Ok(());
+    }
+    #[cfg(target_arch = "wasm32")]
+    if draws
+        .iter()
+        .any(|draw| matches!(draw.kind, DrawKind::External { .. }))
+    {
+        return Err("external video requires a 2D layer".into());
+    }
+    if inherited || draws.iter().any(|draw| draw.material().is_some()) {
+        return Err("surface materials require a 2D layer".into());
+    }
+    Ok(())
+}
+
 fn geometry_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
-    (vertex, entry): (&str, &str),
+    entries: (&str, &str),
     vertex_layout: wgpu::VertexBufferLayout<'_>,
     depth: Option<wgpu::DepthStencilState>,
     targets: &[Option<wgpu::ColorTargetState>],
 ) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(entry),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some(vertex),
-            compilation_options: Default::default(),
-            buffers: &[Some(vertex_layout)],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            targets,
-        }),
-        primitive: Default::default(),
-        depth_stencil: depth,
-        multisample: wgpu::MultisampleState {
-            count: SAMPLES,
-            ..Default::default()
-        },
-        multiview_mask: None,
-        cache: None,
-    })
+    gpu::render_pipeline(
+        device,
+        entries.1,
+        layout,
+        module,
+        entries,
+        Some(vertex_layout),
+        depth,
+        targets,
+        SAMPLES,
+    )
 }
 
 fn pack_normal([x, y, z]: [f32; 3]) -> [i16; 4] {
@@ -1986,7 +1876,7 @@ impl FrameData {
         }
         let paint = &mut self.paints[draw as usize];
         let [w, h] = region.size.map(|v| v as f32);
-        let origin = Vec2::from_array(region.origin.map(|v| v as f32));
+        let origin = gpu::u32_vec2(region.origin);
         let [xx, xy, yx, yy, _, _] = primitive.transform.to_cols_array();
         let offset = primitive.transform.translation - origin;
         paint.projection[..3].copy_from_slice(&stroke.camera);
@@ -2007,9 +1897,10 @@ impl FrameData {
         uv_transform: Option<Affine2>,
     ) -> Result<Range<u32>, String> {
         let draw = self.push_paint(primitive, face.as_ref(), region, mode);
-        let origin = Vec2::from_array(region.origin.map(|value| value as f32));
-        let viewport = Vec2::from_array(region.size.map(|value| value as f32));
+        let origin = gpu::u32_vec2(region.origin);
+        let inv_viewport = gpu::u32_vec2(region.size).recip();
         let bounds = primitive.bounds;
+        let inv_bounds = Vec2::new(bounds.width().recip(), bounds.height().recip());
         let vertices = primitive
             .mesh
             .vertices
@@ -2020,7 +1911,7 @@ impl FrameData {
                     .transform
                     .transform_point2(Vec2::from_array(local))
                     - origin)
-                    / viewport;
+                    * inv_viewport;
                 Vertex {
                     position: face
                         .as_ref()
@@ -2034,8 +1925,8 @@ impl FrameData {
                         [0.; 2]
                     } else {
                         [
-                            (local[0] - bounds.min.x) / bounds.width(),
-                            (local[1] - bounds.min.y) / bounds.height(),
+                            (local[0] - bounds.min.x) * inv_bounds.x,
+                            (local[1] - bounds.min.y) * inv_bounds.y,
                         ]
                     },
                     draw,
@@ -2067,8 +1958,8 @@ impl FrameData {
                     padding: [0.; 3],
                 }),
         );
-        let origin = Vec2::from_array(region.origin.map(|value| value as f32));
-        let viewport = Vec2::from_array(region.size.map(|value| value as f32));
+        let origin = gpu::u32_vec2(region.origin);
+        let viewport = gpu::u32_vec2(region.size);
         let clips = self.clips.len() as u32;
         self.clips.extend(primitive.clips.iter().map(|clip| {
             let translation = clip.inverse.transform_point2(origin);
@@ -2158,7 +2049,7 @@ impl FrameData {
         self.paints.push(Paint {
             axis_opacity: [0., 0., 0., opacity],
             image: [2, 0, 0, 0],
-            ..Paint::zeroed()
+            ..Paint::default()
         });
         let vertices = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|uv| {
             let (point, uv) = place(Vec2::from_array(uv));
@@ -2186,6 +2077,7 @@ impl FrameData {
         if self.vertices.len() > u32::MAX as usize {
             return Err("too many WebGPU vertices".into());
         }
+        self.indices.reserve(indices.len());
         self.indices
             .extend(indices.iter().map(|&index| index + base));
         Ok(start..end)
@@ -2204,10 +2096,10 @@ fn quad_fits_layer(geometry: &Geometry, layer: Region, target: Region) -> bool {
     {
         return false;
     }
-    let layer_min = Vec2::from_array(layer.origin.map(|value| value as f32));
-    let layer_max = layer_min + Vec2::from_array(layer.size.map(|value| value as f32));
-    let target_min = Vec2::from_array(target.origin.map(|value| value as f32));
-    let target_max = target_min + Vec2::from_array(target.size.map(|value| value as f32));
+    let layer_min = gpu::u32_vec2(layer.origin);
+    let layer_max = layer_min + gpu::u32_vec2(layer.size);
+    let target_min = gpu::u32_vec2(target.origin);
+    let target_max = target_min + gpu::u32_vec2(target.size);
     geometry.mesh.vertices.iter().all(|&point| {
         let point = geometry
             .transform
@@ -2218,8 +2110,8 @@ fn quad_fits_layer(geometry: &Geometry, layer: Region, target: Region) -> bool {
 }
 
 fn region_uv(parent: Region, child: Region, uv: Vec2) -> Vec2 {
-    let vector = |point: [u32; 2]| Vec2::from_array(point.map(|value| value as f32));
-    (vector(child.origin) + uv * vector(child.size) - vector(parent.origin)) / vector(parent.size)
+    (gpu::u32_vec2(child.origin) + uv * gpu::u32_vec2(child.size) - gpu::u32_vec2(parent.origin))
+        / gpu::u32_vec2(parent.size)
 }
 
 fn image_block_size(format: wgpu::TextureFormat) -> u32 {
@@ -2276,20 +2168,15 @@ fn bind_resource(
     sampler: &wgpu::Sampler,
     resource: wgpu::BindingResource<'_>,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Ika image"),
+    gpu::bind_group(
+        device,
+        "Ika image",
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: geometry_bindings::IMAGE_BINDING,
-                resource,
-            },
-            wgpu::BindGroupEntry {
-                binding: geometry_bindings::IMAGE_SAMPLER_BINDING,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
+        &[
+            gpu::bg_entry(geometry_bindings::IMAGE_BINDING, resource),
+            gpu::bg_sampler(geometry_bindings::IMAGE_SAMPLER_BINDING, sampler),
         ],
-    })
+    )
 }
 
 mod scratch;

@@ -4,7 +4,10 @@ use panko::Color;
 use panko::Vec2;
 use panko_geometry::{Size2D, Transform2D};
 use serde::{Deserialize, Serialize};
-use shrimply_timeline_value::{TimelineBool, TimelineStepVariant, TimelineValue};
+use shrimply_timeline_value::{
+    TimelineBase, TimelineBool, TimelineStepVariant, TimelineValue, TimelineVisitor,
+    TimelineVisitorMut, VisitTimelines, impl_visit_timelines,
+};
 
 pub const DEFAULT_STROKE_WIDTH: f32 = 16.0;
 pub const DEFAULT_STROKE_WIDTH_SCALE: f32 = 1.0;
@@ -49,6 +52,51 @@ impl Default for PaintItem {
         Self::new(Vec2::ZERO)
     }
 }
+
+impl VisitTimelines for PaintItem {
+    fn visit_timelines<'a, V: TimelineVisitor<'a>>(&'a self, v: &mut V) {
+        self.drawing.visit_timelines(v);
+        self.palette.visit_timelines(v);
+        self.stroke.visit_timelines(v);
+        self.fill.visit_timelines(v);
+        self.stroke_transform.visit_timelines(v);
+    }
+    fn visit_timelines_mut<'a, V: TimelineVisitorMut<'a>>(&'a mut self, v: &mut V) {
+        self.drawing.visit_timelines_mut(v);
+        let visit_drawing = |drawing: &'a mut PaintDrawing, v: &mut V| {
+            for stroke in &mut drawing.strokes {
+                v.visit_id(&mut stroke.id);
+            }
+            for fill in &mut drawing.fills {
+                v.visit_id(&mut fill.id);
+            }
+        };
+        match &mut self.drawing.base {
+            TimelineBase::Const(drawing) => visit_drawing(drawing, v),
+            TimelineBase::Keyframes(keyframes) => {
+                for kf in keyframes {
+                    visit_drawing(&mut kf.value, v);
+                }
+            }
+        }
+        self.palette.visit_timelines_mut(v);
+        self.stroke.visit_timelines_mut(v);
+        self.fill.visit_timelines_mut(v);
+        self.stroke_transform.visit_timelines_mut(v);
+    }
+}
+
+impl_visit_timelines!(
+    PaintStrokeOptions,
+    fields: [
+        width, thinning, smoothing, streamline,
+        simplification_tolerance, maximum_subdivision_spacing, start, end
+    ]
+);
+impl_visit_timelines!(PaintFillOptions, fields: [closure_tolerance]);
+impl_visit_timelines!(PaintPaletteEntry, fields: [color, texture]);
+impl_visit_timelines!(PaintTextureOptions, fields: [repeat_scale, rotation_degrees]);
+impl_visit_timelines!(PaintStrokeEndOptions, fields: [cap, taper, taper_distance]);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PaintStrokeOptions {

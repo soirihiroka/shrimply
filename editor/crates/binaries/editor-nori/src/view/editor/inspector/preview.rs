@@ -189,44 +189,47 @@ fn waveform(
         std::sync::LazyLock::new(|| shrimply_i18n::text("Waveform").into_owned());
     let (position, duration) = visible_times(player, Some(clip.range));
     let fraction = panko_core::time_ratio_f64(position, duration) as f32;
-    nori_ui::scale::Scale::new(&LABEL, Action::Seek(Player::Waveform), fraction)
-    .draw_with(ui, bounds, |ui, bounds, fraction| {
-        let head = bounds.left() + bounds.width() * fraction;
-        let accent = ui.theme.colors.accent_bg;
-        let stops = [accent, ui.theme.colors.view_fg.alpha_multiply(0.5)].map(|color| {
-            let [r, g, b, a] = color.to_array();
-            [r, g, b, a, 0.]
-        });
-        let brush =
-            ika::gpu::scene::Brush::linear(stops.into(), [1., 0., -head], Default::default());
-        mask.draw_with(
-            ui,
-            bounds,
-            &(PtrArc(wave.peaks.clone()), clip),
-            Some(brush),
-            |ui, bounds| {
-                for (x, span) in clip.columns(wave.peaks.len(), bounds.width().into()) {
-                    let peak = wave.range(span.start as f64, (span.end - 1) as f64) as f32
-                        / f32::from(u8::MAX);
-                    let radius = ((bounds.height() / 2. - 3.) * peak).max(1.);
-                    let center = vec2(bounds.left() + x as f32, bounds.center().y);
-                    ui.painter.rect_filled(
-                        Rect::from_center_size(center, vec2(2., radius * 2.)),
-                        1.,
-                        Color::WHITE,
-                    );
-                }
-            },
-        );
-        ui.painter.rect_filled(
-            Rect::from_xywh(
-                (head - 0.5).clamp(bounds.left(), (bounds.right() - 1.).max(bounds.left())),
-                bounds.top(),
-                1.,
-                bounds.height(),
-            ),
-            0.,
-            accent,
-        );
-    });
+    nori_ui::scale::Scale::new(&LABEL, Action::Seek(Player::Waveform), fraction).draw_with(
+        ui,
+        bounds,
+        |ui, bounds, fraction| {
+            let head = bounds.left() + bounds.width() * fraction;
+            let accent = ui.theme.colors.accent_bg;
+            let stops = [accent, ui.theme.colors.view_fg.alpha_multiply(0.5)].map(|color| {
+                let [r, g, b, a] = color.to_array();
+                [r, g, b, a, 0.]
+            });
+            let brush =
+                ika::gpu::scene::Brush::linear(stops.into(), [1., 0., -head], Default::default());
+            mask.draw_with(
+                ui,
+                bounds,
+                &(PtrArc(wave.peaks.clone()), clip),
+                Some(brush),
+                |ui, bounds| {
+                    for (x, span) in clip.columns(wave.peaks.len(), bounds.width().into()) {
+                        let peak = wave.range(span.start as f64, (span.end - 1) as f64) as f32
+                            / f32::from(u8::MAX);
+                        let radius = ((bounds.height() / 2. - 3.) * peak).max(1.);
+                        let center = vec2(bounds.left() + x as f32, bounds.center().y);
+                        ui.painter.rect_filled(
+                            Rect::from_center_size(center, vec2(2., radius * 2.)),
+                            1.,
+                            Color::WHITE,
+                        );
+                    }
+                },
+            );
+            ui.painter.rect_filled(
+                Rect::from_xywh(
+                    (head - 0.5).clamp(bounds.left(), (bounds.right() - 1.).max(bounds.left())),
+                    bounds.top(),
+                    1.,
+                    bounds.height(),
+                ),
+                0.,
+                accent,
+            );
+        },
+    );
 }

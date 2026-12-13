@@ -7,48 +7,33 @@ license = "GPL-3.0-or-later"
 [features]
 default = ["renderer"]
 renderer = []
-android-media = ["renderer", "dep:glow", "dep:shrimply-gpu-vulkan", "dep:shrimply-video-decoder", "dep:shrimply-visual-frame"]
-preview = ["renderer", "dep:ika-wgpu", "dep:wgpu"]
+android-media = ["renderer", "dep:glow", "dep:ndk", "dep:shrimply-video-decoder"]
+preview = ["renderer"]
 
-[target.'cfg(any(target_os = "linux", windows, target_os = "android"))'.dependencies]
-shrimply-profiling.workspace = true
-shrimply-3dgs-vulkan.workspace = true
-shrimply-3dgs-core.workspace = true
-shrimply-render-3d-core.workspace = true
-shrimply-scene-3d.workspace = true
-shrimply-asset.workspace = true
-
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
-ash.workspace = true
-shrimply-gpu-vulkan.workspace = true
+[dependencies]
 ffmpeg-next.workspace = true
-ika-wgpu = { path = "../ika-wgpu", features = ["scene"], optional = true }
+half.workspace = true
+ika-compositing = { workspace = true, features = ["gpu", "native"] }
 ika-video.workspace = true
-shrimply-visual-frame.workspace = true
-shrimply-render-core = { workspace = true, features = ["shaders"] }
 panko-geometry.workspace = true
 panko.workspace = true
+pollster = "1"
+rayon.workspace = true
+shrimply-3dgs-core.workspace = true
+shrimply-3dgs-shaders.workspace = true
+shrimply-asset.workspace = true
+shrimply-profiling.workspace = true
+shrimply-render-3d-core.workspace = true
+shrimply-render-core = { workspace = true, features = ["shaders", "background"] }
+shrimply-scene-3d.workspace = true
+shrimply-visual-frame.workspace = true
 tracing.workspace = true
-wgpu = { workspace = true, features = ["vulkan"], optional = true }
-
-[target.'cfg(any(target_os = "linux", windows))'.build-dependencies]
-pkg-config = "0.3"
-serde_json.workspace = true
-shrimply-slang-build.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-libc.workspace = true
-shrimply-denoise-oidn.workspace = true
-uuid.workspace = true
+wgpu.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-ash.workspace = true
 glow = { workspace = true, optional = true }
-shrimply-gpu-vulkan = { workspace = true, optional = true }
-tracing.workspace = true
-ndk = { version = "0.9.0", default-features = false, features = ["api-level-31"] }
+ndk = { version = "0.9.0", default-features = false, features = ["api-level-31"], optional = true }
 shrimply-video-decoder = { workspace = true, optional = true }
-shrimply-visual-frame = { workspace = true, optional = true }
-shrimply-render-core = { workspace = true, features = ["shaders"] }
-panko-geometry.workspace = true
-panko.workspace = true
+
+[build-dependencies]
+shrimply-slang-build.workspace = true

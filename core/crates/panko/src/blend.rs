@@ -50,7 +50,7 @@ layer_blend_modes! {
 
 impl Color<f32> {
     pub fn blend_rgb<const CLAMP: bool>(self, destination: Self, mode: LayerBlendMode) -> Self {
-        let mut color = match mode {
+        let color = match mode {
             LayerBlendMode::Hue => self
                 .with_saturation(destination.saturation())
                 .with_luminosity(destination.luminosity()),
@@ -81,11 +81,10 @@ impl Color<f32> {
             ),
         };
         if CLAMP {
-            color.r = color.r.clamp(0.0, 1.0);
-            color.g = color.g.clamp(0.0, 1.0);
-            color.b = color.b.clamp(0.0, 1.0);
+            color.map_rgb(|channel| channel.clamp(0.0, 1.0))
+        } else {
+            color
         }
-        color
     }
 
     pub fn blend_over<const CLAMP: bool>(
@@ -125,12 +124,9 @@ impl Color<f32> {
     }
 
     #[inline(always)]
-    fn with_luminosity(mut self, luminosity: f32) -> Self {
+    fn with_luminosity(self, luminosity: f32) -> Self {
         let delta = luminosity - self.luminosity();
-        self.r += delta;
-        self.g += delta;
-        self.b += delta;
-        self.clip_rgb()
+        self.map_rgb(|channel| channel + delta).clip_rgb()
     }
 
     #[inline(always)]
@@ -139,120 +135,89 @@ impl Color<f32> {
         let minimum = self.r.min(self.g).min(self.b);
         let maximum = self.r.max(self.g).max(self.b);
         if minimum < 0.0 {
-            self.r = luminosity + (self.r - luminosity) * luminosity / (luminosity - minimum);
-            self.g = luminosity + (self.g - luminosity) * luminosity / (luminosity - minimum);
-            self.b = luminosity + (self.b - luminosity) * luminosity / (luminosity - minimum);
+            let scale = luminosity / (luminosity - minimum);
+            self = self.map_rgb(|c| luminosity + (c - luminosity) * scale);
         }
         if maximum > 1.0 {
-            self.r =
-                luminosity + (self.r - luminosity) * (1.0 - luminosity) / (maximum - luminosity);
-            self.g =
-                luminosity + (self.g - luminosity) * (1.0 - luminosity) / (maximum - luminosity);
-            self.b =
-                luminosity + (self.b - luminosity) * (1.0 - luminosity) / (maximum - luminosity);
+            let scale = (1.0 - luminosity) / (maximum - luminosity);
+            self = self.map_rgb(|c| luminosity + (c - luminosity) * scale);
         }
-        self.r = self.r.clamp(0.0, 1.0);
-        self.g = self.g.clamp(0.0, 1.0);
-        self.b = self.b.clamp(0.0, 1.0);
-        self
+        self.map_rgb(|c| c.clamp(0.0, 1.0))
     }
 
     #[inline(always)]
-    fn with_saturation(mut self, saturation: f32) -> Self {
-        let channels = [self.r, self.g, self.b];
-        let minimum = if channels[0] <= channels[1] && channels[0] <= channels[2] {
-            0
-        } else if channels[1] <= channels[2] {
-            1
-        } else {
-            2
-        };
-        let maximum = if channels[0] >= channels[1] && channels[0] >= channels[2] {
-            0
-        } else if channels[1] >= channels[2] {
-            1
-        } else {
-            2
-        };
-        if minimum == maximum {
-            self.r = 0.0;
-            self.g = 0.0;
-            self.b = 0.0;
-            return self;
+    fn with_saturation(self, saturation: f32) -> Self {
+        let channels = self.to_rgb_array();
+        let mut order = [0, 1, 2];
+        if channels[order[0]] > channels[order[1]] {
+            order.swap(0, 1);
         }
-        let middle = 3 - minimum - maximum;
+        if channels[order[1]] > channels[order[2]] {
+            order.swap(1, 2);
+        }
+        if channels[order[0]] > channels[order[1]] {
+            order.swap(0, 1);
+        }
+        let [minimum, middle, maximum] = order;
+        let span = channels[maximum] - channels[minimum];
         let mut output = [0.0; 3];
-        if channels[maximum] > channels[minimum] {
-            output[middle] = (channels[middle] - channels[minimum]) * saturation
-                / (channels[maximum] - channels[minimum]);
+        if span > 0.0 {
+            output[middle] = (channels[middle] - channels[minimum]) * saturation / span;
             output[maximum] = saturation;
         }
-        self.r = output[0];
-        self.g = output[1];
-        self.b = output[2];
-        self
+        Self::new(output[0], output[1], output[2], self.a)
     }
 }
 
 #[inline(always)]
 fn blend_channel(source: f32, destination: f32, mode: LayerBlendMode) -> f32 {
+    use LayerBlendMode::*;
     match mode {
-        LayerBlendMode::PassThrough | LayerBlendMode::Normal | LayerBlendMode::Dissolve => source,
-        LayerBlendMode::Darken => source.min(destination),
-        LayerBlendMode::Multiply => source * destination,
-        LayerBlendMode::ColorBurn => color_burn(source, destination),
-        LayerBlendMode::LinearBurn => (source + destination - 1.0).max(0.0),
-        LayerBlendMode::Lighten => source.max(destination),
-        LayerBlendMode::Screen => source + destination - source * destination,
-        LayerBlendMode::ColorDodge => color_dodge(source, destination),
-        LayerBlendMode::Add => (source + destination).min(1.0),
-        LayerBlendMode::Overlay => hard_light(destination, source),
-        LayerBlendMode::SoftLight => {
-            if source <= 0.5 {
-                destination - (1.0 - 2.0 * source) * destination * (1.0 - destination)
-            } else {
-                let curve = if destination <= 0.25 {
-                    ((16.0 * destination - 12.0) * destination + 4.0) * destination
-                } else {
-                    destination.sqrt()
-                };
-                destination + (2.0 * source - 1.0) * (curve - destination)
-            }
+        PassThrough | Normal | Dissolve => source,
+        Darken => source.min(destination),
+        Multiply => source * destination,
+        ColorBurn => color_burn(source, destination),
+        LinearBurn => (source + destination - 1.0).max(0.0),
+        Lighten => source.max(destination),
+        Screen => source + destination - source * destination,
+        ColorDodge => color_dodge(source, destination),
+        Add => (source + destination).min(1.0),
+        Overlay => hard_light(destination, source),
+        SoftLight if source <= 0.5 => {
+            destination - (1.0 - 2.0 * source) * destination * (1.0 - destination)
         }
-        LayerBlendMode::HardLight => hard_light(source, destination),
-        LayerBlendMode::VividLight => vivid_light(source, destination),
-        LayerBlendMode::LinearLight => (destination + 2.0 * source - 1.0).clamp(0.0, 1.0),
-        LayerBlendMode::PinLight => {
-            if source <= 0.5 {
-                destination.min(source * 2.0)
+        SoftLight => {
+            let curve = if destination <= 0.25 {
+                ((16.0 * destination - 12.0) * destination + 4.0) * destination
             } else {
-                destination.max(2.0 * source - 1.0)
-            }
+                destination.sqrt()
+            };
+            destination + (2.0 * source - 1.0) * (curve - destination)
         }
-        LayerBlendMode::HardMix => (vivid_light(source, destination) >= 0.5) as u8 as f32,
-        LayerBlendMode::Difference => (destination - source).abs(),
-        LayerBlendMode::Exclusion => destination + source - 2.0 * destination * source,
-        LayerBlendMode::Subtract => (destination - source).max(0.0),
-        LayerBlendMode::Divide => {
+        HardLight => hard_light(source, destination),
+        VividLight => vivid_light(source, destination),
+        LinearLight => (destination + 2.0 * source - 1.0).clamp(0.0, 1.0),
+        PinLight if source <= 0.5 => destination.min(source * 2.0),
+        PinLight => destination.max(2.0 * source - 1.0),
+        HardMix => (vivid_light(source, destination) >= 0.5) as u8 as f32,
+        Difference => (destination - source).abs(),
+        Exclusion => destination + source - 2.0 * destination * source,
+        Subtract => (destination - source).max(0.0),
+        Divide => {
             if source <= 0.0 {
                 1.0
             } else {
                 (destination / source).min(1.0)
             }
         }
-        LayerBlendMode::Reflect => {
+        Reflect => {
             if source >= 1.0 {
                 1.0
             } else {
                 (destination * destination / (1.0 - source)).min(1.0)
             }
         }
-        LayerBlendMode::DarkerColor
-        | LayerBlendMode::LighterColor
-        | LayerBlendMode::Hue
-        | LayerBlendMode::Saturation
-        | LayerBlendMode::Color
-        | LayerBlendMode::Luminosity => unreachable!(),
+        DarkerColor | LighterColor | Hue | Saturation | Color | Luminosity => unreachable!(),
     }
 }
 

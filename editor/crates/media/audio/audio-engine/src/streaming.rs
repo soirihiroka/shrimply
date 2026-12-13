@@ -36,7 +36,10 @@ impl AudioSourceKey {
     fn new(item: &AudioItem) -> Self {
         Self {
             item_id: item.id,
-            source: item.uses_file_asset().then(|| item.file.snapshot().ok()).flatten(),
+            source: item
+                .uses_file_asset()
+                .then(|| item.file.snapshot().ok())
+                .flatten(),
             track_id: item.track_id,
         }
     }
@@ -329,7 +332,11 @@ fn mix_track_range(
         for transition in [incoming_tx, outgoing_tx].into_iter().flatten() {
             apply_audio_clip_transition_gain(&mut samples, transition, overlap_start, sample_rate);
         }
-        mix_samples(mixed, overlap_start.saturating_sub(start_frame) as usize, &samples);
+        mix_samples(
+            mixed,
+            overlap_start.saturating_sub(start_frame) as usize,
+            &samples,
+        );
     }
     let gain = super::effects::db_gain(
         track
@@ -369,7 +376,9 @@ fn audio_clip_transitions_for_item(
         .checked_sub(1)
         .and_then(|i| items.get(i))
         .and_then(|prev| link(prev, item, true));
-    let outgoing = items.get(item_index + 1).and_then(|next| link(item, next, false));
+    let outgoing = items
+        .get(item_index + 1)
+        .and_then(|next| link(item, next, false));
     (incoming, outgoing)
 }
 
@@ -396,7 +405,11 @@ fn apply_audio_clip_transition_gain(
             / transition_frames as f32;
         let (outgoing, incoming) =
             crate::math::audio_clip_transition_gains(transition.curve, progress);
-        let gain = if transition.incoming { incoming } else { outgoing };
+        let gain = if transition.incoming {
+            incoming
+        } else {
+            outgoing
+        };
         ch[0] *= gain;
         ch[1] *= gain;
     }
@@ -429,7 +442,11 @@ fn mix_folded_sequence_item(
         })
         .collect();
     let Some(source_start) = source_frames.iter().flatten().copied().min() else {
-        return Ok(vec![0.0; end_frame.saturating_sub(start_frame) as usize * CHANNELS]);
+        return Ok(vec![
+            0.0;
+            end_frame.saturating_sub(start_frame) as usize
+                * CHANNELS
+        ]);
     };
     let source_end = source_frames
         .iter()
@@ -735,7 +752,8 @@ impl AudioRenderSession {
         let input_start = if discontinuous {
             timeline_start_frame.saturating_sub(warmup as u64)
         } else {
-            self.effect_input_until_frame.unwrap_or(timeline_start_frame)
+            self.effect_input_until_frame
+                .unwrap_or(timeline_start_frame)
         };
         let input_frames = frame_count
             .saturating_add(warmup)
@@ -849,7 +867,11 @@ impl AudioDecoderSession {
     ) -> Result<Self, String> {
         let source = item.file.snapshot()?;
         let pneuma_source = super::pneuma::source(item, &source, &mut cancelled)?;
-        let track_id = if pneuma_source.is_some() { 0 } else { item.track_id };
+        let track_id = if pneuma_source.is_some() {
+            0
+        } else {
+            item.track_id
+        };
 
         // Prefer pure-Rust `shrimply-audio` for fast sample-accurate random seek decoding;
         // automatically fall back to FFmpeg for unsupported containers or codecs.
@@ -882,7 +904,9 @@ impl AudioDecoderSession {
                 let input = match &pneuma_source {
                     Some(path) => shrimply_media_info::demux::open_with_interrupt(path, cancelled)
                         .map_err(|e| e.to_string())?,
-                    None => shrimply_media_info::demux::open_asset_with_interrupt(&source, cancelled)?,
+                    None => {
+                        shrimply_media_info::demux::open_asset_with_interrupt(&source, cancelled)?
+                    }
                 };
                 let (stream_index, stream_time_base, stream_start_time, parameters) = {
                     let stream = input
@@ -970,9 +994,18 @@ impl AudioDecoderSession {
         let backwards = playback_speed_is_negative(playback_speed);
         let (decode_start, source_frames) = if backwards {
             let start = source_end.saturating_sub(2);
-            (start, source_start.saturating_sub(start).saturating_add(1).max(1) as usize)
+            (
+                start,
+                source_start.saturating_sub(start).saturating_add(1).max(1) as usize,
+            )
         } else {
-            (source_start, source_end.saturating_add(2).saturating_sub(source_start).max(1) as usize)
+            (
+                source_start,
+                source_end
+                    .saturating_add(2)
+                    .saturating_sub(source_start)
+                    .max(1) as usize,
+            )
         };
         let mut samples = self.decode_frames(decode_start, source_frames)?;
         if backwards {
@@ -1055,7 +1088,9 @@ impl AudioDecoderSession {
             let den = fraction_denominator(playback_speed).unsigned_abs().max(1);
             let source_frames = scaled_frame_count(frame_count, playback_speed);
             let timeline_start = time_from_sample_frame(timeline_start_frame, self.sample_rate);
-            let delta_den = u64::from(self.sample_rate).saturating_mul(num).min(i64::MAX as u64) as i64;
+            let delta_den = u64::from(self.sample_rate)
+                .saturating_mul(num)
+                .min(i64::MAX as u64) as i64;
             let samples = self.decode_sampled_item_frames(item, source_frames, |frame| {
                 let delta_num = (frame as u64).saturating_mul(den).min(i64::MAX as u64) as i64;
                 timeline_start.saturating_add(Time::from_fraction(delta_num, delta_den))
@@ -1229,7 +1264,9 @@ fn decoded_start_frame(
 ) -> Option<u64> {
     let ts = frame.timestamp()?.saturating_sub(start_time.max(0)).max(0) as u128;
     let num = u128::try_from(time_base.numerator()).ok()?;
-    let den = u128::try_from(time_base.denominator()).ok().filter(|&d| d != 0)?;
+    let den = u128::try_from(time_base.denominator())
+        .ok()
+        .filter(|&d| d != 0)?;
     let total = ts.checked_mul(num)?.checked_mul(u128::from(sample_rate))?;
     u64::try_from(total.saturating_add(den / 2).checked_div(den)?).ok()
 }
@@ -1252,7 +1289,10 @@ fn apply_transition_gain(
         return;
     }
     for (frame, ch) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-        let pos = time_from_sample_frame(timeline_start_frame.saturating_add(frame as u64), sample_rate);
+        let pos = time_from_sample_frame(
+            timeline_start_frame.saturating_add(frame as u64),
+            sample_rate,
+        );
         let gain = item.transition_gain(pos);
         ch[0] *= gain;
         ch[1] *= gain;
@@ -1260,7 +1300,11 @@ fn apply_transition_gain(
 }
 
 fn abs_speed(speed: Fraction) -> Fraction {
-    if playback_speed_is_negative(speed) { -speed } else { speed }
+    if playback_speed_is_negative(speed) {
+        -speed
+    } else {
+        speed
+    }
 }
 
 fn is_default_speed(playback_speed: Fraction) -> bool {
@@ -1283,8 +1327,10 @@ fn contiguous_source_range(
     timeline_end: Time,
 ) -> Option<(Time, Time)> {
     let map = |t: Time| {
-        item.time_offset
-            .saturating_add(scaled_time_delta(t.saturating_sub(item.start), item.playback_speed))
+        item.time_offset.saturating_add(scaled_time_delta(
+            t.saturating_sub(item.start),
+            item.playback_speed,
+        ))
     };
     let (start, end) = (map(timeline_start), map(timeline_end));
     let ordered = if playback_speed_is_negative(item.playback_speed) {
@@ -1292,7 +1338,11 @@ fn contiguous_source_range(
     } else {
         start <= end
     };
-    (start >= Time::ZERO && start < item.source_duration && end >= Time::ZERO && end <= item.source_duration && ordered)
+    (start >= Time::ZERO
+        && start < item.source_duration
+        && end >= Time::ZERO
+        && end <= item.source_duration
+        && ordered)
         .then_some((start, end))
 }
 
@@ -1321,7 +1371,11 @@ fn naive_speed_samples(
             .max(0) as usize;
         let right = left.saturating_add(1).min(input_frames - 1);
         let mix = fraction_as_f64(source - Fraction::from(left as u64)).clamp(0.0, 1.0) as f32;
-        let (dst, l, r) = (frame * CHANNELS, left.min(input_frames - 1) * CHANNELS, right * CHANNELS);
+        let (dst, l, r) = (
+            frame * CHANNELS,
+            left.min(input_frames - 1) * CHANNELS,
+            right * CHANNELS,
+        );
         for c in 0..CHANNELS {
             output[dst + c] = samples[l + c] + (samples[r + c] - samples[l + c]) * mix;
         }
@@ -1343,7 +1397,10 @@ fn tempo_adjust_samples(
         return Ok(trim_or_pad_samples(samples.to_vec(), output_frames));
     }
     let mut tempo = TempoFilter::new(playback_speed, sample_rate)?;
-    Ok(trim_or_pad_samples(tempo.process(samples, true)?, output_frames))
+    Ok(trim_or_pad_samples(
+        tempo.process(samples, true)?,
+        output_frames,
+    ))
 }
 
 pub(super) struct TempoFilter {
@@ -1372,7 +1429,8 @@ impl TempoFilter {
             .map_err(|e| e.to_string())?;
         graph
             .add(
-                &ffmpeg::filter::find("abuffersink").ok_or("FFmpeg abuffersink filter not found")?,
+                &ffmpeg::filter::find("abuffersink")
+                    .ok_or("FFmpeg abuffersink filter not found")?,
                 "out",
                 "",
             )

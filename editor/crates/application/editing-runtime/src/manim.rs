@@ -1,4 +1,19 @@
 use super::*;
+use shrimply_project_document::project::{ManimClipSettings, VideoItem};
+
+fn manim_item<'a>(
+    project: &'a Project,
+    address: &shrimply_editing_api::protocol::ClipAddress,
+    action: &str,
+) -> Result<(&'a VideoItem, &'a ManimClipSettings), String> {
+    let item = project
+        .video_item(address)
+        .ok_or_else(|| format!("{action} requires a video clip address"))?;
+    let VideoItemContent::Manim(manim) = &item.content else {
+        return Err("addressed clip is not a Manim clip".into());
+    };
+    Ok((item, manim))
+}
 
 pub(super) async fn get_manim_clip(
     live: &Rc<RefCell<Project>>,
@@ -8,49 +23,29 @@ pub(super) async fn get_manim_clip(
     let address = &request.address;
     let (source, source_revision, scene, input_parameters, parameters, error) = {
         let project = live.borrow();
-        let item = project
-            .video_item(address)
-            .ok_or_else(|| "get_manim_clip requires a video clip address".to_string())?;
-        let VideoItemContent::Manim(manim) = &item.content else {
-            return Err("addressed clip is not a Manim clip".to_string());
-        };
-        let source_revision = item.file.snapshot()?.revision();
+        let (item, manim) = manim_item(&project, address, "get_manim_clip")?;
+        let rev = item.file.snapshot()?.revision();
         (
             item.file.clone(),
-            source_revision,
+            rev,
             manim.scene.clone(),
             manim.parameters.clone(),
-            shrimply_editor_state::manim_status::parameters(
-                item.id,
-                source_revision,
-                &manim.scene,
-                &manim.parameters,
-            ),
-            shrimply_editor_state::manim_status::error(
-                item.id,
-                source_revision,
-                &manim.scene,
-                &manim.parameters,
-            ),
+            shrimply_editor_state::manim_status::parameters(item.id, rev, &manim.scene, &manim.parameters),
+            shrimply_editor_state::manim_status::error(item.id, rev, &manim.scene, &manim.parameters),
         )
     };
     let scenes = discover_manim_scenes(source.clone(), canceled.clone()).await?;
     if canceled.load(Ordering::Acquire) {
-        return Err("editing API client canceled Manim inspection".to_string());
+        return Err("editing API client canceled Manim inspection".into());
     }
     {
         let project = live.borrow();
-        let item = project
-            .video_item(address)
-            .ok_or_else(|| "Manim clip changed while it was being inspected".to_string())?;
-        let VideoItemContent::Manim(manim) = &item.content else {
-            return Err("clip stopped being a Manim clip while it was being inspected".to_string());
-        };
+        let (item, manim) = manim_item(&project, address, "Manim inspection")?;
         if item.file.snapshot()?.revision() != source_revision
             || manim.scene != scene
             || manim.parameters != input_parameters
         {
-            return Err("Manim clip changed while it was being inspected; retry".to_string());
+            return Err("Manim clip changed while it was being inspected; retry".into());
         }
     }
     let parameters_ready = parameters.is_some();
@@ -59,8 +54,8 @@ pub(super) async fn get_manim_clip(
         .into_iter()
         .map(serde_json::to_value)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("could not serialize reflected Manim parameter: {error}"))?;
-    serde_json::to_value(ManimClipResponse {
+        .map_err(text)?;
+    to_json(&ManimClipResponse {
         address: request.address,
         source: source.path().to_string_lossy().into_owned(),
         source_revision,
@@ -70,7 +65,6 @@ pub(super) async fn get_manim_clip(
         parameters,
         error,
     })
-    .map_err(|error| format!("could not serialize Manim clip metadata: {error}"))
 }
 
 pub(super) async fn set_manim_clip(
@@ -80,29 +74,19 @@ pub(super) async fn set_manim_clip(
     canceled: Arc<AtomicBool>,
 ) -> Result<Value, String> {
     if request.scene.is_none() && request.parameters.is_empty() {
-        return Err("set_manim_clip requires a scene or parameter change".to_string());
+        return Err("set_manim_clip requires a scene or parameter change".into());
     }
     let address = &request.address;
     let (original, source, source_revision, current_scene, definitions) = {
         let project = live.borrow();
-        let item = project
-            .video_item(address)
-            .ok_or_else(|| "set_manim_clip requires a video clip address".to_string())?;
-        let VideoItemContent::Manim(manim) = &item.content else {
-            return Err("addressed clip is not a Manim clip".to_string());
-        };
-        let source_revision = item.file.snapshot()?.revision();
+        let (item, manim) = manim_item(&project, address, "set_manim_clip")?;
+        let rev = item.file.snapshot()?.revision();
         (
             content_revision(&project)?,
             item.file.clone(),
-            source_revision,
+            rev,
             manim.scene.clone(),
-            shrimply_editor_state::manim_status::parameters(
-                item.id,
-                source_revision,
-                &manim.scene,
-                &manim.parameters,
-            ),
+            shrimply_editor_state::manim_status::parameters(item.id, rev, &manim.scene, &manim.parameters),
         )
     };
     if let Some(scene) = &request.scene {
@@ -111,49 +95,45 @@ pub(super) async fn set_manim_clip(
             return Err(format!("Manim scene {scene:?} was not found in the source"));
         }
         if scene != &current_scene && !request.parameters.is_empty() {
-            return Err(
-                "set the Manim scene first, render it, then set its reflected parameters"
-                    .to_string(),
-            );
+            return Err("set the Manim scene first, render it, then set its reflected parameters".into());
         }
     }
     if canceled.load(Ordering::Acquire) {
-        return Err("editing API client canceled the Manim edit".to_string());
+        return Err("editing API client canceled the Manim edit".into());
     }
 
     let parameter_values = if request.parameters.is_empty() {
         Vec::new()
     } else {
-        let definitions = definitions.ok_or_else(|| {
-            "Manim parameters are not ready; render the current scene with view_frame, then retry"
-                .to_string()
-        })?;
+        let definitions = definitions.ok_or(
+            "Manim parameters are not ready; render the current scene with view_frame, then retry",
+        )?;
         request
             .parameters
             .iter()
             .map(|(key, value)| {
-                let definition = definitions
+                let def = definitions
                     .iter()
-                    .find(|parameter| &parameter.key == key)
+                    .find(|p| &p.key == key)
                     .ok_or_else(|| format!("Manim parameter {key:?} was not reflected"))?;
                 value
                     .as_ref()
-                    .map(|value| manim_parameter_value(definition, value))
+                    .map(|v| manim_parameter_value(def, v))
                     .transpose()
-                    .map(|value| (key.clone(), value))
+                    .map(|v| (key.clone(), v))
             })
             .collect::<Result<Vec<_>, String>>()?
     };
 
     let mut project = live.borrow().clone();
     if content_revision(&project)? != original {
-        return Err("project changed while the Manim edit was being prepared; retry".to_string());
+        return Err("project changed while the Manim edit was being prepared; retry".into());
     }
     let item = project
         .video_item_mut(address)
         .expect("validated Manim clip must still exist in an unchanged project");
     if item.file.snapshot()?.revision() != source_revision {
-        return Err("Manim source changed while the edit was being prepared; retry".to_string());
+        return Err("Manim source changed while the edit was being prepared; retry".into());
     }
     let VideoItemContent::Manim(manim) = &mut item.content else {
         unreachable!("validated Manim clip must keep its content kind");
@@ -173,15 +153,14 @@ pub(super) async fn set_manim_clip(
                 changed = true;
             }
             None if manim.parameters.remove(&key).is_some() => changed = true,
-            Some(_) | None => {}
+            _ => {}
         }
     }
     if !changed {
-        return Err("requested Manim values are already set".to_string());
+        return Err("requested Manim values are already set".into());
     }
 
-    let item_id = address.item_id();
-    shrimply_project_document::project::commit_edit_saved(&project, "editing API set Manim clip")?;
+    document::commit_edit_saved(&project, "editing API set Manim clip")?;
     *live.borrow_mut() = project;
     player_state::refresh_project(
         player,
@@ -191,143 +170,65 @@ pub(super) async fn set_manim_clip(
             ..Default::default()
         },
     );
-    let project = live.borrow();
-    let presentations = shrimply_editing_api::query::presentations_affected_by_items(
-        &project,
-        &HashSet::from([item_id]),
-    )?;
-    let response = EditResponse {
-        operations: vec![EditOperationResult {
-            details: None,
-            index: 0,
-            operation: "set_manim_clip".to_string(),
-            changed_addresses: presentations
-                .iter()
-                .map(|clip| clip.address.clone())
-                .collect(),
-            deleted_addresses: Vec::new(),
-            changed_tracks: Vec::new(),
-            presentations,
-        }],
-        duration: shrimply_editing_api::query::frame_time_from_time(
-            project.duration(),
-            project.fps,
-            true,
-        ),
-        revision: player_state::snapshot(player).revision,
-    };
-    serde_json::to_value(response)
-        .map_err(|error| format!("could not serialize Manim edit result: {error}"))
+    single_op_edit_response(
+        &live.borrow(),
+        player,
+        "set_manim_clip",
+        HashSet::from([address.item_id()]),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    )
 }
 
 pub(super) fn reload_manim_source(
     live: &Rc<RefCell<Project>>,
     request: ReloadManimSourceRequest,
 ) -> Result<Value, String> {
-    let address = &request.address;
     let source = {
         let project = live.borrow();
-        let item = project
-            .video_item(address)
-            .ok_or_else(|| "reload_manim_source requires a video clip address".to_string())?;
-        if !matches!(item.content, VideoItemContent::Manim(_)) {
-            return Err("addressed clip is not a Manim clip".to_string());
-        }
+        let (item, _) = manim_item(&project, &request.address, "reload_manim_source")?;
         item.file.clone()
     };
     shrimply_manim_bridge::invalidate_ir_cache(&source)?;
     source.mark_dirty()?;
-    serde_json::to_value(ReloadManimSourceResponse {
+    to_json(&ReloadManimSourceResponse {
         address: request.address,
         source_revision: source.snapshot()?.revision(),
     })
-    .map_err(|error| format!("could not serialize Manim reload result: {error}"))
 }
 
-pub(super) async fn discover_manim_scenes(
+async fn discover_manim_scenes(
     source: Asset,
     canceled: Arc<AtomicBool>,
 ) -> Result<Vec<String>, String> {
-    let (sender, receiver) = async_channel::bounded(1);
-    thread::Builder::new()
-        .name("shrimply-editing-manim-scenes".to_string())
-        .spawn(move || {
-            let result = if canceled.load(Ordering::Acquire) {
-                Err("editing API client canceled Manim scene discovery".to_string())
-            } else {
-                shrimply_manim_bridge::discover_scenes(&source)
-            };
-            let _ = sender.send_blocking(result);
-        })
-        .map_err(|error| format!("could not start Manim scene discovery: {error}"))?;
-    receiver
-        .recv()
-        .await
-        .map_err(|_| "Manim scene discovery stopped without a result".to_string())?
+    run_blocking("Manim scene discovery", move || {
+        if canceled.load(Ordering::Acquire) {
+            Err("editing API client canceled Manim scene discovery".into())
+        } else {
+            shrimply_manim_bridge::discover_scenes(&source)
+        }
+    })
+    .await
 }
 
-pub(super) fn manim_parameter_value(
+fn manim_parameter_value(
     parameter: &ManimParameter,
     value: &ProtocolManimParameterValue,
 ) -> Result<ManimParameterValue, String> {
-    let invalid = || {
-        format!(
-            "value for Manim parameter {:?} does not match its reflected control",
-            parameter.key
-        )
+    let converted = match value {
+        ProtocolManimParameterValue::Integer(v) => ManimParameterValue::Integer(*v),
+        ProtocolManimParameterValue::Float(v) => ManimParameterValue::Float(*v),
+        ProtocolManimParameterValue::Fraction(v) => ManimParameterValue::Fraction {
+            numerator: v.numerator,
+            denominator: v.denominator,
+        },
+        ProtocolManimParameterValue::Color(v) => {
+            ManimParameterValue::Color(document::Color::new(v.r, v.g, v.b, u8::MAX))
+        }
+        ProtocolManimParameterValue::Option(v) => ManimParameterValue::Option(v.clone()),
+        ProtocolManimParameterValue::Boolean(v) => ManimParameterValue::Boolean(*v),
+        ProtocolManimParameterValue::String(v) => ManimParameterValue::String(v.clone()),
     };
-    match (&parameter.control, value) {
-        (ManimParameterControl::AntiAliasing, ProtocolManimParameterValue::Integer(value))
-            if MANIM_ANTI_ALIASING_SAMPLES.contains(value) =>
-        {
-            Ok(ManimParameterValue::Integer(*value))
-        }
-        (
-            ManimParameterControl::Integer {
-                minimum, maximum, ..
-            },
-            ProtocolManimParameterValue::Integer(value),
-        ) if minimum.is_none_or(|minimum| *value >= minimum)
-            && maximum.is_none_or(|maximum| *value <= maximum) =>
-        {
-            Ok(ManimParameterValue::Integer(*value))
-        }
-        (
-            ManimParameterControl::Float {
-                minimum, maximum, ..
-            },
-            ProtocolManimParameterValue::Float(value),
-        ) if value.is_finite()
-            && minimum.is_none_or(|minimum| *value >= minimum)
-            && maximum.is_none_or(|maximum| *value <= maximum) =>
-        {
-            Ok(ManimParameterValue::Float(*value))
-        }
-        (ManimParameterControl::Fraction, ProtocolManimParameterValue::Fraction(value))
-            if value.denominator != 0 =>
-        {
-            let value = fraction_new(value.numerator, value.denominator);
-            Ok(ManimParameterValue::Fraction {
-                numerator: fraction_numerator(value),
-                denominator: fraction_denominator(value),
-            })
-        }
-        (ManimParameterControl::Color, ProtocolManimParameterValue::Color(value)) => {
-            Ok(ManimParameterValue::Color(
-                shrimply_project_document::project::Color::new(value.r, value.g, value.b, u8::MAX),
-            ))
-        }
-        (ManimParameterControl::Option { options }, ProtocolManimParameterValue::Option(value))
-            if options.contains(value) =>
-        {
-            Ok(ManimParameterValue::Option(value.clone()))
-        }
-        (ManimParameterControl::Boolean, ProtocolManimParameterValue::Boolean(value)) => {
-            Ok(ManimParameterValue::Boolean(*value))
-        }
-        (ManimParameterControl::String, ProtocolManimParameterValue::String(value)) => {
-            Ok(ManimParameterValue::String(value.clone()))
-        }
-        _ => Err(invalid()),
-    }
+    parameter.validate(converted)
 }

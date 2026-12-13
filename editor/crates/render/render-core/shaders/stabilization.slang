@@ -2,10 +2,12 @@ import abi;
 import color;
 import common;
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void affine_stabilization(uniform AffineStabilizationParams params,
-                                       uniform uint *out,
-                                       uniform BufferIndex out_len,
-                                       uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void affine_stabilization(StructuredBuffer<uint> input,
+                          uniform AffineStabilizationParams params,
+                          RWStructuredBuffer<uint> out,
+                          uniform BufferIndex out_len,
+                          uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -18,7 +20,6 @@ import common;
     out[i] = 0u;
     return;
   }
-  uint *input = (uint *)params.input;
   out[i] = sample_bilinear_rgba(input, params.width, params.height, source.x,
                                 source.y);
 }

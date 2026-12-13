@@ -96,7 +96,10 @@ impl RnnoiseState {
     ) {
         let scale = i16::MAX as f32;
         for_each_frame(samples, start, sr, |clock, ch| {
-            if self.queue.push_input(*ch, clock.eval(&value.amount, 0.0, 1.0)) {
+            if self
+                .queue
+                .push_input(*ch, clock.eval(&value.amount, 0.0, 1.0))
+            {
                 for c in 0..CHANNELS {
                     for (dst, &src) in self.scaled.iter_mut().zip(&self.queue.pending[c]) {
                         *dst = src * scale;
@@ -181,14 +184,20 @@ impl DeepFilterNetState {
             if self.queue.pending[0].is_empty() {
                 self.pending_reduction_db = clock.eval(&value.reduction_db, 0.0, 100.0);
             }
-            if self.queue.push_input(*ch, clock.eval(&value.amount, 0.0, 1.0)) {
+            if self
+                .queue
+                .push_input(*ch, clock.eval(&value.amount, 0.0, 1.0))
+            {
                 for c in 0..CHANNELS {
                     for i in 0..hop {
                         self.input[[c, i]] = self.queue.pending[c][i];
                     }
                 }
                 self.model.set_atten_lim(self.pending_reduction_db);
-                if let Err(e) = self.model.process(self.input.view(), self.output.view_mut()) {
+                if let Err(e) = self
+                    .model
+                    .process(self.input.view(), self.output.view_mut())
+                {
                     err = Some(e.to_string());
                     return;
                 }

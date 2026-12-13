@@ -63,7 +63,10 @@ impl Native {
             .or_else(|| crate::curve::native::Op::from_name(name).map(Self::Curve))
             .or_else(|| crate::material::Op::from_name(name).map(Self::Material))
             .or_else(|| crate::math::mesh_shader::Stage::from_name(name).map(Self::MeshShader))
-            .or_else(|| crate::math::spatial::Op::from_name(name).map(|op| Self::Plot(plot::Op::Spatial(op))))
+            .or_else(|| {
+                crate::math::spatial::Op::from_name(name)
+                    .map(|op| Self::Plot(plot::Op::Spatial(op)))
+            })
             .or_else(|| plot::Op::from_method(name).map(Self::Plot))
             .or_else(|| {
                 [Self::Color, Self::Len]
@@ -129,15 +132,10 @@ impl Native {
                 Self::Color => (vec![("value", Type::String, false)], Type::Color),
                 Self::Len => (vec![("items", Type::Unknown, true)], Type::number()),
                 Self::CodeStyle => (
-                    vec![
-                        ("fill", Type::Color, false),
-                        ("background", Type::Color, false),
-                        ("bold", Type::Bool, false),
-                        ("italic", Type::Bool, false),
-                        ("underline", Type::Bool, false),
-                        ("strike", Type::Bool, false),
-                        ("opacity", Type::number(), false),
-                    ],
+                    style_fields()
+                        .into_iter()
+                        .map(|(n, ty)| (n, ty, false))
+                        .collect(),
                     style_type(),
                 ),
                 Self::CodeRule => (
@@ -178,16 +176,20 @@ impl Native {
         for (name, ty, required) in &parameters {
             if let Some(actual) = actuals.get(*name) {
                 if !ty.accepts(actual) {
-                    return Err(format!("{} {name}: expected {ty}, found {actual}", self.name()));
+                    return Err(format!(
+                        "{} {name}: expected {ty}, found {actual}",
+                        self.name()
+                    ));
                 }
             } else if *required {
                 return Err(format!("{} missing '{name}'", self.name()));
             }
         }
-        if let Some(name) = actuals
-            .keys()
-            .find(|name| !parameters.iter().any(|(parameter, _, _)| *parameter == name.as_str()))
-        {
+        if let Some(name) = actuals.keys().find(|name| {
+            !parameters
+                .iter()
+                .any(|(parameter, _, _)| *parameter == name.as_str())
+        }) {
             return Err(format!("{} has no '{name}' argument", self.name()));
         }
         match self {
@@ -207,7 +209,10 @@ impl Native {
                 .usize(),
             Self::Perceptual(op) => Ok(op.work()),
             Self::Curve(op) => crate::curve::native::work(op, args),
-            Self::Len => Ok(args.get("items").and_then(|v| v.string().ok()).map_or(0, str::len)),
+            Self::Len => Ok(args
+                .get("items")
+                .and_then(|v| v.string().ok())
+                .map_or(0, str::len)),
             _ => Ok(0),
         }
     }
@@ -251,7 +256,10 @@ impl Native {
         match self {
             Self::TextCursor => Ok(crate::text::Cursor::from_fields(args)?.value()),
             Self::Color => Ok(Value::Color(crate::Color::parse(
-                args.get("value").map(Value::string).transpose()?.unwrap_or("red3"),
+                args.get("value")
+                    .map(Value::string)
+                    .transpose()?
+                    .unwrap_or("red3"),
             )?)),
             Self::Len => {
                 let size = match required("items")? {
@@ -268,8 +276,9 @@ impl Native {
             }
             Self::CodeStyle => {
                 let value = Value::record(
-                    ["fill", "background", "bold", "italic", "underline", "strike", "opacity"]
-                        .map(|name| (name, Value::opt(args.get(name).cloned()))),
+                    style_fields()
+                        .into_iter()
+                        .map(|(name, _)| (name, Value::opt(args.get(name).cloned()))),
                 );
                 let _ = style(&value)?;
                 Ok(value)
@@ -297,11 +306,26 @@ impl Native {
                 let defaults = Theme::default();
                 let get_or = |name, default| args.get(name).cloned().unwrap_or(default);
                 let value = Value::record([
-                    ("rules", get_or("rules", Value::List(List::typed(rule_type(), vec![])))),
-                    ("selection", get_or("selection", Value::Color(defaults.selection))),
-                    ("line_number", get_or("line_number", Value::Color(defaults.line_number))),
-                    ("selection_radius", get_or("selection_radius", Value::length(defaults.selection_radius))),
-                    ("inactive_opacity", get_or("inactive_opacity", Value::scalar(defaults.inactive_opacity))),
+                    (
+                        "rules",
+                        get_or("rules", Value::List(List::typed(rule_type(), vec![]))),
+                    ),
+                    (
+                        "selection",
+                        get_or("selection", Value::Color(defaults.selection)),
+                    ),
+                    (
+                        "line_number",
+                        get_or("line_number", Value::Color(defaults.line_number)),
+                    ),
+                    (
+                        "selection_radius",
+                        get_or("selection_radius", Value::length(defaults.selection_radius)),
+                    ),
+                    (
+                        "inactive_opacity",
+                        get_or("inactive_opacity", Value::scalar(defaults.inactive_opacity)),
+                    ),
                 ]);
                 theme(&value)?;
                 Ok(value)
@@ -310,16 +334,19 @@ impl Native {
         }
     }
 }
+fn style_fields() -> [(&'static str, Type); 7] {
+    [
+        ("fill", Type::Color),
+        ("background", Type::Color),
+        ("bold", Type::Bool),
+        ("italic", Type::Bool),
+        ("underline", Type::Bool),
+        ("strike", Type::Bool),
+        ("opacity", Type::number()),
+    ]
+}
 pub fn style_type() -> Type {
-    Type::record([
-        ("fill", Type::opt(Type::Color)),
-        ("background", Type::opt(Type::Color)),
-        ("bold", Type::opt(Type::Bool)),
-        ("italic", Type::opt(Type::Bool)),
-        ("underline", Type::opt(Type::Bool)),
-        ("strike", Type::opt(Type::Bool)),
-        ("opacity", Type::opt(Type::number())),
-    ])
+    Type::record(style_fields().map(|(name, ty)| (name, Type::opt(ty))))
 }
 pub fn origin_type() -> Type {
     Type::record([
@@ -371,7 +398,9 @@ pub fn integer(value: &Value, label: &str) -> Result<usize, String> {
         .map_err(|error| format!("{label}: {error}"))
 }
 pub fn fields(value: &Value) -> Result<&imbl::OrdMap<String, Value>, String> {
-    value.fields().map_err(|_| "expected typed Code record".into())
+    value
+        .fields()
+        .map_err(|_| "expected typed Code record".into())
 }
 pub fn style(value: &Value) -> Result<Style, String> {
     let f = fields(value)?;
@@ -382,13 +411,20 @@ pub fn style(value: &Value) -> Result<Style, String> {
             _ => Err(format!("CodeStyle {name} requires an optional value")),
         }
     };
-    let opacity = optional("opacity")?.map(Value::number).transpose()?.map(|n| n.value);
+    let opacity = optional("opacity")?
+        .map(Value::number)
+        .transpose()?
+        .map(|n| n.value);
     if opacity.is_some_and(|v| v < 0.into() || v > 1.into()) {
         return Err("CodeStyle opacity must be in [0,1]".into());
     }
     let color = |name| {
         optional(name)?
-            .map(|v| v.color().cloned().map_err(|_| "CodeStyle color must be Color".into()))
+            .map(|v| {
+                v.color()
+                    .cloned()
+                    .map_err(|_| String::from("CodeStyle color must be Color"))
+            })
             .transpose()
     };
     let flag = |name| optional(name)?.map(Value::boolean).transpose();
@@ -429,7 +465,9 @@ pub fn range(value: &Value) -> Result<Range, String> {
                 }))
             }
             Some(_) => {
-                return Err("CodeRange origin must be None or Some({owner, revision, scope_id})".into());
+                return Err(
+                    "CodeRange origin must be None or Some({owner, revision, scope_id})".into(),
+                );
             }
         },
     };
@@ -441,7 +479,10 @@ pub fn range_value(range: Range) -> Value {
         Value::record([
             ("owner", Value::String(origin.owner.clone())),
             ("revision", Value::String(origin.revision.clone())),
-            ("scope_id", Value::opt(origin.scope_id.as_ref().cloned().map(Value::String))),
+            (
+                "scope_id",
+                Value::opt(origin.scope_id.as_ref().cloned().map(Value::String)),
+            ),
         ])
     });
     Value::record([
@@ -471,7 +512,10 @@ pub fn theme(value: &Value) -> Result<Theme, String> {
     if let Some(rules) = f.get("rules") {
         for rule in rules.list()?.iter() {
             let rule = fields(rule)?;
-            let capture = rule.get("capture").ok_or("CodeRule missing capture")?.string()?;
+            let capture = rule
+                .get("capture")
+                .ok_or("CodeRule missing capture")?
+                .string()?;
             if capture.is_empty() {
                 return Err("CodeRule capture cannot be empty".into());
             }
@@ -509,7 +553,10 @@ pub fn theme(value: &Value) -> Result<Theme, String> {
 pub fn style_value(style: &Style) -> Value {
     Value::record([
         ("fill", Value::opt(style.fill.clone().map(Value::Color))),
-        ("background", Value::opt(style.background.clone().map(Value::Color))),
+        (
+            "background",
+            Value::opt(style.background.clone().map(Value::Color)),
+        ),
         ("bold", Value::opt(style.bold.map(Value::Bool))),
         ("italic", Value::opt(style.italic.map(Value::Bool))),
         ("underline", Value::opt(style.underline.map(Value::Bool))),

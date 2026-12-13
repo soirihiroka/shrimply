@@ -6,7 +6,7 @@ use serde_value::Value;
 use shrimply_resource_pipeline::fingerprint::digest_bytes;
 use shrimply_rpc::project::{RevisionInfo, RevisionList};
 
-use crate::store::{Document, Failure, decode_document};
+use crate::store::{Document, Failure, decode_document, has_project_column};
 
 const PAGE_ENTRIES: usize = 64;
 const INLINE_BYTES: usize = 128;
@@ -323,12 +323,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), Failure> {
              FOREIGN KEY (project, root) REFERENCES project_objects(project, digest)
          ) WITHOUT ROWID;",
     )?;
-    let legacy: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name = 'document')",
-        [],
-        |row| row.get(0),
-    )?;
-    if legacy {
+    if has_project_column(&db, "document")? {
         {
             let mut statement = db.prepare("SELECT id, revision, document FROM projects")?;
             let mut rows = statement.query([])?;

@@ -1,7 +1,9 @@
 mod object;
 
 use serde::{Deserialize, Serialize};
-use shrimply_property_model::{Color, NumberRange as R, Param, define_modifier, define_modifier_enum};
+use shrimply_property_model::{
+    Color, NumberRange as R, Param, define_modifier, define_modifier_enum,
+};
 
 pub use object::Object3dModifier;
 pub use shrimply_shape_3d::{Shape3dKind, Shape3dModifier, Shape3dRoundingStrategy};

@@ -154,20 +154,23 @@ impl VideoBackend for Backend {
             project.canvas_size.width,
             project.canvas_size.height,
         )?);
-        video::open_video_encoder(settings.video_encoder.format().ffmpeg, |encoder, options| {
-            video::configure_video_encoder(encoder, project, settings, format, global_header)?;
-            frames.configure_encoder(encoder)?;
-            encoder.set_max_bit_rate(
-                if settings.rate_control == ExportRateControl::ConstantBitrate {
-                    settings.bitrate_kbps
-                } else {
-                    settings.max_bitrate_kbps
-                } as usize
-                    * 1000,
-            );
-            *options = encoder_options(settings, &self.options, format);
-            Ok(())
-        })
+        video::open_video_encoder(
+            settings.video_encoder.format().ffmpeg,
+            |encoder, options| {
+                video::configure_video_encoder(encoder, project, settings, format, global_header)?;
+                frames.configure_encoder(encoder)?;
+                encoder.set_max_bit_rate(
+                    if settings.rate_control == ExportRateControl::ConstantBitrate {
+                        settings.bitrate_kbps
+                    } else {
+                        settings.max_bitrate_kbps
+                    } as usize
+                        * 1000,
+                );
+                *options = encoder_options(settings, &self.options, format);
+                Ok(())
+            },
+        )
     }
 
     fn render_video_frame(
@@ -315,7 +318,13 @@ fn encoder_options(
         );
     } else {
         let preset = match options.preset {
-            P1 => "p1", P2 => "p2", P3 => "p3", P4 => "p4", P5 => "p5", P6 => "p6", P7 => "p7",
+            P1 => "p1",
+            P2 => "p2",
+            P3 => "p3",
+            P4 => "p4",
+            P5 => "p5",
+            P6 => "p6",
+            P7 => "p7",
         };
         let tune = if lossless {
             "lossless"
@@ -337,13 +346,24 @@ fn encoder_options(
             ExportRateControl::ConstantBitrate => "cbr",
             _ => "vbr",
         };
-        let aq = if options.adaptive_quantization && !lossless { "1" } else { "0" };
+        let aq = if options.adaptive_quantization && !lossless {
+            "1"
+        } else {
+            "0"
+        };
         for (k, v) in [
             ("preset", preset),
             ("tune", tune),
             ("multipass", multipass),
             ("rc", rc),
-            ("b_ref_mode", if options.b_frame_as_reference && settings.b_frames > 0 { "middle" } else { "disabled" }),
+            (
+                "b_ref_mode",
+                if options.b_frame_as_reference && settings.b_frames > 0 {
+                    "middle"
+                } else {
+                    "disabled"
+                },
+            ),
             ("spatial-aq", aq),
             ("temporal-aq", aq),
             ("rc-lookahead", if options.look_ahead { "8" } else { "0" }),
@@ -352,10 +372,23 @@ fn encoder_options(
         }
     }
     if settings.video_encoder.codec() != ExportVideoCodec::Av1 {
-        dict.set("profile", if options.profile == Main10 { "main10" } else { "main" });
+        dict.set(
+            "profile",
+            if options.profile == Main10 {
+                "main10"
+            } else {
+                "main"
+            },
+        );
     }
-    if matches!(rate, ExportRateControl::ConstantQp | ExportRateControl::Lossless) {
-        dict.set("qp", &if lossless { 0 } else { settings.constant_qp }.to_string());
+    if matches!(
+        rate,
+        ExportRateControl::ConstantQp | ExportRateControl::Lossless
+    ) {
+        dict.set(
+            "qp",
+            &if lossless { 0 } else { settings.constant_qp }.to_string(),
+        );
     }
     if rate == ExportRateControl::VariableBitrateTargetQuality {
         dict.set("cq", &settings.target_quality.to_string());

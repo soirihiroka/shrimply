@@ -2,13 +2,13 @@ import abi;
 import color;
 import math;
 
-float2 video_chroma(ByteStorage *plane, BufferIndex pitch, uint width, uint height, int x, int y) {
+float2 video_chroma(StructuredBuffer<uint> plane, BufferIndex pitch, uint width, uint height, int x, int y) {
   BufferIndex offset = BufferIndex(clamp(y, 0, int((height + 1u) / 2u) - 1)) * pitch +
                        BufferIndex(clamp(x, 0, int((width + 1u) / 2u) - 1)) * 2u;
   return float2(load_byte(plane, offset), load_byte(plane, offset + 1u)) / 255.0f;
 }
 
-float2 sample_grid_bilinear(float2 *grid, uint gw, uint gh, float2 uv) {
+float2 sample_grid_bilinear(StructuredBuffer<float2> grid, uint gw, uint gh, float2 uv) {
   float2 pos = uv * float2(gw - 1, gh - 1);
   uint2 low = uint2(floor(pos));
   uint2 high = min(low + 1, uint2(gw - 1, gh - 1));
@@ -19,9 +19,9 @@ float2 sample_grid_bilinear(float2 *grid, uint gw, uint gh, float2 uv) {
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
 void nv12_to_rgba(uint3 id : SV_DispatchThreadID,
-                  uniform ByteStorage *y_plane, uniform ByteStorage *uv_plane,
+                  StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
                   uniform BufferIndex y_pitch, uniform BufferIndex uv_pitch,
-                  uniform uint width, uniform uint height, uniform uint *output,
+                  uniform uint width, uniform uint height, RWStructuredBuffer<uint> output,
                   uniform int4 coefficients, uniform bool full_range,
                   uniform float2 chroma_offset) {
   uint i = id.x;
@@ -40,20 +40,28 @@ void nv12_to_rgba(uint3 id : SV_DispatchThreadID,
       chroma, coefficients, full_range));
 }
 
-// The current compositor produces eight-bit RGBA. Reduce P010 only on the GPU,
-// retaining its original limited/full range coding for the shared YUV sampler.
+// Pack 4 NV12 bytes per invocation (coalesced 32-bit writes, zero atomics).
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
 void p010_to_nv12(uint3 id : SV_DispatchThreadID,
-                  uniform HalfStorage *input, uniform ByteStorage *output,
+                  StructuredBuffer<uint> input, RWStructuredBuffer<uint> output,
                   uniform BufferIndex count, uniform BufferIndex y_count,
                   uniform BufferIndex uv_offset) {
-  if (id.x < count)
-    store_byte(output, id.x, load_half(input, id.x < y_count ? id.x : uv_offset + id.x - y_count) >> 8u);
+  uint base = id.x * 4u;
+  if (base >= count) return;
+  uint word = 0u;
+  for (uint k = 0u; k < 4u; ++k) {
+    uint idx = base + k;
+    if (idx < count) {
+      uint src = idx < y_count ? idx : uv_offset + idx - y_count;
+      word |= ((load_half(input, src) >> 8u) & 255u) << (k * 8u);
+    }
+  }
+  output[id.x] = word;
 }
 
 [shader("compute")][numthreads(16, 16, 1)]
-void rgba16_to_rgba8(uint3 id : SV_DispatchThreadID, uniform HalfStorage *input,
-                     uniform uint *output, uniform uint width, uniform uint height) {
+void rgba16_to_rgba8(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                     RWStructuredBuffer<uint> output, uniform uint width, uniform uint height) {
   if (id.x >= width || id.y >= height) return;
   BufferIndex index = BufferIndex(id.y) * width + id.x, o = index * 4u;
   uint r = (load_half(input, o) + 128u) / 257u;
@@ -64,15 +72,15 @@ void rgba16_to_rgba8(uint3 id : SV_DispatchThreadID, uniform HalfStorage *input,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void unpremultiply_rgba(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                        uniform uint *output, uniform BufferIndex count) {
+void unpremultiply_rgba(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                        RWStructuredBuffer<uint> output, uniform BufferIndex count) {
   if (id.x < count)
     output[id.x] = color_to_rgba(color_unpremultiply(color_from_rgba(input[id.x])));
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void unpremultiply_rgba_f16(uint3 id : SV_DispatchThreadID, uniform uint2 *input,
-                            uniform uint *output, uniform BufferIndex count) {
+void unpremultiply_rgba_f16(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint2> input,
+                            RWStructuredBuffer<uint> output, uniform BufferIndex count) {
   if (id.x < count) {
     float4 v = unpack_rgba_f16(input[id.x]);
     output[id.x] = color_to_rgba(color_unpremultiply(color(v.x, v.y, v.z, v.w)));
@@ -80,8 +88,8 @@ void unpremultiply_rgba_f16(uint3 id : SV_DispatchThreadID, uniform uint2 *input
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void mesh_flow_warp(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                    uniform float2 *offsets, uniform uint *output,
+void mesh_flow_warp(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                    StructuredBuffer<float2> offsets, RWStructuredBuffer<uint> output,
                     uniform uint width, uniform uint height,
                     uniform uint grid_width, uniform uint grid_height,
                     uniform float offset_scale) {
@@ -94,19 +102,18 @@ void mesh_flow_warp(uint3 id : SV_DispatchThreadID, uniform uint *input,
       ? 0 : sample_bilinear_rgba(input, width, height, src.x, src.y);
 }
 
-// Pyramidal patch matching keeps both endpoint images and displacement fields on the GPU.
 static const int FLOW_PATCH_RADIUS = 2;
 static const int FLOW_SEARCH_RADIUS = 3;
 
-float4 flow_pixel(uint *pixels, uint width, uint height, int2 position) {
+float4 flow_pixel(StructuredBuffer<uint> pixels, uint width, uint height, int2 position) {
   int2 p = clamp(position, int2(0), int2(width - 1, height - 1));
   Color v = color_premultiply(color_from_rgba(pixels[p.y * width + p.x]));
   return float4(v.r, v.g, v.b, v.a);
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void flow_downsample(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                     uniform uint *output, uniform uint width, uniform uint height,
+void flow_downsample(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                     RWStructuredBuffer<uint> output, uniform uint width, uniform uint height,
                      uniform uint output_width, uniform uint output_height) {
   if (id.x >= output_width * output_height) return;
   int2 p = int2(id.x % output_width, id.x / output_width) * 2;
@@ -116,8 +123,9 @@ void flow_downsample(uint3 id : SV_DispatchThreadID, uniform uint *input,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void estimate_flow(uint3 id : SV_DispatchThreadID, uniform uint *source,
-                   uniform uint *target, uniform float2 *previous, uniform float2 *output,
+void estimate_flow(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> source,
+                   StructuredBuffer<uint> target, StructuredBuffer<float2> previous,
+                   RWStructuredBuffer<float2> output,
                    uniform uint width, uniform uint height,
                    uniform uint grid_width, uniform uint grid_height,
                    uniform uint previous_width, uniform uint previous_height,
@@ -149,15 +157,16 @@ void estimate_flow(uint3 id : SV_DispatchThreadID, uniform uint *source,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void packed_rgba_to_float(uint3 id : SV_DispatchThreadID, uniform uint* input,
-                          uniform float4* output, uniform BufferIndex count) {
+void packed_rgba_to_float(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                          RWStructuredBuffer<float4> output, uniform BufferIndex count) {
   if (id.x >= count) return;
   Color v = color_from_rgba(input[id.x]);
   output[id.x] = float4(v.r, v.g, v.b, v.a);
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void float_mip(uint3 id : SV_DispatchThreadID, uniform float4* input, uniform float4* output,
+void float_mip(uint3 id : SV_DispatchThreadID, StructuredBuffer<float4> input,
+               RWStructuredBuffer<float4> output,
                uniform uint width, uniform uint height,
                uniform uint output_width, uniform uint output_height) {
   if (id.x >= output_width * output_height) return;

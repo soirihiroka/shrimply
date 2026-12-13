@@ -52,55 +52,13 @@ pub struct PointerState {
     pub software_position: Option<Vec2>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum TouchButtonPhase {
-    Pressed,
-    Released,
-    Cancelled,
-}
-
-pub(super) struct TouchButtonFeedback {
-    serial: u64,
-    pub(super) button: TrackButtonId,
-    bounds: Rect,
-    origin: Vec2,
-    pub(super) phase: TouchButtonPhase,
-}
-
 impl Scene {
-    /// Hosts may replace only touch indication; Rust retains hit testing and actions.
-    pub fn set_native_button_indication(&mut self, native: bool) {
-        self.native_button_indication = native;
-    }
-
-    pub fn button_feedback(&self) -> serde_json::Value {
-        self.touch_button_feedback.as_ref().map_or(serde_json::Value::Null, |feedback| {
-            serde_json::json!({
-                "owner": self.button_feedback_owner,
-                "serial": feedback.serial,
-                "bounds": [feedback.bounds.left(), feedback.bounds.top(), feedback.bounds.width(), feedback.bounds.height()],
-                "origin": [feedback.origin.x - feedback.bounds.left(), feedback.origin.y - feedback.bounds.top()],
-                "radius": nori::button::DEFAULT_CORNER_RADIUS,
-                "clip": [0.0, RULER_HEIGHT as f32, self.viewport.width(), (self.viewport.height() - RULER_HEIGHT as f32).max(0.0)],
-                "phase": match feedback.phase {
-                    TouchButtonPhase::Pressed => "pressed",
-                    TouchButtonPhase::Released => "released",
-                    TouchButtonPhase::Cancelled => "cancelled",
-                },
-            })
-        })
-    }
-
-    pub fn view(&self) -> TimelineViewState {
-        self.view
-    }
-
     pub fn pointer_state(&self) -> PointerState {
         PointerState {
             position: self.pointer_pos,
             modifiers: self.modifiers,
             capture_requested: self.middle_down && self.view.drag_mode == DragMode::MiddlePan,
-            software_position: self.software_cursor.as_ref().map(|cursor| cursor.position),
+            software_position: self.software_cursor.as_ref().map(|c| c.position),
         }
     }
 
@@ -115,7 +73,7 @@ impl Scene {
 
     fn pan_bounds(&self) -> Rect {
         Rect::from_min_size(
-            vec2(self.timeline_x() as f32, 0.),
+            vec2(self.timeline_x() as f32, 0.0),
             vec2(
                 timeline_width(self.viewport.width().into(), self.view) as f32,
                 self.viewport.height(),
@@ -123,7 +81,6 @@ impl Scene {
         )
     }
 
-    /// A drag must originate in the same half-open region the cursor wraps in.
     pub fn can_pan_at(&self, point: Vec2) -> bool {
         let bounds = self.pan_bounds();
         point.cmpge(bounds.min).all() && point.cmplt(bounds.max).all()
@@ -147,18 +104,15 @@ impl Scene {
 
     pub fn end_relative_pointer(&mut self) -> Option<Vec2> {
         self.media_refresh.redraw.set(true);
-        self.software_cursor.take().map(|cursor| cursor.position)
+        self.software_cursor.take().map(|c| c.position)
     }
 
-    /// Queue toolkit input for the next update. Native hosts never implement gesture rules.
     pub fn event(&mut self, event: Event) {
         self.process_event(event, false);
     }
 
     fn process_event(&mut self, event: Event, touch: bool) {
         self.sync_revision();
-        // Motion over clips normally changes only the native cursor or a
-        // scrollbar. Tool previews, label hover and captured gestures repaint.
         if matches!(event, Event::Motion { point, .. } if f64::from(point.x) >= timeline_x(self.view))
             && !touch
             && !self.cut_enabled
@@ -249,27 +203,22 @@ impl Scene {
         if let Some((origin, point)) = self.touch_input.single_contact() {
             if previous.is_none() {
                 let project = self.project.borrow();
-                self.touch_button_feedback =
-                    track_button_at(&project, self.view, origin.x.into(), origin.y.into())
-                        .and_then(|button| {
-                            let bounds =
-                                track_controls::track_button_bounds(&project, self.view, button)?;
-                            self.button_feedback_serial = self
-                                .button_feedback_serial
-                                .checked_add(1)
-                                .expect("button feedback serial overflow");
-                            Some(TouchButtonFeedback {
-                                serial: self.button_feedback_serial,
+                self.touch_button =
+                    track_button_at(&project, self.view, origin.x.into(), origin.y.into()).and_then(
+                        |button| {
+                            let bounds = track_controls::track_button_bounds(&project, self.view, button)?;
+                            Some(TouchButtonState {
                                 button,
                                 bounds,
-                                origin,
-                                phase: TouchButtonPhase::Pressed,
+                                cancelled: false,
                             })
-                        });
+                        },
+                    );
             }
-            if self.touch_button_feedback.as_ref().is_some_and(|feedback| {
-                feedback.phase == TouchButtonPhase::Pressed && !feedback.bounds.contains(point)
-            }) {
+            if self
+                .touch_button
+                .is_some_and(|tb| !tb.cancelled && !tb.bounds.contains(point))
+            {
                 self.pointer_cancelled();
             }
         }
@@ -285,11 +234,7 @@ impl Scene {
                     );
                 }
                 TouchAction::Press(point) => {
-                    if self
-                        .touch_button_feedback
-                        .as_ref()
-                        .is_some_and(|feedback| feedback.phase == TouchButtonPhase::Cancelled)
-                    {
+                    if self.touch_button.is_some_and(|tb| tb.cancelled) {
                         continue;
                     }
                     self.touch_selection = Some(selection_state::snapshot(&self.selection));
@@ -318,18 +263,10 @@ impl Scene {
                     self.update_input();
                 }
                 TouchAction::Release(point) => {
-                    if self
-                        .touch_button_feedback
-                        .as_ref()
-                        .is_some_and(|feedback| !feedback.bounds.contains(point))
-                    {
+                    if self.touch_button.is_some_and(|tb| !tb.bounds.contains(point)) {
                         self.pointer_cancelled();
                     }
-                    if !self
-                        .touch_button_feedback
-                        .as_ref()
-                        .is_some_and(|feedback| feedback.phase == TouchButtonPhase::Cancelled)
-                    {
+                    if !self.touch_button.is_some_and(|tb| tb.cancelled) {
                         self.process_event(
                             Event::Release {
                                 point,
@@ -340,25 +277,16 @@ impl Scene {
                         );
                         self.update_input();
                     }
-                    if let Some(feedback) = &mut self.touch_button_feedback
-                        && feedback.phase == TouchButtonPhase::Pressed
-                    {
-                        feedback.phase = TouchButtonPhase::Released;
-                    }
+                    self.touch_button = None;
                     self.pointer_exited();
                     self.touch_selection = None;
                     self.touch_playhead = None;
                     self.touch_playing = None;
                 }
                 TouchAction::Cancel(reason) => {
-                    // Adding a second finger rolls back the first finger's
-                    // provisional drag, including its playback pause. Native
-                    // cancellation must never resume audio.
-                    let playing = if reason == TouchCancelReason::GestureChange {
-                        self.touch_playing
-                    } else {
-                        None
-                    };
+                    let playing = (reason == TouchCancelReason::GestureChange)
+                        .then_some(self.touch_playing)
+                        .flatten();
                     self.cancel_touch_drag();
                     if let Some(playing) = playing {
                         player_state::set_playing(&self.player, playing);
@@ -369,16 +297,9 @@ impl Scene {
                     center,
                     scale,
                 } => {
-                    self.horizontal_scrollbar.cancel_scroll();
-                    self.vertical_scrollbar.cancel_scroll();
+                    self.cancel_scrollbars();
                     let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
-                    crate::math::touch_transform(
-                        &mut self.view,
-                        previous_center,
-                        center,
-                        scale,
-                        minimum,
-                    );
+                    crate::math::touch_transform(&mut self.view, previous_center, center, scale, minimum);
                     self.save_zoom();
                 }
             }
@@ -398,27 +319,8 @@ impl Scene {
         }
     }
 
-    pub fn draw(&mut self, canvas: &ika::gpu::canvas::Canvas, size: Vec2) {
-        self.draw_frame(canvas, size, Color::BLUE3);
-        self.apply_internal_actions();
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn is_recording(&self) -> bool {
-        self.active_audio_recording.is_some() || self.active_video_recording.is_some()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn toggle_audio_recording(&mut self, key: TrackKey) -> Result<(), String> {
-        self.toggle_audio_recording_at(key, player_state::current_time(&self.player))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn toggle_audio_recording_at(
-        &mut self,
-        key: TrackKey,
-        position: Time,
-    ) -> Result<(), String> {
+    pub fn toggle_audio_recording_at(&mut self, key: TrackKey, position: Time) -> Result<(), String> {
         if !self.recording_available.0 {
             return Err("Microphone recording is unavailable".into());
         }
@@ -439,18 +341,10 @@ impl Scene {
         Ok(())
     }
 
-    pub fn draw_frame(&mut self, canvas: &ika::gpu::canvas::Canvas, size: Vec2, accent: Color) {
-        self.draw_tracks(canvas, size);
-        self.draw_overlay(canvas, accent);
-    }
-
-    /// Record the local-coordinate track layer. Hosts retaining it must also
-    /// composite draw_overlay on each presentation, including cache hits.
     pub fn draw_tracks(&mut self, canvas: &ika::gpu::canvas::Canvas, size: Vec2) {
-        self.suspended = false;
         self.sync_revision();
         self.viewport = Rect::from_min_size(Vec2::ZERO, size);
-        self.apply_preferences(&preferences::snapshot(&self.preferences));
+        self.sync_preferences();
         self.update_media();
         self.media_refresh.redraw.set(false);
         self.track_controls_animating = false;
@@ -462,23 +356,20 @@ impl Scene {
     fn flush_seek(&mut self) {
         if let Some(position) = self.pending_seek.take() {
             #[cfg(not(target_arch = "wasm32"))]
-            if self.active_audio_recording.is_some()
-                && position < player_state::snapshot(&self.player).position
             {
-                player_state::set_playing(&self.player, false);
-                self.finish_audio_recording();
+                if self.active_audio_recording.is_some()
+                    && position < player_state::snapshot(&self.player).position
+                {
+                    player_state::set_playing(&self.player, false);
+                    self.finish_audio_recording();
+                }
+                self.stop_video_recording_before_backward_seek(position);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            self.stop_video_recording_before_backward_seek(position);
             player_state::seek_time(&self.player, position);
         }
     }
 
-    /// Poll background results without requiring a live graphics context.
     pub fn update_media(&mut self) -> bool {
-        if self.suspended {
-            return false;
-        }
         let mut changed = false;
         if let Some(point) = self.touch_input.poll_long_press() {
             self.event(Event::ContextMenu { point, touch: true });
@@ -513,7 +404,6 @@ impl Scene {
         }
     }
 
-    /// Poll jobs even while idle, but retain the last surface until UI state changes.
     pub fn needs_redraw(&mut self, size: Vec2) -> bool {
         let changed = self.update_media()
             || self.overlay_pending()
@@ -526,42 +416,8 @@ impl Scene {
         changed
     }
 
-    /// Detach from a native surface while retaining view state for a later realization.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn suspend(&mut self) {
-        self.suspend_capture(false);
-    }
-
-    /// A native capture service can keep recording while its editor surface is detached.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn suspend_while_recording(&mut self) {
-        self.suspend_capture(true);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn suspend_capture(&mut self, preserve_recording: bool) {
-        self.touch_input.cancel();
-        self.cancel_touch_drag();
-        if !preserve_recording {
-            self.finish_audio_recording();
-            self.stop_video_recording();
-        }
-        self.suspended = true;
-        self.clear_drop_preview();
-        self.text_drop_preview = None;
-        self.waveforms.cancel();
-        self.beat_cancel.store(true, Ordering::Relaxed);
-        self.beat_updates = mpsc::channel().1;
-        self.media_refresh.beats.set(true);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn audio_recording_in_progress(&self) -> bool {
-        self.active_audio_recording.is_some()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn maintain_recording(&mut self) -> bool {
+    fn maintain_recording(&mut self) -> bool {
         let mut changed = false;
         if let Some(recording) = self.active_audio_recording.as_ref() {
             if player_state::snapshot(&self.player).playing {
@@ -591,24 +447,18 @@ impl Scene {
             || self.expanded_paths != self.project.borrow().expanded_sequence_paths
         {
             let project = self.project.borrow();
-            self.view.track_index_width = crate::paint::math::track_index_width(&project);
+            self.view.track_index_width = crate::math::track_index_width(&project);
             self.timeline_end = folded_sequence::expanded_timeline_end(&project);
-            self.expanded_paths
-                .clone_from(&project.expanded_sequence_paths);
+            self.expanded_paths.clone_from(&project.expanded_sequence_paths);
         }
         if self.revision != revision {
             self.revision = revision;
-            // An external project edit invalidates the old selection snapshot.
             self.touch_input.cancel();
             self.touch_selection = None;
             self.touch_playhead = None;
             self.touch_playing = None;
             self.pointer_cancelled();
         }
-    }
-
-    pub fn animating(&self) -> bool {
-        self.tracks_animating() || self.overlay_animating()
     }
 
     pub(super) fn tracks_animating(&self) -> bool {
@@ -624,12 +474,8 @@ impl Scene {
     }
 
     pub(super) fn overlay_pending(&self) -> bool {
-        self.media_refresh.overlay.get() || self.overlay_animating()
-    }
-
-    fn overlay_animating(&self) -> bool {
-        // draw_overlay clears an expired rebound after painting its final frame.
-        self.overscroll.is_some()
+        self.media_refresh.overlay.get()
+            || self.overscroll.is_some()
             || self.horizontal_scrollbar.animating()
             || self.vertical_scrollbar.animating()
     }
@@ -644,30 +490,20 @@ impl Scene {
             items::CursorState {
                 view: self.view,
                 drag_mode: self.view.drag_mode,
-                resize_edge: self.resize_drag.as_ref().map(|resize| resize.edge),
-                folded_drag: self.folded_drag.as_ref().map(|drag| drag.kind),
+                resize_edge: self.resize_drag.as_ref().map(|r| r.edge),
+                folded_drag: self.folded_drag.as_ref().map(|d| d.kind),
                 item_transition_drag: self.transition_drag.is_some(),
                 clip_transition_center_drag: self
                     .clip_transition_drag
                     .as_ref()
-                    .map(|drag| drag.center_resize),
+                    .map(|d| d.center_resize),
             },
             point.x.into(),
             point.y.into(),
         )
     }
 
-    pub fn pointer_cursor(&self) -> TimelineCursor {
-        self.pointer_pos
-            .map_or(TimelineCursor::Default, |point| self.cursor_at(point))
-    }
-
-    pub fn pointer_moved(&mut self, point: Vec2) {
-        self.pointer_pos = Some(point);
-        self.update_input();
-    }
-
-    pub fn pointer_exited(&mut self) {
+    fn pointer_exited(&mut self) {
         self.media_refresh.redraw.set(true);
         self.pointer_pos = None;
         self.cut_preview = None;
@@ -679,13 +515,11 @@ impl Scene {
         }
     }
 
-    pub fn pointer_cancelled(&mut self) {
+    pub(super) fn pointer_cancelled(&mut self) {
         self.media_refresh.redraw.set(true);
         self.pointer_pos = None;
-        if let Some(feedback) = &mut self.touch_button_feedback
-            && feedback.phase == TouchButtonPhase::Pressed
-        {
-            feedback.phase = TouchButtonPhase::Cancelled;
+        if let Some(tb) = &mut self.touch_button {
+            tb.cancelled = true;
         }
         self.pending_seek = None;
         if self.view.drag_mode == DragMode::Seek {
@@ -693,14 +527,10 @@ impl Scene {
         }
         self.horizontal_scrollbar.end_drag();
         self.vertical_scrollbar.end_drag();
-        self.horizontal_scrollbar.cancel_scroll();
-        self.vertical_scrollbar.cancel_scroll();
-        for id in [
-            self.pressed_track_button.take(),
-            self.hovered_track_button.take(),
-        ]
-        .into_iter()
-        .flatten()
+        self.cancel_scrollbars();
+        for id in [self.pressed_track_button.take(), self.hovered_track_button.take()]
+            .into_iter()
+            .flatten()
         {
             self.track_buttons
                 .entry(id)
@@ -724,72 +554,6 @@ impl Scene {
         self.finish_pointer_frame();
     }
 
-    pub fn double_click_down(&mut self, point: Vec2, toggle: bool, extend: bool) {
-        self.pointer_down_with_count(point, toggle, extend, true);
-    }
-
-    pub fn pointer_down(&mut self, point: Vec2, toggle: bool, extend: bool) {
-        self.pointer_down_with_count(point, toggle, extend, false);
-    }
-
-    fn pointer_down_with_count(&mut self, point: Vec2, toggle: bool, extend: bool, double: bool) {
-        self.pointer_cancelled();
-        self.event(Event::Press {
-            point,
-            button: PointerButton::Primary,
-            double,
-            modifiers: TimelineModifiers {
-                ctrl: toggle,
-                shift: extend,
-            },
-        });
-        self.update_input();
-        self.apply_internal_actions();
-    }
-
-    pub fn pointer_dragged(&mut self, point: Vec2, toggle: bool, extend: bool) {
-        self.event(Event::Motion {
-            point,
-            modifiers: TimelineModifiers {
-                ctrl: toggle,
-                shift: extend,
-            },
-        });
-        self.update_input();
-    }
-
-    pub fn pointer_up(
-        &mut self,
-        point: Vec2,
-        toggle: bool,
-        extend: bool,
-    ) -> Result<Option<TrackButtonId>, String> {
-        self.event(Event::Release {
-            point,
-            button: PointerButton::Primary,
-            modifiers: TimelineModifiers {
-                ctrl: toggle,
-                shift: extend,
-            },
-        });
-        self.update_input();
-        self.apply_internal_actions();
-        Ok(self
-            .pending_track_add_menu
-            .take()
-            .map(|request| (request.key, TrackLabelAction::Add))
-            .or_else(|| {
-                self.pending_audio_record
-                    .take()
-                    .map(|request| (request.key, TrackLabelAction::AudioRecord))
-            })
-            .or_else(|| {
-                self.pending_video_record
-                    .take()
-                    .map(|request| (request.key, TrackLabelAction::VideoRecord))
-            }))
-    }
-
     fn apply_internal_actions(&mut self) {
         self.flush_seek();
         if std::mem::take(&mut self.pending_pause_playback) {
@@ -799,14 +563,7 @@ impl Scene {
             let mut project = self.project.borrow_mut();
             if track_controls::toggle_track_enabled(&mut project, key) {
                 project::commit_edit(&project, "toggle-track-enabled");
-                let change = ProjectChange {
-                    duration: Some(project.duration()),
-                    audio: key.kind == TrackKind::Audio,
-                    video: key.kind == TrackKind::Video,
-                    captions: key.kind == TrackKind::Caption,
-                    inspector: true,
-                    ..Default::default()
-                };
+                let change = project_change_for_kinds(Some(project.duration()), [key.kind], true, false);
                 drop(project);
                 player_state::refresh_project(&self.player, change);
             }
@@ -817,7 +574,6 @@ impl Scene {
         }
     }
 
-    /// Apply completed shared edits and return only operations requiring a native service.
     pub fn take_requests(&mut self) -> Requests {
         let pause_playback = std::mem::take(&mut self.pending_pause_playback);
         self.apply_internal_actions();
@@ -830,52 +586,13 @@ impl Scene {
         }
     }
 
-    /// Dispatch immediately when the platform needs a user gesture to open a picker.
-    pub fn dispatch_input(&mut self, event: Event) -> Requests {
-        self.event(event);
-        self.update_input();
-        self.take_requests()
-    }
-
     pub(super) fn update_input(&mut self) {
         self.media_refresh.redraw.set(true);
         self.sync_revision();
-        self.apply_preferences(&preferences::snapshot(&self.preferences));
-        let project = self.project.clone();
-        let player = self.player.clone();
-        let selection = self.selection.clone();
+        self.sync_preferences();
         let viewport = self.track_viewport();
-        let step = frame_step_seconds(&project.borrow());
-        pointer::handle_timeline_input(&project, &player, &selection, self, viewport, step);
+        let step = frame_step_seconds(&self.project.borrow());
+        pointer::handle_timeline_input(self, viewport, step);
         self.finish_pointer_frame();
-    }
-
-    /// Queue scroll input for the next frame. Deltas use native input units and content
-    /// motion coordinates; wheel direction is translated by the host.
-    pub fn scroll(&mut self, point: Vec2, delta: Vec2, zoom: bool, input: TimelineScrollInput) {
-        self.pointer_pos = Some(point);
-        self.pending_scrolls.push(TimelineScrollEvent {
-            delta: -delta,
-            ctrl: zoom,
-            pointer: Some(point),
-            input,
-        });
-    }
-
-    pub fn magnify(&mut self, point: Vec2, magnification: f64) {
-        if f64::from(point.x) < timeline_x(self.view) {
-            return;
-        }
-        self.media_refresh.redraw.set(true);
-        self.horizontal_scrollbar.cancel_scroll();
-        self.vertical_scrollbar.cancel_scroll();
-        let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
-        crate::math::zoom_at_x(
-            &mut self.view,
-            point.x.into(),
-            crate::math::pinch_zoom_factor(magnification),
-            minimum,
-        );
-        self.save_zoom();
     }
 }

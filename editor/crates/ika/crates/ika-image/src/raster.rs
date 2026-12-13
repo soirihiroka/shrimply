@@ -25,7 +25,10 @@ impl PixelData {
 
     fn sample_rgba(&self, offset: usize) -> [f32; 4] {
         match self {
-            Self::Rgba8(p) => p[offset..].first_chunk().unwrap().map(|v| f32::from(v) / 255.),
+            Self::Rgba8(p) => p[offset..]
+                .first_chunk()
+                .unwrap()
+                .map(|v| f32::from(v) / 255.),
             Self::Rgba16(p) => p[offset..]
                 .first_chunk()
                 .unwrap()

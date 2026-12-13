@@ -57,11 +57,19 @@ pub(crate) fn prepared_path(
     element: &Element,
     renderer: &mut crate::Renderer,
 ) -> Result<Rc<PreparedPath>, String> {
-    if matches!(element.geometry.as_ref(), Geometry::Text { pending: true, .. }) {
-        return Err("text shaping is unresolved; sample native layout before preparing drawing paths".into());
+    if matches!(
+        element.geometry.as_ref(),
+        Geometry::Text { pending: true, .. }
+    ) {
+        return Err(
+            "text shaping is unresolved; sample native layout before preparing drawing paths"
+                .into(),
+        );
     }
-    let box_layout = matches!(element.geometry.as_ref(), Geometry::Box { .. })
-        .then_some(([element.layout.width, element.layout.height], element.layout.corner_style));
+    let box_layout = matches!(element.geometry.as_ref(), Geometry::Box { .. }).then_some((
+        [element.layout.width, element.layout.height],
+        element.layout.corner_style,
+    ));
     let source = match element.geometry.as_ref() {
         Geometry::Text { outline, .. } => GeometrySource::TextOutline(Arc::downgrade(outline)),
         _ => GeometrySource::Geometry(Arc::downgrade(&element.geometry)),
@@ -79,11 +87,16 @@ pub(crate) fn prepared_path(
     }
     let box_corners = box_layout.map(|_| box_corners(element)).transpose()?;
     let json_err = |error: serde_json::Error| error.to_string();
-    let key = digest(&match (element.geometry.as_ref(), box_corners) {
-        (Geometry::Text { outline, .. }, _) => serde_json::to_vec(outline.as_ref()),
-        (_, Some(corners)) => serde_json::to_vec(&("Box", box_layout, corners.radius().to_bits())),
-        (geometry, None) => serde_json::to_vec(geometry),
-    }.map_err(json_err)?);
+    let key = digest(
+        &match (element.geometry.as_ref(), box_corners) {
+            (Geometry::Text { outline, .. }, _) => serde_json::to_vec(outline.as_ref()),
+            (_, Some(corners)) => {
+                serde_json::to_vec(&("Box", box_layout, corners.radius().to_bits()))
+            }
+            (geometry, None) => serde_json::to_vec(geometry),
+        }
+        .map_err(json_err)?,
+    );
     let prepared = if let Some(path) = renderer.geometry_cache.get(&key) {
         renderer.geometry_cache_hits += 1;
         path
@@ -94,7 +107,12 @@ pub(crate) fn prepared_path(
                 path.add_circle(point(0., 0.), to_f64(*radius)? as f32, Winding::Positive);
                 path.build()
             }
-            Geometry::Path { start, segments, closed, .. } => math::path::build(*start, segments, *closed)?,
+            Geometry::Path {
+                start,
+                segments,
+                closed,
+                ..
+            } => math::path::build(*start, segments, *closed)?,
             Geometry::Box { .. } => box_path(
                 rect(ebi_core::scrolling::viewport(element)?.map(|v| v as f32)),
                 box_corners.expect("prepared Box corners"),
@@ -102,17 +120,26 @@ pub(crate) fn prepared_path(
             Geometry::Line { end, .. } => points([[0., 0.], end.values], false),
             Geometry::Polyline { points: v, .. } => points(v.iter().map(|p| p.values), false),
             Geometry::Polygon { points: v } => points(v.iter().map(|p| p.values), true),
-            Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => ika::draw::outline(outline),
-            Geometry::Code { .. } | Geometry::Media { .. } => unreachable!("groups handled before geometry preparation"),
+            Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => {
+                ika::draw::outline(outline)
+            }
+            Geometry::Code { .. } | Geometry::Media { .. } => {
+                unreachable!("groups handled before geometry preparation")
+            }
         };
         let prepared = Rc::new(
-            PreparedPath::new(path).map_err(|error| format!("geometry '{}': {error}", element.id))?,
+            PreparedPath::new(path)
+                .map_err(|error| format!("geometry '{}': {error}", element.id))?,
         );
         renderer.geometries_prepared += 1;
         let bytes = prepared.approximate_bytes_used().saturating_add(key.len());
         let (used_bytes, entries) = renderer.geometry_cache.usage();
-        if entries < MAX_GEOMETRY_CACHE_ENTRIES && bytes <= MAX_GEOMETRY_CACHE_BYTES.saturating_sub(used_bytes) {
-            renderer.geometry_cache.insert(key.clone(), prepared.clone(), bytes);
+        if entries < MAX_GEOMETRY_CACHE_ENTRIES
+            && bytes <= MAX_GEOMETRY_CACHE_BYTES.saturating_sub(used_bytes)
+        {
+            renderer
+                .geometry_cache
+                .insert(key.clone(), prepared.clone(), bytes);
         }
         prepared
     };
@@ -121,7 +148,12 @@ pub(crate) fn prepared_path(
     {
         renderer.geometry_hints.insert(
             identity,
-            GeometryHint { source, key, path: Rc::downgrade(&prepared), box_layout },
+            GeometryHint {
+                source,
+                key,
+                path: Rc::downgrade(&prepared),
+                box_layout,
+            },
         );
     }
     Ok(prepared)
@@ -136,7 +168,12 @@ pub(crate) fn box_corners(element: &Element) -> Result<Corners, String> {
 }
 
 pub(crate) fn corners(bounds: Rect) -> [Point; 4] {
-    [bounds.min, point(bounds.max.x, bounds.min.y), bounds.max, point(bounds.min.x, bounds.max.y)]
+    [
+        bounds.min,
+        point(bounds.max.x, bounds.min.y),
+        bounds.max,
+        point(bounds.min.x, bounds.max.y),
+    ]
 }
 
 fn points(vertices: impl IntoIterator<Item = [f64; 2]>, close: bool) -> Path {
@@ -160,14 +197,24 @@ pub(crate) struct PreparedPath {
 
 impl PreparedPath {
     pub(crate) fn new(path: Path) -> Result<Self, String> {
-        let mut bounds = Rect::new(point(f32::INFINITY, f32::INFINITY), point(f32::NEG_INFINITY, f32::NEG_INFINITY));
-        let (mut points, mut length, mut previous, mut first) = (0, 0.0, point(0., 0.), point(0., 0.));
+        let mut bounds = Rect::new(
+            point(f32::INFINITY, f32::INFINITY),
+            point(f32::NEG_INFINITY, f32::NEG_INFINITY),
+        );
+        let (mut points, mut length, mut previous, mut first) =
+            (0, 0.0, point(0., 0.), point(0., 0.));
         for event in path.iter() {
             let positions = match event {
-                PathEvent::Begin { at } => { first = at; previous = at; [Some(at), None, None] }
+                PathEvent::Begin { at } => {
+                    first = at;
+                    previous = at;
+                    [Some(at), None, None]
+                }
                 PathEvent::Line { to, .. } => [Some(to), None, None],
                 PathEvent::Quadratic { ctrl, to, .. } => [Some(ctrl), Some(to), None],
-                PathEvent::Cubic { ctrl1, ctrl2, to, .. } => [Some(ctrl1), Some(ctrl2), Some(to)],
+                PathEvent::Cubic {
+                    ctrl1, ctrl2, to, ..
+                } => [Some(ctrl1), Some(ctrl2), Some(to)],
                 PathEvent::End { close: true, .. } => [Some(first), None, None],
                 PathEvent::End { .. } => [None; 3],
             };
@@ -175,7 +222,8 @@ impl PreparedPath {
                 if !pos.is_finite() {
                     return Err("path exceeds the renderer's numeric range".into());
                 }
-                length += (f64::from(pos.x) - f64::from(previous.x)).hypot(f64::from(pos.y) - f64::from(previous.y));
+                length += (f64::from(pos.x) - f64::from(previous.x))
+                    .hypot(f64::from(pos.y) - f64::from(previous.y));
                 previous = pos;
                 bounds.min = bounds.min.min(pos);
                 bounds.max = bounds.max.max(pos);
@@ -188,7 +236,11 @@ impl PreparedPath {
         if points == 0 {
             bounds = rect([0.; 4]);
         }
-        Ok(Self { path, bounds, points })
+        Ok(Self {
+            path,
+            bounds,
+            points,
+        })
     }
 
     fn approximate_bytes_used(&self) -> usize {
@@ -205,11 +257,16 @@ impl Contours {
     pub(crate) fn new(path: &Path, tolerance: f32, work: &mut usize) -> Result<Self, String> {
         let (mut events, mut length) = (Vec::new(), 0.);
         for event in path.iter().flattened(tolerance) {
-            *work = work.checked_sub(1).ok_or("path reveal exceeds render work budget")?;
+            *work = work
+                .checked_sub(1)
+                .ok_or("path reveal exceeds render work budget")?;
             let step = match event {
-                PathEvent::Line { from, to } | PathEvent::End { last: from, first: to, close: true } => {
-                    (to.x - from.x).hypot(to.y - from.y)
-                }
+                PathEvent::Line { from, to }
+                | PathEvent::End {
+                    last: from,
+                    first: to,
+                    close: true,
+                } => (to.x - from.x).hypot(to.y - from.y),
                 _ => 0.,
             };
             length += step;
@@ -230,7 +287,12 @@ impl Contours {
         for &(event, length) in &self.events {
             match event {
                 PathEvent::Begin { at } => path.begin(at),
-                PathEvent::Line { from, to } | PathEvent::End { last: from, first: to, .. } if length > remaining => {
+                PathEvent::Line { from, to }
+                | PathEvent::End {
+                    last: from,
+                    first: to,
+                    ..
+                } if length > remaining => {
                     path.line_to(from.lerp(to, remaining / length));
                     path.end(false);
                     break;

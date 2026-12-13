@@ -17,7 +17,9 @@ fn lock_cache() -> MutexGuard<'static, Cache> {
 }
 
 fn prune_stale(cache: &mut Cache, snapshot: &AssetSnapshot) {
-    cache.retain(|cached, _| cached.source.asset() != snapshot.asset() || &cached.source == snapshot);
+    cache.retain(|cached, _| {
+        cached.source.asset() != snapshot.asset() || &cached.source == snapshot
+    });
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -30,7 +32,10 @@ pub(super) struct ManimAnimationKey {
     parameters: Vec<u8>,
 }
 
-pub(super) fn key(settings: &Settings, source: &AssetSnapshot) -> Result<ManimAnimationKey, String> {
+pub(super) fn key(
+    settings: &Settings,
+    source: &AssetSnapshot,
+) -> Result<ManimAnimationKey, String> {
     let mut parameters: Vec<_> = settings.parameters.iter().collect();
     parameters.sort_unstable_by_key(|(k, _)| *k);
     Ok(ManimAnimationKey {

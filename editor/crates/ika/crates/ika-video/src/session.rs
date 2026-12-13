@@ -118,6 +118,90 @@ pub fn braw_uses_sdk_sidecar(source: &AssetSnapshot) -> bool {
     }
 }
 
+pub(crate) fn is_superseded(controls: DecodeControls<'_>) -> bool {
+    controls.iter().flatten().any(|c| c.superseded())
+}
+
+pub(crate) fn validate_frame_geometry(
+    width: u32,
+    height: u32,
+    pixel_limit: Option<i64>,
+    label: &str,
+) -> Result<(), String> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0
+        || width > i32::MAX as u32
+        || height > i32::MAX as u32
+        || pixel_limit.is_some_and(|limit| pixels > limit.max(0) as u64)
+    {
+        return Err(format!(
+            "{label} reported invalid video dimensions or timing"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn wrap_packed_frame<T>(
+    [width, height]: [u32; 2],
+    bpp: u32,
+    padding: usize,
+    format: ffmpeg::format::Pixel,
+    owner: T,
+    slice: fn(&mut T) -> (*mut u8, usize),
+    label: &str,
+) -> Result<VideoFrame, String> {
+    use std::ffi::c_void;
+    unsafe extern "C" fn release<T>(owner: *mut c_void, _: *mut u8) {
+        drop(unsafe { Box::from_raw(owner.cast::<T>()) });
+    }
+    let stride = width
+        .checked_mul(bpp)
+        .filter(|&v| v <= i32::MAX as u32)
+        .ok_or_else(|| format!("Invalid {label} stride"))?;
+    let mut boxed = Box::new(owner);
+    let (data, length) = slice(&mut boxed);
+    if u64::from(stride) * u64::from(height) + padding as u64 != length as u64 {
+        return Err(format!("Invalid {label} layout"));
+    }
+    let owner_ptr = Box::into_raw(boxed).cast::<c_void>();
+    let buffer = unsafe {
+        sys::av_buffer_create(
+            data,
+            length,
+            Some(release::<T>),
+            owner_ptr,
+            sys::AV_BUFFER_FLAG_READONLY,
+        )
+    };
+    if buffer.is_null() {
+        unsafe { release::<T>(owner_ptr, data) };
+        return Err(format!("Could not retain {label}"));
+    }
+    let mut frame = ffmpeg::frame::Video::empty();
+    frame.set_format(format);
+    frame.set_width(width);
+    frame.set_height(height);
+    frame.set_color_range(ffmpeg::color::Range::JPEG);
+    unsafe {
+        let raw = &mut *frame.as_mut_ptr();
+        raw.buf[0] = buffer;
+        raw.data[0] = data;
+        raw.linesize[0] = stride as i32;
+    }
+    VideoFrame::new(frame)
+}
+
+macro_rules! dispatch_session {
+    ($self:expr, $d:ident => $body:expr) => {
+        match $self {
+            Session::Ffmpeg($d) => $body,
+            Session::Braw($d) => $body,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Session::Vendor($d) => $body,
+        }
+    };
+}
+
 impl VideoDecoderSession {
     pub fn open_vendor(
         source: &AssetSnapshot,
@@ -132,7 +216,7 @@ impl VideoDecoderSession {
             return Ok(Some(Self(Session::Vendor(Box::new(decoder)))));
         }
         crate::braw::BrawSession::open(source, track, max_pixels, cancellation, false)
-            .map(|decoder| decoder.map(|decoder| Self(Session::Braw(Box::new(decoder)))))
+            .map(|d| d.map(|d| Self(Session::Braw(Box::new(d)))))
     }
 
     pub fn open(
@@ -201,13 +285,14 @@ impl VideoDecoderSession {
         max_pixels: Option<i64>,
         mode: OpenMode,
     ) -> Result<Self, String> {
+        let preview = matches!(mode, OpenMode::Preview);
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(decoder) = crate::vendor::VendorSession::open(
             source,
             track,
             max_pixels,
             cancellation.as_ref(),
-            matches!(mode, OpenMode::Preview),
+            preview,
         )? {
             #[cfg(target_os = "linux")]
             let decoder = decoder.prefer_cuda(backend, max_pixels, cancellation.as_ref());
@@ -218,7 +303,7 @@ impl VideoDecoderSession {
             track,
             max_pixels,
             cancellation.as_ref(),
-            matches!(mode, OpenMode::Preview),
+            preview,
         )? {
             return Ok(Self(Session::Braw(Box::new(decoder))));
         }
@@ -230,60 +315,35 @@ impl VideoDecoderSession {
             max_pixels,
             !matches!(mode, OpenMode::Strict),
         )
-        .map(|decoder| Self(Session::Ffmpeg(Box::new(decoder))))
+        .map(|d| Self(Session::Ffmpeg(Box::new(d))))
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
-        match &self.0 {
-            Session::Ffmpeg(decoder) => decoder.dimensions(),
-            Session::Braw(decoder) => decoder.dimensions(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(decoder) => decoder.dimensions(),
-        }
+        dispatch_session!(&self.0, d => d.dimensions())
     }
 
     pub fn rotation_degrees(&self) -> i32 {
         match &self.0 {
-            Session::Ffmpeg(decoder) => decoder.rotation_degrees(),
-            Session::Braw(_) => 0,
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(_) => 0,
+            Session::Ffmpeg(d) => d.rotation_degrees(),
+            _ => 0,
         }
     }
 
     pub fn frame_rate(&self) -> panko_core::Fraction {
-        match &self.0 {
-            Session::Ffmpeg(decoder) => decoder.frame_rate(),
-            Session::Braw(decoder) => decoder.frame_rate(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(decoder) => decoder.frame_rate(),
-        }
+        dispatch_session!(&self.0, d => d.frame_rate())
     }
 
     pub fn next_frame_time(&self) -> Option<Time> {
-        match &self.0 {
-            Session::Ffmpeg(decoder) => decoder.next_frame_time(),
-            Session::Braw(decoder) => decoder.next_frame_time(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(decoder) => decoder.next_frame_time(),
-        }
+        dispatch_session!(&self.0, d => d.next_frame_time())
     }
 
     pub fn duration(&self) -> Option<Time> {
-        match &self.0 {
-            Session::Ffmpeg(decoder) => decoder.duration(),
-            Session::Braw(decoder) => decoder.duration(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(decoder) => decoder.duration(),
-        }
+        dispatch_session!(&self.0, d => d.duration())
     }
 
     pub fn update_io_control(&mut self, control: DecodeControl) {
-        match &mut self.0 {
-            Session::Ffmpeg(decoder) => decoder.update_io_control(control),
-            Session::Braw(_) => {}
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(_) => {}
+        if let Session::Ffmpeg(d) = &mut self.0 {
+            d.update_io_control(control);
         }
     }
 
@@ -293,12 +353,12 @@ impl VideoDecoderSession {
         controls: DecodeControls<'_>,
     ) -> Result<DecodeOutcome, String> {
         match &mut self.0 {
-            Session::Ffmpeg(decoder) => decoder.frame_by_index(index, controls),
-            Session::Braw(decoder) => decoder
+            Session::Ffmpeg(d) => d.frame_by_index(index, controls),
+            Session::Braw(d) => d
                 .frame_at(index, None, controls, DecodeMode::Accurate)
                 .map(frame_outcome),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(decoder) => decoder.frame_at(index, None, controls).map(frame_outcome),
+            Session::Vendor(d) => d.frame_at(index, None, controls).map(frame_outcome),
         }
     }
 
@@ -310,43 +370,34 @@ impl VideoDecoderSession {
         mode: DecodeMode,
     ) -> Result<DecodeOutcome, String> {
         match &mut self.0 {
-            Session::Ffmpeg(decoder) => decoder.frame(position, cached, controls, mode),
-            Session::Braw(decoder) => {
-                let index = position.as_frame(decoder.frame_rate());
-                decoder
-                    .frame_at(index, cached, controls, mode)
-                    .map(frame_outcome)
-            }
+            Session::Ffmpeg(d) => d.frame(position, cached, controls, mode),
+            Session::Braw(d) => d
+                .frame_at(position.as_frame(d.frame_rate()), cached, controls, mode)
+                .map(frame_outcome),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(decoder) => {
-                let index = position.as_frame(decoder.frame_rate());
-                decoder.frame_at(index, cached, controls).map(frame_outcome)
-            }
+            Session::Vendor(d) => d
+                .frame_at(position.as_frame(d.frame_rate()), cached, controls)
+                .map(frame_outcome),
         }
     }
 
     pub fn seek(&mut self, position: Time) -> Result<(), String> {
         match &mut self.0 {
-            Session::Ffmpeg(decoder) => decoder.seek(position),
-            Session::Braw(decoder) => {
-                decoder.seek(position);
+            Session::Ffmpeg(d) => d.seek(position),
+            Session::Braw(d) => {
+                d.seek(position);
                 Ok(())
             }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(decoder) => {
-                decoder.seek(position);
+            Session::Vendor(d) => {
+                d.seek(position);
                 Ok(())
             }
         }
     }
 
     pub fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
-        match &mut self.0 {
-            Session::Ffmpeg(decoder) => decoder.next_frame(controls),
-            Session::Braw(decoder) => decoder.next_frame(controls),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(decoder) => decoder.next_frame(controls),
-        }
+        dispatch_session!(&mut self.0, d => d.next_frame(controls))
     }
 }
 
@@ -394,15 +445,25 @@ struct FfmpegSession {
 }
 
 impl FfmpegSession {
+    fn stream(&self) -> ffmpeg::Stream<'_> {
+        self.input
+            .stream(self.stream_index)
+            .expect("selected video stream")
+    }
+
+    fn clear_active(&mut self) {
+        self.active_request = None;
+        self.seek_target = None;
+        self.seek_started_at = None;
+    }
+
     pub fn dimensions(&self) -> (u32, u32) {
         (self.decoder.info().width(), self.decoder.info().height())
     }
 
     /// Clockwise display-matrix rotation; decoded pixels remain in coded orientation.
     pub fn rotation_degrees(&self) -> i32 {
-        self.input
-            .stream(self.stream_index)
-            .expect("selected video stream")
+        self.stream()
             .side_data()
             .find(|data| data.kind() == ffmpeg::codec::packet::side_data::Type::DisplayMatrix)
             .and_then(|data| crate::math::display_rotation(data.data()))
@@ -411,10 +472,7 @@ impl FfmpegSession {
 
     /// Source metadata rate, following VideoCapture's rational fallback order.
     pub fn frame_rate(&self) -> panko_core::Fraction {
-        let stream = self
-            .input
-            .stream(self.stream_index)
-            .expect("selected video stream");
+        let stream = self.stream();
         let mut rate = stream.avg_frame_rate();
         if !crate::math::usable_metadata_frame_rate(rate) {
             // FFmpeg guesses codec cadence for field-coded streams rather than
@@ -636,10 +694,7 @@ impl FfmpegSession {
             }
         }
         let frame_rate = self.frame_rate();
-        let stream = self
-            .input
-            .stream(self.stream_index)
-            .expect("selected video stream");
+        let stream = self.stream();
         let total_frames = if stream.frames() != 0 {
             stream.frames()
         } else {
@@ -763,10 +818,7 @@ impl FfmpegSession {
                 if self.retry_in_software
                     && !self.initialized
                     && !startup_pressure(&error)
-                    && !controls
-                        .into_iter()
-                        .flatten()
-                        .any(DecodeControl::superseded) =>
+                    && !is_superseded(controls) =>
             {
                 tracing::debug!(codec = self.decoder_name, %error, "Retry video in software");
                 let cancellation = self
@@ -1017,9 +1069,7 @@ impl FfmpegSession {
                 {
                     // Publish forward progress while the decoder chases the clock.
                     // A restarted GOP can initially yield frames we already showed.
-                    self.active_request = None;
-                    self.seek_target = None;
-                    self.seek_started_at = None;
+                    self.clear_active();
                     shrimply_profiling::increment(
                         "Video decode / Playback partial fills published",
                     );
@@ -1058,10 +1108,7 @@ impl FfmpegSession {
         let timestamp = |time| {
             source_time_to_stream_timestamp(time, self.stream_time_base, self.stream_start_time)
         };
-        let stream = self
-            .input
-            .stream(self.stream_index)
-            .expect("active video stream");
+        let stream = self.stream();
         indexed_keyframe_in_range(&stream, timestamp(earliest), timestamp(position))
             .then(|| timestamp(last))
     }
@@ -1147,9 +1194,7 @@ impl FfmpegSession {
     pub fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
         let result = self.next_frame_inner(controls);
         if result.is_err() {
-            self.active_request = None;
-            self.seek_target = None;
-            self.seek_started_at = None;
+            self.clear_active();
         }
         result
     }
@@ -1425,10 +1470,7 @@ impl FfmpegSession {
     }
 
     fn cancel_if_superseded(&mut self, controls: DecodeControls<'_>) -> bool {
-        let superseded = controls
-            .into_iter()
-            .flatten()
-            .any(DecodeControl::superseded);
+        let superseded = is_superseded(controls);
         if superseded {
             shrimply_profiling::increment("Video decode / Superseded requests");
             self.active_request = None;

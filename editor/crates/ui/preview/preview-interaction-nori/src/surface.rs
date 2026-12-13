@@ -202,6 +202,10 @@ impl Surface {
         }
     }
 
+    pub fn extension<T: 'static>(&self, key: PreviewExtensionKey) -> Option<&T> {
+        self.core.extension(key)
+    }
+
     pub fn paint_toolbar(
         &self,
         paint: &shrimply_project_document::project::PaintItem,
@@ -554,7 +558,8 @@ impl Surface {
             return Ok(response);
         }
         let mut provider = self.core.pointer(project, &self.expressions, event);
-        if (was_guide_cursor || self.cursor == Cursor::Text) && provider.cursor == CursorUpdate::Keep
+        if (was_guide_cursor || self.cursor == Cursor::Text)
+            && provider.cursor == CursorUpdate::Keep
         {
             provider.cursor = CursorUpdate::Clear;
         }

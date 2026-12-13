@@ -1,6 +1,6 @@
 //! Render the shared Slang generators to straight-alpha WebGPU textures.
 use ika::gpu::{self, wgpu};
-use shrimply_render_core::{background_spirv::BackgroundUniforms, background_webgpu as shader};
+use shrimply_render_core::background_shader::{self as shader, BackgroundUniforms};
 
 const _: () = assert!(shader::PIXELS_GROUP == shader::UNIFORMS_GROUP);
 
@@ -28,7 +28,7 @@ impl Generator {
         let label = Some("Shrimply background");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label,
-            source: wgpu::ShaderSource::Wgsl(shader::SOURCE.trim_end_matches('\0').into()),
+            source: wgpu::ShaderSource::Wgsl(shader::WGSL.trim_end_matches('\0').into()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label,
@@ -106,7 +106,7 @@ impl Generator {
         }
         let output = &mut self.outputs[slot];
         if output.parameters != Some(parameters) {
-            queue.write_buffer(&self.buffer, 0, &shader::pack(&parameters));
+            queue.write_buffer(&self.buffer, 0, parameters.as_bytes());
             let mut encoder = device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());

@@ -100,7 +100,11 @@ impl Codec {
             || advertised.to_vec(),
             |rates| {
                 let rates: Vec<_> = rates.map(|r| r as u32).collect();
-                advertised.iter().copied().filter(|r| rates.contains(r)).collect()
+                advertised
+                    .iter()
+                    .copied()
+                    .filter(|r| rates.contains(r))
+                    .collect()
             },
         )
     }
@@ -127,7 +131,10 @@ impl Codec {
         if let Some(Bitrate::Choices(choices)) = bitrate_control
             && !choices.contains(&bitrate_kbps)
         {
-            return Err(format!("{} does not support {bitrate_kbps} kbps", self.label()));
+            return Err(format!(
+                "{} does not support {bitrate_kbps} kbps",
+                self.label()
+            ));
         }
         let bitrate = bitrate_kbps
             .checked_mul(1_000)
@@ -201,13 +208,27 @@ impl Format {
             Self::Ogg => ("ogg", "Ogg", "audio/ogg", "ogg", &[Vorbis, Opus, Flac]),
             Self::Opus => ("opus", "Opus", "audio/ogg", "ogg", &[Opus]),
         };
-        Container { extension, label, mime, muxer, codecs }
+        Container {
+            extension,
+            label,
+            mime,
+            muxer,
+            codecs,
+        }
     }
 
-    pub fn label(self) -> &'static str { self.container().label }
-    pub fn mime_type(self) -> &'static str { self.container().mime }
-    pub fn extension(self) -> &'static str { self.container().extension }
-    pub fn audio_codecs(self) -> &'static [Codec] { self.container().codecs }
+    pub fn label(self) -> &'static str {
+        self.container().label
+    }
+    pub fn mime_type(self) -> &'static str {
+        self.container().mime
+    }
+    pub fn extension(self) -> &'static str {
+        self.container().extension
+    }
+    pub fn audio_codecs(self) -> &'static [Codec] {
+        self.container().codecs
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -286,7 +307,13 @@ fn export_inner(
     open: impl FnOnce() -> Result<ffmpeg::format::context::Output, String>,
     progress: &mut impl FnMut(ExportProgress) -> bool,
 ) -> Result<(), String> {
-    let ExportSettings { format, codec, sample_rate, bitrate_kbps, opus_bitrate_mode } = settings;
+    let ExportSettings {
+        format,
+        codec,
+        sample_rate,
+        bitrate_kbps,
+        opus_bitrate_mode,
+    } = settings;
     if !format.audio_codecs().contains(&codec) {
         return Err("The audio codec is incompatible with this container".into());
     }
@@ -334,7 +361,9 @@ fn export_inner(
             stream_time_base,
         )
         .map_err(|error| format!("Could not write {format:?} audio data: {error}"))?;
-        let Some(next) = packets.next(&mut report)? else { break };
+        let Some(next) = packets.next(&mut report)? else {
+            break;
+        };
         packet = next;
     }
     crate::verify_assets_current(assets)?;
@@ -373,7 +402,13 @@ impl Encoder {
         }
         .map_err(|error| format!("Could not add audio stream: {error}"))?;
         stream.set_time_base(self.time_base());
-        if let Self::Shrimply { codec, rate, bitrate, .. } = self {
+        if let Self::Shrimply {
+            codec,
+            rate,
+            bitrate,
+            ..
+        } = self
+        {
             let configuration = codec.configuration();
             // The AVStream owns codecpar, including the padded FFmpeg allocation.
             unsafe {
@@ -386,7 +421,11 @@ impl Encoder {
                 if p.extradata.is_null() {
                     return Err("Could not allocate Shrimply AAC configuration".into());
                 }
-                std::ptr::copy_nonoverlapping(configuration.as_ptr(), p.extradata, configuration.len());
+                std::ptr::copy_nonoverlapping(
+                    configuration.as_ptr(),
+                    p.extradata,
+                    configuration.len(),
+                );
                 p.extradata_size = configuration.len() as i32;
                 p.codec_type = sys::AVMediaType::AVMEDIA_TYPE_AUDIO;
                 p.codec_id = sys::AVCodecID::AV_CODEC_ID_AAC;
@@ -583,19 +622,31 @@ fn fill_frame(frame: &mut ffmpeg::frame::Audio, samples: &[f32]) {
     let to_i16 = |s: f32| (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
     match frame.format() {
         Sample::I16(Type::Packed) => {
-            for (dst, s) in frame.plane_mut::<(i16, i16)>(0).iter_mut().zip(samples.as_chunks::<CHANNELS>().0) {
+            for (dst, s) in frame
+                .plane_mut::<(i16, i16)>(0)
+                .iter_mut()
+                .zip(samples.as_chunks::<CHANNELS>().0)
+            {
                 *dst = (to_i16(s[0]), to_i16(s[1]));
             }
         }
         Sample::F32(Type::Planar) => {
             for ch in 0..CHANNELS {
-                for (dst, v) in frame.plane_mut::<f32>(ch).iter_mut().zip(samples[ch..].iter().step_by(CHANNELS)) {
+                for (dst, v) in frame
+                    .plane_mut::<f32>(ch)
+                    .iter_mut()
+                    .zip(samples[ch..].iter().step_by(CHANNELS))
+                {
                     *dst = v.clamp(-1.0, 1.0);
                 }
             }
         }
         Sample::F32(Type::Packed) => {
-            for (dst, s) in frame.plane_mut::<(f32, f32)>(0).iter_mut().zip(samples.as_chunks::<CHANNELS>().0) {
+            for (dst, s) in frame
+                .plane_mut::<(f32, f32)>(0)
+                .iter_mut()
+                .zip(samples.as_chunks::<CHANNELS>().0)
+            {
                 *dst = (s[0].clamp(-1.0, 1.0), s[1].clamp(-1.0, 1.0));
             }
         }
@@ -646,12 +697,19 @@ mod tests {
         let project = Project {
             name: "Audio export test".to_string(),
             audio_tracks: vec![
-                AudioTrack { items: vec![item.clone()], ..Default::default() },
-                AudioTrack { items: vec![item], ..Default::default() },
+                AudioTrack {
+                    items: vec![item.clone()],
+                    ..Default::default()
+                },
+                AudioTrack {
+                    items: vec![item],
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
-        let mixed = streaming::mix_project_offline(&project, DEFAULT_SAMPLE_RATE, |_, _| true).unwrap();
+        let mixed =
+            streaming::mix_project_offline(&project, DEFAULT_SAMPLE_RATE, |_, _| true).unwrap();
         assert!(mixed.iter().any(|sample| !(-1.0..=1.0).contains(sample)));
         for (format, encoder_name, container_name) in [
             (Format::Wav, "pcm_s16le", "wav"),
@@ -663,16 +721,30 @@ mod tests {
             let path = directory.join(format!("audio.{}", format.extension()));
             export_with_progress(&project, &path, format, |_| true).unwrap();
             if matches!(format, Format::Wav) {
-                assert_eq!(u64::from(hound::WavReader::open(&path).unwrap().duration()), sample_frames);
+                assert_eq!(
+                    u64::from(hound::WavReader::open(&path).unwrap().duration()),
+                    sample_frames
+                );
             }
             let input = ffmpeg::format::input(&path).unwrap();
             assert_eq!(input.format().name(), container_name);
             let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
             let parameters = stream.parameters();
-            assert_eq!(parameters.id(), ffmpeg::codec::encoder::find_by_name(encoder_name).unwrap().id());
+            assert_eq!(
+                parameters.id(),
+                ffmpeg::codec::encoder::find_by_name(encoder_name)
+                    .unwrap()
+                    .id()
+            );
             unsafe {
-                assert_eq!((*parameters.as_ptr()).sample_rate, DEFAULT_SAMPLE_RATE as i32);
-                assert_eq!((*parameters.as_ptr()).ch_layout.nb_channels, CHANNELS as i32);
+                assert_eq!(
+                    (*parameters.as_ptr()).sample_rate,
+                    DEFAULT_SAMPLE_RATE as i32
+                );
+                assert_eq!(
+                    (*parameters.as_ptr()).ch_layout.nb_channels,
+                    CHANNELS as i32
+                );
                 if matches!(format, Format::Wav | Format::Flac) {
                     assert_eq!(
                         (*parameters.as_ptr())
@@ -697,7 +769,14 @@ mod tests {
         while let Some(packet) = packets.next(|_, _| true).unwrap() {
             assert_eq!(packet.pts(), Some(pts));
             pts += packet.duration();
-            crate::write_packet(&mut output, packet, index, packets.encoder.time_base(), time_base).unwrap();
+            crate::write_packet(
+                &mut output,
+                packet,
+                index,
+                packets.encoder.time_base(),
+                time_base,
+            )
+            .unwrap();
         }
         assert_eq!(pts, sample_frames as i64);
         output.write_trailer().unwrap();
@@ -706,7 +785,10 @@ mod tests {
         let mut input = ffmpeg::format::input(&path).unwrap();
         let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
         assert_eq!(stream.parameters().id(), ffmpeg::codec::Id::AAC);
-        assert_eq!(stream.time_base(), ffmpeg::Rational(1, DEFAULT_SAMPLE_RATE as i32));
+        assert_eq!(
+            stream.time_base(),
+            ffmpeg::Rational(1, DEFAULT_SAMPLE_RATE as i32)
+        );
         assert_eq!(stream.duration(), sample_frames as i64);
         let mut decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())
             .unwrap()
@@ -725,7 +807,9 @@ mod tests {
         while decoder.receive_frame(&mut frame).is_ok() {
             decoded += frame.samples() as u64;
         }
-        assert!((sample_frames..sample_frames + shrimply_aac::FRAME_SAMPLES as u64).contains(&decoded));
+        assert!(
+            (sample_frames..sample_frames + shrimply_aac::FRAME_SAMPLES as u64).contains(&decoded)
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

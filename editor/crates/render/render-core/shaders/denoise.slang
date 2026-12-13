@@ -12,8 +12,8 @@ static const float ATROUS_MINIMUM = 1e-6;
 
 [shader("compute")][numthreads(8, 8, 1)]
 void denoise_atrous(uint3 id : SV_DispatchThreadID,
-                    uniform float4* input, uniform float4* output,
-                    uniform float4* depth_normal, uniform uint width,
+                    StructuredBuffer<float4> input, RWStructuredBuffer<float4> output,
+                    StructuredBuffer<float4> depth_normal, uniform uint width,
                     uniform uint height, uniform uint step) {
     uint2 pixel = id.xy;
     if (pixel.x >= width || pixel.y >= height) return;

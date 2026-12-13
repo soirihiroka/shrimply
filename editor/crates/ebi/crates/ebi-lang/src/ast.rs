@@ -258,25 +258,8 @@ impl Expr {
     pub(crate) fn string(value: impl Into<String>, span: Span) -> Self {
         Self::new(ExprKind::String(value.into()), span)
     }
-    pub(crate) fn number(value: ebi_core::Number, span: Span) -> Self {
-        Self::new(ExprKind::Number(value), span)
-    }
-    pub(crate) fn bool(value: bool, span: Span) -> Self {
-        Self::new(ExprKind::Bool(value), span)
-    }
     pub(crate) fn list(items: Vec<Expr>, span: Span) -> Self {
         Self::new(ExprKind::List(items), span)
-    }
-    pub(crate) fn call(callee: Expr, args: Vec<(Option<String>, Expr)>, span: Span) -> Self {
-        Self::new(
-            ExprKind::Call {
-                callee: Box::new(callee),
-                type_args: Vec::new(),
-                args: args.into(),
-                bare_attributes: Vec::new(),
-            },
-            span,
-        )
     }
     pub fn visit<'a>(&'a self, visitor: &mut impl FnMut(&'a Expr)) {
         self.visit_while(&mut |expr| {
@@ -285,55 +268,52 @@ impl Expr {
         });
     }
     pub fn visit_while<'a>(&'a self, visitor: &mut impl FnMut(&'a Expr) -> bool) {
-        self.visit_while_mode(visitor, true);
-    }
-    fn visit_while_mode<'a>(&'a self, visitor: &mut impl FnMut(&'a Expr) -> bool, _jobs: bool) {
         if !visitor(self) {
             return;
         }
         match &self.kind {
             ExprKind::Unary(_, value)
             | ExprKind::Member(value, _)
-            | ExprKind::Reflect { value, .. } => value.visit_while_mode(visitor, _jobs),
+            | ExprKind::Reflect { value, .. } => value.visit_while(visitor),
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
-                a.visit_while_mode(visitor, _jobs);
-                b.visit_while_mode(visitor, _jobs);
+                a.visit_while(visitor);
+                b.visit_while(visitor);
             }
             ExprKind::Conditional { condition, yes, no } => {
                 for value in [condition, yes, no] {
-                    value.visit_while_mode(visitor, _jobs);
+                    value.visit_while(visitor);
                 }
             }
             ExprKind::Call { callee, args, .. } => {
-                callee.visit_while_mode(visitor, _jobs);
+                callee.visit_while(visitor);
                 for (_, value) in args.iter() {
-                    value.visit_while_mode(visitor, _jobs);
+                    value.visit_while(visitor);
                 }
             }
             ExprKind::Template(parts) => {
                 for part in parts {
                     if let ebi_core::TemplatePart::Hole { value, format, .. } = part {
-                        value.visit_while_mode(visitor, _jobs);
+                        value.visit_while(visitor);
                         if let Some(format) = format {
-                            format.visit_while_mode(visitor, _jobs)
+                            format.visit_while(visitor);
                         }
                     }
                 }
             }
             ExprKind::List(values) => {
                 for value in values {
-                    value.visit_while_mode(visitor, _jobs)
+                    value.visit_while(visitor);
                 }
             }
             ExprKind::Record(values) => {
                 for (_, value) in values {
-                    value.visit_while_mode(visitor, _jobs)
+                    value.visit_while(visitor);
                 }
             }
             ExprKind::Dict(values) => {
                 for (key, value) in values {
-                    key.visit_while_mode(visitor, _jobs);
-                    value.visit_while_mode(visitor, _jobs);
+                    key.visit_while(visitor);
+                    value.visit_while(visitor);
                 }
             }
             _ => {}
@@ -341,24 +321,16 @@ impl Expr {
     }
     /// Visit syntax inside function values as well as executable expressions.
     pub fn visit_all<'a>(&'a self, visitor: &mut dyn FnMut(&'a Expr)) {
-        self.visit_mode(visitor, true, true);
+        self.visit_mode(visitor, true);
     }
-    fn visit_mode<'a>(
-        &'a self,
-        visitor: &mut dyn FnMut(&'a Expr),
-        definitions: bool,
-        nested: bool,
-    ) {
-        self.visit_while_mode(
-            &mut |expr| {
-                visitor(expr);
-                if definitions && let ExprKind::Function(declaration) = &expr.kind {
-                    declaration.walk_expressions(visitor, true, true);
-                }
-                true
-            },
-            nested,
-        );
+    fn visit_mode<'a>(&'a self, visitor: &mut dyn FnMut(&'a Expr), definitions: bool) {
+        self.visit_while(&mut |expr| {
+            visitor(expr);
+            if definitions && let ExprKind::Function(declaration) = &expr.kind {
+                declaration.walk_expressions(visitor, true, true);
+            }
+            true
+        });
     }
     pub fn qualified_name(&self) -> Option<String> {
         match &self.kind {
@@ -442,57 +414,30 @@ impl Statement {
             StatementKind::Bind { value, .. }
             | StatementKind::Assign { value, .. }
             | StatementKind::Expr(value)
-            | StatementKind::Return(Some(value)) => value.visit_mode(visitor, definitions, nested),
-            StatementKind::Return(None) => {}
-            StatementKind::If { condition, yes, no } => {
-                condition.visit_mode(visitor, definitions, nested);
-                for statement in yes.iter().chain(no) {
-                    if nested {
-                        statement.walk_expressions(visitor, definitions, true);
-                    }
-                }
+            | StatementKind::Return(Some(value))
+            | StatementKind::If {
+                condition: value, ..
             }
-            StatementKind::For { iterable, body, .. } => {
-                iterable.visit_mode(visitor, definitions, nested);
-                for statement in body {
-                    if nested {
-                        statement.walk_expressions(visitor, definitions, true);
-                    }
-                }
+            | StatementKind::For {
+                iterable: value, ..
             }
-            StatementKind::Repeat { count, body } => {
-                count.visit_mode(visitor, definitions, nested);
-                for statement in body {
-                    if nested {
-                        statement.walk_expressions(visitor, definitions, true);
-                    }
-                }
-            }
-            StatementKind::Match { value, cases } => {
-                value.visit_mode(visitor, definitions, nested);
-                for case in cases {
-                    for statement in &case.body {
-                        if nested {
-                            statement.walk_expressions(visitor, definitions, true);
-                        }
-                    }
-                }
-            }
-            StatementKind::Function {
-                parameters, body, ..
-            } if definitions => {
+            | StatementKind::Repeat { count: value, .. }
+            | StatementKind::Match { value, .. } => value.visit_mode(visitor, definitions),
+            StatementKind::Function { parameters, .. } if definitions => {
                 for parameter in parameters {
                     if let Some(default) = &parameter.default {
-                        default.visit_mode(visitor, true, nested);
-                    }
-                }
-                for statement in body {
-                    if nested {
-                        statement.walk_expressions(visitor, true, true);
+                        default.visit_mode(visitor, true);
                     }
                 }
             }
             _ => {}
+        }
+        if nested && (definitions || !matches!(self.kind, StatementKind::Function { .. })) {
+            self.visit_child_blocks(|block| {
+                for statement in block {
+                    statement.walk_expressions(visitor, definitions, true);
+                }
+            });
         }
     }
 }

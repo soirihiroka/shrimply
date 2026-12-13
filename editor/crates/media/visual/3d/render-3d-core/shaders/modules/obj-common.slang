@@ -1,6 +1,7 @@
 float2 vertex_uv(uint vertex, uint set)
 {
-    return set == 0 ? tex_coords_0[vertex].xy : tex_coords_1[vertex].xy;
+    float4 uv = vertices[vertex].tex_coords;
+    return set == 0 ? uv.xy : uv.zw;
 }
 
 float4 sample_material_texture(TextureMapping mapping, uint first, float3 barycentric)
@@ -27,9 +28,9 @@ float4 sample_material_texture(TextureMapping mapping, uint first, float3 baryce
 float4 surface_base_color(uint first, float3 barycentric, OBJ_MATERIAL_TYPE material)
 {
     float4 vertex_color = material_vertex_color(
-        vertex_colors[first],
-        vertex_colors[first + 1],
-        vertex_colors[first + 2],
+        vertices[first].color,
+        vertices[first + 1].color,
+        vertices[first + 2].color,
         barycentric);
     return material_base_color(
         OBJ_BASE_COLOR(material),
@@ -94,8 +95,8 @@ float3 surface_shadow_transmittance(
         scene.material.x);
     MeshInstance instance = mesh_instances[instance_index];
     float3 object_normal = normalize(cross(
-        positions[first + 1].xyz - positions[first].xyz,
-        positions[first + 2].xyz - positions[first].xyz));
+        vertices[first + 1].position.xyz - vertices[first].position.xyz,
+        vertices[first + 2].position.xyz - vertices[first].position.xyz));
     float3 scene_normal = mul(instance.normal, float4(object_normal, 0.0)).xyz;
     float3 world_normal = normalize(mul(scene.normal, float4(scene_normal, 0.0)).xyz);
     return material_shadow_transmittance(
@@ -124,8 +125,16 @@ ComputeSurface load_surface(
     uint2 offsets = hit_offsets(instance_index, geometry_index);
     uint first = offsets.x + primitive_index * 3;
     uint material_index = offsets.y + primitive_index;
-    float3 tri_pos[3] = { positions[first].xyz, positions[first + 1].xyz, positions[first + 2].xyz };
-    float3 tri_norm[3] = { normals[first].xyz, normals[first + 1].xyz, normals[first + 2].xyz };
+    float3 tri_pos[3] = {
+        vertices[first].position.xyz,
+        vertices[first + 1].position.xyz,
+        vertices[first + 2].position.xyz
+    };
+    float3 tri_norm[3] = {
+        vertices[first].normal.xyz,
+        vertices[first + 1].normal.xyz,
+        vertices[first + 2].normal.xyz
+    };
     OBJ_MATERIAL_TYPE material = OBJ_MATERIALS[material_index];
     NormalMode normal_mode = material.flags.w != 0
         ? NormalMode(material.surface.x)
@@ -136,9 +145,9 @@ ComputeSurface load_surface(
     if (material.normal_texture.settings.x != 0)
     {
         float4 sampled_normal = sample_material_texture(material.normal_texture, first, barycentric);
-        float4 object_tangent = tangents[first] * barycentric.x
-            + tangents[first + 1] * barycentric.y
-            + tangents[first + 2] * barycentric.z;
+        float4 object_tangent = vertices[first].tangent * barycentric.x
+            + vertices[first + 1].tangent * barycentric.y
+            + vertices[first + 2].tangent * barycentric.z;
         float3 scene_tangent = mul(instance.model, float4(object_tangent.xyz, 0.0)).xyz;
         float3 tangent = normalize(mul(scene.model, float4(scene_tangent, 0.0)).xyz);
         normal = apply_normal_map(

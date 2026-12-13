@@ -176,11 +176,7 @@ pub(super) fn rotate(
     }
     let (sin, cos) = angle.to_radians().sin_cos();
     let fetch = |px: i64, py: i64| {
-        if px < 0
-            || py < 0
-            || px >= i64::from(source.width())
-            || py >= i64::from(source.height())
-        {
+        if px < 0 || py < 0 || px >= i64::from(source.width()) || py >= i64::from(source.height()) {
             fill
         } else {
             input.get_pixel(px as u32, py as u32).0

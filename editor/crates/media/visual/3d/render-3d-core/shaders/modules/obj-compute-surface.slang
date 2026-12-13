@@ -60,10 +60,12 @@ void surface_reservoir(inout TransportWork state)
     ComputeSurface surface = state.lighting_surface;
     PbrSettings settings = material_pbr(materials[surface.material_index]);
     uint seed = state.seed;
+    PbrSurface pbr = {
+        surface.world_position, surface.normal, -state.direction,
+        surface.base_color, surface.metallic, surface.roughness, settings
+    };
     SharedPbrEnvironmentTracer tracer;
-    state.environment_sample = sample_pbr_environment(
-        scene, surface.world_position, surface.normal, -state.direction,
-        surface.base_color, surface.metallic, surface.roughness, settings, seed, tracer);
+    state.environment_sample = sample_pbr_environment(scene, pbr, seed, tracer);
     state.seed = seed;
 }
 

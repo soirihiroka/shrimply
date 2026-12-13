@@ -1,7 +1,12 @@
-use crate::{DecodeControl, DecodeControls, DecodedVisual, NextFrame, VideoFrame};
+use crate::{
+    DecodeControl, DecodeControls, DecodedVisual, NextFrame, VideoFrame,
+    session::{is_superseded, validate_frame_geometry, wrap_packed_frame},
+};
 #[cfg(target_os = "linux")]
 use crate::{DecoderBackend, vendor_cuda::CudaFrames};
-use ffmpeg_next::{self as ffmpeg, sys};
+use ffmpeg_next as ffmpeg;
+#[cfg(target_os = "linux")]
+use ffmpeg_next::sys;
 use panko_core::{Fraction, Time, fraction_new, time_from_frame};
 use shrimply_asset::AssetSnapshot;
 use shrimply_codec_ipc::{
@@ -9,7 +14,6 @@ use shrimply_codec_ipc::{
     VideoService, provider_path, video_channel,
 };
 use std::{
-    ffi::c_void,
     io::{self, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
@@ -303,15 +307,8 @@ impl VendorSession {
             None => return Err("Vendor video open superseded".into()),
             Some(Reply::Frame) => return Err("Expected vendor video metadata".into()),
         };
-        let pixels = u64::from(info.width) * u64::from(info.height);
-        if pixels == 0
-            || info.width > i32::MAX as u32
-            || info.height > i32::MAX as u32
-            || pixel_limit.is_some_and(|limit| pixels > limit.max(0) as u64)
-            || info.rate_num == 0
-            || info.rate_den == 0
-            || info.frames == 0
-        {
+        validate_frame_geometry(info.width, info.height, pixel_limit, "Vendor")?;
+        if info.rate_num == 0 || info.rate_den == 0 || info.frames == 0 {
             return Err("Vendor reported invalid video dimensions or timing".into());
         }
         Ok(Some(Self {
@@ -370,12 +367,7 @@ impl VendorSession {
     }
 
     fn read_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
-        let superseded = || {
-            controls
-                .iter()
-                .flatten()
-                .any(|control| control.superseded())
-        };
+        let superseded = || is_superseded(controls);
         if superseded() {
             return Ok(NextFrame::Superseded);
         }
@@ -451,10 +443,7 @@ impl VendorSession {
         controls: DecodeControls<'_>,
     ) -> Result<NextFrame, String> {
         if let Some(frame) = cached
-            && !controls
-                .iter()
-                .flatten()
-                .any(|control| control.superseded())
+            && !is_superseded(controls)
             && time_from_frame(index, self.frame_rate()) == Some(frame.0)
         {
             self.source.verify_current()?;
@@ -467,49 +456,22 @@ impl VendorSession {
 
     fn frame_from_sample(&self, sample: VideoSample) -> Result<VideoFrame, String> {
         let (width, height) = self.dimensions();
-        let stride = width
-            .checked_mul(RGB48_BYTES_PER_PIXEL)
-            .filter(|value| *value <= i32::MAX as u32)
-            .ok_or("Invalid shared RGB frame stride")?;
-        let bytes = sample.payload();
-        if u64::from(stride) * u64::from(height) + FRAME_PADDING as u64 != bytes.len() as u64 {
-            return Err("Invalid shared RGB frame layout".into());
-        }
-        let data = bytes.as_ptr().cast_mut();
-        let length = bytes.len();
-        let owner = Box::into_raw(Box::new(sample)).cast::<c_void>();
-        let buffer = unsafe {
-            sys::av_buffer_create(
-                data,
-                length,
-                Some(release_sample),
-                owner,
-                sys::AV_BUFFER_FLAG_READONLY,
-            )
-        };
-        if buffer.is_null() {
-            unsafe { release_sample(owner, data) };
-            return Err("Could not retain shared video frame".into());
-        }
-        let mut frame = ffmpeg::frame::Video::empty();
-        frame.set_format(if cfg!(target_endian = "little") {
+        let format = if cfg!(target_endian = "little") {
             ffmpeg::format::Pixel::RGB48LE
         } else {
             ffmpeg::format::Pixel::RGB48BE
-        });
-        frame.set_width(width);
-        frame.set_height(height);
-        frame.set_color_range(ffmpeg::color::Range::JPEG);
-        unsafe {
-            let raw = &mut *frame.as_mut_ptr();
-            raw.buf[0] = buffer;
-            raw.data[0] = data;
-            raw.linesize[0] = stride as i32;
-        }
-        VideoFrame::new(frame)
+        };
+        wrap_packed_frame(
+            [width, height],
+            RGB48_BYTES_PER_PIXEL,
+            FRAME_PADDING,
+            format,
+            sample,
+            |s| {
+                let bytes = s.payload();
+                (bytes.as_ptr().cast_mut(), bytes.len())
+            },
+            "shared RGB frame",
+        )
     }
-}
-
-unsafe extern "C" fn release_sample(owner: *mut c_void, _: *mut u8) {
-    drop(unsafe { Box::from_raw(owner.cast::<VideoSample>()) });
 }

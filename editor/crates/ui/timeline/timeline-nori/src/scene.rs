@@ -19,20 +19,19 @@ mod context_edits;
 pub use context_edits::{ClipSpeedAdjustment, ClipboardPaste};
 mod context_menu;
 pub use context_menu::TimelineContextTarget;
-mod keyboard;
-pub use keyboard::{KeyAction, TrackDeletion};
 #[cfg(not(target_arch = "wasm32"))]
 mod drop_preview;
 mod frame;
 mod input;
-use input::{TouchButtonFeedback, TouchButtonPhase};
+mod keyboard;
+pub use keyboard::{KeyAction, TrackDeletion};
 mod placement;
-mod track_import;
-pub use input::{Event, PointerButton, PointerState, Requests};
 pub mod pointer;
 mod scrolling;
+mod track_import;
 #[cfg(not(target_arch = "wasm32"))]
 mod waveforms;
+pub use input::{Event, PointerButton, PointerState, Requests};
 
 #[derive(Clone, Copy, Default)]
 pub struct Options {
@@ -47,8 +46,14 @@ pub enum RulerBackdrop {
     GaussianBlur,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct TouchButtonState {
+    pub button: TrackButtonId,
+    pub bounds: Rect,
+    pub cancelled: bool,
+}
+
 /// Owns timeline interaction, drawing, selection, media jobs and subscription lifetime.
-/// Native hosts supply a canvas and translate OS events; no GPU context is stored here.
 pub struct Scene {
     options: Options,
     theme: Option<nori_ui::ResolvedTheme>,
@@ -60,16 +65,14 @@ pub struct Scene {
     suppress_double_click_selection: bool,
     started_at: Instant,
     pending_scrolls: Vec<TimelineScrollEvent>,
+    scroll_scratch: Vec<TimelineScrollEvent>,
     overscroll: Option<TimelineOverscroll>,
     horizontal_scrollbar: nori::slider::Lifecycle,
     vertical_scrollbar: nori::slider::Lifecycle,
     modifiers: TimelineModifiers,
     pointer_pos: Option<Vec2>,
     touch_input: nori::input::TouchInput,
-    touch_button_feedback: Option<TouchButtonFeedback>,
-    button_feedback_owner: uuid::Uuid,
-    button_feedback_serial: u64,
-    native_button_indication: bool,
+    touch_button: Option<TouchButtonState>,
     pending_context_menu: Option<(Vec2, bool)>,
     touch_selection: Option<selection_state::SelectionSnapshot>,
     touch_playhead: Option<Time>,
@@ -128,7 +131,6 @@ pub struct Scene {
     transition_drag: Option<TransitionDrag>,
     clip_transition_drag: Option<ClipTransitionDrag>,
     clipboard: Option<Rc<TimelineClipboard>>,
-    stabilization_handler: Option<fn(&project::VideoItem)>,
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
     #[cfg(target_arch = "wasm32")]
     pub media_info: HashMap<std::path::PathBuf, Arc<import::MediaInfo>>,
@@ -137,6 +139,7 @@ pub struct Scene {
     text_drop_preview: Option<crate::external_content::TextPreview>,
     cut_preview: Option<TimelineCut>,
     scratch: nori_ui::frame::FrameArena,
+    waveform_demand: RefCell<hashbrown::HashSet<uuid::Uuid>>,
     #[cfg(not(target_arch = "wasm32"))]
     waveforms: waveforms::Waveforms,
     #[cfg(not(target_arch = "wasm32"))]
@@ -178,32 +181,19 @@ pub struct Scene {
         HashMap<crate::import_queue::BatchId, Vec<crate::external_content::OwnedFile>>,
     pub(crate) pending_errors: std::collections::VecDeque<String>,
     pending_seek: Option<Time>,
-    suspended: bool,
     pub(crate) wake: Option<Arc<dyn Fn() + Send + Sync>>,
     revision: u64,
     timeline_end: Time,
     expanded_paths: Vec<Vec<uuid::Uuid>>,
 }
+
 #[derive(Default)]
 struct MediaRefresh {
     overlay: Cell<bool>,
     redraw: Cell<bool>,
+    preferences: Cell<bool>,
     waveforms: Cell<bool>,
     beats: Cell<bool>,
-}
-pub fn selected_timeline_items(selection_state: &SharedSelectionState) -> Vec<ItemKey> {
-    selection_state::selected_items(selection_state)
-}
-
-pub fn selected_timeline_tracks(selection_state: &SharedSelectionState) -> Vec<TrackKey> {
-    selection_state::selected_tracks(selection_state)
-}
-
-pub fn focused_timeline_transition(
-    selection_state: &SharedSelectionState,
-    project: &Project,
-) -> Option<(crate::project::ItemAddress, TransitionSide)> {
-    selection_state::focused_transition_address(selection_state, project)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -227,6 +217,31 @@ pub struct TrackRecordingRequest {
     pub position: Time,
 }
 
+pub(crate) fn project_change_for_kinds(
+    duration: Option<Time>,
+    kinds: impl IntoIterator<Item = TrackKind>,
+    inspector: bool,
+    audio_waveforms: bool,
+) -> ProjectChange {
+    let mut change = ProjectChange {
+        duration,
+        inspector,
+        ..Default::default()
+    };
+    for kind in kinds {
+        match kind {
+            TrackKind::Comment => {}
+            TrackKind::Caption => change.captions = true,
+            TrackKind::Video => change.video = true,
+            TrackKind::Audio => {
+                change.audio = true;
+                change.audio_waveforms |= audio_waveforms;
+            }
+        }
+    }
+    change
+}
+
 impl Scene {
     pub fn set_theme(&mut self, theme: nori_ui::ResolvedTheme) {
         self.theme = Some(theme);
@@ -236,11 +251,6 @@ impl Scene {
         };
     }
 
-    pub fn with_options(mut self, options: Options) -> Self {
-        self.options = options;
-        self
-    }
-
     pub fn focused_video_address(&self) -> Option<project::ItemAddress> {
         selection_state::focused_video_address(&self.selection, &self.project.borrow())
     }
@@ -248,29 +258,26 @@ impl Scene {
     pub fn set_recording_available(&mut self, audio: bool, video: bool) {
         self.recording_available = (audio, video);
     }
-    pub fn show_tools(&self) -> bool {
-        self.show_tools
-    }
-    pub fn show_track_controls(&self) -> bool {
-        self.show_track_controls
-    }
-    pub fn show_audio_monitor(&self) -> bool {
-        self.show_audio_monitor
-    }
+
     pub fn audio_monitor_progress(&self) -> f64 {
         self.audio_monitor_progress
     }
+
     pub fn tools_progress(&self) -> f64 {
         self.tools_progress
     }
-    pub fn track_controls_progress(&self) -> f64 {
-        self.view.track_controls_progress
+
+    pub(crate) fn view(&self) -> TimelineViewState {
+        self.view
     }
-    pub fn track_label_width(&self) -> f64 {
-        self.view.label_width()
-    }
-    pub fn timeline_x(&self) -> f64 {
+
+    pub(crate) fn timeline_x(&self) -> f64 {
         self.view.timeline_x()
+    }
+
+    pub(super) fn cancel_scrollbars(&mut self) {
+        self.horizontal_scrollbar.cancel_scroll();
+        self.vertical_scrollbar.cancel_scroll();
     }
 
     pub fn new(
@@ -327,27 +334,22 @@ impl Scene {
             #[cfg(not(target_arch = "wasm32"))]
             shrimply_video_recording::live_preview::set_enabled(_snapshot.preview_video_recording);
             if let Some(request) = refresh_request.upgrade() {
+                request.preferences.set(true);
                 request.redraw.set(true);
             }
         });
+
         let mut view = TimelineViewState {
-            track_index_width: crate::paint::math::track_index_width(&project.borrow()),
+            track_index_width: crate::math::track_index_width(&project.borrow()),
             ..Default::default()
         };
         view.restore_zoom(project.borrow().timeline_zoom);
-        let initial_center = view
-            .initialized
-            .then(|| project.borrow().cursor_position)
-            .flatten();
+        let initial_center = view.initialized.then(|| project.borrow().cursor_position).flatten();
         let snapshot = preferences::snapshot(&preferences);
         #[cfg(not(target_arch = "wasm32"))]
         shrimply_video_recording::live_preview::set_enabled(snapshot.preview_video_recording);
         let tools = ToolState::from_preferences(&snapshot);
-        view.track_controls_progress = if snapshot.editor_layout.timeline_track_controls_visible {
-            1.0
-        } else {
-            0.0
-        };
+        view.track_controls_progress = f64::from(u8::from(snapshot.editor_layout.timeline_track_controls_visible));
 
         let timeline_end = folded_sequence::expanded_timeline_end(&project.borrow());
         let expanded_paths = project.borrow().expanded_sequence_paths.clone();
@@ -361,16 +363,8 @@ impl Scene {
             show_tools: snapshot.editor_layout.timeline_tools_visible,
             show_track_controls: snapshot.editor_layout.timeline_track_controls_visible,
             show_audio_monitor: snapshot.editor_layout.timeline_audio_monitor_visible,
-            tools_progress: if snapshot.editor_layout.timeline_tools_visible {
-                1.0
-            } else {
-                0.0
-            },
-            audio_monitor_progress: if snapshot.editor_layout.timeline_audio_monitor_visible {
-                1.0
-            } else {
-                0.0
-            },
+            tools_progress: f64::from(u8::from(snapshot.editor_layout.timeline_tools_visible)),
+            audio_monitor_progress: f64::from(u8::from(snapshot.editor_layout.timeline_audio_monitor_visible)),
             controls_animation: None,
             snap_enabled: tools.magnet,
             beat_grid_enabled: tools.beat_grid,
@@ -380,16 +374,14 @@ impl Scene {
             suppress_double_click_selection: false,
             started_at: Instant::now(),
             pending_scrolls: Vec::new(),
+            scroll_scratch: Vec::new(),
             overscroll: None,
-            horizontal_scrollbar: nori::slider::Lifecycle::default(),
-            vertical_scrollbar: nori::slider::Lifecycle::default(),
+            horizontal_scrollbar: Default::default(),
+            vertical_scrollbar: Default::default(),
             modifiers: TimelineModifiers::default(),
             pointer_pos: None,
             touch_input: Default::default(),
-            touch_button_feedback: None,
-            button_feedback_owner: uuid::Uuid::new_v4(),
-            button_feedback_serial: 0,
-            native_button_indication: false,
+            touch_button: None,
             touch_selection: None,
             touch_playhead: None,
             touch_playing: None,
@@ -421,13 +413,13 @@ impl Scene {
             #[cfg(not(target_arch = "wasm32"))]
             active_video_recording: None,
             #[cfg(not(target_arch = "wasm32"))]
-            video_recording_commands: std::collections::VecDeque::new(),
+            video_recording_commands: Default::default(),
             active_caption_speech: None,
-            caption_speech_updates: std::collections::VecDeque::new(),
+            caption_speech_updates: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             active_transcription: None,
             #[cfg(not(target_arch = "wasm32"))]
-            transcription_updates: std::collections::VecDeque::new(),
+            transcription_updates: Default::default(),
             pending_pause_playback: false,
             track_content_height: 0.0,
             last_playhead_position: None,
@@ -444,7 +436,6 @@ impl Scene {
             transition_drag: None,
             clip_transition_drag: None,
             clipboard: None,
-            stabilization_handler: None,
             property_clipboard,
             #[cfg(target_arch = "wasm32")]
             media_info: Default::default(),
@@ -453,6 +444,7 @@ impl Scene {
             text_drop_preview: None,
             cut_preview: None,
             scratch: Default::default(),
+            waveform_demand: RefCell::new(hashbrown::HashSet::new()),
             #[cfg(not(target_arch = "wasm32"))]
             waveforms: waveforms::Waveforms::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -484,22 +476,37 @@ impl Scene {
             #[cfg(not(target_arch = "wasm32"))]
             external_imports: crate::import_queue::ImportQueue::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            external_downloads: std::collections::VecDeque::new(),
+            external_downloads: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            external_import_events: std::collections::VecDeque::new(),
+            external_import_events: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             external_owned_files: HashMap::new(),
-            pending_errors: std::collections::VecDeque::new(),
+            pending_errors: Default::default(),
             pending_seek: None,
-            suspended: false,
             wake: None,
             revision,
             timeline_end,
             expanded_paths,
         }
     }
-    pub fn set_stabilization_handler(&mut self, handler: fn(&project::VideoItem)) {
-        self.stabilization_handler = Some(handler);
+
+    pub(crate) fn commit_project_edit(
+        &self,
+        edited: Project,
+        label: &str,
+        change: ProjectChange,
+    ) -> Result<(), String> {
+        project::commit_edit_checked(&edited, label)?;
+        let duration = edited.duration();
+        *self.project.borrow_mut() = edited;
+        player_state::refresh_project(
+            &self.player,
+            ProjectChange {
+                duration: change.duration.or(Some(duration)),
+                ..change
+            },
+        );
+        Ok(())
     }
 
     fn finish_pointer_frame(&mut self) {
@@ -510,8 +517,6 @@ impl Scene {
         self.middle_released = false;
     }
 
-    /// Event-driven native hosts use this to schedule completed media work.
-    /// Desktop hosts may retain their existing frame-clock polling.
     pub fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         #[cfg(not(target_arch = "wasm32"))]
         self.performance.set_wake(Arc::downgrade(&wake));
@@ -519,13 +524,6 @@ impl Scene {
         self.wake = Some(wake);
     }
 
-    /// Native frame clocks also need to wake for overlay-only changes.
-    pub fn wants_frame(&self) -> bool {
-        self.overlay_pending() || self.tracks_pending()
-    }
-
-    /// Check the retained track surface before compositing the moving overlay.
-    /// A seek only invalidates tracks when it moves the visible time range.
     pub fn tracks_changed(&mut self) -> bool {
         self.tracks_pending() || (self.media_refresh.overlay.get() && self.follow_playhead())
     }
@@ -538,9 +536,7 @@ impl Scene {
         {
             return true;
         }
-        self.active_caption_speech.is_some()
-            || self.redraw_pending()
-            || self.source_events.pending()
+        self.active_caption_speech.is_some() || self.redraw_pending() || self.source_events.pending()
     }
 
     fn redraw_pending(&self) -> bool {
@@ -551,7 +547,7 @@ impl Scene {
         {
             return true;
         }
-        self.media_refresh.redraw.get() || self.suspended || self.tracks_animating()
+        self.media_refresh.redraw.get() || self.tracks_animating()
     }
 
     fn update_snapping(&mut self, project: &Project, playhead: Time) {
@@ -580,6 +576,12 @@ impl Scene {
         );
     }
 
+    pub(super) fn sync_preferences(&mut self) {
+        if self.media_refresh.preferences.replace(false) {
+            self.apply_preferences(&preferences::snapshot(&self.preferences));
+        }
+    }
+
     fn apply_preferences(&mut self, preferences: &preferences::PreferencesSnapshot) {
         let layout = preferences.editor_layout;
         if self.show_tools != layout.timeline_tools_visible
@@ -605,6 +607,7 @@ impl Scene {
         self.default_visual_duration = preferences.default_visual_duration;
         self.default_text_font_family = preferences.default_text_font_family.clone();
     }
+
     #[cfg(target_arch = "wasm32")]
     pub fn refresh_waveforms(&mut self, attached: bool, decoded: bool) -> Option<&mut WaveformMap> {
         if self.media_refresh.waveforms.replace(false) || attached {
@@ -616,7 +619,6 @@ impl Scene {
         Some(&mut self.waveforms)
     }
 
-    /// Inspect shares the timeline cache even when the clip is offscreen.
     pub fn inspect_waveform(&mut self, id: Option<uuid::Uuid>) -> WaveformState<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         self.waveforms.inspect(id);
@@ -639,10 +641,7 @@ impl Scene {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn demand_waveforms(
-        &mut self,
-        items: impl Iterator<Item = uuid::Uuid>,
-    ) -> &WaveformMap {
+    pub(crate) fn demand_waveforms(&mut self, items: impl Iterator<Item = uuid::Uuid>) -> &WaveformMap {
         if self.sync_waveforms() {
             self.media_refresh.redraw.set(true);
         }
@@ -650,7 +649,7 @@ impl Scene {
             .explicit
             .extend(items.filter(|id| !self.waveforms.values.contains_key(id)));
         if self.waveforms.pending_inspection().is_some()
-            || !self.waveforms.explicit.is_empty() && !self.waveforms.loading()
+            || (!self.waveforms.explicit.is_empty() && !self.waveforms.loading())
         {
             self.waveforms.request(
                 &self.project.borrow(),
@@ -690,27 +689,24 @@ impl Scene {
         });
     }
 }
+
 impl Drop for Scene {
     fn drop(&mut self) {
         if self.view.drag_mode == DragMode::Seek {
             player_state::set_scrubbing(&self.player, false);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.beat_cancel.store(true, Ordering::Relaxed);
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.active_audio_recording.is_some() {
-            player_state::set_playing(&self.player, false);
-            let recording = self
-                .active_audio_recording
-                .take()
-                .expect("active audio recording exists");
-            if let Err(error) = recording.finish(&self.project, &self.player) {
-                tracing::error!(%error, "Could not finish active timeline audio recording");
+        {
+            self.beat_cancel.store(true, Ordering::Relaxed);
+            if let Some(recording) = self.active_audio_recording.take() {
+                player_state::set_playing(&self.player, false);
+                if let Err(error) = recording.finish(&self.project, &self.player) {
+                    tracing::error!(%error, "Could not finish active timeline audio recording");
+                }
             }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.active_video_recording.is_some() {
-            player_state::set_playing(&self.player, false);
+            if self.active_video_recording.is_some() {
+                player_state::set_playing(&self.player, false);
+            }
         }
     }
 }

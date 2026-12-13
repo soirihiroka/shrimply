@@ -47,92 +47,89 @@ pub(super) fn selector(
 
 pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Pointer) {
     super::dialog::modal(dialog, vec2(1180., 760.)).show(ui, body, pointer, |ui, bounds| {
-            let fonts = dialog.fonts.as_mut().expect("font browser");
-            dialog.modal_bounds = Some(ui.surface_bounds(bounds));
-            let sheet = nori_ui::Sheet::show(ui, bounds, bounds, false, Action::Dismiss);
-            let search = Rect::from_center_size(
-                sheet.header.center(),
-                vec2(sheet.header.width().min(400.), 34.),
+        let fonts = dialog.fonts.as_mut().expect("font browser");
+        dialog.modal_bounds = Some(ui.surface_bounds(bounds));
+        let sheet = nori_ui::Sheet::show(ui, bounds, bounds, false, Action::Dismiss);
+        let search = Rect::from_center_size(
+            sheet.header.center(),
+            vec2(sheet.header.width().min(400.), 34.),
+        );
+        TextField::new(dialog.input.as_mut().expect("font search"))
+            .placeholder("Search fonts or paste a Google Fonts specimen URL")
+            .autofocus()
+            .show_search(
+                ui,
+                search,
+                Action::Entry,
+                Action::ClearSearch,
+                "Search fonts",
             );
-            TextField::new(dialog.input.as_mut().expect("font search"))
-                .placeholder("Search fonts or paste a Google Fonts specimen URL")
-                .autofocus()
-                .show_search(
-                    ui,
-                    search,
-                    Action::Entry,
-                    Action::ClearSearch,
-                    "Search fonts",
+        let mut area = sheet.content;
+        let status = fonts.browser.status();
+        if !status.is_empty() || fonts.browser.busy() {
+            let label =
+                Rect::from_min_size(area.min + vec2(36., 0.), vec2(area.width() - 48., 28.));
+            if fonts.browser.busy() {
+                ui.draw(
+                    nori_ui::Spinner(dialog.opened_at.elapsed()),
+                    Rect::from_min_size(area.min + vec2(12., 6.), vec2(16., 16.)),
                 );
-            let mut area = sheet.content;
-            let status = fonts.browser.status();
-            if !status.is_empty() || fonts.browser.busy() {
-                let label =
-                    Rect::from_min_size(area.min + vec2(36., 0.), vec2(area.width() - 48., 28.));
-                if fonts.browser.busy() {
-                    ui.draw(
-                        nori_ui::Spinner(dialog.opened_at.elapsed()),
-                        Rect::from_min_size(area.min + vec2(12., 6.), vec2(16., 16.)),
-                    );
-                }
-                ui.draw(Label::new(status), label);
-                area.min.y += 28.;
             }
-            let families = fonts.browser.visible();
-            fonts.columns = font_grid::columns(area.width());
-            let height = font_grid::content_height(area.width(), families.len());
-            dialog.scroll.set_extent(height, area.height());
-            let scroll = dialog.scroll.offset();
-            let dark = ui.theme.colors.dark;
-            let key = |i: usize| {
+            ui.draw(Label::new(status), label);
+            area.min.y += 28.;
+        }
+        let families = fonts.browser.visible();
+        fonts.columns = font_grid::columns(area.width());
+        let height = font_grid::content_height(area.width(), families.len());
+        dialog.scroll.set_extent(height, area.height());
+        let scroll = dialog.scroll.offset();
+        let dark = ui.theme.colors.dark;
+        let key = |i: usize| {
+            let font = &families[i];
+            KeyFace(font.name.clone(), font.source, font.revision, dark)
+        };
+        let visible =
+            fonts
+                .loader
+                .prepare_visible(area.width(), scroll, area.height(), families.len(), key);
+        let elapsed = dialog.opened_at.elapsed();
+        ui.with_clip(area, |ui| {
+            for i in visible {
                 let font = &families[i];
-                KeyFace(font.name.clone(), font.source, font.revision, dark)
-            };
-            let visible = fonts.loader.prepare_visible(
-                area.width(),
-                scroll,
-                area.height(),
-                families.len(),
-                key,
-            );
-            let elapsed = dialog.opened_at.elapsed();
-            ui.with_clip(area, |ui| {
-                for i in visible {
-                    let font = &families[i];
-                    let cell = font_grid::cell_bounds(area.width(), scroll, i);
-                    let slot = Rect::from_min_size(area.min + cell.min, cell.size());
-                    let google = font.source == FontSource::Google;
-                    let key = key(i);
-                    let glyphs = fonts.loader.specimen(&key);
-                    let selected = google == fonts.selected.1
-                        && font.name.eq_ignore_ascii_case(&fonts.selected.0);
-                    Button::new(&font.name, Action::Font(i))
-                        .role(Role::ListBoxOption)
-                        .selected(selected)
-                        .radius(Radius::Fixed(12.))
-                        .draw_with(ui, slot, |painter, _, color| {
-                            if fonts.loader.failed(&key) {
-                                painter.system_text_ellipsized(
-                                    slot.outset(vec2(-12., 0.)),
-                                    &font.name,
-                                    super::FontId::body(),
-                                    color,
-                                );
-                            } else {
-                                font_grid::draw_content(
-                                    painter,
-                                    slot,
-                                    &font.name,
-                                    glyphs.as_deref(),
-                                    google,
-                                    color,
-                                    elapsed,
-                                );
-                            }
-                        });
-                }
-            });
-            ui.controls.animating |= fonts.loader.is_loading();
-            nori_ui::ScrollView::new(area).overlay(ui, &mut dialog.scroll);
+                let cell = font_grid::cell_bounds(area.width(), scroll, i);
+                let slot = Rect::from_min_size(area.min + cell.min, cell.size());
+                let google = font.source == FontSource::Google;
+                let key = key(i);
+                let glyphs = fonts.loader.specimen(&key);
+                let selected =
+                    google == fonts.selected.1 && font.name.eq_ignore_ascii_case(&fonts.selected.0);
+                Button::new(&font.name, Action::Font(i))
+                    .role(Role::ListBoxOption)
+                    .selected(selected)
+                    .radius(Radius::Fixed(12.))
+                    .draw_with(ui, slot, |painter, _, color| {
+                        if fonts.loader.failed(&key) {
+                            painter.system_text_ellipsized(
+                                slot.outset(vec2(-12., 0.)),
+                                &font.name,
+                                super::FontId::body(),
+                                color,
+                            );
+                        } else {
+                            font_grid::draw_content(
+                                painter,
+                                slot,
+                                &font.name,
+                                glyphs.as_deref(),
+                                google,
+                                color,
+                                elapsed,
+                            );
+                        }
+                    });
+            }
         });
+        ui.controls.animating |= fonts.loader.is_loading();
+        nori_ui::ScrollView::new(area).overlay(ui, &mut dialog.scroll);
+    });
 }

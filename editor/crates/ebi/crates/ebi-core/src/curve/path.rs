@@ -37,37 +37,7 @@ struct Definition {
 }
 
 fn bounded_points<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<[Position]>, D::Error> {
-    struct Points;
-    impl<'de> serde::de::Visitor<'de> for Points {
-        type Value = Arc<[Position]>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "at most {MAX_POINTS} curve control points")
-        }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut sequence: A,
-        ) -> Result<Self::Value, A::Error> {
-            if sequence
-                .size_hint()
-                .is_some_and(|length| length > MAX_POINTS)
-            {
-                return Err(serde::de::Error::custom(
-                    "Curve exceeds its control point budget",
-                ));
-            }
-            let mut points = Vec::new();
-            while let Some(point) = sequence.next_element()? {
-                if points.len() == MAX_POINTS {
-                    return Err(serde::de::Error::custom(
-                        "Curve exceeds its control point budget",
-                    ));
-                }
-                points.push(point);
-            }
-            Ok(points.into())
-        }
-    }
-    deserializer.deserialize_seq(Points)
+    crate::bounded_arc_seq(deserializer, MAX_POINTS, "curve control points")
 }
 
 #[derive(Debug, Serialize)]

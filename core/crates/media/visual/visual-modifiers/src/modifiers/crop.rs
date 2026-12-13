@@ -1,35 +1,18 @@
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{PreviewBuilder, PreviewProvider, PreviewTarget, Rect};
-use shrimply_property_model::timeline_value::*;
 
 #[cfg(feature = "preview")]
 use super::preview::{self, BoundsEdges, Handle};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CropEdges {
-    pub top: TimelineValue<f32>,
-    pub right: TimelineValue<f32>,
-    pub bottom: TimelineValue<f32>,
-    pub left: TimelineValue<f32>,
-}
-
-impl Default for CropEdges {
-    fn default() -> Self {
-        Self {
-            top: TimelineValue::new_const(0.0),
-            right: TimelineValue::new_const(0.0),
-            bottom: TimelineValue::new_const(0.0),
-            left: TimelineValue::new_const(0.0),
-        }
+shrimply_property_model::define_modifier! {
+    pub struct CropEdges("Crop") {
+        number top = 0.0,
+        number right = 0.0,
+        number bottom = 0.0,
+        number left = 0.0,
     }
 }
-
-shrimply_property_model::impl_modifier_model!(
-    CropEdges,
-    "Crop",
-    number: [top, right, bottom, left],
-);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "mode", content = "values", rename_all = "snake_case")]

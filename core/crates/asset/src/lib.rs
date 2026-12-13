@@ -1,13 +1,12 @@
-use std::collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher};
 pub mod remote;
 
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher};
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Seek, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
@@ -16,10 +15,10 @@ use async_channel::{Receiver, Sender, TrySendError};
 use notify::{Config, Event, PollWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-const WATCH_EVENT_COALESCE_WINDOW: Duration = Duration::from_millis(50);
-const WATCH_FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const WATCH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
+const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Asset {
     path: PathBuf,
     project_path: Option<Arc<str>>,
@@ -28,8 +27,6 @@ pub struct Asset {
     reader: Option<Arc<ReaderSource>>,
     #[cfg(target_arch = "wasm32")]
     browser_length: Option<u64>,
-    /// Opaque, immutable browser decoder handle shared by all consumers of
-    /// this asset. Kept out of serialization and of the native asset graph.
     #[cfg(target_arch = "wasm32")]
     browser_media: Option<Arc<dyn std::any::Any + Send + Sync>>,
     #[cfg(target_arch = "wasm32")]
@@ -71,8 +68,8 @@ impl ProjectHttpAssets {
 }
 
 impl fmt::Debug for ProjectHttpAssets {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.identity.fmt(formatter)
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.identity.fmt(f)
     }
 }
 
@@ -98,7 +95,7 @@ struct ReaderSource {
     open: Box<dyn Fn() -> io::Result<Box<dyn ReadSeek>> + Send + Sync>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AssetSnapshot {
     asset: Asset,
     version: Version,
@@ -120,13 +117,7 @@ enum Fingerprint {
         len: u64,
         modified_ns: i128,
         #[cfg(unix)]
-        device: u64,
-        #[cfg(unix)]
-        inode: u64,
-        #[cfg(unix)]
-        identity_seconds: i64,
-        #[cfg(unix)]
-        identity_nanoseconds: i64,
+        identity: (u64, u64, i64, i64),
     },
 }
 
@@ -141,7 +132,6 @@ struct Entry {
     path: PathBuf,
     watched_directory: PathBuf,
     version: RwLock<Version>,
-    commands: mpsc::Sender<Command>,
 }
 
 struct Registry {
@@ -151,52 +141,53 @@ struct Registry {
     next_id: u64,
 }
 
-struct Manager {
-    commands: mpsc::Sender<Command>,
+static REGISTRY: OnceLock<Result<Mutex<Registry>, String>> = OnceLock::new();
+static SUBSCRIBERS: Mutex<Vec<Sender<AssetChange>>> = Mutex::new(Vec::new());
+
+pub(crate) fn read_limited(
+    reader: impl Read,
+    max_bytes: usize,
+    capacity: usize,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::with_capacity(capacity);
+    reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() <= max_bytes).then_some(bytes))
 }
 
-enum Command {
-    Register {
-        path: PathBuf,
-        response: mpsc::Sender<Result<Arc<Entry>, String>>,
-    },
-    Unregister {
-        path: PathBuf,
-        watched_directory: PathBuf,
-        id: u64,
-    },
-    Event(notify::Result<Event>),
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".shrimply-asset-")
+        .tempfile_in(dir)
+        .map_err(|e| {
+            format!(
+                "could not create temporary file for {}: {e}",
+                path.display()
+            )
+        })?;
+    tmp.write_all(bytes)
+        .and_then(|()| tmp.flush())
+        .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    tmp.persist(path)
+        .map_err(|e| format!("could not replace {}: {}", path.display(), e.error))?;
+    Ok(())
 }
-
-static MANAGER: OnceLock<Result<Manager, String>> = OnceLock::new();
-static SUBSCRIBERS: OnceLock<Mutex<Vec<Sender<AssetChange>>>> = OnceLock::new();
-static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
 
 impl Asset {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            project_path: None,
-            unresolved: false,
-            entry: Arc::new(OnceLock::new()),
-            reader: None,
-            #[cfg(target_arch = "wasm32")]
-            browser_length: None,
-            #[cfg(target_arch = "wasm32")]
-            browser_media: None,
-            #[cfg(target_arch = "wasm32")]
-            browser_mime: None,
-            metadata: None,
+            ..Self::default()
         }
     }
 
-    /// Keep a portable asset reference while binding it to a local/remote resolver.
-    /// The resolver must reopen the same immutable content for every reader.
     pub fn from_bytes(path: impl Into<PathBuf>, bytes: Vec<u8>) -> Self {
         let mut asset = Self::new(path);
         let data: Arc<[u8]> = bytes.into();
         asset.bind_reader(data.len() as u64, move || {
-            Ok(Box::new(std::io::Cursor::new(data.clone())))
+            Ok(Box::new(io::Cursor::new(data.clone())))
         });
         asset
     }
@@ -270,22 +261,23 @@ impl Asset {
         self.browser_media.as_ref()?.downcast_ref()
     }
 
-    pub fn is_bound(&self) -> bool {
+    fn bound_length(&self) -> Option<u64> {
+        let len = self.reader.as_ref().map(|r| r.length);
         #[cfg(target_arch = "wasm32")]
-        if self.browser_length.is_some() {
-            return true;
-        }
-        self.has_bound_reader()
+        let len = len.or(self.browser_length);
+        len
     }
+
+    pub fn is_bound(&self) -> bool {
+        self.bound_length().is_some()
+    }
+
     pub fn has_bound_reader(&self) -> bool {
         self.reader.is_some()
     }
 
-    /// Identity of the bound reader for caches that must distinguish immutable sources at one path.
     pub fn bound_reader_identity(&self) -> Option<usize> {
-        self.reader
-            .as_ref()
-            .map(|reader| Arc::as_ptr(reader) as usize)
+        self.reader.as_ref().map(|r| Arc::as_ptr(r) as usize)
     }
 
     pub fn resolve_against(&self, directory: &Path) -> Self {
@@ -305,28 +297,31 @@ impl Asset {
         Ok(())
     }
 
+    fn refresh(&self, force: bool) -> Result<(), String> {
+        if !self.is_bound() {
+            self.entry()?.refresh_from_disk(force)?;
+        }
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> Result<AssetSnapshot, String> {
-        let length = self.reader.as_ref().map(|reader| reader.length);
-        #[cfg(target_arch = "wasm32")]
-        let length = length.or(self.browser_length);
-        if let Some(len) = length {
-            return Ok(AssetSnapshot {
-                asset: self.clone(),
-                version: Version {
-                    revision: 0,
-                    fingerprint: Fingerprint::Immutable { len },
-                },
-            });
-        }
-        let entry = self.entry()?;
-        let version = entry
-            .version
-            .read()
-            .map_err(|_| format!("asset version lock poisoned for {}", self.path.display()))?
-            .clone();
-        if version.fingerprint == Fingerprint::Missing {
-            return Err(format!("asset does not exist: {}", self.path.display()));
-        }
+        let version = if let Some(len) = self.bound_length() {
+            Version {
+                revision: 0,
+                fingerprint: Fingerprint::Immutable { len },
+            }
+        } else {
+            let version = self
+                .entry()?
+                .version
+                .read()
+                .map_err(|_| format!("asset version lock poisoned for {}", self.path.display()))?
+                .clone();
+            if version.fingerprint == Fingerprint::Missing {
+                return Err(format!("asset does not exist: {}", self.path.display()));
+            }
+            version
+        };
         Ok(AssetSnapshot {
             asset: self.clone(),
             version,
@@ -334,9 +329,7 @@ impl Asset {
     }
 
     pub fn snapshot_current(&self) -> Result<AssetSnapshot, String> {
-        if !self.is_bound() {
-            self.entry()?.refresh_from_disk(false)?;
-        }
+        self.refresh(false)?;
         self.snapshot()
     }
 
@@ -353,34 +346,13 @@ impl Asset {
             return Err("an immutable shared asset must be replaced by a new version".into());
         }
         let entry = self.entry()?;
-        let directory = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let suffix = NEXT_WRITE.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".shrimply-asset-")
-            .suffix(&format!("-{suffix}"))
-            .tempfile_in(directory)
-            .map_err(|error| {
-                format!(
-                    "could not create temporary file for {}: {error}",
-                    self.path.display()
-                )
-            })?;
-        temporary
-            .write_all(bytes)
-            .and_then(|()| temporary.flush())
-            .map_err(|error| format!("could not write {}: {error}", self.path.display()))?;
-        temporary.persist(&self.path).map_err(|error| {
-            format!("could not replace {}: {}", self.path.display(), error.error)
-        })?;
+        write_atomic(&self.path, bytes)?;
         entry.refresh_from_disk(false)?;
         Ok(())
     }
 
     pub fn mark_dirty(&self) -> Result<(), String> {
-        if !self.is_bound() {
-            self.entry()?.refresh_from_disk(true)?;
-        }
-        Ok(())
+        self.refresh(true)
     }
 
     fn entry(&self) -> Result<Arc<Entry>, String> {
@@ -394,7 +366,7 @@ impl Asset {
         if let Some(entry) = self.entry.get() {
             return Ok(Arc::clone(entry));
         }
-        let entry = manager()?.register(&self.path)?;
+        let entry = registry()?.register(normalize_path(&self.path)?)?;
         let _ = self.entry.set(Arc::clone(&entry));
         Ok(self.entry.get().map_or(entry, Arc::clone))
     }
@@ -436,11 +408,7 @@ impl AssetSnapshot {
     }
 
     pub fn seekable_reader(&self) -> io::Result<Option<Box<dyn ReadSeek>>> {
-        self.asset
-            .reader
-            .as_ref()
-            .map(|reader| (reader.open)())
-            .transpose()
+        self.asset.reader.as_ref().map(|r| (r.open)()).transpose()
     }
 
     pub fn open_reader(&self) -> io::Result<Box<dyn ReadSeek>> {
@@ -451,9 +419,9 @@ impl AssetSnapshot {
     }
 
     pub fn copy_verified(&self, destination: impl Write) -> Result<(u64, String), String> {
-        let source = self.open_reader().map_err(|error| error.to_string())?;
+        let source = self.open_reader().map_err(|e| e.to_string())?;
         let (length, digest) = shrimply_resource_pipeline::fingerprint::copy(source, destination)
-            .map_err(|error| error.to_string())?;
+            .map_err(|e| e.to_string())?;
         self.verify_current()?;
         if length != self.len() {
             return Err(format!(
@@ -465,14 +433,7 @@ impl AssetSnapshot {
     }
 
     pub fn read(&self) -> Result<Vec<u8>, String> {
-        if self.asset.reader.is_some() {
-            let length = usize::try_from(self.len()).map_err(|error| error.to_string())?;
-            return self.read_bounded(length);
-        }
-        let bytes = fs::read(self.path())
-            .map_err(|error| format!("could not read {}: {error}", self.path().display()))?;
-        self.verify_current()?;
-        Ok(bytes)
+        self.read_bounded(usize::MAX)
     }
 
     /// Enforce the limit while reading, including when a watched file grows after the snapshot.
@@ -481,29 +442,19 @@ impl AssetSnapshot {
             .ok()
             .filter(|len| *len <= max_bytes)
             .ok_or_else(|| format!("{} exceeds its byte budget", self.path().display()))?;
-        let mut bytes = Vec::with_capacity(len);
-        self.open_reader()
-            .and_then(|reader| {
-                reader
-                    .take((max_bytes as u64).saturating_add(1))
-                    .read_to_end(&mut bytes)
-            })
-            .map_err(|error| format!("could not read {}: {error}", self.path().display()))?;
-        if bytes.len() > max_bytes {
-            return Err(format!("{} exceeds its byte budget", self.path().display()));
-        }
+        let reader = self
+            .open_reader()
+            .map_err(|e| format!("could not read {}: {e}", self.path().display()))?;
+        let bytes = read_limited(reader, max_bytes, len)
+            .map_err(|e| format!("could not read {}: {e}", self.path().display()))?
+            .ok_or_else(|| format!("{} exceeds its byte budget", self.path().display()))?;
         self.verify_current()?;
         Ok(bytes)
     }
 
     pub fn read_to_string(&self) -> Result<String, String> {
-        if self.asset.reader.is_some() {
-            return String::from_utf8(self.read()?).map_err(|error| error.to_string());
-        }
-        let contents = fs::read_to_string(self.path())
-            .map_err(|error| format!("could not read {}: {error}", self.path().display()))?;
-        self.verify_current()?;
-        Ok(contents)
+        String::from_utf8(self.read()?)
+            .map_err(|e| format!("could not read {}: {e}", self.path().display()))
     }
 
     pub fn cache_key(&self) -> String {
@@ -513,16 +464,12 @@ impl AssetSnapshot {
     }
 
     pub fn is_current(&self) -> bool {
-        if self.asset.is_bound() {
-            return true;
-        }
-        let Ok(entry) = self.asset.entry() else {
-            return false;
-        };
-        entry
-            .version
-            .read()
-            .is_ok_and(|version| *version == self.version)
+        self.asset.is_bound()
+            || self
+                .asset
+                .entry()
+                .ok()
+                .is_some_and(|entry| entry.version.read().is_ok_and(|v| *v == self.version))
     }
 
     pub fn ensure_current(&self) -> Result<(), String> {
@@ -537,139 +484,153 @@ impl AssetSnapshot {
     }
 
     pub fn verify_current(&self) -> Result<(), String> {
-        if !self.asset.is_bound() {
-            self.asset.entry()?.refresh_from_disk(false)?;
-        }
+        self.asset.refresh(false)?;
         self.ensure_current()
     }
 }
 
 impl Entry {
     fn refresh_from_disk(&self, force: bool) -> Result<bool, String> {
-        let fingerprint = fingerprint(&self.path)?;
+        let fp = fingerprint(&self.path)?;
         let revision = {
             let mut version = self
                 .version
                 .write()
                 .map_err(|_| format!("asset version lock poisoned for {}", self.path.display()))?;
-            if !force && version.fingerprint == fingerprint {
+            if !force && version.fingerprint == fp {
                 return Ok(false);
             }
             version.revision = version.revision.wrapping_add(1);
-            version.fingerprint = fingerprint;
+            version.fingerprint = fp;
             version.revision
         };
-        broadcast(AssetChange {
+        let change = AssetChange {
             path: self.path.clone(),
             revision,
-        });
+        };
+        SUBSCRIBERS
+            .lock()
+            .expect("asset subscriber lock poisoned")
+            .retain(|sub| match sub.try_send(change.clone()) {
+                Ok(()) | Err(TrySendError::Full(_)) => true,
+                Err(TrySendError::Closed(_)) => false,
+            });
         Ok(true)
     }
 }
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        let _ = self.commands.send(Command::Unregister {
-            path: self.path.clone(),
-            watched_directory: self.watched_directory.clone(),
-            id: self.id,
-        });
+        if let Ok(mut reg) = registry() {
+            reg.unregister(&self.path, &self.watched_directory, self.id);
+        }
     }
 }
 
-impl Manager {
-    fn start() -> Result<Self, String> {
-        if cfg!(target_arch = "wasm32") {
-            return Err("Browser assets require a bound reader".into());
-        }
-        let (commands, receiver) = mpsc::channel();
-        let native_event_commands = commands.clone();
-        let watcher: Box<dyn Watcher + Send> = match notify::recommended_watcher(move |event| {
-            let _ = native_event_commands.send(Command::Event(event));
-        }) {
-            Ok(watcher) => Box::new(watcher),
-            Err(error) => {
-                tracing::warn!(%error, "native asset watcher unavailable; polling for changes");
-                let poll_event_commands = commands.clone();
-                Box::new(
-                    PollWatcher::new(
-                        move |event| {
-                            let _ = poll_event_commands.send(Command::Event(event));
-                        },
-                        Config::default().with_poll_interval(WATCH_FALLBACK_POLL_INTERVAL),
-                    )
-                    .map_err(|poll_error| {
-                        format!(
-                            "could not start native asset watcher ({error}) or polling fallback ({poll_error})"
-                        )
-                    })?,
+fn registry() -> Result<std::sync::MutexGuard<'static, Registry>, String> {
+    Ok(REGISTRY
+        .get_or_init(start_registry)
+        .as_ref()
+        .map_err(Clone::clone)?
+        .lock()
+        .expect("asset registry lock poisoned"))
+}
+
+fn start_registry() -> Result<Mutex<Registry>, String> {
+    if cfg!(target_arch = "wasm32") {
+        return Err("Browser assets require a bound reader".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    let event_tx = tx.clone();
+    let watcher: Box<dyn Watcher + Send> = match notify::recommended_watcher(move |event| {
+        let _ = event_tx.send(event);
+    }) {
+        Ok(watcher) => Box::new(watcher),
+        Err(error) => {
+            tracing::warn!(%error, "native asset watcher unavailable; polling for changes");
+            Box::new(
+                PollWatcher::new(
+                    move |event| {
+                        let _ = tx.send(event);
+                    },
+                    Config::default().with_poll_interval(WATCH_POLL_INTERVAL),
                 )
+                .map_err(|poll_error| {
+                    format!(
+                        "could not start native asset watcher ({error}) or polling fallback ({poll_error})"
+                    )
+                })?,
+            )
+        }
+    };
+    thread::Builder::new()
+        .name("asset-watcher".into())
+        .spawn(move || watch_loop(rx))
+        .map_err(|e| format!("could not start asset watcher thread: {e}"))?;
+    Ok(Mutex::new(Registry {
+        watcher,
+        entries: HashMap::new(),
+        watched_directories: HashMap::new(),
+        next_id: 0,
+    }))
+}
+
+fn watch_loop(rx: mpsc::Receiver<notify::Result<Event>>) {
+    while let Ok(first) = rx.recv() {
+        let (mut paths, mut refresh_all) = (HashSet::new(), false);
+        let mut ingest = |event: notify::Result<Event>| match event {
+            Ok(event) => {
+                refresh_all |= event.need_rescan();
+                paths.extend(
+                    event
+                        .paths
+                        .into_iter()
+                        .filter_map(|p| normalize_path(&p).ok()),
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, "native asset watcher reported an error");
+                refresh_all = true;
             }
         };
-        thread::Builder::new()
-            .name("asset-watcher".to_string())
-            .spawn(move || Registry::new(watcher).run(receiver))
-            .map_err(|error| format!("could not start asset watcher thread: {error}"))?;
-        Ok(Self { commands })
-    }
-
-    fn register(&self, path: &Path) -> Result<Arc<Entry>, String> {
-        let path = normalize_path(path)?;
-        let (response, receiver) = mpsc::channel();
-        self.commands
-            .send(Command::Register { path, response })
-            .map_err(|_| "asset watcher stopped unexpectedly".to_string())?;
-        receiver
-            .recv()
-            .map_err(|_| "asset watcher dropped a registration response".to_string())?
+        ingest(first);
+        while let Ok(event) = rx.recv_timeout(WATCH_COALESCE_WINDOW) {
+            ingest(event);
+        }
+        let Ok(reg) = registry() else {
+            return;
+        };
+        let affected: Vec<_> = reg
+            .entries
+            .iter()
+            .filter(|(path, _)| {
+                refresh_all
+                    || paths
+                        .iter()
+                        .any(|p| *path == p || path.starts_with(p) || p.starts_with(path))
+            })
+            .filter_map(|(_, entry)| entry.upgrade())
+            .collect();
+        drop(reg);
+        for entry in affected {
+            if let Err(error) = entry.refresh_from_disk(false) {
+                tracing::warn!(path = %entry.path.display(), %error, "could not refresh asset state");
+            }
+        }
     }
 }
 
 impl Registry {
-    fn new(watcher: Box<dyn Watcher + Send>) -> Self {
-        Self {
-            watcher,
-            entries: HashMap::new(),
-            watched_directories: HashMap::new(),
-            next_id: 0,
-        }
-    }
-
-    fn run(mut self, receiver: mpsc::Receiver<Command>) {
-        while let Ok(command) = receiver.recv() {
-            match command {
-                Command::Event(event) => self.coalesce_events(event, &receiver),
-                command => self.handle(command),
-            }
-        }
-    }
-
-    fn handle(&mut self, command: Command) {
-        match command {
-            Command::Register { path, response } => {
-                let _ = response.send(self.register(path));
-            }
-            Command::Unregister {
-                path,
-                watched_directory,
-                id,
-            } => self.unregister(&path, &watched_directory, id),
-            Command::Event(_) => unreachable!("events are handled by the watcher loop"),
-        }
-    }
-
     fn register(&mut self, path: PathBuf) -> Result<Arc<Entry>, String> {
         if let Some(entry) = self.entries.get(&path).and_then(Weak::upgrade) {
             return Ok(entry);
         }
-        let fingerprint = fingerprint(&path)?;
-        let containing_directory = path
+        let fp = fingerprint(&path)?;
+        let directory = path
             .parent()
             .ok_or_else(|| format!("asset has no containing directory: {}", path.display()))?
-            .to_path_buf();
-        let directory = containing_directory
             .ancestors()
-            .find(|directory| directory.is_dir())
+            .find(|dir| dir.is_dir())
             .ok_or_else(|| {
                 format!(
                     "asset has no existing ancestor directory: {}",
@@ -680,9 +641,9 @@ impl Registry {
         if !self.watched_directories.contains_key(&directory) {
             self.watcher
                 .watch(&directory, RecursiveMode::Recursive)
-                .map_err(|error| {
+                .map_err(|e| {
                     format!(
-                        "could not watch asset directory {}: {error}",
+                        "could not watch asset directory {}: {e}",
                         directory.display()
                     )
                 })?;
@@ -696,22 +657,21 @@ impl Registry {
             id: self.next_id,
             version: RwLock::new(Version {
                 revision: 0,
-                fingerprint,
+                fingerprint: fp,
             }),
             path: path.clone(),
             watched_directory: directory,
-            commands: manager()?.commands.clone(),
         });
         self.entries.insert(path, Arc::downgrade(&entry));
         Ok(entry)
     }
 
     fn unregister(&mut self, path: &Path, watched_directory: &Path, id: u64) {
-        let remove = self
+        if !self
             .entries
             .get(path)
-            .is_some_and(|entry| entry.upgrade().is_none_or(|entry| entry.id == id));
-        if !remove {
+            .is_some_and(|e| e.upgrade().is_none_or(|e| e.id == id))
+        {
             return;
         }
         self.entries.remove(path);
@@ -726,113 +686,27 @@ impl Registry {
             }
         }
     }
-
-    fn coalesce_events(
-        &mut self,
-        first: notify::Result<Event>,
-        receiver: &mpsc::Receiver<Command>,
-    ) {
-        let mut paths = HashSet::new();
-        let mut refresh_all = false;
-        collect_event(first, &mut paths, &mut refresh_all);
-        loop {
-            match receiver.recv_timeout(WATCH_EVENT_COALESCE_WINDOW) {
-                Ok(Command::Event(event)) => collect_event(event, &mut paths, &mut refresh_all),
-                Ok(command) => self.handle(command),
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-        }
-        self.refresh(paths, refresh_all);
-    }
-
-    fn refresh(&mut self, paths: HashSet<PathBuf>, refresh_all: bool) {
-        for (path, entry) in &self.entries {
-            let affected = refresh_all
-                || paths.iter().any(|changed| {
-                    path == changed || path.starts_with(changed) || changed.starts_with(path)
-                });
-            if !affected {
-                continue;
-            }
-            if let Some(entry) = entry.upgrade()
-                && let Err(error) = entry.refresh_from_disk(false)
-            {
-                tracing::warn!(path = %path.display(), %error, "could not refresh asset state");
-            }
-        }
-    }
 }
 
 pub fn subscribe() -> Receiver<AssetChange> {
     let (sender, receiver) = async_channel::bounded(1);
-    subscribers()
+    SUBSCRIBERS
         .lock()
         .expect("asset subscriber lock poisoned")
         .push(sender);
     receiver
 }
 
-fn manager() -> Result<&'static Manager, String> {
-    MANAGER
-        .get_or_init(Manager::start)
-        .as_ref()
-        .map_err(Clone::clone)
-}
-
-fn subscribers() -> &'static Mutex<Vec<Sender<AssetChange>>> {
-    SUBSCRIBERS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn broadcast(change: AssetChange) {
-    subscribers()
-        .lock()
-        .expect("asset subscriber lock poisoned")
-        .retain(|subscriber| match subscriber.try_send(change.clone()) {
-            Ok(()) | Err(TrySendError::Full(_)) => true,
-            Err(TrySendError::Closed(_)) => false,
-        });
-}
-
-fn collect_event(
-    event: notify::Result<Event>,
-    paths: &mut HashSet<PathBuf>,
-    refresh_all: &mut bool,
-) {
-    match event {
-        Ok(event) => {
-            *refresh_all |= event.need_rescan();
-            paths.extend(
-                event
-                    .paths
-                    .into_iter()
-                    .filter_map(|path| normalize_path(&path).ok()),
-            );
-        }
-        Err(error) => {
-            tracing::warn!(%error, "native asset watcher reported an error");
-            *refresh_all = true;
-        }
-    }
-}
-
 fn normalize_path(path: &Path) -> Result<PathBuf, String> {
     std::path::absolute(path)
-        .map_err(|error| format!("could not resolve asset path {}: {error}", path.display()))
+        .map_err(|e| format!("could not resolve asset path {}: {e}", path.display()))
 }
 
 fn fingerprint(path: &Path) -> Result<Fingerprint, String> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Fingerprint::Missing);
-        }
-        Err(error) => {
-            return Err(format!(
-                "could not inspect asset {}: {error}",
-                path.display()
-            ));
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Fingerprint::Missing),
+        Err(e) => return Err(format!("could not inspect asset {}: {e}", path.display())),
     };
     if !metadata.is_file() {
         return Err(format!("asset is not a regular file: {}", path.display()));
@@ -840,62 +714,38 @@ fn fingerprint(path: &Path) -> Result<Fingerprint, String> {
     let modified_ns = metadata
         .modified()
         .ok()
-        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos().min(i128::MAX as u128) as i128)
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos().min(i128::MAX as u128) as i128)
         .unwrap_or_default();
     #[cfg(unix)]
-    {
+    let identity = {
         use std::os::unix::fs::MetadataExt;
+        // macOS ctime changes on File Provider / Powerbox metadata updates; birth time stays stable.
         #[cfg(target_os = "macos")]
-        let (identity_seconds, identity_nanoseconds) = (
+        let (sec, nsec) = (
             std::os::macos::fs::MetadataExt::st_birthtime(&metadata),
             std::os::macos::fs::MetadataExt::st_birthtime_nsec(&metadata),
         );
         #[cfg(not(target_os = "macos"))]
-        let (identity_seconds, identity_nanoseconds) = (metadata.ctime(), metadata.ctime_nsec());
-        Ok(Fingerprint::Present {
-            len: metadata.len(),
-            modified_ns,
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            // macOS ctime changes when File Provider or Powerbox updates access metadata.
-            // Birth time still identifies replacement files without restarting unchanged media.
-            identity_seconds,
-            identity_nanoseconds,
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        Ok(Fingerprint::Present {
-            len: metadata.len(),
-            modified_ns,
-        })
-    }
+        let (sec, nsec) = (metadata.ctime(), metadata.ctime_nsec());
+        (metadata.dev(), metadata.ino(), sec, nsec)
+    };
+    Ok(Fingerprint::Present {
+        len: metadata.len(),
+        modified_ns,
+        #[cfg(unix)]
+        identity,
+    })
 }
 
-impl Default for Asset {
-    fn default() -> Self {
-        Self::new(PathBuf::new())
-    }
+macro_rules! impl_asset_from {
+    ($($t:ty),+) => {$(
+        impl From<$t> for Asset {
+            fn from(path: $t) -> Self { Self::new(path) }
+        }
+    )+};
 }
-
-impl From<PathBuf> for Asset {
-    fn from(path: PathBuf) -> Self {
-        Self::new(path)
-    }
-}
-
-impl From<&Path> for Asset {
-    fn from(path: &Path) -> Self {
-        Self::new(path)
-    }
-}
-
-impl From<&PathBuf> for Asset {
-    fn from(path: &PathBuf) -> Self {
-        Self::new(path)
-    }
-}
+impl_asset_from!(PathBuf, &Path, &PathBuf);
 
 impl From<&Asset> for Asset {
     fn from(asset: &Asset) -> Self {
@@ -924,15 +774,14 @@ impl AsRef<Path> for AssetSnapshot {
 }
 
 impl fmt::Debug for Asset {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_tuple("Asset").field(&self.path).finish()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Asset").field(&self.path).finish()
     }
 }
 
 impl fmt::Debug for AssetSnapshot {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AssetSnapshot")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssetSnapshot")
             .field("path", &self.path())
             .field("revision", &self.revision())
             .finish()
@@ -953,26 +802,12 @@ impl Hash for Asset {
     }
 }
 
-impl PartialEq for AssetSnapshot {
-    fn eq(&self, other: &Self) -> bool {
-        self.asset == other.asset && self.version == other.version
-    }
-}
-
-impl Eq for AssetSnapshot {}
-
-impl Hash for AssetSnapshot {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.asset.hash(state);
-        self.version.hash(state);
-    }
-}
-
 impl Serialize for Asset {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct AssetReference<'a> {
+            project_path: &'a str,
+        }
         match self.project_path() {
             Some(project_path) => AssetReference { project_path }.serialize(serializer),
             None => self.path.serialize(serializer),
@@ -981,10 +816,7 @@ impl Serialize for Asset {
 }
 
 impl<'de> Deserialize<'de> for Asset {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum StoredAsset {
@@ -1001,9 +833,4 @@ impl<'de> Deserialize<'de> for Asset {
             StoredAsset::Path(path) => Self::new(path),
         })
     }
-}
-
-#[derive(Serialize)]
-struct AssetReference<'a> {
-    project_path: &'a str,
 }

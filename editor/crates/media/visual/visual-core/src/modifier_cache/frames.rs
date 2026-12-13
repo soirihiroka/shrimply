@@ -57,14 +57,12 @@ fn render_frames<T>(
             request.project.fps,
         )
         .ok_or("cache frame rate must be positive")?;
-        let frame = loop {
-            if context.is_cancelled() {
-                return Err("visual cache bake cancelled".into());
-            }
-            if let Some(frame) = render(&request.project, position, &request.address)? {
-                break frame;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        let Some(frame) = crate::modifier_input::poll_frame(
+            || context.is_cancelled(),
+            || render(&request.project, position, &request.address),
+        )?
+        else {
+            return Err("visual cache bake cancelled".into());
         };
         if context.is_cancelled() {
             return Err("visual cache bake cancelled".into());

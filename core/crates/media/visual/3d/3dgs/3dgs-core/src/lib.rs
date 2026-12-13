@@ -29,6 +29,11 @@ pub struct GaussianScene {
     pub camera: Camera3d,
 }
 
+shrimply_property_model::modifier_model::impl_visit_timelines!(
+    GaussianScene,
+    fields: [model, camera]
+);
+
 #[derive(Debug)]
 pub struct Error(String);
 

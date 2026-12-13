@@ -13,7 +13,10 @@ pub struct Frame {
 
 pub(crate) fn contains(element: &Element) -> bool {
     matches!(element.geometry.as_ref(), Geometry::Media { asset, .. } if asset.kind == media::Kind::Video)
-        || element.geometry.children().is_some_and(|children| children.iter().any(contains))
+        || element
+            .geometry
+            .children()
+            .is_some_and(|children| children.iter().any(contains))
 }
 
 #[derive(Clone, Copy)]
@@ -39,7 +42,11 @@ impl Entry {
             if let Geometry::Media { asset, .. } = element.geometry.as_ref()
                 && let media::Source::Video(video) = asset.source()
             {
-                entries.push(Entry { birth, cursor: cursor(root, &element.id), video: video.clone() });
+                entries.push(Entry {
+                    birth,
+                    cursor: cursor(root, &element.id),
+                    video: video.clone(),
+                });
             }
             for child in element.geometry.children().into_iter().flatten() {
                 visit(child, root, birth, entries);
@@ -76,7 +83,12 @@ pub(crate) struct Playback {
 }
 
 impl Playback {
-    fn bitmap(&mut self, id: u64, [width, height]: [u32; 2], rgba: Arc<[u8]>) -> Result<Image, String> {
+    fn bitmap(
+        &mut self,
+        id: u64,
+        [width, height]: [u32; 2],
+        rgba: Arc<[u8]>,
+    ) -> Result<Image, String> {
         if let Some(texture) = self.textures.get(&id).and_then(std::sync::Weak::upgrade) {
             return Ok(Image::Bitmap(texture));
         }
@@ -92,7 +104,9 @@ impl Playback {
         time: SampleTime,
         #[cfg(target_arch = "wasm32")] depth: bool,
     ) -> Result<Option<Image>, String> {
-        let target = panko_core::Time { seconds: ebi_core::math::media::video_time(time.elapsed, video)? };
+        let target = panko_core::Time {
+            seconds: ebi_core::math::media::video_time(time.elapsed, video)?,
+        };
         let cursor = cursor(time.root, element);
         let source = video
             .source
@@ -102,18 +116,30 @@ impl Playback {
         {
             if self.decoder.is_none() {
                 let decoder = ika::video::Decoder::new(
-                    self.backend.clone().unwrap_or(ika::video::DecoderBackend::Software),
+                    self.backend
+                        .clone()
+                        .unwrap_or(ika::video::DecoderBackend::Software),
                 )?;
                 decoder.set_waker(Some(self.notification()));
                 decoder.begin_frame();
                 self.decoder = Some(decoder);
             }
-            let Some(sample) = self.decoder.as_ref().expect("video decoder").sample(source, &cursor, target, time.mode)? else {
+            let Some(sample) = self
+                .decoder
+                .as_ref()
+                .expect("video decoder")
+                .sample(source, &cursor, target, time.mode)?
+            else {
                 return Ok(None);
             };
             match sample.rgba {
-                Some(rgba) => self.bitmap(sample.frame.id(), source.metadata().display_size(), rgba).map(Some),
-                None => Ok(Some(Image::NativeVideo(Frame { frame: sample.frame, rotation: source.metadata().rotation }))),
+                Some(rgba) => self
+                    .bitmap(sample.frame.id(), source.metadata().display_size(), rgba)
+                    .map(Some),
+                None => Ok(Some(Image::NativeVideo(Frame {
+                    frame: sample.frame,
+                    rotation: source.metadata().rotation,
+                }))),
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -123,14 +149,19 @@ impl Playback {
                 .map(|e| ebi_core::math::media::video_time(e, video))
                 .transpose()?
                 .map(|seconds| panko_core::Time { seconds });
-            let Some(sample) = self.decoder.sample(source, &cursor, target, next, time.mode)? else {
+            let Some(sample) = self
+                .decoder
+                .sample(source, &cursor, target, next, time.mode)?
+            else {
                 return Ok(None);
             };
             match sample {
-                ika::video::BrowserSample::Hardware(frame) => Ok(Some(Image::WebVideo { frame, depth })),
-                ika::video::BrowserSample::Software { id, rgba } => {
-                    self.bitmap(u64::from(id), source.metadata().display_size(), rgba).map(Some)
+                ika::video::BrowserSample::Hardware(frame) => {
+                    Ok(Some(Image::WebVideo { frame, depth }))
                 }
+                ika::video::BrowserSample::Software { id, rgba } => self
+                    .bitmap(u64::from(id), source.metadata().display_size(), rgba)
+                    .map(Some),
             }
         }
     }
@@ -140,7 +171,8 @@ impl Playback {
 impl Playback {
     pub fn begin_frame(&mut self) {
         self.textures.retain(|_, t| t.strong_count() != 0);
-        self.ready.store(false, std::sync::atomic::Ordering::Release);
+        self.ready
+            .store(false, std::sync::atomic::Ordering::Release);
         if let Some(decoder) = &self.decoder {
             decoder.begin_frame();
         }
@@ -150,12 +182,19 @@ impl Playback {
             decoder.end_frame();
         }
     }
-    pub fn pending(&self) -> bool { self.decoder.as_ref().is_some_and(ika::video::Decoder::pending) }
-    pub fn changed(&self) -> bool { self.ready.load(std::sync::atomic::Ordering::Acquire) }
+    pub fn pending(&self) -> bool {
+        self.decoder
+            .as_ref()
+            .is_some_and(ika::video::Decoder::pending)
+    }
+    pub fn changed(&self) -> bool {
+        self.ready.load(std::sync::atomic::Ordering::Acquire)
+    }
     pub fn clear(&mut self) {
         self.textures.clear();
         self.decoder = None;
-        self.ready.store(false, std::sync::atomic::Ordering::Release);
+        self.ready
+            .store(false, std::sync::atomic::Ordering::Release);
     }
     pub fn set_waker(&mut self, wake: Option<Wake>) {
         self.wake = wake;
@@ -184,9 +223,15 @@ impl Playback {
         self.textures.retain(|_, t| t.strong_count() != 0);
         self.decoder.begin_frame();
     }
-    pub fn end_frame(&mut self) { self.decoder.end_frame(); }
-    pub fn pending(&self) -> bool { self.decoder.pending() }
-    pub fn changed(&self) -> bool { self.pending() }
+    pub fn end_frame(&mut self) {
+        self.decoder.end_frame();
+    }
+    pub fn pending(&self) -> bool {
+        self.decoder.pending()
+    }
+    pub fn changed(&self) -> bool {
+        self.pending()
+    }
     pub fn clear(&mut self) {
         self.textures.clear();
         self.decoder.clear();
@@ -195,29 +240,51 @@ impl Playback {
     pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue, enable_prores: bool) {
         self.decoder.set_webgpu(device, queue, enable_prores);
     }
-    pub fn missing_frame(&self) -> bool { self.decoder.missing_frame() }
-    pub fn prewarm(&mut self, scene: &crate::Scene, time: Fraction, starting: bool) -> Result<bool, String> {
+    pub fn missing_frame(&self) -> bool {
+        self.decoder.missing_frame()
+    }
+    pub fn prewarm(
+        &mut self,
+        scene: &crate::Scene,
+        time: Fraction,
+        starting: bool,
+    ) -> Result<bool, String> {
         use ebi_core::math::{arithmetic, media::video_time};
         let lead = Fraction::new(1u64, 4u64);
         let animation = scene.animation();
-        let loop_time = if starting || animation.indefinite || animation.duration <= Fraction::from(0) {
-            None
-        } else {
-            let t = arithmetic("-", time, animation.duration)?;
-            (t >= -lead).then_some(t)
-        };
+        let loop_time =
+            if starting || animation.indefinite || animation.duration <= Fraction::from(0) {
+                None
+            } else {
+                let t = arithmetic("-", time, animation.duration)?;
+                (t >= -lead).then_some(t)
+            };
         let (mut ready, mut remaining, step) = (true, 2, animation.frame_time(1)?);
         for time in std::iter::once(time).chain(loop_time) {
             let start = arithmetic("-", time, lead)?;
-            let end = if starting { time } else { arithmetic("+", time, lead)? };
+            let end = if starting {
+                time
+            } else {
+                arithmetic("+", time, lead)?
+            };
             let first = scene.video_entries.partition_point(|e| e.birth < start);
-            for entry in scene.video_entries[first..].iter().take_while(|e| e.birth <= end) {
+            for entry in scene.video_entries[first..]
+                .iter()
+                .take_while(|e| e.birth <= end)
+            {
                 if remaining == 0 {
                     return Ok(ready);
                 }
                 let elapsed = arithmetic("-", time, entry.birth)?;
-                let target = panko_core::Time { seconds: video_time(elapsed.max(Fraction::from(0)), &entry.video)? };
-                let next = panko_core::Time { seconds: video_time(arithmetic("+", elapsed, step)?.max(Fraction::from(0)), &entry.video)? };
+                let target = panko_core::Time {
+                    seconds: video_time(elapsed.max(Fraction::from(0)), &entry.video)?,
+                };
+                let next = panko_core::Time {
+                    seconds: video_time(
+                        arithmetic("+", elapsed, step)?.max(Fraction::from(0)),
+                        &entry.video,
+                    )?,
+                };
                 if let Some(source) = &entry.video.source {
                     ready &= self.decoder.prewarm(source, &entry.cursor, target, next);
                     remaining -= 1;

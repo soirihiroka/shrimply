@@ -128,12 +128,12 @@ pub enum Action {
     ProjectSettings,
     MediaFile(usize),
     Property(usize, usize),
-    Animation(usize, shrimply_inspector_ffi::control::TimelineToggle),
+    Animation(usize, shrimply_inspector_core::control::TimelineToggle),
     Graph(usize),
     GraphCommand(usize, shrimply_framegraph_nori::FrameGraphCommand),
     InspectNode(usize),
     ExpandSection(usize),
-    Section(usize, shrimply_inspector_ffi::HeaderCommand),
+    Section(usize, shrimply_inspector_core::HeaderCommand),
     LockComponents(usize),
     BinMenu,
     Tool(usize),
@@ -568,7 +568,7 @@ impl Appearance {
     }
 }
 
-struct Divider {
+pub(crate) struct Divider {
     panel: crate::editor::Panel,
     axis: Axis,
     drag: Drag,
@@ -599,7 +599,7 @@ pub(crate) enum Gesture {
     Seek(crate::editor::inspect::SeekDrag),
     StepRepeat(Action, Instant),
     Scrub {
-        scrub: property::Scrub,
+        scrub: Box<property::Scrub>,
         lock: Option<nori_winit::PointerLock>,
     },
     Divider(Divider),
@@ -1983,7 +1983,10 @@ impl App {
 
     #[cfg(target_os = "android")]
     fn can_navigate_back(&self) -> bool {
-        self.ui.dropdown.as_ref().is_some_and(|p| p.closed.is_none())
+        self.ui
+            .dropdown
+            .as_ref()
+            .is_some_and(|p| p.closed.is_none())
             || self.ui.dialog.is_some()
             || matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen)
     }
@@ -2022,10 +2025,8 @@ impl App {
         let intercept = self.can_navigate_back();
         if self.ui.android_back_intercept != Some(intercept) {
             self.ui.android_back_intercept = Some(intercept);
-            let _ = nori_sys::android::call(
-                "backIntercept",
-                if intercept { "true" } else { "false" },
-            );
+            let _ =
+                nori_sys::android::call("backIntercept", if intercept { "true" } else { "false" });
         }
         if !intercept {
             self.ui.back_gesture = None;

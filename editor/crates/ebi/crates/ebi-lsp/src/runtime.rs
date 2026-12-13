@@ -15,19 +15,29 @@ pub(crate) fn hover(
 ) {
     let input = features::reflected_at(workspace, uri, position);
     let animation = features::animation_at(workspace, uri, position);
-    let Some(span) = input.as_ref().map(|i| i.span).or_else(|| animation.as_ref().map(|a| a.span)) else {
+    let Some(span) = input
+        .as_ref()
+        .map(|i| i.span)
+        .or_else(|| animation.as_ref().map(|a| a.span))
+    else {
         return;
     };
     let document = &workspace.documents[uri];
-    let saved = || std::fs::read_to_string(&document.path).ok().is_some_and(|s| s == document.document.text);
+    let saved = || {
+        std::fs::read_to_string(&document.path)
+            .ok()
+            .is_some_and(|s| s == document.document.text)
+    };
     let mut detail = String::new();
     if !saved() {
-        detail.push_str("Save this document to inspect its values and animation sizes in the editor.");
+        detail.push_str(
+            "Save this document to inspect its values and animation sizes in the editor.",
+        );
     } else {
         match query(&document.path).and_then(|runtime| {
-            saved()
-                .then_some(runtime)
-                .ok_or_else(|| "Source changed during inspection; save the document and retry".into())
+            saved().then_some(runtime).ok_or_else(|| {
+                "Source changed during inspection; save the document and retry".into()
+            })
         }) {
             Err(error) => detail = format!("Runtime values unavailable: {error}"),
             Ok(runtime) => {
@@ -35,19 +45,26 @@ pub(crate) fn hover(
                     let state = &context["state"];
                     let root = state["source"].as_str().and_then(|p| Path::new(p).parent());
                     let matches_source = |source: &str| {
-                        root.is_some_and(|r| r.join(source).canonicalize().ok().as_ref() == Some(&document.path))
+                        root.is_some_and(|r| {
+                            r.join(source).canonicalize().ok().as_ref() == Some(&document.path)
+                        })
                     };
                     let mut sections = Vec::new();
                     if let Some(input) = &input
-                        && let Some(param) = state["parameters"].as_array().into_iter().flatten().find(|p| {
-                            p["name"].as_str() == Some(&input.name)
-                                && p["span"]["start"].as_u64() == Some(input.span.start as u64)
-                                && p["span"]["end"].as_u64() == Some(input.span.end as u64)
-                                && p["source"].as_str().is_some_and(matches_source)
-                        })
+                        && let Some(param) = state["parameters"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|p| {
+                                p["name"].as_str() == Some(&input.name)
+                                    && p["span"]["start"].as_u64() == Some(input.span.start as u64)
+                                    && p["span"]["end"].as_u64() == Some(input.span.end as u64)
+                                    && p["source"].as_str().is_some_and(matches_source)
+                            })
                     {
                         let value = param["value"].to_string();
-                        let mut display: String = value.chars().take(MAX_VALUE_CHARACTERS).collect();
+                        let mut display: String =
+                            value.chars().take(MAX_VALUE_CHARACTERS).collect();
                         if display.len() < value.len() {
                             display.push('…');
                         }
@@ -60,7 +77,9 @@ pub(crate) fn hover(
                             .flatten()
                             .filter_map(|v| serde_json::from_value::<Receipt>(v.clone()).ok())
                             .filter(|r| {
-                                r.origin.as_ref().is_some_and(|o| matches_source(&o.location.source) && animation.matches(o))
+                                r.origin.as_ref().is_some_and(|o| {
+                                    matches_source(&o.location.source) && animation.matches(o)
+                                })
                             })
                             .collect();
                         sections.extend(features::animation_sizes(receipts.iter()));

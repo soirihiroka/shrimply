@@ -307,112 +307,52 @@ impl IntegerRange {
 }
 
 pub fn integer_range(id: PreferenceId) -> Option<IntegerRange> {
-    let range = match id {
-        PreferenceId::CaptionFontSize => {
-            IntegerRange::unit(MIN_CAPTION_FONT_SIZE as i64, MAX_CAPTION_FONT_SIZE as i64)
-        }
-        PreferenceId::DefaultVisualDuration => IntegerRange {
-            minimum: panko_core::fraction_scaled_integer(
-                MIN_VISUAL_DURATION.seconds,
-                VISUAL_DURATION_UNITS_PER_SECOND,
-            ),
-            maximum: panko_core::fraction_scaled_integer(
-                MAX_VISUAL_DURATION.seconds,
-                VISUAL_DURATION_UNITS_PER_SECOND,
-            ),
-            step: 1,
-            scale: VISUAL_DURATION_UNITS_PER_SECOND,
-        },
-        PreferenceId::TimelineSnapRadius => IntegerRange::unit(
-            i64::from(MIN_TIMELINE_SNAP_RADIUS_PX),
-            i64::from(MAX_TIMELINE_SNAP_RADIUS_PX),
-        ),
-        PreferenceId::PreviewPadding => IntegerRange::unit(0, i64::from(MAX_PREVIEW_PADDING_PX)),
-        PreferenceId::PreviewShadowSize => {
-            IntegerRange::unit(0, i64::from(MAX_PREVIEW_SHADOW_SIZE_PX))
-        }
-        PreferenceId::PreviewUpsampleMethod => IntegerRange::unit(0, 1),
-        PreferenceId::PreviewDownsampleMethod => IntegerRange::unit(0, 2),
-        PreferenceId::TemporalDecoderPoolSize => IntegerRange::unit(
-            i64::from(MIN_TEMPORAL_DECODER_POOL_SIZE),
-            i64::from(MAX_TEMPORAL_DECODER_POOL_SIZE),
-        ),
-        PreferenceId::GpuHostMemory => IntegerRange {
-            minimum: 0,
-            maximum: panko_core::fraction_scaled_integer(
-                physical_system_memory_gib(),
-                GPU_MEMORY_UNITS_PER_GIB,
-            ),
-            step: 1,
-            scale: GPU_MEMORY_UNITS_PER_GIB,
-        },
-        PreferenceId::PreviewControlsVisible
-        | PreferenceId::PreviewZoomPan
-        | PreferenceId::PreviewVideoRecording
-        | PreferenceId::TextSelectionColor
-        | PreferenceId::CaptionBackgroundColor
-        | PreferenceId::DefaultTextFontFamily
-        | PreferenceId::BlenderBinary => return None,
+    use PreferenceId as P;
+    let scaled = |min, max, scale| IntegerRange {
+        minimum: min,
+        maximum: max,
+        step: 1,
+        scale,
     };
-    Some(range)
+    let s = panko_core::fraction_scaled_integer;
+    Some(match id {
+        P::CaptionFontSize => IntegerRange::unit(MIN_CAPTION_FONT_SIZE as i64, MAX_CAPTION_FONT_SIZE as i64),
+        P::DefaultVisualDuration => scaled(
+            s(MIN_VISUAL_DURATION.seconds, VISUAL_DURATION_UNITS_PER_SECOND),
+            s(MAX_VISUAL_DURATION.seconds, VISUAL_DURATION_UNITS_PER_SECOND),
+            VISUAL_DURATION_UNITS_PER_SECOND,
+        ),
+        P::TimelineSnapRadius => IntegerRange::unit(i64::from(MIN_TIMELINE_SNAP_RADIUS_PX), i64::from(MAX_TIMELINE_SNAP_RADIUS_PX)),
+        P::PreviewPadding => IntegerRange::unit(0, i64::from(MAX_PREVIEW_PADDING_PX)),
+        P::PreviewShadowSize => IntegerRange::unit(0, i64::from(MAX_PREVIEW_SHADOW_SIZE_PX)),
+        P::PreviewUpsampleMethod => IntegerRange::unit(0, 1),
+        P::PreviewDownsampleMethod => IntegerRange::unit(0, 2),
+        P::TemporalDecoderPoolSize => IntegerRange::unit(i64::from(MIN_TEMPORAL_DECODER_POOL_SIZE), i64::from(MAX_TEMPORAL_DECODER_POOL_SIZE)),
+        P::GpuHostMemory => scaled(0, s(physical_system_memory_gib(), GPU_MEMORY_UNITS_PER_GIB), GPU_MEMORY_UNITS_PER_GIB),
+        _ => return None,
+    })
 }
 
 pub fn value(store: &SharedPreferences, id: PreferenceId) -> PreferenceValue {
-    let snapshot = snapshot(store);
+    use {PreferenceId as P, PreferenceValue as V};
+    let s = snapshot(store);
     match id {
-        PreferenceId::CaptionFontSize => {
-            PreferenceValue::Integer(snapshot.caption_font_size.round() as i64)
-        }
-        PreferenceId::CaptionBackgroundColor => {
-            PreferenceValue::Color(snapshot.caption_background_color)
-        }
-        PreferenceId::TextSelectionColor => PreferenceValue::Color(snapshot.text_selection_color),
-        PreferenceId::DefaultTextFontFamily => {
-            PreferenceValue::FontFamily(snapshot.default_text_font_family)
-        }
-        PreferenceId::DefaultVisualDuration => PreferenceValue::Integer(
-            panko_core::fraction_scaled_integer(snapshot.default_visual_duration.seconds, 10),
-        ),
-        PreferenceId::TimelineSnapRadius => {
-            PreferenceValue::Integer(i64::from(snapshot.timeline_snap_radius_px))
-        }
-        PreferenceId::PreviewZoomPan => PreferenceValue::Boolean(snapshot.preview_zoom_pan_enabled),
-        PreferenceId::PreviewControlsVisible => {
-            PreferenceValue::Boolean(snapshot.preview_controls_visible)
-        }
-        PreferenceId::PreviewPadding => {
-            PreferenceValue::Integer(i64::from(snapshot.preview_padding_px))
-        }
-        PreferenceId::PreviewShadowSize => {
-            PreferenceValue::Integer(i64::from(snapshot.preview_shadow_size_px))
-        }
-        PreferenceId::PreviewUpsampleMethod => {
-            PreferenceValue::Integer(match snapshot.preview_upsample_method {
-                PreviewUpsampleMethod::Nearest => 0,
-                PreviewUpsampleMethod::Bilinear => 1,
-            })
-        }
-        PreferenceId::PreviewDownsampleMethod => {
-            PreferenceValue::Integer(match snapshot.preview_downsample_method {
-                PreviewDownsampleMethod::Nearest => 0,
-                PreviewDownsampleMethod::Bilinear => 1,
-                PreviewDownsampleMethod::Trilinear => 2,
-            })
-        }
-        PreferenceId::PreviewVideoRecording => {
-            PreferenceValue::Boolean(snapshot.preview_video_recording)
-        }
-        PreferenceId::TemporalDecoderPoolSize => {
-            PreferenceValue::Integer(i64::from(snapshot.temporal_decoder_pool_size))
-        }
-        PreferenceId::GpuHostMemory => PreferenceValue::Integer(
-            panko_core::fraction_scaled_integer(snapshot.gpu_host_memory_gib, 4),
-        ),
-        PreferenceId::BlenderBinary => PreferenceValue::Text(
-            snapshot
-                .blender_binary
-                .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
-        ),
+        P::CaptionFontSize => V::Integer(s.caption_font_size.round() as i64),
+        P::CaptionBackgroundColor => V::Color(s.caption_background_color),
+        P::TextSelectionColor => V::Color(s.text_selection_color),
+        P::DefaultTextFontFamily => V::FontFamily(s.default_text_font_family),
+        P::DefaultVisualDuration => V::Integer(panko_core::fraction_scaled_integer(s.default_visual_duration.seconds, VISUAL_DURATION_UNITS_PER_SECOND)),
+        P::TimelineSnapRadius => V::Integer(i64::from(s.timeline_snap_radius_px)),
+        P::PreviewZoomPan => V::Boolean(s.preview_zoom_pan_enabled),
+        P::PreviewControlsVisible => V::Boolean(s.preview_controls_visible),
+        P::PreviewPadding => V::Integer(i64::from(s.preview_padding_px)),
+        P::PreviewShadowSize => V::Integer(i64::from(s.preview_shadow_size_px)),
+        P::PreviewUpsampleMethod => V::Integer(s.preview_upsample_method as i64),
+        P::PreviewDownsampleMethod => V::Integer(s.preview_downsample_method as i64),
+        P::PreviewVideoRecording => V::Boolean(s.preview_video_recording),
+        P::TemporalDecoderPoolSize => V::Integer(i64::from(s.temporal_decoder_pool_size)),
+        P::GpuHostMemory => V::Integer(panko_core::fraction_scaled_integer(s.gpu_host_memory_gib, GPU_MEMORY_UNITS_PER_GIB)),
+        P::BlenderBinary => V::Text(s.blender_binary.map_or_else(String::new, |p| p.to_string_lossy().into_owned())),
     }
 }
 
@@ -421,77 +361,45 @@ pub fn set_value(
     id: PreferenceId,
     value: PreferenceValue,
 ) -> Result<(), &'static str> {
+    use {PreferenceId as P, PreferenceValue as V};
     match (id, value) {
-        (PreferenceId::CaptionFontSize, PreferenceValue::Integer(value)) => {
-            set_caption_font_size(store, value as f32)
-        }
-        (PreferenceId::CaptionBackgroundColor, PreferenceValue::Color(value)) => {
-            set_caption_background_color(store, value)
-        }
-        (PreferenceId::TextSelectionColor, PreferenceValue::Color(value)) => {
-            set_text_selection_color(store, value)
-        }
-        (PreferenceId::DefaultTextFontFamily, PreferenceValue::FontFamily(family)) => {
-            set_default_text_font_family(store, family)
-        }
-        (PreferenceId::DefaultVisualDuration, PreferenceValue::Integer(tenths)) => {
-            set_default_visual_duration(
-                store,
-                Time {
-                    seconds: Fraction::new_raw(
-                        tenths.max(1) as u64,
-                        VISUAL_DURATION_UNITS_PER_SECOND as u64,
-                    ),
-                },
-            )
-        }
-        (PreferenceId::TimelineSnapRadius, PreferenceValue::Integer(value)) => {
-            set_timeline_snap_radius_px(store, value.max(0) as u32)
-        }
-        (PreferenceId::PreviewControlsVisible, PreferenceValue::Boolean(value)) => {
-            set_preview_controls_visible(store, value)
-        }
-        (PreferenceId::PreviewZoomPan, PreferenceValue::Boolean(value)) => {
-            set_preview_zoom_pan_enabled(store, value)
-        }
-        (PreferenceId::PreviewPadding, PreferenceValue::Integer(value)) => {
-            set_preview_padding_px(store, value.max(0) as u32)
-        }
-        (PreferenceId::PreviewShadowSize, PreferenceValue::Integer(value)) => {
-            set_preview_shadow_size_px(store, value.max(0) as u32)
-        }
-        (PreferenceId::PreviewUpsampleMethod, PreferenceValue::Integer(value)) => {
-            let method = match value {
+        (P::CaptionFontSize, V::Integer(v)) => set_caption_font_size(store, v as f32),
+        (P::CaptionBackgroundColor, V::Color(v)) => set_caption_background_color(store, v),
+        (P::TextSelectionColor, V::Color(v)) => set_text_selection_color(store, v),
+        (P::DefaultTextFontFamily, V::FontFamily(v)) => set_default_text_font_family(store, v),
+        (P::DefaultVisualDuration, V::Integer(tenths)) => set_default_visual_duration(
+            store,
+            Time { seconds: Fraction::new_raw(tenths.max(1) as u64, VISUAL_DURATION_UNITS_PER_SECOND as u64) },
+        ),
+        (P::TimelineSnapRadius, V::Integer(v)) => set_timeline_snap_radius_px(store, v.max(0) as u32),
+        (P::PreviewControlsVisible, V::Boolean(v)) => set_preview_controls_visible(store, v),
+        (P::PreviewZoomPan, V::Boolean(v)) => set_preview_zoom_pan_enabled(store, v),
+        (P::PreviewPadding, V::Integer(v)) => set_preview_padding_px(store, v.max(0) as u32),
+        (P::PreviewShadowSize, V::Integer(v)) => set_preview_shadow_size_px(store, v.max(0) as u32),
+        (P::PreviewUpsampleMethod, V::Integer(v)) => set_preview_upsample_method(
+            store,
+            match v {
                 0 => PreviewUpsampleMethod::Nearest,
                 1 => PreviewUpsampleMethod::Bilinear,
                 _ => return Err("Unknown preview upsample method"),
-            };
-            set_preview_upsample_method(store, method);
-        }
-        (PreferenceId::PreviewDownsampleMethod, PreferenceValue::Integer(value)) => {
-            let method = match value {
+            },
+        ),
+        (P::PreviewDownsampleMethod, V::Integer(v)) => set_preview_downsample_method(
+            store,
+            match v {
                 0 => PreviewDownsampleMethod::Nearest,
                 1 => PreviewDownsampleMethod::Bilinear,
                 2 => PreviewDownsampleMethod::Trilinear,
                 _ => return Err("Unknown preview downsample method"),
-            };
-            set_preview_downsample_method(store, method);
-        }
-        (PreferenceId::PreviewVideoRecording, PreferenceValue::Boolean(enabled)) => {
-            set_preview_video_recording(store, enabled);
-        }
-        (PreferenceId::TemporalDecoderPoolSize, PreferenceValue::Integer(value)) => {
-            set_temporal_decoder_pool_size(store, value.max(0) as u32)
-        }
-        (PreferenceId::GpuHostMemory, PreferenceValue::Integer(quarters)) => {
-            set_gpu_host_memory_gib(
-                store,
-                Fraction::new_raw(quarters.max(0) as u64, GPU_MEMORY_UNITS_PER_GIB as u64),
-            )
-        }
-        (PreferenceId::BlenderBinary, PreferenceValue::Text(path)) => {
-            set_blender_binary(store, (!path.is_empty()).then(|| Path::new(&path)))
-        }
+            },
+        ),
+        (P::PreviewVideoRecording, V::Boolean(v)) => set_preview_video_recording(store, v),
+        (P::TemporalDecoderPoolSize, V::Integer(v)) => set_temporal_decoder_pool_size(store, v.max(0) as u32),
+        (P::GpuHostMemory, V::Integer(q)) => set_gpu_host_memory_gib(
+            store,
+            Fraction::new_raw(q.max(0) as u64, GPU_MEMORY_UNITS_PER_GIB as u64),
+        ),
+        (P::BlenderBinary, V::Text(p)) => set_blender_binary(store, (!p.is_empty()).then(|| Path::new(&p))),
         _ => return Err("Preference value has the wrong type"),
     }
     Ok(())

@@ -81,7 +81,10 @@ impl Paint {
             ("angle", Type::angle()),
             (
                 "stops",
-                Type::list(Type::record([("offset", Type::number()), ("color", Type::Color)])),
+                Type::list(Type::record([
+                    ("offset", Type::number()),
+                    ("color", Type::Color),
+                ])),
             ),
         ])
     }
@@ -96,7 +99,10 @@ impl Paint {
             .fields()
             .map_err(|_| "fill requires Color(...) or LinearGradient(...)")?;
         if !Self::gradient_type().accepts(&value.ty()) {
-            return Err(format!("fill requires Color or LinearGradient, found {}", value.ty()));
+            return Err(format!(
+                "fill requires Color or LinearGradient, found {}",
+                value.ty()
+            ));
         }
         let angle = fields["angle"].number()?.value;
         if !math::finite(&angle) {
@@ -104,7 +110,9 @@ impl Paint {
         }
         let rows = fields["stops"].list()?;
         if !(2..=MAX_GRADIENT_STOPS).contains(&rows.len()) {
-            return Err(format!("LinearGradient requires 2 to {MAX_GRADIENT_STOPS} color stops"));
+            return Err(format!(
+                "LinearGradient requires 2 to {MAX_GRADIENT_STOPS} color stops"
+            ));
         }
         let mut stops = Vec::with_capacity(rows.len());
         let mut previous = None;
@@ -122,9 +130,15 @@ impl Paint {
             }
             let color = fields["color"].color().expect("typed stop");
             if !color.has_valid_channels() {
-                return Err(format!("gradient stop {} has an invalid color channel", index + 1));
+                return Err(format!(
+                    "gradient stop {} has an invalid color channel",
+                    index + 1
+                ));
             }
-            stops.push(GradientStop { offset, color: color.clone() });
+            stops.push(GradientStop {
+                offset,
+                color: color.clone(),
+            });
             previous = Some(offset);
         }
         if stops[0].offset != Fraction::from(0)
@@ -132,7 +146,10 @@ impl Paint {
         {
             return Err("gradient stops must start at offset 0 and end at offset 1".into());
         }
-        Ok(Self::LinearGradient { angle, stops: stops.into() })
+        Ok(Self::LinearGradient {
+            angle,
+            stops: stops.into(),
+        })
     }
     pub fn value(&self) -> Value {
         match self {

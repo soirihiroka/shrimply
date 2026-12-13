@@ -3,16 +3,14 @@
 pub mod fontconfig;
 pub(crate) mod raster;
 pub mod shaping;
-use crate::{Font, descriptor::validate_family};
-use pango::prelude::*;
-pub use raster::{RasterizedText, rasterize, rasterize_region};
-use std::{cell::RefCell, path::Path, sync::atomic::Ordering};
 
-use crate::changes::{
-    APPLICATION_FILES as FILES, APPLICATION_REVISION as REVISION, notify_subscribers,
+use crate::{
+    APPLICATION_FILES as FILES, APPLICATION_REVISION as REVISION, Font, FontEpoch,
+    notify_subscribers, validate_family,
 };
-pub use crate::{FontChange, FontEpoch, subscribe};
-pub use pangocairo::FontMap as PlatformFontMap;
+use pango::prelude::*;
+pub use raster::{RasterizedText, rasterize_region};
+use std::{cell::RefCell, io::Write, path::Path, sync::atomic::Ordering};
 
 struct ThreadMap {
     map: pango::FontMap,
@@ -31,9 +29,7 @@ thread_local! {
     static MAP: RefCell<Option<ThreadMap>> = const { RefCell::new(None) };
 }
 
-/// File-capable backends also resolve installed native families. Prefer these so
-/// downloaded application fonts work on macOS without CoreText add-file errors.
-pub fn file_map() -> Result<pango::FontMap, String> {
+fn file_map() -> Result<pango::FontMap, String> {
     [cairo::FontType::FontTypeWin32, cairo::FontType::FontTypeFt]
         .into_iter()
         .find_map(pangocairo::FontMap::for_font_type)
@@ -57,14 +53,13 @@ fn with_map<T>(f: impl FnOnce(&ThreadMap) -> T) -> Result<T, String> {
         let state = slot.as_mut().expect("initialized native font map");
         let revision = REVISION.load(Ordering::Acquire);
         if state.revision != revision {
-            {
-                let files = FILES.read().expect("application font registry lock died");
-                for path in &files[state.registered..] {
-                    state.map.add_font_file(path).map_err(|error| {
-                        format!("could not register font {}: {error}", path.display())
-                    })?;
-                    state.registered += 1;
-                }
+            let files = FILES.read().expect("application font registry lock died");
+            for path in &files[state.registered..] {
+                state
+                    .map
+                    .add_font_file(path)
+                    .map_err(|e| format!("could not register font {}: {e}", path.display()))?;
+                state.registered += 1;
             }
             state.revision = revision;
         }
@@ -88,31 +83,30 @@ pub fn register_application_font(path: impl AsRef<Path>) -> Result<(), String> {
     register_application_fonts([path])
 }
 
-/// Validate the whole family before publishing any of its files. Failed font
-/// activation can then release its temporary directory and be retried safely.
+/// Validate the whole family before publishing any of its files.
 pub fn register_application_fonts<P: AsRef<Path>>(
     paths: impl IntoIterator<Item = P>,
 ) -> Result<(), String> {
     let mut paths = paths
         .into_iter()
-        .map(|path| {
-            path.as_ref().canonicalize().map_err(|error| {
-                format!("could not open font {}: {error}", path.as_ref().display())
-            })
+        .map(|p| {
+            p.as_ref()
+                .canonicalize()
+                .map_err(|e| format!("could not open font {}: {e}", p.as_ref().display()))
         })
         .collect::<Result<Vec<_>, _>>()?;
     {
         let mut files = FILES.write().expect("application font registry lock died");
         paths.sort();
         paths.dedup();
-        paths.retain(|path| !files.contains(path));
+        paths.retain(|p| !files.contains(p));
         if paths.is_empty() {
             return Ok(());
         }
         let map = file_map()?;
         for path in &paths {
             map.add_font_file(path)
-                .map_err(|error| format!("could not register font {}: {error}", path.display()))?;
+                .map_err(|e| format!("could not register font {}: {e}", path.display()))?;
         }
         files.extend(paths);
         REVISION.fetch_add(1, Ordering::Release);
@@ -122,100 +116,19 @@ pub fn register_application_fonts<P: AsRef<Path>>(
     Ok(())
 }
 
-/// Ordered CSS-style family fallback shared by editor text, 3D text, and Ebi.
-pub fn set_families<'a>(
-    description: &mut pango::FontDescription,
-    families: impl IntoIterator<Item = &'a str>,
-) -> Result<(), String> {
-    let mut names = Vec::new();
-    for family in families {
-        validate_family(family)?;
-        if family.eq_ignore_ascii_case(Font::DEFAULT_FAMILY) {
-            names.push(Font::DEFAULT_SANS_SERIF_FAMILY);
-        }
-        names.push(family);
-    }
-    if names.is_empty() {
-        names.extend([Font::DEFAULT_SANS_SERIF_FAMILY, Font::DEFAULT_FAMILY]);
-    }
-    description.set_family(&names.join(","));
-    Ok(())
+pub(super) fn valid_pango_dim(value: f64, allow_zero: bool) -> bool {
+    value.is_finite()
+        && (if allow_zero { value >= 0. } else { value > 0. })
+        && value * f64::from(pango::SCALE) <= f64::from(i32::MAX)
 }
 
-pub fn layout(description: &pango::FontDescription) -> Result<pango::Layout, String> {
-    Ok(layout_for(&system_map()?, description, true))
-}
-
-pub fn ui_layout(
-    map: &pango::FontMap,
-    text: &str,
-    size: f32,
-    width: Option<f32>,
-) -> Result<pango::Layout, String> {
-    let mut description = pango::FontDescription::new();
-    description.set_family("system-ui,sans-serif");
-    description.set_absolute_size(f64::from(size) * f64::from(pango::SCALE));
-    ui_paragraph(map, text, &description, width)
-}
-
-pub fn typographic_layout(
-    map: &pango::FontMap,
-    text: &str,
-    style: &crate::typography::TextStyle,
-    width: Option<f32>,
-) -> Result<pango::Layout, String> {
-    use crate::typography::{FontStyle, FontWeight};
-    let mut description = pango::FontDescription::new();
-    description.set_family(style.families.native_names());
-    description.set_absolute_size(f64::from(style.size) * f64::from(pango::SCALE));
-    description.set_weight(match style.weight {
-        FontWeight::Thin => pango::Weight::Thin,
-        FontWeight::ExtraLight => pango::Weight::Ultralight,
-        FontWeight::Light => pango::Weight::Light,
-        FontWeight::Normal => pango::Weight::Normal,
-        FontWeight::Medium => pango::Weight::Medium,
-        FontWeight::Semibold => pango::Weight::Semibold,
-        FontWeight::Bold => pango::Weight::Bold,
-        FontWeight::ExtraBold => pango::Weight::Ultrabold,
-        FontWeight::Black => pango::Weight::Heavy,
-    });
-    description.set_style(match style.style {
-        FontStyle::Normal => pango::Style::Normal,
-        FontStyle::Italic => pango::Style::Italic,
-        FontStyle::Oblique => pango::Style::Oblique,
-    });
-    let layout = ui_paragraph(map, text, &description, width)?;
-    if style.tracking != 0.0 {
-        let attributes = layout.attributes().unwrap_or_default();
-        attributes.insert(pango::AttrInt::new_letter_spacing(
-            (style.tracking * pango::SCALE as f32).round() as i32,
-        ));
-        layout.set_attributes(Some(&attributes));
-    }
-    Ok(layout)
-}
-
-fn ui_paragraph(
-    map: &pango::FontMap,
-    text: &str,
-    description: &pango::FontDescription,
-    width: Option<f32>,
-) -> Result<pango::Layout, String> {
-    let layout = layout_for(map, description, true);
-    let context = layout.context();
-    context.set_language(None);
-    let mut options = cairo::FontOptions::new().map_err(|error| error.to_string())?;
-    options.set_antialias(cairo::Antialias::Gray);
-    options.set_hint_style(cairo::HintStyle::Slight);
-    options.set_hint_metrics(cairo::HintMetrics::Off);
-    pangocairo::functions::context_set_font_options(&context, Some(&options));
-    layout.set_text(text);
-    if let Some(width) = width {
-        layout.set_width((width.max(1.0) * pango::SCALE as f32) as i32);
-        layout.set_height(-1);
-        layout.set_ellipsize(pango::EllipsizeMode::End);
-    }
-    Ok(layout)
+pub(super) fn face_family_name(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Option<String> {
+    ids.iter().find_map(|&id| {
+        face.names()
+            .into_iter()
+            .filter(|name| name.name_id == id)
+            .find_map(|name| name.to_string())
+    })
 }
 
 fn layout_for(
@@ -234,14 +147,6 @@ fn layout_for(
     layout
 }
 
-pub fn validate_asset(bytes: &[u8]) -> Result<(), String> {
-    typeface(bytes).map(|_| ())
-}
-
-fn typeface(bytes: &[u8]) -> Result<ttf_parser::Face<'_>, String> {
-    ttf_parser::Face::parse(bytes, 0).map_err(|error| format!("invalid font resource: {error}"))
-}
-
 /// A private asset map keeps bundled files isolated from installed faces with
 /// the same name. Its temporary file lives as long as the layout can use it.
 pub struct PreparedFont {
@@ -250,44 +155,54 @@ pub struct PreparedFont {
 }
 
 pub fn prepare(font: &Font, size: f64) -> Result<PreparedFont, String> {
-    use std::io::Write;
     font.validate()?;
-    if !size.is_finite() || size <= 0. || size * f64::from(pango::SCALE) > f64::from(i32::MAX) {
+    if !valid_pango_dim(size, false) {
         return Err("font size exceeds Pango layout range".into());
     }
     let mut description = pango::FontDescription::new();
     description.set_absolute_size(size * f64::from(pango::SCALE));
-    let mut asset = None;
-    let layout = match font {
+    match font {
         Font::Family(families) => {
-            set_families(&mut description, families.iter().map(String::as_str))?;
-            layout(&description)?
+            let mut names = Vec::with_capacity(families.len() + 1);
+            for family in families.iter().map(String::as_str) {
+                validate_family(family)?;
+                if family.eq_ignore_ascii_case(Font::DEFAULT_FAMILY) {
+                    names.push(Font::DEFAULT_SANS_SERIF_FAMILY);
+                }
+                names.push(family);
+            }
+            if names.is_empty() {
+                names.extend([Font::DEFAULT_SANS_SERIF_FAMILY, Font::DEFAULT_FAMILY]);
+            }
+            description.set_family(&names.join(","));
+            Ok(PreparedFont {
+                layout: layout_for(&system_map()?, &description, true),
+                _asset: None,
+            })
         }
         Font::Asset(bytes) => {
-            let face = typeface(bytes)?;
+            let face = ttf_parser::Face::parse(bytes, 0)
+                .map_err(|e| format!("invalid font resource: {e}"))?;
             let mut builder = tempfile::Builder::new();
             builder.suffix(".ttf");
             let mut file = match crate::font_cache_directory() {
-                Some(directory) => builder.tempfile_in(directory),
+                Some(dir) => builder.tempfile_in(dir),
                 None => builder.tempfile(),
             }
-            .map_err(|error| error.to_string())?;
-            file.write_all(bytes).map_err(|error| error.to_string())?;
-            file.flush().map_err(|error| error.to_string())?;
+            .map_err(|e| e.to_string())?;
+            file.write_all(bytes)
+                .and_then(|()| file.flush())
+                .map_err(|e| e.to_string())?;
             let map = file_map()?;
             map.add_font_file(file.path())
-                .map_err(|error| format!("Pango could not load font asset: {error}"))?;
-            let family = [
-                ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
-                ttf_parser::name_id::FAMILY,
-            ]
-            .into_iter()
-            .find_map(|id| {
-                face.names()
-                    .into_iter()
-                    .filter(|name| name.name_id == id)
-                    .find_map(|name| name.to_string())
-            })
+                .map_err(|e| format!("Pango could not load font asset: {e}"))?;
+            let family = face_family_name(
+                &face,
+                &[
+                    ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                    ttf_parser::name_id::FAMILY,
+                ],
+            )
             .ok_or("font asset has no Unicode family name")?;
             description.set_family(&family);
             description.set_stretch(pango::Stretch::__Unknown(
@@ -301,15 +216,12 @@ pub fn prepare(font: &Font, size: f64) -> Result<PreparedFont, String> {
                 ttf_parser::Style::Italic => pango::Style::Italic,
                 ttf_parser::Style::Oblique => pango::Style::Oblique,
             });
-            let layout = layout_for(&map, &description, false);
-            asset = Some(file);
-            layout
+            Ok(PreparedFont {
+                layout: layout_for(&map, &description, false),
+                _asset: Some(file),
+            })
         }
-    };
-    Ok(PreparedFont {
-        layout,
-        _asset: asset,
-    })
+    }
 }
 
 pub fn glyph_is_color(glyph: &pango::GlyphInfo) -> bool {

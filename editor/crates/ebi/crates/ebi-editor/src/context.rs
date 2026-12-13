@@ -47,7 +47,8 @@ impl EditorBuffer {
         self.parse_if_needed();
         let (source, names) = (&self.text.source, &self.names);
         let (recovery, highlights) = self.parsed.as_ref().expect("editor syntax");
-        self.context.get_or_insert_with(|| Context::new(source, recovery, highlights, names))
+        self.context
+            .get_or_insert_with(|| Context::new(source, recovery, highlights, names))
     }
 
     pub fn definition_at_utf16(&mut self, offset: usize) -> Option<usize> {
@@ -69,7 +70,10 @@ impl EditorBuffer {
         let context = self.context();
         let (range, index) = group_at(&context.occurrence_index, offset)?;
         range.contains(&offset).then(|| {
-            context.occurrences[*index].definition.as_ref().map(|target| (range.clone(), target.start))
+            context.occurrences[*index]
+                .definition
+                .as_ref()
+                .map(|target| (range.clone(), target.start))
         })?
     }
 
@@ -77,7 +81,9 @@ impl EditorBuffer {
         self.context();
         let caret = self.text.caret;
         let line = line_at(self.source(), caret);
-        let at_caret = |r: &&Range<usize>| line.contains(&r.start) || r.start == line.end || r.contains(&caret);
+        let at_caret = |r: &&Range<usize>| {
+            line.contains(&r.start) || r.start == line.end || r.contains(&caret)
+        };
         let region = if collapse {
             self.context
                 .as_ref()
@@ -85,13 +91,24 @@ impl EditorBuffer {
                 .fold_regions
                 .iter()
                 .filter(at_caret)
-                .filter(|r| !self.folds.iter().any(|f| f.start <= r.start && r.end <= f.end))
+                .filter(|r| {
+                    !self
+                        .folds
+                        .iter()
+                        .any(|f| f.start <= r.start && r.end <= f.end)
+                })
                 .min_by_key(|r| r.len())
                 .cloned()
         } else {
-            self.folds.iter().filter(|r| at_caret(r) || r.end == caret).max_by_key(|r| r.len()).cloned()
+            self.folds
+                .iter()
+                .filter(|r| at_caret(r) || r.end == caret)
+                .max_by_key(|r| r.len())
+                .cloned()
         };
-        let Some(region) = region else { return false; };
+        let Some(region) = region else {
+            return false;
+        };
         self.apply_fold(region, collapse);
         true
     }
@@ -111,11 +128,18 @@ impl EditorBuffer {
     }
 
     pub fn toggle_fold_at_line(&mut self, number: usize) -> bool {
-        let Some((end, _)) = number.checked_sub(1).and_then(|i| self.source().match_indices('\n').nth(i)) else {
+        let Some((end, _)) = number
+            .checked_sub(1)
+            .and_then(|i| self.source().match_indices('\n').nth(i))
+        else {
             return false;
         };
         self.context();
-        let collapsed = self.folds.iter().filter(|r| r.start == end).max_by_key(|r| r.end);
+        let collapsed = self
+            .folds
+            .iter()
+            .filter(|r| r.start == end)
+            .max_by_key(|r| r.end);
         let region = collapsed.or_else(|| {
             self.context
                 .as_ref()?
@@ -124,7 +148,9 @@ impl EditorBuffer {
                 .filter(|r| r.start == end && !self.folds.iter().any(|f| f.contains(&end)))
                 .max_by_key(|r| r.end)
         });
-        let Some(region) = region.cloned() else { return false; };
+        let Some(region) = region.cloned() else {
+            return false;
+        };
         self.apply_fold(region, collapsed.is_none());
         true
     }
@@ -134,10 +160,18 @@ impl EditorBuffer {
         self.context();
         let display = self.display.as_ref().expect("editor display");
         display.gutter.get_or_init(|| {
-            let foldable: HashSet<_> = self.context.as_ref().expect("editor context").fold_regions.iter().map(|r| r.start).collect();
+            let foldable: HashSet<_> = self
+                .context
+                .as_ref()
+                .expect("editor context")
+                .fold_regions
+                .iter()
+                .map(|r| r.start)
+                .collect();
             let folded: HashSet<_> = self.folds.iter().map(|r| r.start).collect();
             let mut source_lines = self.text.source.split('\n').enumerate().peekable();
-            let (mut source_start, mut source_byte, mut display_unit, mut display_byte) = (0, 0, 0, 0);
+            let (mut source_start, mut source_byte, mut display_unit, mut display_byte) =
+                (0, 0, 0, 0);
             display
                 .text
                 .split('\n')
@@ -152,9 +186,14 @@ impl EditorBuffer {
                         source_byte += text.len() + 1;
                         source_lines.next();
                     }
-                    let &(index, text) = source_lines.peek().expect("display line has a source line");
+                    let &(index, text) =
+                        source_lines.peek().expect("display line has a source line");
                     let end = source_byte + text.len();
-                    let entry = GutterLine { display_byte, number: index + 1, folded: foldable.contains(&end).then(|| folded.contains(&end)) };
+                    let entry = GutterLine {
+                        display_byte,
+                        number: index + 1,
+                        folded: foldable.contains(&end).then(|| folded.contains(&end)),
+                    };
                     display_unit += line.encode_utf16().count() + 1;
                     display_byte += line.len() + 1;
                     entry
@@ -179,11 +218,15 @@ impl EditorBuffer {
     pub fn display_context(&mut self) -> (&DisplayText, CaretHighlights<'_>) {
         self.display();
         self.context();
-        (self.display.as_ref().expect("editor display"), self.highlights_at_caret())
+        (
+            self.display.as_ref().expect("editor display"),
+            self.highlights_at_caret(),
+        )
     }
 
     fn highlights_at_caret(&self) -> CaretHighlights<'_> {
-        let (caret, focused, selection) = (self.caret_utf16(), self.focused, self.selection_utf16());
+        let (caret, focused, selection) =
+            (self.caret_utf16(), self.focused, self.selection_utf16());
         let ctx = self.context.as_ref().expect("editor context");
         let active_guide = focused
             .then(|| {
@@ -214,7 +257,12 @@ impl EditorBuffer {
         } else {
             &[]
         };
-        CaretHighlights { guides: &ctx.guides, active_guide, brackets, occurrences }
+        CaretHighlights {
+            guides: &ctx.guides,
+            active_guide,
+            brackets,
+            occurrences,
+        }
     }
 }
 
@@ -224,7 +272,9 @@ impl Context {
         let widths: Vec<_> = source
             .char_indices()
             .filter_map(|(offset, ch)| {
-                if ch.is_ascii() { return None; }
+                if ch.is_ascii() {
+                    return None;
+                }
                 delta += ch.len_utf8() - ch.len_utf16();
                 Some((offset + ch.len_utf8(), delta))
             })
@@ -242,13 +292,18 @@ impl Context {
         let code_brackets = pairs.len();
         pairs.extend(recovery.markup.iter().filter_map(|tag| {
             let close = tag.closing?;
-            (source.get(close.start..close.end) == Some(tag.name.as_str()))
-                .then_some([tag.name_span.start..tag.name_span.end, close.start..close.end])
+            (source.get(close.start..close.end) == Some(tag.name.as_str())).then_some([
+                tag.name_span.start..tag.name_span.end,
+                close.start..close.end,
+            ])
         }));
         let fold_regions = pairs
             .iter()
             .filter_map(|[open, close]| {
-                let (start, closing_line) = (line_at(source, open.start).end, line_at(source, close.start).start);
+                let (start, closing_line) = (
+                    line_at(source, open.start).end,
+                    line_at(source, close.start).start,
+                );
                 (start + 1 < closing_line).then(|| start..closing_line - 1)
             })
             .collect();
@@ -256,10 +311,16 @@ impl Context {
             .iter()
             .filter_map(|[open, close]| {
                 let (first, last) = (line_at(source, open.start), line_at(source, close.start));
-                if first.start == last.start { return None; }
+                if first.start == last.start {
+                    return None;
+                }
                 let line = &source[first.clone()];
                 let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
-                let end = if matches!(source[last.start..close.start].trim(), "" | "</") { last.start } else { last.end };
+                let end = if matches!(source[last.start..close.start].trim(), "" | "</") {
+                    last.start
+                } else {
+                    last.end
+                };
                 let start = first.end + 1;
                 (start < end).then(|| ScopeGuide {
                     indent: range(first.start..first.start + indent),
@@ -279,23 +340,37 @@ impl Context {
             .collect();
         let bracket_index = range_index(brackets.iter().map(|p| p.as_slice()));
         let occurrence_index = range_index(occurrences.iter().map(|g| g.ranges.as_slice()));
-        Self { guides, brackets, bracket_index, code_brackets, occurrences, occurrence_index, fold_regions }
+        Self {
+            guides,
+            brackets,
+            bracket_index,
+            code_brackets,
+            occurrences,
+            occurrence_index,
+            fold_regions,
+        }
     }
 }
 
 fn range_index<'a>(groups: impl Iterator<Item = &'a [Range<usize>]>) -> Vec<(Range<usize>, usize)> {
-    let mut ranges: Vec<_> = groups.enumerate().flat_map(|(i, g)| g.iter().cloned().map(move |r| (r, i))).collect();
+    let mut ranges: Vec<_> = groups
+        .enumerate()
+        .flat_map(|(i, g)| g.iter().cloned().map(move |r| (r, i)))
+        .collect();
     ranges.sort_unstable_by_key(|(r, _)| r.start);
     ranges
 }
 
 fn group_at(index: &[(Range<usize>, usize)], caret: usize) -> Option<&(Range<usize>, usize)> {
-    let pos = index.partition_point(|(r, _)| r.start <= caret).checked_sub(1)?;
+    let pos = index
+        .partition_point(|(r, _)| r.start <= caret)
+        .checked_sub(1)?;
     index.get(pos).filter(|(r, _)| caret <= r.end)
 }
 
 pub(super) fn delimiter_pairs(source: &str, highlights: &[Highlight]) -> Vec<[usize; 2]> {
-    let (mut pairs, mut openings, mut spans) = (Vec::new(), Vec::new(), highlights.iter().peekable());
+    let (mut pairs, mut openings, mut spans) =
+        (Vec::new(), Vec::new(), highlights.iter().peekable());
     for (index, ch) in source.char_indices() {
         if !matches!(ch, '(' | '[' | '{' | ')' | ']' | '}') {
             continue;
@@ -303,13 +378,20 @@ pub(super) fn delimiter_pairs(source: &str, highlights: &[Highlight]) -> Vec<[us
         while spans.peek().is_some_and(|s| s.end <= index) {
             spans.next();
         }
-        if spans.peek().is_some_and(|s| s.start <= index && matches!(s.kind.as_ref(), "string" | "comment")) {
+        if spans
+            .peek()
+            .is_some_and(|s| s.start <= index && matches!(s.kind.as_ref(), "string" | "comment"))
+        {
             continue;
         }
         if let Some(close) = closing_delimiter(ch) {
             openings.push((index, close));
         } else if let Some((start, expected)) = openings.pop() {
-            if ch == expected { pairs.push([start, index]); } else { openings.clear(); }
+            if ch == expected {
+                pairs.push([start, index]);
+            } else {
+                openings.clear();
+            }
         }
     }
     pairs

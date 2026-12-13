@@ -28,7 +28,10 @@ pub(super) fn render(
     native: Option<NativeExport>,
 ) -> Result<(), String> {
     if args.time.is_some() || args.frame != 0 {
-        return Err("video renders the whole timeline; --time and --frame select a single PNG with render".into());
+        return Err(
+            "video renders the whole timeline; --time and --frame select a single PNG with render"
+                .into(),
+        );
     }
     if let Some(output) = args.output.as_ref().and_then(|p| p.canonicalize().ok()) {
         let root = parent_dir(&args.path);
@@ -37,7 +40,10 @@ pub(super) fn render(
                 .canonicalize()
                 .is_ok_and(|input| input == output)
         }) {
-            return Err(format!("Video export would overwrite a scene input: {}", output.display()));
+            return Err(format!(
+                "Video export would overwrite a scene input: {}",
+                output.display()
+            ));
         }
     }
     let animation = &prepared.animation;
@@ -55,18 +61,42 @@ pub(super) fn render(
         }
         let (output, frames) = video_output(args, rate, duration, width, height)?;
         let started = std::time::Instant::now();
-        let encoder = export(VideoExport { source: &args.path, output, frames, prepared })?;
-        video_result(output, &encoder, frames, rate, duration, [width, height], started)
+        let encoder = export(VideoExport {
+            source: &args.path,
+            output,
+            frames,
+            prepared,
+        })?;
+        video_result(
+            output,
+            &encoder,
+            frames,
+            rate,
+            duration,
+            [width, height],
+            started,
+        )
     } else {
         let mut renderer = Renderer::default();
         let (scene, mut options) = prepare_scene(&prepared, &mut renderer)?;
         options.encode_png = false;
         renderer.record(&scene, scene.animation().frame_time(0)?, &options)?;
-        encode(args, rate, duration, options.width, options.height, |index, out| {
-            let frame = renderer.render_opaque(&scene, scene.animation().frame_time(index)?, &options)?;
-            out.write_all(&frame.rgba).map_err(|e| e.to_string())?;
-            Ok(frame.rgba.len())
-        })?
+        encode(
+            args,
+            rate,
+            duration,
+            options.width,
+            options.height,
+            |index, out| {
+                let frame = renderer.render_opaque(
+                    &scene,
+                    scene.animation().frame_time(index)?,
+                    &options,
+                )?;
+                out.write_all(&frame.rgba).map_err(|e| e.to_string())?;
+                Ok(frame.rgba.len())
+            },
+        )?
     };
     result["statistics"] = statistics;
     result["performance"] = performance;
@@ -82,8 +112,16 @@ struct HardwareEncoder {
 }
 
 const ENCODERS: &[HardwareEncoder] = &[
-    HardwareEncoder { name: "h264_nvenc", device: &[], output: &["-pix_fmt", "yuv420p"] },
-    HardwareEncoder { name: "h264_videotoolbox", device: &[], output: &["-allow_sw", "0", "-pix_fmt", "yuv420p"] },
+    HardwareEncoder {
+        name: "h264_nvenc",
+        device: &[],
+        output: &["-pix_fmt", "yuv420p"],
+    },
+    HardwareEncoder {
+        name: "h264_videotoolbox",
+        device: &[],
+        output: &["-allow_sw", "0", "-pix_fmt", "yuv420p"],
+    },
     HardwareEncoder {
         name: "h264_vaapi",
         device: &["-init_hw_device", "vaapi=va", "-filter_hw_device", "va"],
@@ -91,23 +129,42 @@ const ENCODERS: &[HardwareEncoder] = &[
     },
 ];
 
-fn ffmpeg(override_path: Option<&Path>, size: &str, rate: &str) -> Result<(PathBuf, &'static HardwareEncoder), String> {
+fn ffmpeg(
+    override_path: Option<&Path>,
+    size: &str,
+    rate: &str,
+) -> Result<(PathBuf, &'static HardwareEncoder), String> {
     let executable = override_path.map(Path::to_owned).unwrap_or_else(|| {
         let bundled = std::env::current_exe().ok().map(|app| {
             app.with_file_name(format!("shrimply-ffmpeg{}", std::env::consts::EXE_SUFFIX))
         });
         let dev = std::env::var_os("FFMPEG_DIR").map(|prefix| {
-            PathBuf::from(prefix).join(if cfg!(windows) { "tools/ffmpeg/ffmpeg.exe" } else { "bin/ffmpeg" })
+            PathBuf::from(prefix).join(if cfg!(windows) {
+                "tools/ffmpeg/ffmpeg.exe"
+            } else {
+                "bin/ffmpeg"
+            })
         });
-        bundled.into_iter().chain(dev).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("ffmpeg"))
+        bundled
+            .into_iter()
+            .chain(dev)
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("ffmpeg"))
     });
     let probe = Command::new(&executable)
         .arg("-encoders")
         .output()
-        .map_err(|e| format!("could not start FFmpeg: {e}; install ffmpeg or pass --ffmpeg PATH"))?;
+        .map_err(|e| {
+            format!("could not start FFmpeg: {e}; install ffmpeg or pass --ffmpeg PATH")
+        })?;
     let banner = String::from_utf8_lossy(&probe.stderr);
     if !probe.status.success() {
-        return Err(format!("could not query FFmpeg encoders at {} ({}): {}", executable.display(), probe.status, banner.trim()));
+        return Err(format!(
+            "could not query FFmpeg encoders at {} ({}): {}",
+            executable.display(),
+            probe.status,
+            banner.trim()
+        ));
     }
     let expected = include_str!("../../../../../../external/ffmpeg/RELEASE").trim();
     let version = banner
@@ -116,12 +173,18 @@ fn ffmpeg(override_path: Option<&Path>, size: &str, rate: &str) -> Result<(PathB
         .and_then(|l| l.split_ascii_whitespace().next())
         .unwrap_or("unknown");
     if version.strip_prefix('n').unwrap_or(version) != expected {
-        return Err(format!("expected FFmpeg {expected}, found {version} at {}; pass --ffmpeg PATH", executable.display()));
+        return Err(format!(
+            "expected FFmpeg {expected}, found {version} at {}; pass --ffmpeg PATH",
+            executable.display()
+        ));
     }
     let listing = String::from_utf8_lossy(&probe.stdout);
     let mut failures = Vec::new();
     for encoder in ENCODERS {
-        if !listing.lines().any(|l| l.split_ascii_whitespace().nth(1) == Some(encoder.name)) {
+        if !listing
+            .lines()
+            .any(|l| l.split_ascii_whitespace().nth(1) == Some(encoder.name))
+        {
             continue;
         }
         let probe = Command::new(&executable)
@@ -137,13 +200,29 @@ fn ffmpeg(override_path: Option<&Path>, size: &str, rate: &str) -> Result<(PathB
         if probe.status.success() {
             return Ok((executable, encoder));
         }
-        failures.push(format!("{}: {}", encoder.name, String::from_utf8_lossy(&probe.stderr).trim()));
+        failures.push(format!(
+            "{}: {}",
+            encoder.name,
+            String::from_utf8_lossy(&probe.stderr).trim()
+        ));
     }
-    Err(format!("No usable hardware H.264 encoder for {size} at {rate} fps. {}", failures.join("\n")))
+    Err(format!(
+        "No usable hardware H.264 encoder for {size} at {rate} fps. {}",
+        failures.join("\n")
+    ))
 }
 
-fn video_output(args: &Args, rate: Fraction, duration: Fraction, width: u32, height: u32) -> Result<(&Path, u64), String> {
-    let output = args.output.as_ref().ok_or("video requires --output PATH.mp4")?;
+fn video_output(
+    args: &Args,
+    rate: Fraction,
+    duration: Fraction,
+    width: u32,
+    height: u32,
+) -> Result<(&Path, u64), String> {
+    let output = args
+        .output
+        .as_ref()
+        .ok_or("video requires --output PATH.mp4")?;
     if output.extension().and_then(|s| s.to_str()) != Some("mp4") {
         return Err("video supports H.264 MP4; use an .mp4 output path".into());
     }
@@ -152,7 +231,9 @@ fn video_output(args: &Args, rate: Fraction, duration: Fraction, width: u32, hei
     }
     let frames = ebi_core::math::frame_count(duration, rate)?;
     if frames == 0 || frames > MAX_VIDEO_FRAMES {
-        return Err(format!("video needs 1..={MAX_VIDEO_FRAMES} frames, got {frames}"));
+        return Err(format!(
+            "video needs 1..={MAX_VIDEO_FRAMES} frames, got {frames}"
+        ));
     }
     Ok((output, frames))
 }
@@ -177,7 +258,21 @@ pub(super) fn encode(
     let mut encoder = Command::new(executable)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
         .args(codec.device)
-        .args(["-f", "rawvideo", "-pixel_format", "rgba", "-video_size", &size, "-framerate", &fps, "-i", "pipe:0", "-an", "-c:v", codec.name])
+        .args([
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgba",
+            "-video_size",
+            &size,
+            "-framerate",
+            &fps,
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            codec.name,
+        ])
         .args(codec.output)
         .args(["-movflags", "+faststart", "-f", "mp4"])
         .arg(temporary.path())
@@ -191,9 +286,12 @@ pub(super) fn encode(
     let result = (|| {
         let mut input = encoder.stdin.take().ok_or("FFmpeg stdin unavailable")?;
         for index in 0..frames {
-            let bytes = frame(index, &mut input).map_err(|e| format!("FFmpeg frame {index}: {e}"))?;
+            let bytes =
+                frame(index, &mut input).map_err(|e| format!("FFmpeg frame {index}: {e}"))?;
             if bytes != expected {
-                return Err(format!("video frame {index} has {bytes} bytes; expected {expected}"));
+                return Err(format!(
+                    "video frame {index} has {bytes} bytes; expected {expected}"
+                ));
             }
         }
         Ok::<_, String>(())
@@ -201,15 +299,34 @@ pub(super) fn encode(
     if result.is_err() {
         let _ = encoder.kill();
     }
-    let status = encoder.wait().map_err(|e| format!("FFmpeg wait failed: {e}"))?;
+    let status = encoder
+        .wait()
+        .map_err(|e| format!("FFmpeg wait failed: {e}"))?;
     if !status.success() || result.is_err() {
         errors.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         let mut diag = String::new();
-        errors.take(MAX_ENCODER_DIAGNOSTIC).read_to_string(&mut diag).map_err(|e| e.to_string())?;
-        return Err(format!("video encoding failed ({status}): {}\n{}", result.err().unwrap_or_default(), diag.trim()));
+        errors
+            .take(MAX_ENCODER_DIAGNOSTIC)
+            .read_to_string(&mut diag)
+            .map_err(|e| e.to_string())?;
+        return Err(format!(
+            "video encoding failed ({status}): {}\n{}",
+            result.err().unwrap_or_default(),
+            diag.trim()
+        ));
     }
-    temporary.persist(output).map_err(|e| format!("cannot publish video: {e}"))?;
-    Ok(video_result(output, codec.name, frames, rate, duration, [width, height], started))
+    temporary
+        .persist(output)
+        .map_err(|e| format!("cannot publish video: {e}"))?;
+    Ok(video_result(
+        output,
+        codec.name,
+        frames,
+        rate,
+        duration,
+        [width, height],
+        started,
+    ))
 }
 
 fn video_result(

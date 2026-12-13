@@ -47,8 +47,11 @@ pub(crate) fn flush_resampler(
         if delay_before.output <= 0 {
             break;
         }
-        let mut flushed =
-            frame::Audio::new(sample_format, delay_before.output as usize, ChannelLayout::STEREO);
+        let mut flushed = frame::Audio::new(
+            sample_format,
+            delay_before.output as usize,
+            ChannelLayout::STEREO,
+        );
         flushed.set_rate(sample_rate);
         let delay = resampler
             .flush(&mut flushed)
@@ -89,7 +92,10 @@ pub(crate) fn append_frame_f32(
         }
         F32_PLANAR => {
             if frame.planes() < CHANNELS {
-                return Err(format!("expected {CHANNELS} audio planes, got {}", frame.planes()));
+                return Err(format!(
+                    "expected {CHANNELS} audio planes, got {}",
+                    frame.planes()
+                ));
             }
             let (left, right) = (frame.plane::<f32>(0), frame.plane::<f32>(1));
             for i in start..count {
@@ -104,7 +110,10 @@ pub(crate) fn append_frame_f32(
         }
         format::Sample::I16(format::sample::Type::Planar) => {
             if frame.planes() < CHANNELS {
-                return Err(format!("expected {CHANNELS} audio planes, got {}", frame.planes()));
+                return Err(format!(
+                    "expected {CHANNELS} audio planes, got {}",
+                    frame.planes()
+                ));
             }
             let scale = (i16::MAX as f32).recip();
             let (left, right) = (frame.plane::<i16>(0), frame.plane::<i16>(1));
@@ -364,7 +373,12 @@ fn fill_encoder_frame(
     let total = frame.samples();
     match frame.format() {
         F32_PACKED => {
-            for (i, dst) in frame.plane_mut::<(f32, f32)>(0).iter_mut().take(total).enumerate() {
+            for (i, dst) in frame
+                .plane_mut::<(f32, f32)>(0)
+                .iter_mut()
+                .take(total)
+                .enumerate()
+            {
                 *dst = sample_at(i);
             }
         }
@@ -376,7 +390,12 @@ fn fill_encoder_frame(
             }
         }
         format::Sample::I16(format::sample::Type::Packed) => {
-            for (i, dst) in frame.plane_mut::<(i16, i16)>(0).iter_mut().take(total).enumerate() {
+            for (i, dst) in frame
+                .plane_mut::<(i16, i16)>(0)
+                .iter_mut()
+                .take(total)
+                .enumerate()
+            {
                 let (l, r) = sample_at(i);
                 *dst = (to_i16(l), to_i16(r));
             }

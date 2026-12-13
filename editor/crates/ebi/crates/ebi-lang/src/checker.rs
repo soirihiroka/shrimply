@@ -114,6 +114,24 @@ pub(crate) fn check_expression(
     )
 }
 
+fn pure_constructor_type(parameters: Vec<(String, Type)>, result: Type) -> Type {
+    Type::Function(Signature {
+        capabilities: Default::default(),
+        mutates: false,
+        generics: vec![],
+        default_count: 0,
+        parameters: parameters
+            .into_iter()
+            .map(|(name, ty)| ebi_core::FunctionParameter {
+                name,
+                ty,
+                kind: BindingKind::Let,
+            })
+            .collect(),
+        result: Box::new(result),
+    })
+}
+
 fn check_module(
     source: &str,
     module: &Module,
@@ -226,22 +244,14 @@ fn check_module(
                     let field = if fields.is_empty() {
                         result
                     } else {
-                        Type::Function(Signature {
-                            capabilities: Default::default(),
-                            mutates: false,
-                            generics: vec![],
-                            default_count: 0,
-                            parameters: fields
+                        pure_constructor_type(
+                            fields
                                 .into_iter()
                                 .enumerate()
-                                .map(|(i, t)| ebi_core::FunctionParameter {
-                                    name: format!("value{i}"),
-                                    ty: t,
-                                    kind: BindingKind::Let,
-                                })
+                                .map(|(i, t)| (format!("value{i}"), t))
                                 .collect(),
-                            result: Box::new(result),
-                        })
+                            result,
+                        )
                     };
                     namespace.insert(tag, field);
                 }
@@ -294,21 +304,10 @@ fn check_module(
                 checker.insert_environment(
                     &mut env,
                     name.clone(),
-                    Type::Function(Signature {
-                        capabilities: Default::default(),
-                        mutates: false,
-                        generics: vec![],
-                        default_count: 0,
-                        parameters: fields
-                            .iter()
-                            .map(|(k, v)| ebi_core::FunctionParameter {
-                                name: k.clone(),
-                                ty: v.clone(),
-                                kind: BindingKind::Let,
-                            })
-                            .collect(),
-                        result: Box::new(ty),
-                    }),
+                    pure_constructor_type(
+                        fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                        ty,
+                    ),
                     Span::default(),
                 )?;
             }
@@ -570,9 +569,6 @@ impl Checker<'_> {
         );
         Ok(())
     }
-    pub(super) fn charge_type(&self, ty: &Type, span: Span) -> Result<(), Diagnostic> {
-        crate::type_algebra::charge(ty, self.type_budget).map_err(|e| self.error("S105", e, span))
-    }
     pub(super) fn lookup_binding(&self, name: &str) -> Option<&BindingInfo> {
         self.binding_scopes
             .iter()
@@ -827,15 +823,12 @@ impl Checker<'_> {
                     {
                         return Err(self.error("S105", format!("unknown type '{name}'"), span));
                     }
-                    args.iter().try_fold(false, |dependent, arg| {
-                        match arg.argument().1 {
+                    args.iter()
+                        .try_fold(false, |dependent, arg| match arg.argument().1 {
                             TypeExpr::NumericArgument(_) => Ok(dependent),
-                            arg => {
-                                Ok(dependent
-                                    | self.validate_template(arg, variables, depth + 1, span)?)
-                            }
-                        }
-                    })?
+                            arg => Ok(dependent
+                                | self.validate_template(arg, variables, depth + 1, span)?),
+                        })?
                 }
             }
             TypeExpr::Record(fields) => {
@@ -919,9 +912,12 @@ impl Checker<'_> {
                 self.charge_type_bytes(value.len(), "resolved type budget exceeded", span)?;
                 Ok(Type::StringLiteral(value.clone().into()))
             }
-            TypeExpr::Signal(inner) => {
-                Ok(Type::signal(self.resolve(inner, variables, depth + 1, span)?))
-            }
+            TypeExpr::Signal(inner) => Ok(Type::signal(self.resolve(
+                inner,
+                variables,
+                depth + 1,
+                span,
+            )?)),
             TypeExpr::Intersection(values) => {
                 let mut values = values.iter();
                 let first = values.next().ok_or_else(|| {

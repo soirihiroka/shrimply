@@ -2,15 +2,15 @@
 //!
 //! All long-running local and server jobs (SAM2, Transparent Fill, Camera Reconstruction,
 //! Stabilization, Visual/Audio Caches, Live Recording, TTS, Video Generation) share this
-//! single revision + wakeup + cancellation + async task primitive so the Rust UI stays
-//! non-blocking and reacts immediately without busy polling.
+//! single revision + wakeup + cancellation + host-scheduling + async task primitive so the
+//! Rust UI stays non-blocking and reacts immediately without busy polling.
 
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 
 use crate::CancelToken;
 
@@ -126,12 +126,17 @@ impl ProcessContext {
     }
 }
 
+struct TaskCompletion<T> {
+    result: Option<Result<T, String>>,
+    waker: Option<Waker>,
+}
+
 /// Non-blocking, cancellable, `Future`-implementing handle for any local or remote process.
 pub struct ProcessTask<T> {
     cancel: CancelToken,
     cancel_on_drop: bool,
     state: Arc<Mutex<ProcessState>>,
-    receiver: async_channel::Receiver<Result<T, String>>,
+    completion: Arc<Mutex<TaskCompletion<T>>>,
 }
 
 impl<T> ProcessTask<T> {
@@ -163,7 +168,11 @@ impl<T> ProcessTask<T> {
     }
 
     pub fn try_take(&self) -> Option<Result<T, String>> {
-        self.receiver.try_recv().ok()
+        self.completion
+            .lock()
+            .expect("process completion lock poisoned")
+            .result
+            .take()
     }
 }
 
@@ -179,11 +188,15 @@ impl<T> Future for ProcessTask<T> {
     type Output = Result<T, String>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut fut = std::pin::pin!(self.receiver.recv());
-        match fut.as_mut().poll(cx) {
-            Poll::Ready(Ok(result)) => Poll::Ready(result),
-            Poll::Ready(Err(_)) => Poll::Ready(Err("background process stopped unexpectedly".into())),
-            Poll::Pending => Poll::Pending,
+        let mut guard = self
+            .completion
+            .lock()
+            .expect("process completion lock poisoned");
+        if let Some(result) = guard.result.take() {
+            Poll::Ready(result)
+        } else {
+            guard.waker = Some(cx.waker().clone());
+            Poll::Pending
         }
     }
 }
@@ -193,8 +206,9 @@ type BoxedJob = Box<dyn FnOnce() + Send + 'static>;
 /// Execution host controlling concurrency for background processes:
 /// - `Parallel`: every job runs concurrently immediately (e.g. multiple live recordings).
 /// - `Bounded(max)`: up to `max` concurrent jobs with FIFO queueing (`queued()` = `bounded(1)`).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub enum ProcessHost {
+    #[default]
     Parallel,
     Bounded(Arc<BoundedHost>),
 }
@@ -226,6 +240,16 @@ impl ProcessHost {
         }))
     }
 
+    /// Schedule raw background work on this host according to its concurrency policy.
+    pub fn schedule(&self, job: impl FnOnce() + Send + 'static) {
+        match self {
+            Self::Parallel => {
+                std::thread::spawn(job);
+            }
+            Self::Bounded(host) => host.enqueue(Box::new(job)),
+        }
+    }
+
     /// Spawn a non-blocking, cancellable, `Future`-implementing job on this host.
     pub fn spawn<T: Send + 'static>(
         &self,
@@ -234,12 +258,17 @@ impl ProcessHost {
     ) -> ProcessTask<T> {
         let cancel = CancelToken::default();
         let state = Arc::new(Mutex::new(ProcessState::running(initial_label, 0, 0)));
-        let (sender, receiver) = async_channel::bounded(1);
+        let completion = Arc::new(Mutex::new(TaskCompletion {
+            result: None,
+            waker: None,
+        }));
         let ctx = ProcessContext {
             cancel: cancel.clone(),
             state: state.clone(),
         };
-        let run: BoxedJob = Box::new(move || {
+        let done = completion.clone();
+        notify_change();
+        self.schedule(move || {
             let result = if ctx.is_cancelled() {
                 Err("cancelled".into())
             } else {
@@ -257,21 +286,21 @@ impl ProcessHost {
                 }
             };
             *ctx.state.lock().expect("process state lock poisoned") = final_state;
-            let _ = sender.try_send(result);
+            let waker = {
+                let mut guard = done.lock().expect("process completion lock poisoned");
+                guard.result = Some(result);
+                guard.waker.take()
+            };
+            if let Some(waker) = waker {
+                waker.wake();
+            }
             notify_change();
         });
-        notify_change();
-        match self {
-            Self::Parallel => {
-                std::thread::spawn(run);
-            }
-            Self::Bounded(host) => host.enqueue(run),
-        }
         ProcessTask {
             cancel,
             cancel_on_drop: false,
             state,
-            receiver,
+            completion,
         }
     }
 }

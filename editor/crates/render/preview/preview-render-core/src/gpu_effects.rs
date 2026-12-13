@@ -31,7 +31,10 @@ pub(super) fn alloc_rgba(
 }
 
 /// SAFETY: `T` must be a plain primitive or tightly packed `#[repr(C)]` type without padding.
-pub(super) unsafe fn upload_pod<T: Copy>(renderer: &Renderer, slice: &[T]) -> Result<Buffer, String> {
+pub(super) unsafe fn upload_pod<T: Copy>(
+    renderer: &Renderer,
+    slice: &[T],
+) -> Result<Buffer, String> {
     let bytes = unsafe {
         std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice))
     };
@@ -71,13 +74,22 @@ pub(super) fn apply_layer(
         modifier_crop_pixels: [0.0; 4],
     };
     if let Some(stabilization) = &layer.stabilization {
-        (state, buffer) =
-            apply_stabilization(renderer, buffer, state, stabilization, layer.render_size, submissions)?;
+        (state, buffer) = apply_stabilization(
+            renderer,
+            buffer,
+            state,
+            stabilization,
+            layer.render_size,
+            submissions,
+        )?;
     }
     if let Some(mask) = &layer.video_mask {
         let mask_buffer = resources.sources.decoded(renderer, &mask.image)?;
-        let (mut params, _) =
-            shrimply_render_core::effects::materialization(layer.parameters, mask.size.0, mask.size.1);
+        let (mut params, _) = shrimply_render_core::effects::materialization(
+            layer.parameters,
+            mask.size.0,
+            mask.size.1,
+        );
         params.source_width = mask.image.width() as u32;
         params.source_height = mask.image.height() as u32;
         params.rgba_pitch = params.source_width as usize * size_of::<u32>();
@@ -90,7 +102,10 @@ pub(super) fn apply_layer(
         buffer = super::alpha_mask::video(
             renderer,
             buffer,
-            (state.parameters.source_width, state.parameters.source_height),
+            (
+                state.parameters.source_width,
+                state.parameters.source_height,
+            ),
             mask_buffer,
             mask.size,
             submissions,
@@ -128,9 +143,14 @@ pub(super) fn apply_layer(
                     layer.render_size,
                     submissions,
                 )?,
-                RasterTransition::Origami(effect) => {
-                    apply_origami(renderer, buffer, state, effect, layer.render_size, submissions)?
-                }
+                RasterTransition::Origami(effect) => apply_origami(
+                    renderer,
+                    buffer,
+                    state,
+                    effect,
+                    layer.render_size,
+                    submissions,
+                )?,
             };
         }
     }
@@ -139,7 +159,10 @@ pub(super) fn apply_layer(
         buffer = super::alpha_mask::apply(
             renderer,
             buffer,
-            (state.parameters.source_width, state.parameters.source_height),
+            (
+                state.parameters.source_width,
+                state.parameters.source_height,
+            ),
             mask,
             submissions,
         )?;
@@ -243,10 +266,13 @@ fn apply_modifiers(
     let size = layer.render_size;
     use shrimply_visual_core::raster_modifiers::Operation;
     for modifier in &layer.effects {
-        let original = modifier.alpha_mask.as_ref().map(|_| super::alpha_mask::Branch {
-            buffer: input.clone(),
-            state,
-        });
+        let original = modifier
+            .alpha_mask
+            .as_ref()
+            .map(|_| super::alpha_mask::Branch {
+                buffer: input.clone(),
+                state,
+            });
         if !modifier.operation.apply_spatial(&mut state) {
             (state, input) = match &modifier.operation {
                 Operation::Pixel(effect) => apply(
@@ -266,8 +292,13 @@ fn apply_modifiers(
                 Operation::Sam2Mask(effect) if sam2_target == Some(&effect.target) => {
                     let (state, input) = materialize(renderer, input, state, size, submissions)?;
                     if sam2_proxy.is_none() {
-                        *sam2_proxy =
-                            Some(capture_sam2_proxy(renderer, &input, size.0, size.1, submissions)?);
+                        *sam2_proxy = Some(capture_sam2_proxy(
+                            renderer,
+                            &input,
+                            size.0,
+                            size.1,
+                            submissions,
+                        )?);
                     }
                     (state, input)
                 }
@@ -338,7 +369,10 @@ fn apply_external_mask(
     });
     let mut args = renderer.arguments("mask")?;
     args.set("input", &input.address().to_ne_bytes())?
-        .set("params.mask", &mask.map_or(0, Buffer::address).to_ne_bytes())?
+        .set(
+            "params.mask",
+            &mask.map_or(0, Buffer::address).to_ne_bytes(),
+        )?
         .set("params.input_width", &width.to_ne_bytes())?
         .set("params.mask_width", &mask_size.0.to_ne_bytes())?
         .set("params.mask_height", &mask_size.1.to_ne_bytes())?
@@ -490,7 +524,10 @@ fn apply_dithering(
         .set("params.amount", &effect.amount.to_ne_bytes())?
         .set("params.palette_len", &palette_len.to_ne_bytes())?
         .set("params.pattern", &(effect.pattern as u32).to_ne_bytes())?
-        .set("params.color_mode", &(effect.color_mode as u32).to_ne_bytes())?;
+        .set(
+            "params.color_mode",
+            &(effect.color_mode as u32).to_ne_bytes(),
+        )?;
     let mut resources = vec![input, output.clone()];
     resources.extend(palette);
     submissions.push(unsafe { renderer.dispatch(args, resources, [count, 1, 1]) }?);
@@ -520,7 +557,10 @@ fn apply_color_grading(
         .set("out", &output.address().to_ne_bytes())?
         .set("width", &size.0.to_ne_bytes())?
         .set("height", &size.1.to_ne_bytes())?
-        .set("lut_data", &lut_buf.as_ref().map_or(0, Buffer::address).to_ne_bytes())?;
+        .set(
+            "lut_data",
+            &lut_buf.as_ref().map_or(0, Buffer::address).to_ne_bytes(),
+        )?;
     for (field, value) in [
         ("settings.exposure", effect.exposure),
         ("settings.highlight_recovery", effect.highlight_recovery),
@@ -556,7 +596,10 @@ fn apply_color_grading(
         ("settings.lut_is_3d", lut_is_3d),
         ("settings.input_gamut", effect.input_gamut as u32),
         ("settings.output_gamut", effect.output_gamut as u32),
-        ("settings.lut_before_grade", u32::from(effect.lut_before_grade)),
+        (
+            "settings.lut_before_grade",
+            u32::from(effect.lut_before_grade),
+        ),
     ] {
         args.set(field, &value.to_ne_bytes())?;
     }
@@ -631,8 +674,10 @@ fn apply(
                         let corners = parameters.corners.map(|c| c.to_array());
                         let corners = corners.as_flattened();
                         let mut corner_bytes = [0u8; 32];
-                        for (dst, &val) in corner_bytes.chunks_exact_mut(4).zip(corners) {
-                            dst.copy_from_slice(&val.to_ne_bytes());
+                        for (dst, &val) in
+                            corner_bytes.as_chunks_mut::<4>().0.iter_mut().zip(corners)
+                        {
+                            *dst = val.to_ne_bytes();
                         }
                         args.set(subfield(&mut name_buf, name, "corners"), &corner_bytes)?
                             .set(
@@ -640,7 +685,10 @@ fn apply(
                                 &input.address().to_ne_bytes(),
                             )?
                             .set(subfield(&mut name_buf, name, "width"), &width.to_ne_bytes())?
-                            .set(subfield(&mut name_buf, name, "height"), &height.to_ne_bytes())?
+                            .set(
+                                subfield(&mut name_buf, name, "height"),
+                                &height.to_ne_bytes(),
+                            )?
                             .set_matrix3(
                                 subfield(&mut name_buf, name, "inverse_homography"),
                                 parameters.inverse_homography,

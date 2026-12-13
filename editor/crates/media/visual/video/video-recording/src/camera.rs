@@ -150,7 +150,9 @@ impl LiveCameraSession {
     }
 
     pub fn apply_features(&self, updates: LiveTelemetryMap) {
-        let _ = self.commands.send(LiveCameraCommand::ApplyFeatures(updates));
+        let _ = self
+            .commands
+            .send(LiveCameraCommand::ApplyFeatures(updates));
     }
 
     pub fn begin_recording(&self, fps: Fraction) {
@@ -279,7 +281,10 @@ fn run_live_camera(
             ffi::avformat_open_input(&mut context, source.as_ptr(), input_format, &mut options);
         ffi::av_dict_free(&mut options);
         if status < 0 {
-            return Err(format!("Could not open camera: {}", ffmpeg::Error::from(status)));
+            return Err(format!(
+                "Could not open camera: {}",
+                ffmpeg::Error::from(status)
+            ));
         }
         format::context::Input::wrap(context)
     };
@@ -317,7 +322,12 @@ fn run_live_camera(
                             .ok_or("No video frame is available from the selected camera")?;
                         let stride = i32::try_from(converted.stride(0))
                             .map_err(|_| "Camera frame is too wide")?;
-                        writer::VideoWriter::start_with_frame(format, fps, converted.data(0), stride)
+                        writer::VideoWriter::start_with_frame(
+                            format,
+                            fps,
+                            converted.data(0),
+                            stride,
+                        )
                     })();
                     match started {
                         Ok((writer, temp)) => {
@@ -410,7 +420,9 @@ fn run_live_camera(
                     .map_err(|error| error.to_string())?,
                 ),
             };
-            scaler.run(&captured, &mut converted).map_err(|e| e.to_string())?;
+            scaler
+                .run(&captured, &mut converted)
+                .map_err(|e| e.to_string())?;
             let stride =
                 i32::try_from(converted.stride(0)).map_err(|_| "Camera frame is too wide")?;
             let bytes = converted.data(0);
@@ -423,7 +435,13 @@ fn run_live_camera(
                 });
                 let _ = events.send(LiveSessionEvent::Ready { width, height });
             }
-            preview.publish((width, height), (width, height), stride, live_preview::PixelFormat::Bgrx, bytes);
+            preview.publish(
+                (width, height),
+                (width, height),
+                stride,
+                live_preview::PixelFormat::Bgrx,
+                bytes,
+            );
             if let Some(active) = active_writer.as_mut()
                 && let Err(error) = active.writer.write_frame(bytes, stride, None)
             {

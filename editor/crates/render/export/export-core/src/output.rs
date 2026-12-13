@@ -94,18 +94,23 @@ fn strip_human_timestamp_suffix(name: &str) -> String {
             }
         }
         let parts: Vec<_> = candidate.split('-').collect();
-        let drop = if parts.len() >= 6 && digits_pattern(&parts[parts.len() - 6..], &[4, 2, 2, 2, 2, 2]) {
-            6
-        } else if parts.len() >= 3 && digits_pattern(&parts[parts.len() - 3..], &[4, 2, 2]) {
-            3
-        } else {
-            0
-        };
+        let drop =
+            if parts.len() >= 6 && digits_pattern(&parts[parts.len() - 6..], &[4, 2, 2, 2, 2, 2]) {
+                6
+            } else if parts.len() >= 3 && digits_pattern(&parts[parts.len() - 3..], &[4, 2, 2]) {
+                3
+            } else {
+                0
+            };
         if drop > 0 && parts.len() > drop {
             candidate = parts[..parts.len() - drop].join("-");
             continue;
         }
         break;
     }
-    if candidate.is_empty() { "project".into() } else { candidate }
+    if candidate.is_empty() {
+        "project".into()
+    } else {
+        candidate
+    }
 }

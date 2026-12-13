@@ -302,7 +302,10 @@ impl Checker<'_> {
         };
         use Operation::*;
         let count = |name, default: Option<usize>| {
-            crate::list_functions::constant_count(ordered_args[param_index(builtin, name)?], default)
+            crate::list_functions::constant_count(
+                ordered_args[param_index(builtin, name)?],
+                default,
+            )
         };
         let length = match definition.operation {
             Map | Scan | Enumerate | Reverse | Sort => input_length,

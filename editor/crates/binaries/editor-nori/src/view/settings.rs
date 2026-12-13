@@ -432,13 +432,12 @@ fn draw_sidebar(
         navigation.outset(vec2(-gutter, 0.0))
     };
     let show_field = |ui: &mut Ui<'_>, entry: &mut TextField, field: Rect| {
-        let mut component = nori_ui::TextField::new(entry).placeholder(
-            if search_in_sidebar && !grouped {
+        let mut component =
+            nori_ui::TextField::new(entry).placeholder(if search_in_sidebar && !grouped {
                 "Search"
             } else {
                 placeholder
-            },
-        );
+            });
         if dialog.search_expanded {
             component = component.autofocus();
         }
@@ -596,15 +595,14 @@ fn draw_sidebar_page(
     let liquid_glass = theme.style == Style::LiquidGlass;
     let page = &panel.pages[index];
     let selected = !compact && page.page == panel.category;
-    let mut button = Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(
-        if grouped {
+    let mut button =
+        Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(if grouped {
             0.
         } else if liquid_glass {
             9.
         } else {
             theme.radius.min(8.0)
-        },
-    ));
+        }));
     if !compact {
         button = button.selected(page.page == panel.category);
     }
@@ -711,13 +709,12 @@ fn measure_page(
                 height,
                 ..
             } => {
-                *height = base
-                    + if fields[*field].is_multiline() {
+                *height =
+                    base + if fields[*field].is_multiline() {
                         2. * FontId::body().line_height()
                     } else {
                         0.
-                    }
-                    + nori_ui::layout::FormRow::entry(row_width, title).extra_height;
+                    } + nori_ui::layout::FormRow::entry(row_width, title).extra_height;
                 let mut x = 0.;
                 let mut y = *height;
                 for (i, bounds) in pills {
@@ -810,7 +807,11 @@ fn push_row_focus(
             let end = pills
                 .first()
                 .map_or(range.end, |(_, rect)| range.start + rect.top());
-            push(Action::Field(*field), start + range.start..start + end, true);
+            push(
+                Action::Field(*field),
+                start + range.start..start + end,
+                true,
+            );
             for (i, rect) in pills {
                 push(
                     Action::Choice(*i),
@@ -1012,11 +1013,7 @@ fn draw_page(
         // transformed each frame, so record directly into the modal.
         let stable = ui.surface_transform() == panko::Affine2::IDENTITY;
         let mut y = list.top();
-        for ((group, ranges), &group_height) in body
-            .iter_mut()
-            .zip(ranges)
-            .zip(&group_heights)
-        {
+        for ((group, ranges), &group_height) in body.iter_mut().zip(ranges).zip(&group_heights) {
             let bounds = Rect::from_xywh(list.left(), y, list.width(), group_height);
             y += group_height + group_gap;
             let ink = bounds.outset(Vec2::splat(group_gap / 2.));
@@ -1157,7 +1154,13 @@ fn draw_row(
             for ((field, label), bounds) in cells.iter().zip(&slots) {
                 nori_ui::TextField::new(&mut fields[*field])
                     .placeholder(label)
-                    .show(ui, *bounds, Action::Field(*field), label, nori_ui::Role::TextInput);
+                    .show(
+                        ui,
+                        *bounds,
+                        Action::Field(*field),
+                        label,
+                        nori_ui::Role::TextInput,
+                    );
             }
             let label = &choices[*remove].label;
             ui.draw(
@@ -1169,7 +1172,10 @@ fn draw_row(
             );
         }
         SettingRow::Combo { title, choice } => {
-            ui.draw(form_combo(title, &choices[*choice].label, *choice, form), slot);
+            ui.draw(
+                form_combo(title, &choices[*choice].label, *choice, form),
+                slot,
+            );
         }
         SettingRow::Entry {
             field,

@@ -72,9 +72,15 @@ pub enum Material {
 }
 
 macro_rules! mat_field {
-    (@ty num($unit:expr, $range:expr, $def:expr)) => { Type::num($unit) };
-    (@ty color($name:expr, $alpha:expr)) => { Type::Color };
-    (@ty bool($def:expr)) => { Type::Bool };
+    (@ty num($unit:expr, $range:expr, $def:expr)) => {
+        Type::num($unit)
+    };
+    (@ty color($name:expr, $alpha:expr)) => {
+        Type::Color
+    };
+    (@ty bool($def:expr)) => {
+        Type::Bool
+    };
 
     (@parse $v:expr, $field:ident, num($unit:expr, $range:expr, $def:expr)) => {
         parse_scalar($v, stringify!($field), $unit, $range)?
@@ -82,19 +88,29 @@ macro_rules! mat_field {
     (@parse $v:expr, $field:ident, color($name:expr, $alpha:expr)) => {
         parse_color($v, stringify!($field))?
     };
-    (@parse $v:expr, $field:ident, bool($def:expr)) => { $v.boolean()? };
+    (@parse $v:expr, $field:ident, bool($def:expr)) => {
+        $v.boolean()?
+    };
 
     (@val $field:ident, num($unit:expr, $range:expr, $def:expr)) => {
         Value::num(math::functions::approximate(f64::from(*$field))?, $unit)
     };
-    (@val $field:ident, color($name:expr, $alpha:expr)) => { Value::Color($field.clone()) };
-    (@val $field:ident, bool($def:expr)) => { Value::Bool(*$field) };
+    (@val $field:ident, color($name:expr, $alpha:expr)) => {
+        Value::Color($field.clone())
+    };
+    (@val $field:ident, bool($def:expr)) => {
+        Value::Bool(*$field)
+    };
 
-    (@def num($unit:expr, $range:expr, $def:expr)) => { Ok::<Value, String>(Value::num($def, $unit)) };
+    (@def num($unit:expr, $range:expr, $def:expr)) => {
+        Ok::<Value, String>(Value::num($def, $unit))
+    };
     (@def color($name:expr, $alpha:expr)) => {
         Color::parse($name).map(|c| Value::Color(Color(c.0.with_alpha($alpha))))
     };
-    (@def bool($def:expr)) => { Ok::<Value, String>(Value::Bool($def)) };
+    (@def bool($def:expr)) => {
+        Ok::<Value, String>(Value::Bool($def))
+    };
 }
 
 macro_rules! define_standard_materials {
@@ -217,7 +233,12 @@ impl Material {
         let (op, fields) = match value_standard(self)? {
             Some(pair) => pair,
             None => match self {
-                Self::Shader { source, inputs, backdrop, work } => (
+                Self::Shader {
+                    source,
+                    inputs,
+                    backdrop,
+                    work,
+                } => (
                     Op::Shader,
                     vec![
                         Value::String(source.clone()),
@@ -246,7 +267,6 @@ define_native_ops! {
 }
 
 impl Op {
-
     fn tag(self) -> &'static str {
         self.declaration()
             .0
@@ -259,7 +279,11 @@ impl Op {
         parameters_standard(self).unwrap_or_else(|| {
             vec![
                 ("source", Type::String, true),
-                ("inputs", Type::vec(Type::number(), SHADER_INPUT_COMPONENTS), false),
+                (
+                    "inputs",
+                    Type::vec(Type::number(), SHADER_INPUT_COMPONENTS),
+                    false,
+                ),
                 ("backdrop", Type::Bool, false),
                 ("work", Type::number(), true),
             ]

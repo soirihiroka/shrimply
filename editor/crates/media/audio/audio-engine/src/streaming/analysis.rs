@@ -77,7 +77,12 @@ impl FrameAudioSampler {
         }
     }
 
-    pub fn sample(&mut self, project: &Project, position: Time, revision: u64) -> FrameAudioAnalysis {
+    pub fn sample(
+        &mut self,
+        project: &Project,
+        position: Time,
+        revision: u64,
+    ) -> FrameAudioAnalysis {
         FrameAudioAnalysis {
             volume: self.volume.sample(project, position, revision),
             mouth: self.mouth.sample(project, position, revision),
@@ -124,19 +129,22 @@ impl FrameMouthSampler {
         let project = Arc::clone(self.project.as_ref().expect("mouth sampler initialized"));
         let track_ids = self.track_ids.clone();
         let (audio_revision, blocking) = (self.audio_revision, self.blocking);
-        FrameMouthMixer::resolving(project.audio_tracks.len(), move |indices, item_id, start, end| {
-            mouth_analysis_service().resolve(
-                Arc::clone(&project),
-                &track_ids,
-                indices,
-                item_id,
-                audio_revision,
-                start,
-                end,
-                position,
-                blocking,
-            )
-        })
+        FrameMouthMixer::resolving(
+            project.audio_tracks.len(),
+            move |indices, item_id, start, end| {
+                mouth_analysis_service().resolve(
+                    Arc::clone(&project),
+                    &track_ids,
+                    indices,
+                    item_id,
+                    audio_revision,
+                    start,
+                    end,
+                    position,
+                    blocking,
+                )
+            },
+        )
     }
 }
 
@@ -156,7 +164,10 @@ fn mouth_audio_revision(project: &Project) -> u64 {
 
 fn mouth_analysis_service() -> &'static MouthAnalysisService {
     MOUTH_ANALYSIS_SERVICE.get_or_init(|| {
-        let cache = Arc::new((Mutex::new(MouthAnalysisCacheState::default()), Condvar::new()));
+        let cache = Arc::new((
+            Mutex::new(MouthAnalysisCacheState::default()),
+            Condvar::new(),
+        ));
         let (commands, receiver) = mpsc::channel();
         let worker_cache = Arc::clone(&cache);
         thread::Builder::new()
@@ -224,7 +235,9 @@ impl MouthAnalysisService {
             changed.notify_all();
         }
         if !state.values.contains_key(&key) {
-            state.values.insert(key.clone(), CachedMouthAnalysis::Pending);
+            state
+                .values
+                .insert(key.clone(), CachedMouthAnalysis::Pending);
             self.commands
                 .send((key.clone(), project))
                 .expect("mouth analysis worker stopped unexpectedly");
@@ -261,7 +274,11 @@ fn mouth_analysis_worker(
 ) {
     let (lock, changed) = &*cache;
     while let Ok((key, project)) = commands.recv() {
-        if !lock.lock().expect("mouth analysis cache poisoned").is_pending(&key) {
+        if !lock
+            .lock()
+            .expect("mouth analysis cache poisoned")
+            .is_pending(&key)
+        {
             continue;
         }
         let result = if key.indices.iter().all(|&i| i < project.audio_tracks.len()) {
@@ -320,8 +337,15 @@ fn render_mouth_samples(
 }
 
 enum VolumePeakCacheCommand {
-    SetProject { project: Arc<Project>, revision: u64 },
-    Cache { indices: Vec<usize>, revision: u64, first_frame: usize },
+    SetProject {
+        project: Arc<Project>,
+        revision: u64,
+    },
+    Cache {
+        indices: Vec<usize>,
+        revision: u64,
+        first_frame: usize,
+    },
 }
 
 #[derive(Default)]
@@ -507,9 +531,8 @@ impl FrameVolumeSampler {
         let project = Arc::clone(self.project.as_ref().expect("volume project snapshot"));
         let deferred_project = Arc::clone(&project);
         let requests = Mutex::new(HashMap::<Vec<usize>, mpsc::Receiver<f32>>::new());
-        let mixer = panko_media::FrameVolumeMixer::resolving(
-            project.audio_tracks.len(),
-            move |indices| {
+        let mixer =
+            panko_media::FrameVolumeMixer::resolving(project.audio_tracks.len(), move |indices| {
                 if let Some(value) = peaks.get_or_request(revision, frame_index, indices) {
                     return value;
                 }
@@ -520,34 +543,35 @@ impl FrameVolumeSampler {
                     .expect("volume frame resolver worker dropped a request");
                 peaks.store(revision, frame_index, indices, value);
                 value
-            },
-        )
-        .with_deferred_resolver(move |indices| {
-            use panko_media::VolumeValue;
-            let mut requests = requests.lock().expect("deferred volume requests poisoned");
-            let request = requests.entry(indices.to_vec()).or_insert_with(|| {
-                deferred.request(Arc::clone(&deferred_project), indices, start_frame, frame_count)
+            })
+            .with_deferred_resolver(move |indices| {
+                use panko_media::VolumeValue;
+                let mut requests = requests.lock().expect("deferred volume requests poisoned");
+                let request = requests.entry(indices.to_vec()).or_insert_with(|| {
+                    deferred.request(
+                        Arc::clone(&deferred_project),
+                        indices,
+                        start_frame,
+                        frame_count,
+                    )
+                });
+                match request.try_recv() {
+                    Ok(value) => {
+                        requests.remove(indices);
+                        VolumeValue::Ready(value)
+                    }
+                    Err(mpsc::TryRecvError::Empty) => VolumeValue::Pending,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        VolumeValue::Failed("Volume analysis worker dropped a request".into())
+                    }
+                }
             });
-            match request.try_recv() {
-                Ok(value) => {
-                    requests.remove(indices);
-                    VolumeValue::Ready(value)
-                }
-                Err(mpsc::TryRecvError::Empty) => VolumeValue::Pending,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    VolumeValue::Failed("Volume analysis worker dropped a request".into())
-                }
-            }
-        });
         self.cache = Some((start_frame, mixer.clone()));
         mixer
     }
 }
 
-fn volume_frame_resolver_worker(
-    commands: mpsc::Receiver<ResolveVolumeRequest>,
-    sample_rate: u32,
-) {
+fn volume_frame_resolver_worker(commands: mpsc::Receiver<ResolveVolumeRequest>, sample_rate: u32) {
     let mut project = None;
     let mut sessions = HashMap::new();
     while let Ok(req) = commands.recv() {
@@ -647,20 +671,23 @@ fn cache_project_volume_peaks(
         let Some(pos) = panko_core::time_from_frame(first_frame as u64, project.fps) else {
             return;
         };
-        let Some(spans) = panko_media::timeline_sample_frame_spans(
-            pos,
-            project.fps,
-            sample_rate,
-            chunk_frames,
-        ) else {
+        let Some(spans) =
+            panko_media::timeline_sample_frame_spans(pos, project.fps, sample_rate, chunk_frames)
+        else {
             return;
         };
         let start_sample = spans[0].0;
         let end_sample = spans.last().expect("chunk spans non-empty").1;
         let count = usize::try_from(end_sample.saturating_sub(start_sample))
             .expect("volume peak cache chunk exceeds addressable memory");
-        let mixed =
-            mix_project_selected_range(project, sessions, indices, start_sample, count, sample_rate);
+        let mixed = mix_project_selected_range(
+            project,
+            sessions,
+            indices,
+            start_sample,
+            count,
+            sample_rate,
+        );
         let sample_offset = |frame: u64| {
             usize::try_from(frame.saturating_sub(start_sample))
                 .expect("volume peak cache offset overflow")

@@ -40,8 +40,12 @@ pub fn render_windows(
         if !crate::waveform::supports(item) {
             return Ok(None);
         }
-        let source = item.uses_file_asset().then(|| item.file.snapshot()).transpose()?;
-        let renderer = OfflineAudioRenderer::new_with_interrupt(item, SAMPLE_RATE, cancelled.clone())?;
+        let source = item
+            .uses_file_asset()
+            .then(|| item.file.snapshot())
+            .transpose()?;
+        let renderer =
+            OfflineAudioRenderer::new_with_interrupt(item, SAMPLE_RATE, cancelled.clone())?;
         Ok(Some((renderer, source)))
     })();
     let mut previous: Option<(u64, Arc<[[f32; 2]]>)> = None;

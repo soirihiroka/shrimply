@@ -1,13 +1,18 @@
 mod client;
 pub use client::*;
+
 use std::collections::BTreeMap;
 
 pub use panko_core::Fraction;
-use panko_core::{deserialize_fraction, serialize_fraction};
 use serde::{Deserialize, Serialize};
 use shrimply_asset::Asset;
+
 const REFERENCE_AUDIO_KEY: &str = "reference_audio";
 const LEGACY_REFERENCE_AUDIO_KEY: &str = "voice";
+
+mod fraction_serde {
+    pub use panko_core::{deserialize_fraction as deserialize, serialize_fraction as serialize};
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TtsSettings {
@@ -32,10 +37,7 @@ pub enum TtsValue {
         value: bool,
     },
     Number {
-        #[serde(
-            deserialize_with = "deserialize_fraction",
-            serialize_with = "serialize_fraction"
-        )]
+        #[serde(with = "fraction_serde")]
         value: Fraction,
     },
     Table {
@@ -85,25 +87,13 @@ pub enum InputDefinition {
     Number {
         key: String,
         label: String,
-        #[serde(
-            deserialize_with = "deserialize_fraction",
-            serialize_with = "serialize_fraction"
-        )]
+        #[serde(with = "fraction_serde")]
         default: Fraction,
-        #[serde(
-            deserialize_with = "deserialize_fraction",
-            serialize_with = "serialize_fraction"
-        )]
+        #[serde(with = "fraction_serde")]
         minimum: Fraction,
-        #[serde(
-            deserialize_with = "deserialize_fraction",
-            serialize_with = "serialize_fraction"
-        )]
+        #[serde(with = "fraction_serde")]
         maximum: Fraction,
-        #[serde(
-            deserialize_with = "deserialize_fraction",
-            serialize_with = "serialize_fraction"
-        )]
+        #[serde(with = "fraction_serde")]
         step: Fraction,
         presentation: NumberPresentation,
         purpose: Option<InputPurpose>,
@@ -160,38 +150,30 @@ pub struct TableColumn {
     pub max_length: usize,
 }
 
+macro_rules! common_input_field {
+    ($self:expr, $field:ident) => {
+        match $self {
+            Self::Text { $field, .. }
+            | Self::Select { $field, .. }
+            | Self::Audio { $field, .. }
+            | Self::Toggle { $field, .. }
+            | Self::Number { $field, .. }
+            | Self::Table { $field, .. } => $field,
+        }
+    };
+}
+
 impl InputDefinition {
     pub fn key(&self) -> &str {
-        match self {
-            Self::Text { key, .. }
-            | Self::Select { key, .. }
-            | Self::Audio { key, .. }
-            | Self::Toggle { key, .. }
-            | Self::Number { key, .. }
-            | Self::Table { key, .. } => key,
-        }
+        common_input_field!(self, key)
     }
 
     pub fn label(&self) -> &str {
-        match self {
-            Self::Text { label, .. }
-            | Self::Select { label, .. }
-            | Self::Audio { label, .. }
-            | Self::Toggle { label, .. }
-            | Self::Number { label, .. }
-            | Self::Table { label, .. } => label,
-        }
+        common_input_field!(self, label)
     }
 
     pub fn visible_when(&self) -> Option<&VisibleWhen> {
-        match self {
-            Self::Text { visible_when, .. }
-            | Self::Select { visible_when, .. }
-            | Self::Audio { visible_when, .. }
-            | Self::Toggle { visible_when, .. }
-            | Self::Number { visible_when, .. }
-            | Self::Table { visible_when, .. } => visible_when.as_ref(),
-        }
+        common_input_field!(self, visible_when).as_ref()
     }
 
     pub fn purpose(&self) -> Option<InputPurpose> {
@@ -263,16 +245,15 @@ pub fn sync_settings(settings: &mut TtsSettings, model: &TtsModel) {
             .or_insert(value);
     }
     for input in &model.inputs {
-        let valid = settings
+        if !settings
             .inputs
             .get(input.key())
-            .is_some_and(|value| input.accepts(value));
-        if !valid {
-            if let Some(value) = input.default_value() {
-                settings.inputs.insert(input.key().to_string(), value);
-            } else {
-                settings.inputs.remove(input.key());
-            }
+            .is_some_and(|value| input.accepts(value))
+        {
+            match input.default_value() {
+                Some(value) => settings.inputs.insert(input.key().to_string(), value),
+                None => settings.inputs.remove(input.key()),
+            };
         }
     }
 }
@@ -294,46 +275,27 @@ pub fn is_visible(input: &InputDefinition, values: &BTreeMap<String, TtsValue>) 
         })
 }
 
-pub fn set_text(settings: &mut TtsSettings, model: &TtsModel, text: String) {
+fn set_by_purpose(
+    settings: &mut TtsSettings,
+    model: &TtsModel,
+    purpose: InputPurpose,
+    value: TtsValue,
+) {
     if let Some(input) = model
         .inputs
         .iter()
-        .find(|input| input.purpose() == Some(InputPurpose::Text))
+        .find(|input| input.purpose() == Some(purpose))
     {
-        settings
-            .inputs
-            .insert(input.key().to_string(), TtsValue::Text { value: text });
+        settings.inputs.insert(input.key().to_string(), value);
     }
 }
 
-pub fn set_duration(settings: &mut TtsSettings, model: &TtsModel, duration: Fraction) {
-    set_timing_mode(settings, model, InputPurpose::Duration);
-    if let Some(input) = model
-        .inputs
-        .iter()
-        .find(|input| input.purpose() == Some(InputPurpose::Duration))
-    {
-        settings.inputs.insert(
-            input.key().to_string(),
-            TtsValue::Number { value: duration },
-        );
-    }
-}
-
-pub fn apply_speed_factor(settings: &mut TtsSettings, model: &TtsModel, speed: Fraction) {
-    set_timing_mode(settings, model, InputPurpose::SpeedFactor);
-    if let Some(input) = model
-        .inputs
-        .iter()
-        .find(|input| input.purpose() == Some(InputPurpose::SpeedFactor))
-    {
-        settings
-            .inputs
-            .insert(input.key().to_string(), TtsValue::Number { value: speed });
-    }
-}
-
-fn set_timing_mode(settings: &mut TtsSettings, model: &TtsModel, purpose: InputPurpose) {
+fn set_timing_input(
+    settings: &mut TtsSettings,
+    model: &TtsModel,
+    purpose: InputPurpose,
+    value: Fraction,
+) {
     if let Some((input, option)) = model.inputs.iter().find_map(|input| {
         let InputDefinition::Select { options, .. } = input else {
             return None;
@@ -350,6 +312,24 @@ fn set_timing_mode(settings: &mut TtsSettings, model: &TtsModel, purpose: InputP
             },
         );
     }
+    set_by_purpose(settings, model, purpose, TtsValue::Number { value });
+}
+
+pub fn set_text(settings: &mut TtsSettings, model: &TtsModel, text: String) {
+    set_by_purpose(
+        settings,
+        model,
+        InputPurpose::Text,
+        TtsValue::Text { value: text },
+    );
+}
+
+pub fn set_duration(settings: &mut TtsSettings, model: &TtsModel, duration: Fraction) {
+    set_timing_input(settings, model, InputPurpose::Duration, duration);
+}
+
+pub fn apply_speed_factor(settings: &mut TtsSettings, model: &TtsModel, speed: Fraction) {
+    set_timing_input(settings, model, InputPurpose::SpeedFactor, speed);
 }
 
 pub fn is_caption_model(model: &TtsModel) -> bool {

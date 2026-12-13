@@ -145,7 +145,7 @@ pub enum Source {
         target_os = "android"
     ))]
     Video(std::sync::Arc<shrimply_visual_frame::VideoFrame>),
-    Background(Box<shrimply_render_core::background_spirv::BackgroundUniforms>),
+    Background(Box<shrimply_render_core::background_shader::BackgroundUniforms>),
     Manim(ManimFrame),
     RasterMorph(Box<RasterMorph>),
     LayeredImage(Box<shrimply_visual_core::layered_image::Prepared>),

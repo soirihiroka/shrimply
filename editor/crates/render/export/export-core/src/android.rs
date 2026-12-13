@@ -49,7 +49,11 @@ pub fn set_encoder_names(names: EncoderNames) {
 fn encoder_name(encoder: VideoEncoder) -> Option<&'static str> {
     let names = ENCODER_NAMES.get()?;
     let format = encoder.format();
-    let names = if format.hardware { &names.hardware } else { &names.software };
+    let names = if format.hardware {
+        &names.hardware
+    } else {
+        &names.software
+    };
     match format.codec {
         ExportVideoCodec::H264 => names[0].as_deref(),
         ExportVideoCodec::H265 => names[1].as_deref(),
@@ -69,7 +73,9 @@ pub fn settings_backend() -> &'static core::settings::Encoders {
     static ENCODERS: OnceLock<core::settings::Encoders> = OnceLock::new();
     ENCODERS.get_or_init(|| {
         core::settings::Encoders::probe(|encoder| {
-            let Some(name) = encoder_name(encoder) else { return false };
+            let Some(name) = encoder_name(encoder) else {
+                return false;
+            };
             // Some devices reject the Vulkan swapchain on hardware input windows.
             // Test buffered input as well before declaring the encoder unavailable.
             media_inputs(encoder).any(|pixel| {
@@ -96,7 +102,10 @@ fn set_input_options(options: &mut ffmpeg::Dictionary<'static>, name: &str) {
 
 fn open_encoder(
     name: &str,
-    configure: impl FnOnce(&mut ffmpeg::codec::encoder::video::Video, &mut ffmpeg::Dictionary<'static>) -> Result<(), String>,
+    configure: impl FnOnce(
+        &mut ffmpeg::codec::encoder::video::Video,
+        &mut ffmpeg::Dictionary<'static>,
+    ) -> Result<(), String>,
 ) -> Result<(core::OpenVideoEncoder, Option<Renderer>), String> {
     let mut window = None;
     let encoder = core::open_video_encoder(name, |encoder, options| {
@@ -125,34 +134,42 @@ fn open_project_encoder(
     settings: &ExportSettings,
     pixel: Pixel,
 ) -> Result<(core::OpenVideoEncoder, Option<Renderer>), String> {
-    open_encoder(settings.video_encoder.format().ffmpeg, |encoder, options| {
-        // FFmpeg probes global headers with dummy input followed by a flush.
-        // MediaCodec encoders can stall after that flush. Mux the real first packet.
-        core::configure_video_encoder(encoder, project, settings, pixel, false)?;
-        unsafe {
-            if settings.b_frames > 0 {
-                // Android otherwise defaults AVC to Baseline, which cannot
-                // represent B frames even when the encoder supports them.
-                if settings.video_encoder.codec() == ExportVideoCodec::H264 {
-                    (*encoder.as_mut_ptr()).profile = sys::AV_PROFILE_H264_MAIN;
-                }
-                (*encoder.as_mut_ptr()).strict_std_compliance = sys::FF_COMPLIANCE_EXPERIMENTAL;
-            }
-        }
-        let name = encoder_name(settings.video_encoder).ok_or("No MediaCodec encoder for this format")?;
-        set_input_options(options, name);
-        options.set(
-            "bitrate_mode",
-            if settings.rate_control == core::ExportRateControl::ConstantBitrate { "cbr" } else { "vbr" },
-        );
-        if settings.rate_control == core::ExportRateControl::ConstantQp {
+    open_encoder(
+        settings.video_encoder.format().ffmpeg,
+        |encoder, options| {
+            // FFmpeg probes global headers with dummy input followed by a flush.
+            // MediaCodec encoders can stall after that flush. Mux the real first packet.
+            core::configure_video_encoder(encoder, project, settings, pixel, false)?;
             unsafe {
-                (*encoder.as_mut_ptr()).qmin = settings.constant_qp as i32;
-                (*encoder.as_mut_ptr()).qmax = settings.constant_qp as i32;
+                if settings.b_frames > 0 {
+                    // Android otherwise defaults AVC to Baseline, which cannot
+                    // represent B frames even when the encoder supports them.
+                    if settings.video_encoder.codec() == ExportVideoCodec::H264 {
+                        (*encoder.as_mut_ptr()).profile = sys::AV_PROFILE_H264_MAIN;
+                    }
+                    (*encoder.as_mut_ptr()).strict_std_compliance = sys::FF_COMPLIANCE_EXPERIMENTAL;
+                }
             }
-        }
-        Ok(())
-    })
+            let name = encoder_name(settings.video_encoder)
+                .ok_or("No MediaCodec encoder for this format")?;
+            set_input_options(options, name);
+            options.set(
+                "bitrate_mode",
+                if settings.rate_control == core::ExportRateControl::ConstantBitrate {
+                    "cbr"
+                } else {
+                    "vbr"
+                },
+            );
+            if settings.rate_control == core::ExportRateControl::ConstantQp {
+                unsafe {
+                    (*encoder.as_mut_ptr()).qmin = settings.constant_qp as i32;
+                    (*encoder.as_mut_ptr()).qmax = settings.constant_qp as i32;
+                }
+            }
+            Ok(())
+        },
+    )
 }
 
 impl Backend {
@@ -214,7 +231,9 @@ impl VideoBackend for Backend {
     ) -> Result<core::OpenVideoEncoder, String> {
         let mut attempt = settings.clone();
         let mut first_error = None;
-        for b_frames in std::iter::once(settings.b_frames).chain((settings.b_frames != 0).then_some(0)) {
+        for b_frames in
+            std::iter::once(settings.b_frames).chain((settings.b_frames != 0).then_some(0))
+        {
             attempt.b_frames = b_frames;
             for pixel in media_inputs(settings.video_encoder) {
                 match open_project_encoder(project, &attempt, pixel) {
@@ -222,7 +241,10 @@ impl VideoBackend for Backend {
                         self.surface = surface;
                         self.buffer_format = (pixel != Pixel::MEDIACODEC).then_some(pixel);
                         if b_frames != settings.b_frames {
-                            tracing::warn!(requested = settings.b_frames, "MediaCodec opened without B-frames");
+                            tracing::warn!(
+                                requested = settings.b_frames,
+                                "MediaCodec opened without B-frames"
+                            );
                         }
                         return Ok(encoder);
                     }
@@ -245,7 +267,12 @@ impl VideoBackend for Backend {
     ) -> Result<RenderedFrame, String> {
         if let Some(pixel) = self.buffer_format {
             let mut rendered = self.render_rgba_frame(project, settings, position, cancelled)?;
-            rendered.frame = core::rgba_to_yuv(&mut self.scaler, &rendered.frame, pixel, ffmpeg::color::Space::BT709)?;
+            rendered.frame = core::rgba_to_yuv(
+                &mut self.scaler,
+                &rendered.frame,
+                pixel,
+                ffmpeg::color::Space::BT709,
+            )?;
             return Ok(rendered);
         }
         let rendered = self.render(project, settings, position, cancelled)?;
@@ -261,7 +288,10 @@ impl VideoBackend for Backend {
         let timestamp = panko_core::time_ticks(position, 1_000_000_000)
             .ok_or("export timestamp exceeds the native range")?
             .max(1);
-        let surface = self.surface.as_mut().ok_or("MediaCodec input surface was not prepared")?;
+        let surface = self
+            .surface
+            .as_mut()
+            .ok_or("MediaCodec input surface was not prepared")?;
         let size = (rendered.width, rendered.height);
         if surface.size() != size {
             return Err("MediaCodec input surface dimensions changed".into());
@@ -315,7 +345,10 @@ pub fn export_project<F: FnMut(core::ExportProgress) + Send>(
     cancelled: Arc<AtomicBool>,
     progress: F,
 ) -> Result<(), String> {
-    let seek_required = matches!(settings.container, core::ExportContainer::Avi | core::ExportContainer::Apng);
+    let seek_required = matches!(
+        settings.container,
+        core::ExportContainer::Avi | core::ExportContainer::Apng
+    );
     let cache_path = settings.path.clone();
     let stream_cancelled = cancelled.clone();
     let mut staged = None;
@@ -327,8 +360,12 @@ pub fn export_project<F: FnMut(core::ExportProgress) + Send>(
             let (writer, seekable) = document_writer(open()?, stream_cancelled.clone())
                 .map_err(|error| format!("Open export stream: {error}"))?;
             if !seekable && seek_required {
-                let file = tempfile::tempfile_in(cache_path.parent().ok_or("Missing export cache directory")?)
-                    .map_err(|error| format!("Prepare seekable export: {error}"))?;
+                let file = tempfile::tempfile_in(
+                    cache_path
+                        .parent()
+                        .ok_or("Missing export cache directory")?,
+                )
+                .map_err(|error| format!("Prepare seekable export: {error}"))?;
                 staged = Some((file.try_clone().map_err(|error| error.to_string())?, writer));
                 StreamIo::from_write_seek(file)
             } else if seekable {
@@ -364,13 +401,17 @@ pub fn write_document(file: File, bytes: &[u8], cancelled: Arc<AtomicBool>) -> i
     document_writer(file, cancelled)?.0.write_all(bytes)
 }
 
-fn document_writer(mut file: File, cancelled: Arc<AtomicBool>) -> io::Result<(DocumentWriter, bool)> {
+fn document_writer(
+    mut file: File,
+    cancelled: Arc<AtomicBool>,
+) -> io::Result<(DocumentWriter, bool)> {
     let seekable = match file.stream_position() {
         Ok(_) => true,
         Err(error) if error.raw_os_error() == Some(libc::ESPIPE) => {
             let fd = file.as_raw_fd();
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            {
                 return Err(io::Error::last_os_error());
             }
             false

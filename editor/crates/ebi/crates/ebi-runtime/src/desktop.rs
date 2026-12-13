@@ -1,10 +1,10 @@
 //! Background preparation and dependency watching, independent of any editor.
-#[path = "watcher.rs"]
-mod watcher;
 #[path = "notifications.rs"]
 mod notifications;
 #[path = "pending.rs"]
 mod pending;
+#[path = "watcher.rs"]
+mod watcher;
 
 use super::{Progress, Reload, Session, State};
 use ebi_core::{Diagnostic, Viewport};
@@ -66,7 +66,9 @@ fn elapsed_micros(started: Instant) -> u64 {
     started.elapsed().as_micros().try_into().unwrap_or(u64::MAX)
 }
 fn set_if_changed<T: PartialEq>(slot: &mut T, next: T) -> bool {
-    if *slot == next { return false; }
+    if *slot == next {
+        return false;
+    }
     *slot = next;
     true
 }
@@ -77,8 +79,12 @@ pub struct Observation {
     shared: Shared,
 }
 impl Observation {
-    pub fn snapshot(&self) -> Snapshot { Self::read(&self.shared) }
-    fn read(shared: &Shared) -> Snapshot { lock_state(shared).clone() }
+    pub fn snapshot(&self) -> Snapshot {
+        Self::read(&self.shared)
+    }
+    fn read(shared: &Shared) -> Snapshot {
+        lock_state(shared).clone()
+    }
 }
 
 pub struct Runtime {
@@ -112,14 +118,23 @@ impl Runtime {
         }
     }
 
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> { Self::with_limits(path, Limits::default()) }
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::with_limits(path, Limits::default())
+    }
     pub fn with_limits(path: impl AsRef<Path>, limits: Limits) -> Result<Self, String> {
         Self::with_viewport(path, Viewport::default(), limits)
     }
 
-    pub fn with_viewport(path: impl AsRef<Path>, viewport: Viewport, limits: Limits) -> Result<Self, String> {
+    pub fn with_viewport(
+        path: impl AsRef<Path>,
+        viewport: Viewport,
+        limits: Limits,
+    ) -> Result<Self, String> {
         let path = path.as_ref();
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let root = match parent.canonicalize() {
             Ok(root) => root,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -127,8 +142,20 @@ impl Runtime {
             }
             Err(e) => return Err(format!("Ebi source directory: {e}")),
         };
-        let entry = path.file_name().and_then(|s| s.to_str()).ok_or("Ebi filename must be UTF-8")?.to_owned();
-        Self::start(entry, Some(root), Configuration { viewport, ..Default::default() }, limits)
+        let entry = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Ebi filename must be UTF-8")?
+            .to_owned();
+        Self::start(
+            entry,
+            Some(root),
+            Configuration {
+                viewport,
+                ..Default::default()
+            },
+            limits,
+        )
     }
 
     pub fn with_project_files(
@@ -137,15 +164,32 @@ impl Runtime {
         viewport: Viewport,
         limits: Limits,
     ) -> Result<Self, String> {
-        Self::start(entry, None, Configuration { viewport, project_sources: Some(sources), ..Default::default() }, limits)
+        Self::start(
+            entry,
+            None,
+            Configuration {
+                viewport,
+                project_sources: Some(sources),
+                ..Default::default()
+            },
+            limits,
+        )
     }
 
-    fn start(entry: String, root: Option<PathBuf>, configuration: Configuration, limits: Limits) -> Result<Self, String> {
+    fn start(
+        entry: String,
+        root: Option<PathBuf>,
+        configuration: Configuration,
+        limits: Limits,
+    ) -> Result<Self, String> {
         configuration.viewport.validate()?;
         let shared = Arc::new((
             Mutex::new(Snapshot {
                 preparing: true,
-                progress: Progress { resource: Some(entry.clone()), ..Progress::default() },
+                progress: Progress {
+                    resource: Some(entry.clone()),
+                    ..Progress::default()
+                },
                 ..Snapshot::default()
             }),
             Condvar::new(),
@@ -174,8 +218,21 @@ impl Runtime {
         let worker = thread::Builder::new()
             .name("ebi-runtime".into())
             .spawn({
-                let (shared, waker, stopping, pending) = (shared.clone(), waker.clone(), stopping.clone(), pending.clone());
-                move || worker(entry, sources, (limits, configuration, stopping), pending, (shared, waker, progress_changes))
+                let (shared, waker, stopping, pending) = (
+                    shared.clone(),
+                    waker.clone(),
+                    stopping.clone(),
+                    pending.clone(),
+                );
+                move || {
+                    worker(
+                        entry,
+                        sources,
+                        (limits, configuration, stopping),
+                        pending,
+                        (shared, waker, progress_changes),
+                    )
+                }
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
@@ -193,8 +250,14 @@ impl Runtime {
         *self.waker.lock().expect("Ebi runtime waker poisoned") = wake;
         wake_host(&self.waker);
     }
-    pub fn snapshot(&self) -> Snapshot { Observation::read(&self.shared) }
-    pub fn observe(&self) -> Observation { Observation { shared: self.shared.clone() } }
+    pub fn snapshot(&self) -> Snapshot {
+        Observation::read(&self.shared)
+    }
+    pub fn observe(&self) -> Observation {
+        Observation {
+            shared: self.shared.clone(),
+        }
+    }
 
     pub fn reload(&self) -> Result<(), String> {
         if self.stopping.load(Ordering::Acquire) {
@@ -206,32 +269,47 @@ impl Runtime {
 
     pub fn set_inputs(&self, inputs: BTreeMap<String, serde_json::Value>) -> Result<(), String> {
         self.configure(|c| {
-            if c.inputs.as_ref() == &inputs { return false; }
+            if c.inputs.as_ref() == &inputs {
+                return false;
+            }
             c.inputs = Arc::new(inputs);
             true
         })
     }
     pub fn set_project_files(&self, sources: shrimply_asset::ProjectSources) -> Result<(), String> {
-        self.configure(|c| c.project_sources.as_mut().is_some_and(|prev| set_if_changed(prev, sources)))
+        self.configure(|c| {
+            c.project_sources
+                .as_mut()
+                .is_some_and(|prev| set_if_changed(prev, sources))
+        })
     }
     pub fn set_viewport(&self, viewport: Viewport) -> Result<(), String> {
         viewport.validate()?;
         self.configure(|c| set_if_changed(&mut c.viewport, viewport))
     }
     pub fn set_time_extent(&self, duration: Option<ebi_core::Fraction>) -> Result<(), String> {
-        if let Some(d) = duration { ebi_core::math::temporal::viewport(d)?; }
+        if let Some(d) = duration {
+            ebi_core::math::temporal::viewport(d)?;
+        }
         self.configure(|c| set_if_changed(&mut c.available_duration, duration))
     }
 
     fn configure(&self, change: impl FnOnce(&mut Configuration) -> bool) -> Result<(), String> {
-        let mut pending = self.pending.state.lock().expect("Ebi pending state poisoned");
+        let mut pending = self
+            .pending
+            .state
+            .lock()
+            .expect("Ebi pending state poisoned");
         if self.stopping.load(Ordering::Acquire) {
             return Err("Ebi runtime stopped".into());
         }
         if !change(&mut pending.configuration) {
             return Ok(());
         }
-        pending.serial = pending.serial.checked_add(1).expect("Ebi input generation overflow");
+        pending.serial = pending
+            .serial
+            .checked_add(1)
+            .expect("Ebi input generation overflow");
         {
             let mut state = lock_state(&self.shared);
             state.requested_inputs = pending.serial;
@@ -247,7 +325,9 @@ impl Runtime {
     pub fn wait_for_change(&self, generation: u64, timeout: Duration) -> Snapshot {
         self.shared
             .1
-            .wait_timeout_while(lock_state(&self.shared), timeout, |s| s.generation <= generation)
+            .wait_timeout_while(lock_state(&self.shared), timeout, |s| {
+                s.generation <= generation
+            })
             .expect("Ebi runtime state poisoned")
             .0
             .clone()
@@ -259,7 +339,11 @@ impl Drop for Runtime {
         self.stopping.store(true, Ordering::Release);
         self.pending.event(Command::Stop);
         let workers = [self.worker.take(), self.progress_worker.take()];
-        if !workers.iter().flatten().any(|w| w.thread().id() == thread::current().id()) {
+        if !workers
+            .iter()
+            .flatten()
+            .any(|w| w.thread().id() == thread::current().id())
+        {
             for worker in workers.into_iter().flatten() {
                 worker.join().expect("Ebi runtime worker panicked");
             }
@@ -278,13 +362,25 @@ fn publish(shared: &Shared, waker: &Waker, update: impl FnOnce(&mut Snapshot)) {
 
 fn wake_host(waker: &Waker) {
     let wake = waker.lock().expect("Ebi runtime waker poisoned").clone();
-    if let Some(wake) = wake { wake(); }
+    if let Some(wake) = wake {
+        wake();
+    }
 }
 
-fn finish_progress(s: &mut Snapshot, input_serial: u64, started: Instant, done_state: State, reloading: bool) {
+fn finish_progress(
+    s: &mut Snapshot,
+    input_serial: u64,
+    started: Instant,
+    done_state: State,
+    reloading: bool,
+) {
     s.applied_inputs = input_serial;
     s.preparing = s.applied_inputs < s.requested_inputs;
-    s.progress.state = if s.preparing { State::Running } else { done_state };
+    s.progress.state = if s.preparing {
+        State::Running
+    } else {
+        done_state
+    };
     s.progress.elapsed_micros = elapsed_micros(started);
     s.reloading = reloading;
 }
@@ -302,18 +398,34 @@ fn worker(
     session.engine.viewport = raw.viewport.clone();
     let (mut applied, mut input_serial) = (raw.clone(), 0);
     loop {
-        let mut batch = pending.take(input_serial, None).expect("blocking pending receive");
-        if watched.is_some() && !batch.stop && batch.error.is_none() && batch.source && batch.configuration.is_none() {
+        let mut batch = pending
+            .take(input_serial, None)
+            .expect("blocking pending receive");
+        if watched.is_some()
+            && !batch.stop
+            && batch.error.is_none()
+            && batch.source
+            && batch.configuration.is_none()
+        {
             const QUIET: Duration = Duration::from_millis(25);
             const MAX_DEBOUNCE: Duration = Duration::from_millis(100);
             let limit = Instant::now() + MAX_DEBOUNCE;
-            while let Some(timeout) = Some(QUIET.min(limit.saturating_duration_since(Instant::now()))).filter(|t| !t.is_zero()) {
-                let Some(next) = pending.take(input_serial, Some(timeout)) else { break; };
+            while let Some(timeout) =
+                Some(QUIET.min(limit.saturating_duration_since(Instant::now())))
+                    .filter(|t| !t.is_zero())
+            {
+                let Some(next) = pending.take(input_serial, Some(timeout)) else {
+                    break;
+                };
                 batch.merge(next);
-                if batch.stop || batch.error.is_some() || batch.configuration.is_some() { break; }
+                if batch.stop || batch.error.is_some() || batch.configuration.is_some() {
+                    break;
+                }
             }
         }
-        if batch.stop || stopping.load(Ordering::Acquire) { return; }
+        if batch.stop || stopping.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(error) = batch.error {
             stopping.store(true, Ordering::Release);
             publish(&shared, &waker, |s| {
@@ -329,9 +441,16 @@ fn worker(
             return;
         }
         if batch.refresh {
-            if let Some(watched) = &watched { watched.invalidate_all(); }
+            if let Some(watched) = &watched {
+                watched.invalidate_all();
+            }
             if let Some(prepared) = Observation::read(&shared).prepared {
-                for url in prepared.dependencies.keys().map(|p| ebi_lang::source::dependency_path(p)).filter(|p| ebi_lang::source::is_remote(p)) {
+                for url in prepared
+                    .dependencies
+                    .keys()
+                    .map(|p| ebi_lang::source::dependency_path(p))
+                    .filter(|p| ebi_lang::source::is_remote(p))
+                {
                     let _ = ebi_lang::source::invalidate_remote(url);
                 }
             }
@@ -354,10 +473,16 @@ fn worker(
         };
         let engine_progress = Arc::new(AtomicBool::new(false));
         session.engine.set_progress_observer(Some(Arc::new({
-            let (shared, progress_changes, engine_progress, stopping) =
-                (shared.clone(), progress_changes.clone(), engine_progress.clone(), stopping.clone());
+            let (shared, progress_changes, engine_progress, stopping) = (
+                shared.clone(),
+                progress_changes.clone(),
+                engine_progress.clone(),
+                stopping.clone(),
+            );
             move |mut progress: Progress| {
-                if stopping.load(Ordering::Acquire) { return; }
+                if stopping.load(Ordering::Acquire) {
+                    return;
+                }
                 engine_progress.store(true, Ordering::Relaxed);
                 progress.state = State::Running;
                 progress.elapsed_micros = elapsed_micros(started);
@@ -370,8 +495,10 @@ fn worker(
                 let _ = progress_changes.try_send(());
             }
         })));
-        let inputs_changed = !Arc::ptr_eq(&raw.inputs, &applied.inputs) && raw.inputs != applied.inputs;
-        let layout_only = input_dirty && !source_dirty && session.current().is_some() && !inputs_changed;
+        let inputs_changed =
+            !Arc::ptr_eq(&raw.inputs, &applied.inputs) && raw.inputs != applied.inputs;
+        let layout_only =
+            input_dirty && !source_dirty && session.current().is_some() && !inputs_changed;
         if input_dirty {
             session.engine.available_duration = raw.available_duration;
             session.engine.viewport = raw.viewport.clone();
@@ -393,9 +520,15 @@ fn worker(
             })
         };
         applied = raw.clone();
-        if stopping.load(Ordering::Acquire) { return; }
+        if stopping.load(Ordering::Acquire) {
+            return;
+        }
         match outcome {
-            Reload::Updated { revision, prepared, changed_elements } => publish(&shared, &waker, |s| {
+            Reload::Updated {
+                revision,
+                prepared,
+                changed_elements,
+            } => publish(&shared, &waker, |s| {
                 s.planned_duration = Some(prepared.animation.duration);
                 s.indefinite = prepared.natural_extent() == ebi_core::plan::Extent::Infinite;
                 s.revision = revision;
@@ -406,7 +539,9 @@ fn worker(
                 finish_progress(s, input_serial, started, State::Ready, preparing);
             }),
             Reload::Failed { mut diagnostic, .. } => {
-                if diagnostic.source.is_empty() { diagnostic.source = entry.clone(); }
+                if diagnostic.source.is_empty() {
+                    diagnostic.source = entry.clone();
+                }
                 publish(&shared, &waker, |s| {
                     s.diagnostic = Some(diagnostic);
                     let reloading = s.prepared.is_some();
@@ -434,13 +569,20 @@ fn worker(
                 s.diagnostic = diagnostic;
                 s.planned_duration = duration;
                 if s.diagnostic.is_none() {
-                    s.indefinite = session.current().is_some_and(|p| p.natural_extent() == ebi_core::plan::Extent::Infinite);
+                    s.indefinite = session
+                        .current()
+                        .is_some_and(|p| p.natural_extent() == ebi_core::plan::Extent::Infinite);
                     s.prepared = session.current().cloned();
                 }
                 s.changed_elements = Arc::from([]);
                 if observed {
-                    let done = if s.diagnostic.is_some() { State::Failed } else { State::Ready };
-                    let reloading = s.prepared.is_some() && (input_serial < s.requested_inputs || s.diagnostic.is_some());
+                    let done = if s.diagnostic.is_some() {
+                        State::Failed
+                    } else {
+                        State::Ready
+                    };
+                    let reloading = s.prepared.is_some()
+                        && (input_serial < s.requested_inputs || s.diagnostic.is_some());
                     finish_progress(&mut s, input_serial, started, done, reloading);
                 } else {
                     s.applied_inputs = input_serial;
@@ -449,7 +591,9 @@ fn worker(
                     s.reloading = prev_reloading;
                 }
                 drop(s);
-                if changed { wake_host(&waker); }
+                if changed {
+                    wake_host(&waker);
+                }
             }
         }
         if let Some(watched) = &watched {

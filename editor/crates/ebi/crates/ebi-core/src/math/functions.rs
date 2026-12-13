@@ -6,18 +6,66 @@ use fraction::Sign;
 use num_traits::{CheckedDiv, CheckedMul, Zero};
 
 pub const CONSTANTS: &[(&str, f64, &str)] = &[
-    ("PI", std::f64::consts::PI, "The ratio of a circle's circumference to its diameter."),
-    ("TAU", std::f64::consts::TAU, "Two times pi, or one full turn in radians."),
-    ("E", std::f64::consts::E, "Euler's number, the base of natural logarithms."),
-    ("SQRT_2", std::f64::consts::SQRT_2, "The positive square root of two."),
-    ("LN_2", std::f64::consts::LN_2, "The natural logarithm of two."),
-    ("LN_10", std::f64::consts::LN_10, "The natural logarithm of ten."),
-    ("LOG2_E", std::f64::consts::LOG2_E, "The base-two logarithm of Euler's number."),
-    ("LOG10_E", std::f64::consts::LOG10_E, "The base-ten logarithm of Euler's number."),
-    ("FRAC_PI_2", std::f64::consts::FRAC_PI_2, "Pi divided by two."),
-    ("FRAC_PI_4", std::f64::consts::FRAC_PI_4, "Pi divided by four."),
-    ("FRAC_1_PI", std::f64::consts::FRAC_1_PI, "The reciprocal of pi."),
-    ("FRAC_1_SQRT_2", std::f64::consts::FRAC_1_SQRT_2, "The reciprocal of the square root of two."),
+    (
+        "PI",
+        std::f64::consts::PI,
+        "The ratio of a circle's circumference to its diameter.",
+    ),
+    (
+        "TAU",
+        std::f64::consts::TAU,
+        "Two times pi, or one full turn in radians.",
+    ),
+    (
+        "E",
+        std::f64::consts::E,
+        "Euler's number, the base of natural logarithms.",
+    ),
+    (
+        "SQRT_2",
+        std::f64::consts::SQRT_2,
+        "The positive square root of two.",
+    ),
+    (
+        "LN_2",
+        std::f64::consts::LN_2,
+        "The natural logarithm of two.",
+    ),
+    (
+        "LN_10",
+        std::f64::consts::LN_10,
+        "The natural logarithm of ten.",
+    ),
+    (
+        "LOG2_E",
+        std::f64::consts::LOG2_E,
+        "The base-two logarithm of Euler's number.",
+    ),
+    (
+        "LOG10_E",
+        std::f64::consts::LOG10_E,
+        "The base-ten logarithm of Euler's number.",
+    ),
+    (
+        "FRAC_PI_2",
+        std::f64::consts::FRAC_PI_2,
+        "Pi divided by two.",
+    ),
+    (
+        "FRAC_PI_4",
+        std::f64::consts::FRAC_PI_4,
+        "Pi divided by four.",
+    ),
+    (
+        "FRAC_1_PI",
+        std::f64::consts::FRAC_1_PI,
+        "The reciprocal of pi.",
+    ),
+    (
+        "FRAC_1_SQRT_2",
+        std::f64::consts::FRAC_1_SQRT_2,
+        "The reciprocal of the square root of two.",
+    ),
 ];
 pub fn constant(name: &str) -> Option<f64> {
     CONSTANTS

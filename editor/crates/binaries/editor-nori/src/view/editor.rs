@@ -13,17 +13,27 @@ use shrimply_preview_render_core::playback::toolbar;
 use shrimply_timeline_nori::{TimelineTools, ToolState, tools};
 use std::{rc::Rc, sync::Arc};
 
-#[derive(Clone)]
-pub(super) struct PtrRc<T>(pub Rc<T>);
+pub(super) struct PtrRc<T: ?Sized>(pub Rc<T>);
 
-impl<T> PartialEq for PtrRc<T> {
+impl<T: ?Sized> Clone for PtrRc<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T: ?Sized> PartialEq for PtrRc<T> {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
-#[derive(Clone)]
 pub(super) struct PtrArc<T: ?Sized>(pub Arc<T>);
+
+impl<T: ?Sized> Clone for PtrArc<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
 
 impl<T: ?Sized> PartialEq for PtrArc<T> {
     fn eq(&self, other: &Self) -> bool {

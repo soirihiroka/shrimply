@@ -77,13 +77,21 @@ impl Op {
             Self::Crop => vec![("min", pair_type(), true), ("size", pair_type(), true)],
             Self::Resize => vec![
                 ("size", pair_type(), true),
-                ("filter", Type::string_choices(image::FILTERS.map(|(n, _)| n)), false),
+                (
+                    "filter",
+                    Type::string_choices(image::FILTERS.map(|(n, _)| n)),
+                    false,
+                ),
             ],
             Self::Flip => vec![("axes", Type::string_choices(image::FLIP_AXES), false)],
             Self::Rotate => vec![
                 ("angle", Type::angle(), false),
                 ("expand", Type::Bool, false),
-                ("filter", Type::string_choices(["nearest", "triangle"]), false),
+                (
+                    "filter",
+                    Type::string_choices(["nearest", "triangle"]),
+                    false,
+                ),
                 ("fill", Type::Color, false),
             ],
             Self::Pad => vec![
@@ -123,9 +131,16 @@ impl Op {
                 ),
                 ("opacity", Type::number(), false),
             ],
-            Self::Mask => vec![("mask", Type::Texture, true), ("channel", channels(), false)],
+            Self::Mask => vec![
+                ("mask", Type::Texture, true),
+                ("channel", channels(), false),
+            ],
             Self::WithAlpha => vec![
-                ("alpha", Type::union_of([Type::Texture, Type::number()]), true),
+                (
+                    "alpha",
+                    Type::union_of([Type::Texture, Type::number()]),
+                    true,
+                ),
                 ("channel", channels(), false),
             ],
             Self::Cutout => vec![("threshold", Type::number(), false)],

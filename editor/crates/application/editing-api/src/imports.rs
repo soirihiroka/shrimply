@@ -1,8 +1,6 @@
 use crate::edit::{ResolvedScope, resolve_scope, validate_media_bin_sources};
 mod replace_source;
-pub use replace_source::{
-    bin_file_accepts_source, replace_bin_local_file, replace_bin_with_blob, replace_synced_asset,
-};
+pub use replace_source::{bin_file_accepts_source, replace_synced_asset};
 
 use std::collections::HashSet;
 use std::fs;
@@ -416,7 +414,7 @@ fn insert_tts_item(
         return Err("TTS item must span at least one project frame".to_string());
     }
 
-    let original = project.clone();
+    let original = (collision == CollisionBehavior::Overwrite).then(|| project.clone());
     let original_tracks = track_ids(project);
     let target_id = target.as_ref().map(ModelTrackAddress::track_id);
     let (item_id, overwritten) = with_scope_tracks(project, &scope.logical, |project| {
@@ -474,8 +472,12 @@ fn insert_tts_item(
             .expect("validated audio track must accept a TTS item");
         Ok((item_id, overwritten))
     })?;
-    let deleted_presentations =
-        crate::query::presentations_affected_by_items(&original, &overwritten)?;
+    let deleted_presentations = match &original {
+        Some(original) if !overwritten.is_empty() => {
+            crate::query::presentations_affected_by_items(original, &overwritten)?
+        }
+        _ => Vec::new(),
+    };
     let created_track_ids = track_ids(project)
         .difference(&original_tracks)
         .copied()
@@ -490,11 +492,6 @@ fn insert_tts_item(
 enum ImportSource {
     File(SourcePaths),
     Registered(Box<native::MediaInfo>),
-}
-
-pub fn rename_bin_file(mut project: Project, from: &str, to: &str) -> Result<PreparedEdit, String> {
-    project.rename_project_file(from, to)?;
-    Ok(PreparedEdit::new(project))
 }
 
 pub fn add_bin_files(
@@ -561,10 +558,7 @@ pub struct BinFileStamp {
     canvas_size: shrimply_project_document::project::CanvasSize,
     frame_rate: panko_core::Fraction,
     sources: shrimply_project_document::project::ProjectSources,
-    clip_bindings: Option<HashSet<ClipBinding>>,
 }
-
-type ClipBinding = (Uuid, u32, Option<u32>);
 
 impl BinFileStamp {
     pub fn new(project: &Project, path: String) -> Self {
@@ -573,15 +567,6 @@ impl BinFileStamp {
             canvas_size: project.canvas_size,
             frame_rate: project.fps,
             sources: project.project_sources(),
-            clip_bindings: None,
-        }
-    }
-
-    pub fn for_replacement(project: &Project, path: String) -> Self {
-        let clip_bindings = Some(bin_clip_bindings(project, &path));
-        Self {
-            clip_bindings,
-            ..Self::new(project, path)
         }
     }
 
@@ -602,35 +587,11 @@ impl BinFileStamp {
             || self.sources.asset_revision != current.asset_revision
             || (self.sources.text.contains_key(&self.path) && self.sources != current)
             || self.sources.assets.get(&self.path) != current.assets.get(&self.path)
-            || self
-                .clip_bindings
-                .as_ref()
-                .is_some_and(|bindings| *bindings != bin_clip_bindings(project, &self.path))
         {
             return Err("Project media changed during inspection. Try again.".into());
         }
         Ok(())
     }
-}
-
-fn bin_clip_bindings(project: &Project, path: &str) -> HashSet<ClipBinding> {
-    project
-        .video_items()
-        .filter(|clip| clip.file.project_path() == Some(path))
-        .map(|clip| {
-            let page = match &clip.content {
-                VideoItemContent::Pdf(pdf) => Some(pdf.page),
-                _ => None,
-            };
-            (clip.id, clip.track_id, page)
-        })
-        .chain(
-            project
-                .audio_items()
-                .filter(|clip| clip.file.project_path() == Some(path))
-                .map(|clip| (clip.id, clip.track_id, None)),
-        )
-        .collect()
 }
 
 pub fn approve_bin_inspection(project: &Project, path: &str) -> Result<(), String> {
@@ -838,7 +799,9 @@ fn apply_import(
         linked_sources,
         ..
     } = prepared;
-    let original_project = project.clone();
+    let original_project = (!scope.logical.is_root()
+        || request.collision == CollisionBehavior::Overwrite)
+        .then(|| project.clone());
     let original_track_ids = track_ids(project);
     let mut changed_item_ids = Vec::new();
     let mut overwritten_item_ids = HashSet::new();
@@ -889,9 +852,10 @@ fn apply_import(
                 )?;
                 overwritten_item_ids.extend(overwritten);
             } else {
+                let start_project = original_project.as_ref().unwrap_or(project);
                 let starts = ImportStarts {
                     video: import_start(
-                        &original_project,
+                        start_project,
                         &scope,
                         entry,
                         ClipKind::Video,
@@ -899,7 +863,7 @@ fn apply_import(
                         info.video_streams > 0,
                     )?,
                     audio: import_start(
-                        &original_project,
+                        start_project,
                         &scope,
                         entry,
                         ClipKind::Audio,
@@ -924,8 +888,12 @@ fn apply_import(
         }
         Ok(())
     })?;
-    let deleted_presentations =
-        crate::query::presentations_affected_by_items(&original_project, &overwritten_item_ids)?;
+    let deleted_presentations = match &original_project {
+        Some(original) if !overwritten_item_ids.is_empty() => {
+            crate::query::presentations_affected_by_items(original, &overwritten_item_ids)?
+        }
+        _ => Vec::new(),
+    };
     let created_track_ids = track_ids(project)
         .difference(&original_track_ids)
         .copied()
@@ -996,35 +964,54 @@ fn apply_media(
         }
         .ok_or_else(|| "import has no concrete presentation path for its target".to_string())?;
         let end = start.saturating_add(info.duration.max(Time::from_nanos(1)));
-        let collides = indices
-            .iter()
-            .copied()
-            .map(|index| root_track(project, kind, index))
-            .map(|track| timeline_edit::track_collides(project, &track, start, end))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .any(|value| value);
-        match collision {
-            CollisionBehavior::Reject => {}
-            CollisionBehavior::NewTrack if collides => {
-                indices = tracks_with_room(project, kind, indices.len(), start, end, true)?;
-            }
-            CollisionBehavior::Overwrite => {
-                for index in &indices {
-                    let track = root_track(project, kind, *index);
-                    overwritten.extend(
-                        timeline_edit::collision_addresses(project, &track, start, end)?
-                            .into_iter()
-                            .map(|address| address.item_id()),
-                    );
-                    timeline_edit::overwrite_interval(project, &track, start, end)?;
-                }
-            }
-            CollisionBehavior::NewTrack => {}
-        }
+        indices = resolve_collision_tracks(
+            project,
+            kind,
+            indices,
+            &[(start, end)],
+            collision,
+            &mut overwritten,
+        )?;
         native::apply_media_to_tracks(project, info, track_kind, &indices, start)?;
     }
     Ok(overwritten)
+}
+
+fn resolve_collision_tracks(
+    project: &mut Project,
+    kind: ClipKind,
+    mut indices: Vec<usize>,
+    ranges: &[(Time, Time)],
+    collision: CollisionBehavior,
+    overwritten: &mut HashSet<Uuid>,
+) -> Result<Vec<usize>, String> {
+    let mut collides = false;
+    for &index in &indices {
+        let track = root_track(project, kind, index);
+        for &(s, e) in ranges {
+            collides |= timeline_edit::track_collides(project, &track, s, e)?;
+        }
+    }
+    match collision {
+        CollisionBehavior::NewTrack if collides => {
+            indices = tracks_with_room_for_ranges(project, kind, indices.len(), ranges, true)?;
+        }
+        CollisionBehavior::Overwrite => {
+            for &index in &indices {
+                let track = root_track(project, kind, index);
+                for &(s, e) in ranges {
+                    overwritten.extend(
+                        timeline_edit::collision_addresses(project, &track, s, e)?
+                            .into_iter()
+                            .map(|address| address.item_id()),
+                    );
+                    timeline_edit::overwrite_interval(project, &track, s, e)?;
+                }
+            }
+        }
+        CollisionBehavior::Reject | CollisionBehavior::NewTrack => {}
+    }
+    Ok(indices)
 }
 
 fn apply_media_automatically(
@@ -1034,8 +1021,18 @@ fn apply_media_automatically(
     create: bool,
 ) -> Result<(), String> {
     for (streams, start, kind, tk) in [
-        (info.video_streams, starts.video, ClipKind::Video, TrackKind::Video),
-        (info.audio_streams, starts.audio, ClipKind::Audio, TrackKind::Audio),
+        (
+            info.video_streams,
+            starts.video,
+            ClipKind::Video,
+            TrackKind::Video,
+        ),
+        (
+            info.audio_streams,
+            starts.audio,
+            ClipKind::Audio,
+            TrackKind::Audio,
+        ),
     ] {
         if streams == 0 {
             continue;
@@ -1066,7 +1063,7 @@ fn apply_vtt(
         .into_iter()
         .map(|(s, e)| (start.saturating_add(s), start.saturating_add(e)))
         .collect();
-    let mut indices = if entry.targets.is_empty() {
+    let indices = if entry.targets.is_empty() {
         match collision {
             CollisionBehavior::Reject => {
                 tracks_with_room_for_ranges(project, ClipKind::Caption, 1, &ranges, false)?
@@ -1081,40 +1078,15 @@ fn apply_vtt(
     } else {
         target_indices(project, entry, ClipKind::Caption)?
     };
-    let mut collides = false;
-    for &index in &indices {
-        let track = root_track(project, ClipKind::Caption, index);
-        for &(s, e) in &ranges {
-            collides |= timeline_edit::track_collides(project, &track, s, e)?;
-        }
-    }
     let mut overwritten = HashSet::new();
-    match collision {
-        CollisionBehavior::Reject | CollisionBehavior::NewTrack if !collides => {}
-        CollisionBehavior::Reject => {}
-        CollisionBehavior::NewTrack => {
-            indices = tracks_with_room_for_ranges(
-                project,
-                ClipKind::Caption,
-                indices.len(),
-                &ranges,
-                true,
-            )?;
-        }
-        CollisionBehavior::Overwrite => {
-            for &index in &indices {
-                let track = root_track(project, ClipKind::Caption, index);
-                for &(s, e) in &ranges {
-                    overwritten.extend(
-                        timeline_edit::collision_addresses(project, &track, s, e)?
-                            .into_iter()
-                            .map(|address| address.item_id()),
-                    );
-                    timeline_edit::overwrite_interval(project, &track, s, e)?;
-                }
-            }
-        }
-    }
+    let indices = resolve_collision_tracks(
+        project,
+        ClipKind::Caption,
+        indices,
+        &ranges,
+        collision,
+        &mut overwritten,
+    )?;
     let imported = native::apply_vtt_cues_to_tracks(project, cues, &indices, start)?;
     Ok((overwritten, imported))
 }
@@ -1352,7 +1324,12 @@ fn track_ids(project: &Project) -> HashSet<Uuid> {
             project
                 .video_tracks
                 .iter()
-                .chain(project.folded_sequences.iter().flat_map(|s| &s.video_tracks))
+                .chain(
+                    project
+                        .folded_sequences
+                        .iter()
+                        .flat_map(|s| &s.video_tracks),
+                )
                 .map(|t| t.id),
         )
         .chain(project.all_audio_tracks().map(|t| t.id))

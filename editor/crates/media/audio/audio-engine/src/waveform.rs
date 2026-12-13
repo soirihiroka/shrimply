@@ -1,6 +1,6 @@
+use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs, path::PathBuf};
-use std::sync::Arc;
 
 use hashbrown::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -100,7 +100,10 @@ pub fn load(
     cancelled: impl Fn() -> bool + Clone + Send + 'static,
 ) -> Result<Vec<u8>, String> {
     let bins = bin_count(item, density)?;
-    let source = item.uses_file_asset().then(|| item.file.snapshot()).transpose()?;
+    let source = item
+        .uses_file_asset()
+        .then(|| item.file.snapshot())
+        .transpose()?;
     let cache = is_portable(item).then(|| {
         let base = key(item, density);
         let key = match &source {
@@ -142,7 +145,13 @@ pub fn load(
             time_from_sample_frame(start, SAMPLE_RATE),
             time_from_sample_frame(length, SAMPLE_RATE),
         )?;
-        accumulate_peaks(&mut peaks, stereo_peaks(&samples), start, SAMPLE_RATE, density);
+        accumulate_peaks(
+            &mut peaks,
+            stereo_peaks(&samples),
+            start,
+            SAMPLE_RATE,
+            density,
+        );
     }
     if cancelled() {
         return Err("Waveform generation canceled".into());
@@ -203,7 +212,12 @@ impl Waveform {
     }
 
     pub fn range(&self, left: f64, right: f64) -> f64 {
-        f64::from(math::peak_in_range(&self.peaks, &self.peak_pyramid, left, right))
+        f64::from(math::peak_in_range(
+            &self.peaks,
+            &self.peak_pyramid,
+            left,
+            right,
+        ))
     }
 }
 

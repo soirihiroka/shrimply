@@ -18,7 +18,10 @@ impl SyntaxArtifact {
         Self::shared(Arc::new(tree), retained_bytes)
     }
     pub fn shared<T: std::any::Any + Send + Sync>(tree: Arc<T>, retained_bytes: usize) -> Self {
-        Self { tree: Some(tree), retained_bytes }
+        Self {
+            tree: Some(tree),
+            retained_bytes,
+        }
     }
     pub fn get<T: std::any::Any>(&self) -> Option<&T> {
         self.tree.as_ref()?.downcast_ref()
@@ -42,7 +45,9 @@ impl std::fmt::Debug for SyntaxArtifact {
     }
 }
 impl PartialEq for SyntaxArtifact {
-    fn eq(&self, _: &Self) -> bool { true }
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 impl Eq for SyntaxArtifact {}
 
@@ -130,7 +135,10 @@ impl Language {
     }
 
     pub fn detect(path: &str) -> Self {
-        let path = path.strip_suffix(".patch").or_else(|| path.strip_suffix(".diff")).unwrap_or(path);
+        let path = path
+            .strip_suffix(".patch")
+            .or_else(|| path.strip_suffix(".diff"))
+            .unwrap_or(path);
         match Path::new(path)
             .extension()
             .and_then(|v| v.to_str())

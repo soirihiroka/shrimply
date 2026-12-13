@@ -1,7 +1,14 @@
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-import msgspec
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import Field, TypeAdapter, model_validator
+
+from api.protocol import (
+    ErrorEvent,
+    ProtocolModel,
+    QueuedEvent,
+    decode_event as _decode,
+    encode_event,
+)
 
 type ModelId = Literal[
     "facebook/sam2.1-hiera-tiny",
@@ -11,21 +18,12 @@ type ModelId = Literal[
 ]
 type WorkerState = Literal["stopped", "loading", "analyzing", "ready"]
 
-MODEL_IDS = (
-    "facebook/sam2.1-hiera-tiny",
-    "facebook/sam2.1-hiera-small",
-    "facebook/sam2.1-hiera-base-plus",
-    "facebook/sam2.1-hiera-large",
-)
+MODEL_IDS: tuple[ModelId, ...] = get_args(ModelId.__value__)
 ARCHIVE_MAGIC = b"SHRMSA01"
 ARCHIVE_VERSION = 1
 MASK_BYTES = 256 * 256
 MAXIMUM_ARCHIVE_BYTES = 8 * 1024**3
 MAXIMUM_FRAME_BYTES = 16 * 1024**2
-
-
-class ProtocolModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 class Point(ProtocolModel):
@@ -40,8 +38,7 @@ class Box(ProtocolModel):
 
     @model_validator(mode="after")
     def validate_coordinates(self) -> "Box":
-        values = (*self.minimum, *self.maximum)
-        if any(value < 0 or value > 1 for value in values):
+        if any(not 0 <= v <= 1 for v in (*self.minimum, *self.maximum)):
             raise ValueError("Box coordinates must be normalized")
         if self.minimum[0] > self.maximum[0] or self.minimum[1] > self.maximum[1]:
             raise ValueError("Box minimum must not exceed maximum")
@@ -65,19 +62,11 @@ class AnalysisRequest(ProtocolModel):
         return self
 
 
-ANALYSIS_REQUEST_VALIDATOR = TypeAdapter(AnalysisRequest)
-
-
 class ProgressEvent(ProtocolModel):
     kind: Literal["progress"] = "progress"
     message: str
     completed_frames: int = Field(ge=0)
     total_frames: int = Field(gt=0)
-
-
-class QueuedEvent(ProtocolModel):
-    kind: Literal["queued"] = "queued"
-    position: int = Field(gt=0)
 
 
 class MaskEvent(ProtocolModel):
@@ -91,22 +80,39 @@ class ResultEvent(ProtocolModel):
     completed_frames: int = Field(gt=0)
 
 
-class ErrorEvent(ProtocolModel):
-    kind: Literal["error"] = "error"
-    code: str
-    message: str
-
-
 type WorkerEvent = Annotated[
     ProgressEvent | MaskEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")
 ]
 type PublicEvent = QueuedEvent | WorkerEvent
+ANALYSIS_REQUEST_VALIDATOR = TypeAdapter(AnalysisRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)
 
 
-def encode_event(event: WorkerEvent) -> bytes:
-    return msgspec.msgpack.encode(event.model_dump(mode="python"))
-
-
 def decode_event(payload: bytes) -> WorkerEvent:
-    return WORKER_EVENT_VALIDATOR.validate_python(msgspec.msgpack.decode(payload))
+    return _decode(WORKER_EVENT_VALIDATOR, payload)
+
+
+__all__ = [
+    "ANALYSIS_REQUEST_VALIDATOR",
+    "ARCHIVE_MAGIC",
+    "ARCHIVE_VERSION",
+    "AnalysisRequest",
+    "Box",
+    "ErrorEvent",
+    "MASK_BYTES",
+    "MAXIMUM_ARCHIVE_BYTES",
+    "MAXIMUM_FRAME_BYTES",
+    "MODEL_IDS",
+    "MaskEvent",
+    "ModelId",
+    "Point",
+    "ProgressEvent",
+    "PublicEvent",
+    "QueuedEvent",
+    "ResultEvent",
+    "WORKER_EVENT_VALIDATOR",
+    "WorkerEvent",
+    "WorkerState",
+    "decode_event",
+    "encode_event",
+]

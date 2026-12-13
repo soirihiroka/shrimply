@@ -21,7 +21,7 @@ void gaussian_kernel_transform(uint lane, uint radius) {
 // Each workgroup loads one tile and both halos. Only the central lanes are
 // written, discarding the edges that would wrap in a circular convolution.
 float4 gaussian_tile(
-    uint *input, uint width, uint length, uint2 group, uint lane, uint radius, bool vertical
+    StructuredBuffer<uint> input, uint width, uint length, uint2 group, uint lane, uint radius, bool vertical
 ) {
     uint2 tile = uint2(group.x * FFT_LANES, group.y);
     radius = min(radius, MAX_GAUSSIAN_RADIUS);
@@ -48,7 +48,7 @@ float4 gaussian_tile(
 [numthreads(FFT_LANES, 1, 1)]
 void gaussian_fft_horizontal(
     uint3 group : SV_GroupID, uint lane : SV_GroupIndex,
-    uniform uint *input, uniform uint width, uniform uint *output, uniform uint radius
+    StructuredBuffer<uint> input, uniform uint width, RWStructuredBuffer<uint> output, uniform uint radius
 ) {
     let value = gaussian_tile(input, width, width, group.xy, lane, radius, false);
     let x = group.x * FFT_LANES + lane;
@@ -61,8 +61,8 @@ void gaussian_fft_horizontal(
 [numthreads(FFT_LANES, 1, 1)]
 void gaussian_fft_vertical(
     uint3 group : SV_GroupID, uint lane : SV_GroupIndex,
-    uniform uint *input, uniform uint *original, uniform uint width, uniform uint height,
-    uniform uint *output, uniform uint radius, uniform bool blur_rgb, uniform bool blur_alpha
+    StructuredBuffer<uint> input, StructuredBuffer<uint> original, uniform uint width, uniform uint height,
+    RWStructuredBuffer<uint> output, uniform uint radius, uniform bool blur_rgb, uniform bool blur_alpha
 ) {
     let value = gaussian_tile(input, width, height, group.xy, lane, radius, true);
     let y = group.x * FFT_LANES + lane;

@@ -167,7 +167,11 @@ pub(super) fn prepare<'a>(
     let kind = match operation {
         Op::Size => {
             return wrap(
-                Cost { work: 1, bytes: 0, output_bytes: 0 },
+                Cost {
+                    work: 1,
+                    bytes: 0,
+                    output_bytes: 0,
+                },
                 EditKind::Size(original),
             );
         }
@@ -179,7 +183,11 @@ pub(super) fn prepare<'a>(
                 ));
             }
             return wrap(
-                Cost { work: 1, bytes: 0, output_bytes: 0 },
+                Cost {
+                    work: 1,
+                    bytes: 0,
+                    output_bytes: 0,
+                },
                 EditKind::Pixel(at),
             );
         }
@@ -187,7 +195,11 @@ pub(super) fn prepare<'a>(
             let uv = math::projection::read_vector(required(args, "uv")?, Unit::Number)?;
             let repeat_x = boolean(args, "repeat_x", false)?;
             return wrap(
-                Cost { work: 4, bytes: 0, output_bytes: 0 },
+                Cost {
+                    work: 4,
+                    bytes: 0,
+                    output_bytes: 0,
+                },
                 EditKind::Sample(uv, repeat_x),
             );
         }

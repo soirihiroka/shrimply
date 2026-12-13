@@ -28,7 +28,12 @@ pub fn list_cross(a: &List, b: &List) -> Result<List, String> {
     }
     let component = |index: usize| -> Result<Number, String> {
         let (j, k) = ((index + 1) % 3, (index + 2) % 3);
-        let (a1, b1, a2, b2) = (a[j].number()?, b[k].number()?, a[k].number()?, b[j].number()?);
+        let (a1, b1, a2, b2) = (
+            a[j].number()?,
+            b[k].number()?,
+            a[k].number()?,
+            b[j].number()?,
+        );
         if [a1, b1, a2, b2].iter().any(|n| n.unit != Unit::Number) {
             return Err("cross requires dimensionless numeric Lists".into());
         }
@@ -55,15 +60,51 @@ pub enum ListFunction {
     Inverse,
 }
 pub const LIST_FUNCTIONS: &[(&str, ListFunction, &str)] = &[
-    ("dot", ListFunction::Dot, "Calculate the dot product of compatible vectors."),
-    ("norm", ListFunction::Norm, "Calculate the Euclidean length of a numeric vector."),
-    ("normalize", ListFunction::Normalize, "Scale a numeric vector to unit length, leaving a zero vector at zero."),
-    ("perlin_noise", ListFunction::PerlinNoise, "Return the value and two analytic derivatives of improved 2D Perlin noise."),
-    ("simplex_noise", ListFunction::SimplexNoise, "Return the value and two analytic derivatives of 2D simplex noise."),
-    ("cross", ListFunction::Cross, "Calculate the cross product of two three-dimensional vectors."),
-    ("concat", ListFunction::Concat, "Concatenate compatible numeric arrays."),
-    ("transpose", ListFunction::Transpose, "Swap the axes of a matrix."),
-    ("inverse", ListFunction::Inverse, "Invert a square numeric matrix."),
+    (
+        "dot",
+        ListFunction::Dot,
+        "Calculate the dot product of compatible vectors.",
+    ),
+    (
+        "norm",
+        ListFunction::Norm,
+        "Calculate the Euclidean length of a numeric vector.",
+    ),
+    (
+        "normalize",
+        ListFunction::Normalize,
+        "Scale a numeric vector to unit length, leaving a zero vector at zero.",
+    ),
+    (
+        "perlin_noise",
+        ListFunction::PerlinNoise,
+        "Return the value and two analytic derivatives of improved 2D Perlin noise.",
+    ),
+    (
+        "simplex_noise",
+        ListFunction::SimplexNoise,
+        "Return the value and two analytic derivatives of 2D simplex noise.",
+    ),
+    (
+        "cross",
+        ListFunction::Cross,
+        "Calculate the cross product of two three-dimensional vectors.",
+    ),
+    (
+        "concat",
+        ListFunction::Concat,
+        "Concatenate compatible numeric arrays.",
+    ),
+    (
+        "transpose",
+        ListFunction::Transpose,
+        "Swap the axes of a matrix.",
+    ),
+    (
+        "inverse",
+        ListFunction::Inverse,
+        "Invert a square numeric matrix.",
+    ),
 ];
 pub fn list_function(name: &str) -> Option<ListFunction> {
     LIST_FUNCTIONS
@@ -73,7 +114,11 @@ pub fn list_function(name: &str) -> Option<ListFunction> {
 }
 impl ListFunction {
     pub fn arity(self) -> usize {
-        if matches!(self, Self::Dot | Self::Cross | Self::Concat) { 2 } else { 1 }
+        if matches!(self, Self::Dot | Self::Cross | Self::Concat) {
+            2
+        } else {
+            1
+        }
     }
     pub fn argument_type(self) -> Type {
         if matches!(self, Self::PerlinNoise | Self::SimplexNoise) {
@@ -83,11 +128,18 @@ impl ListFunction {
         if matches!(self, Self::Transpose | Self::Inverse) {
             return Type::list(Type::list(scalar()));
         }
-        Type::list(if matches!(self, Self::Concat) { Type::Unknown } else { scalar() })
+        Type::list(if matches!(self, Self::Concat) {
+            Type::Unknown
+        } else {
+            scalar()
+        })
     }
     pub fn result_type(self, actuals: &[Type]) -> Result<Type, String> {
         if actuals.len() != self.arity() {
-            return Err(format!("numeric List function requires {} arguments", self.arity()));
+            return Err(format!(
+                "numeric List function requires {} arguments",
+                self.arity()
+            ));
         }
         if matches!(self, Self::Concat) {
             return actuals[0].concatenate(&actuals[1]);

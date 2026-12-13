@@ -1,12 +1,11 @@
 # Ebi
 
-Initialize the bundled icon catalogs before building Ebi.
+Initialize the icon submodules before building:
 
 ```sh
 git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit
 ```
 
-Build the HTML player with `make -C editor/crates/ebi web`. See the [browser build](ARCHITECTURE.md#browser-build) for prerequisites and usage.
+Run `make -C editor/crates/ebi check` to lint and test, or `make -C editor/crates/ebi web` to build the browser player (requires `wasm32-unknown-unknown`, `wasm-bindgen` matching `Cargo.lock`, Clang, and Bun).
 
-Start with the [Ebi Quickstart](../../../docs/source/ebi/quickstart.md) and see
-[Editor Setup](../../../docs/source/ebi/editor-setup.md) for editor integrations.
+See the [Ebi Quickstart](../../../docs/source/ebi/quickstart.md) and [Editor Setup](../../../docs/source/ebi/editor-setup.md).

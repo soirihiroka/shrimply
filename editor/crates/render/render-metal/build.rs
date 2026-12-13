@@ -155,7 +155,9 @@ fn cached_artifacts(
         directory.join("modules"),
         std::path::PathBuf::from(shrimply_slang_build::SHARED_SHADER_MODULES),
     ] {
-        inputs.extend(dir_files(dir, |p| p.extension().is_some_and(|e| e == "slang"))?);
+        inputs.extend(dir_files(dir, |p| {
+            p.extension().is_some_and(|e| e == "slang")
+        })?);
     }
     inputs.extend(dir_files(
         std::path::PathBuf::from(shrimply_slang_build::LIBRARY_DIR),

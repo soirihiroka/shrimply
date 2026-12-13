@@ -982,7 +982,8 @@ impl<'a> MenuRow<'a> {
         if item.disabled {
             foreground = foreground.alpha_multiply(0.5);
         }
-        let clipped = (slot.height() < self.font.line_height()).then(|| frame.painter.with_clip_rect(slot));
+        let clipped =
+            (slot.height() < self.font.line_height()).then(|| frame.painter.with_clip_rect(slot));
         let painter = clipped.as_ref().unwrap_or(&frame.painter);
         let label_width = painter.draw_ellipsized(label, item.label, self.font, foreground);
         if let Some((keys, width)) = self.shortcut

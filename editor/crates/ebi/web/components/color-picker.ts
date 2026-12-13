@@ -1,3 +1,5 @@
+import { clamp, el } from "../dom";
+
 export type Rgba = { r: number; g: number; b: number; a: number };
 type Hsva = { h: number; s: number; v: number; a: number };
 
@@ -24,10 +26,6 @@ const CLOSE_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 const PICKER_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m11.8 2.2 2 2-1.7 1.7.7.7-1 1-.7-.7-4.8 4.8L3.5 13l-1-.5.5-2.8L7.8 4.9l-.7-.7 1-1 .7.7z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>';
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value));
-}
 
 function byteHex(value: number) {
   return clamp(Math.round(value), 0, 255).toString(16).padStart(2, "0");
@@ -149,22 +147,23 @@ function rememberRecent(color: Rgba) {
 type SwatchShape = "rounded" | "top" | "middle" | "bottom";
 
 function makeSwatch(color: Rgba, shape: SwatchShape, title: string, onSelect: () => void) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "ebi-color-swatch";
+  const fill = el("span", "ebi-color-swatch-fill");
+  fill.style.background = rgbaToCss(color);
+  const button = el(
+    "button",
+    "ebi-color-swatch",
+    {
+      type: "button",
+      title,
+      "aria-label": title,
+      role: "radio",
+      "aria-checked": "false",
+    },
+    fill,
+    el("span", "ebi-color-swatch-check", { html: CHECK_ICON }),
+  );
   button.dataset.shape = shape;
   button.dataset.tone = isLight(color) ? "light" : "dark";
-  button.title = title;
-  button.setAttribute("aria-label", title);
-  button.setAttribute("role", "radio");
-  button.setAttribute("aria-checked", "false");
-  const fill = document.createElement("span");
-  fill.className = "ebi-color-swatch-fill";
-  fill.style.background = rgbaToCss(color);
-  const check = document.createElement("span");
-  check.className = "ebi-color-swatch-check";
-  check.innerHTML = CHECK_ICON;
-  button.append(fill, check);
   button.addEventListener("click", onSelect);
   return {
     element: button,
@@ -228,18 +227,15 @@ export function createColorPicker(options: {
   let label = options.label;
   let activeDialog: HTMLDialogElement | undefined;
 
-  const button = document.createElement("button");
-  button.type = "button";
-  button.id = options.id;
-  button.className = "ebi-color-button";
-  const sample = document.createElement("span");
-  sample.className = "ebi-color-sample";
-  const sampleFill = document.createElement("span");
-  sampleFill.className = "ebi-color-sample-fill";
-  sample.append(sampleFill);
-  const hexLabel = document.createElement("span");
-  hexLabel.className = "ebi-color-hex";
-  button.append(sample, hexLabel);
+  const sampleFill = el("span", "ebi-color-sample-fill");
+  const hexLabel = el("span", "ebi-color-hex");
+  const button = el(
+    "button",
+    "ebi-color-button",
+    { type: "button", id: options.id },
+    el("span", "ebi-color-sample", undefined, sampleFill),
+    hexLabel,
+  );
 
   function syncButton() {
     sampleFill.style.background = rgbaToCss(current);
@@ -258,22 +254,19 @@ export function createColorPicker(options: {
     let draft = rgbaToHsva(current);
     const swatches: ReturnType<typeof makeSwatch>[] = [];
 
-    const dialog = document.createElement("dialog");
-    dialog.className = "ebi-color-dialog";
-    dialog.setAttribute("aria-label", `Select ${label}`);
+    const dialog = el("dialog", "ebi-color-dialog", { "aria-label": `Select ${label}` });
     activeDialog = dialog;
 
     // Header bar
-    const header = document.createElement("header");
-    header.className = "ebi-color-dialog-header";
+    const header = el("header", "ebi-color-dialog-header");
     const EyeDropperApi = (window as Window & { EyeDropper?: EyeDropperCtor }).EyeDropper;
     if (EyeDropperApi) {
-      const eyeDropper = document.createElement("button");
-      eyeDropper.type = "button";
-      eyeDropper.className = "ebi-color-icon-button";
-      eyeDropper.title = "Pick a color from the screen";
-      eyeDropper.setAttribute("aria-label", "Pick a color from the screen");
-      eyeDropper.innerHTML = PICKER_ICON;
+      const eyeDropper = el("button", "ebi-color-icon-button", {
+        type: "button",
+        title: "Pick a color from the screen",
+        "aria-label": "Pick a color from the screen",
+        html: PICKER_ICON,
+      });
       eyeDropper.addEventListener("click", async () => {
         eyeDropper.disabled = true;
         try {
@@ -288,104 +281,69 @@ export function createColorPicker(options: {
       }, { signal: dialogAbort.signal });
       header.append(eyeDropper);
     } else {
-      const spacer = document.createElement("span");
-      spacer.className = "ebi-color-header-spacer";
-      header.append(spacer);
+      header.append(el("span", "ebi-color-header-spacer"));
     }
 
-    const heading = document.createElement("h4");
-    heading.textContent = label || "Select color";
-    const closeButton = document.createElement("button");
-    closeButton.type = "button";
-    closeButton.className = "ebi-color-icon-button";
-    closeButton.title = "Cancel";
-    closeButton.setAttribute("aria-label", "Cancel");
-    closeButton.innerHTML = CLOSE_ICON;
+    const closeButton = el("button", "ebi-color-icon-button", {
+      type: "button",
+      title: "Cancel",
+      "aria-label": "Cancel",
+      html: CLOSE_ICON,
+    });
     closeButton.addEventListener("click", () => dialog.close(), { signal: dialogAbort.signal });
-    header.append(heading, closeButton);
+    header.append(el("h4", undefined, { text: label || "Select color" }), closeButton);
 
     // Left selection column: preview + hex entry, vertical hue bar, SV plane, horizontal alpha bar
-    const selection = document.createElement("div");
-    selection.className = "ebi-color-selection";
+    const previewFill = el("span", "ebi-color-preview-fill");
+    const hexInput = el("input", "ebi-color-hex-input", {
+      type: "text",
+      spellcheck: false,
+      autocomplete: "off",
+      maxLength: 9,
+      "aria-label": "Hexadecimal color",
+    });
+    const valueRow = el("div", "ebi-color-value-row", undefined, el("span", "ebi-color-preview", undefined, previewFill), hexInput);
 
-    const valueRow = document.createElement("div");
-    valueRow.className = "ebi-color-value-row";
-    const preview = document.createElement("span");
-    preview.className = "ebi-color-preview";
-    const previewFill = document.createElement("span");
-    previewFill.className = "ebi-color-preview-fill";
-    preview.append(previewFill);
+    const hueThumb = el("div", "ebi-color-thumb");
+    const hueBar = el(
+      "div",
+      "ebi-color-hue",
+      { tabIndex: 0, role: "slider", "aria-label": "Hue", "aria-valuemin": "0", "aria-valuemax": "360" },
+      el("div", "ebi-color-hue-track"),
+      hueThumb,
+    );
 
-    const hexInput = document.createElement("input");
-    hexInput.type = "text";
-    hexInput.className = "ebi-color-hex-input";
-    hexInput.spellcheck = false;
-    hexInput.autocomplete = "off";
-    hexInput.maxLength = 9;
-    hexInput.setAttribute("aria-label", "Hexadecimal color");
-    valueRow.append(preview, hexInput);
+    const planeTone = el("div", "ebi-color-plane-tone");
+    const crosshairX = el("div", "ebi-color-crosshair-x");
+    const crosshairY = el("div", "ebi-color-crosshair-y");
+    const plane = el(
+      "div",
+      "ebi-color-plane",
+      { tabIndex: 0, role: "application", "aria-label": "Saturation and value" },
+      planeTone,
+      el("div", "ebi-color-plane-shade"),
+      crosshairX,
+      crosshairY,
+    );
 
-    // Hue bar (vertical)
-    const hueBar = document.createElement("div");
-    hueBar.className = "ebi-color-hue";
-    hueBar.tabIndex = 0;
-    hueBar.setAttribute("role", "slider");
-    hueBar.setAttribute("aria-label", "Hue");
-    hueBar.setAttribute("aria-valuemin", "0");
-    hueBar.setAttribute("aria-valuemax", "360");
-    const hueTrack = document.createElement("div");
-    hueTrack.className = "ebi-color-hue-track";
-    const hueThumb = document.createElement("div");
-    hueThumb.className = "ebi-color-thumb";
-    hueBar.append(hueTrack, hueThumb);
+    const alphaGradient = el("div", "ebi-color-alpha-gradient");
+    const alphaThumb = el("div", "ebi-color-thumb");
+    const alphaBar = el(
+      "div",
+      "ebi-color-alpha",
+      { tabIndex: 0, role: "slider", "aria-label": "Alpha", "aria-valuemin": "0", "aria-valuemax": "100" },
+      el("div", "ebi-color-alpha-track", undefined, alphaGradient),
+      alphaThumb,
+    );
 
-    // SV plane
-    const plane = document.createElement("div");
-    plane.className = "ebi-color-plane";
-    plane.tabIndex = 0;
-    plane.setAttribute("role", "application");
-    plane.setAttribute("aria-label", "Saturation and value");
-    const planeTone = document.createElement("div");
-    planeTone.className = "ebi-color-plane-tone";
-    const planeShade = document.createElement("div");
-    planeShade.className = "ebi-color-plane-shade";
-    const crosshairX = document.createElement("div");
-    crosshairX.className = "ebi-color-crosshair-x";
-    const crosshairY = document.createElement("div");
-    crosshairY.className = "ebi-color-crosshair-y";
-    plane.append(planeTone, planeShade, crosshairX, crosshairY);
-
-    // Alpha bar (horizontal)
-    const alphaBar = document.createElement("div");
-    alphaBar.className = "ebi-color-alpha";
-    alphaBar.tabIndex = 0;
-    alphaBar.setAttribute("role", "slider");
-    alphaBar.setAttribute("aria-label", "Alpha");
-    alphaBar.setAttribute("aria-valuemin", "0");
-    alphaBar.setAttribute("aria-valuemax", "100");
-    const alphaTrack = document.createElement("div");
-    alphaTrack.className = "ebi-color-alpha-track";
-    const alphaGradient = document.createElement("div");
-    alphaGradient.className = "ebi-color-alpha-gradient";
-    alphaTrack.append(alphaGradient);
-    const alphaThumb = document.createElement("div");
-    alphaThumb.className = "ebi-color-thumb";
-    alphaBar.append(alphaTrack, alphaThumb);
-
-    selection.append(valueRow, hueBar, plane);
+    const selection = el("div", "ebi-color-selection", undefined, valueRow, hueBar, plane);
     if (withAlpha) selection.append(alphaBar);
 
     // Right palette column: 9x5 Adwaita palette, recent row, confirm button
-    const paletteColumn = document.createElement("div");
-    paletteColumn.className = "ebi-color-palette-column";
-
-    const paletteGrid = document.createElement("div");
-    paletteGrid.className = "ebi-color-palette";
-    paletteGrid.setAttribute("role", "radiogroup");
-    paletteGrid.setAttribute("aria-label", "Palette");
+    const paletteColumn = el("div", "ebi-color-palette-column");
+    const paletteGrid = el("div", "ebi-color-palette", { role: "radiogroup", "aria-label": "Palette" });
     for (let col = 0; col < PALETTE.length; col += 5) {
-      const column = document.createElement("div");
-      column.className = "ebi-color-palette-col";
+      const column = el("div", "ebi-color-palette-col");
       for (let row = 0; row < 5; row++) {
         const [name, hex] = PALETTE[col + row];
         const color = parseHexColor(hex, false)!;
@@ -402,14 +360,7 @@ export function createColorPicker(options: {
 
     const recentColors = loadRecent();
     if (recentColors.length > 0) {
-      const recentSection = document.createElement("div");
-      recentSection.className = "ebi-color-recent";
-      const recentLabel = document.createElement("span");
-      recentLabel.textContent = "Recent";
-      const recentRow = document.createElement("div");
-      recentRow.className = "ebi-color-recent-row";
-      recentRow.setAttribute("role", "radiogroup");
-      recentRow.setAttribute("aria-label", "Recent colors");
+      const recentRow = el("div", "ebi-color-recent-row", { role: "radiogroup", "aria-label": "Recent colors" });
       for (const recentColor of recentColors) {
         const swatch = makeSwatch(recentColor, "rounded", formatHexDisplay(recentColor, withAlpha), () => {
           setDraft(updateHsvaColor(draft, withAlpha ? recentColor : { ...recentColor, a: 255 }));
@@ -417,27 +368,17 @@ export function createColorPicker(options: {
         swatches.push(swatch);
         recentRow.append(swatch.element);
       }
-      recentSection.append(recentLabel, recentRow);
-      paletteColumn.append(recentSection);
+      paletteColumn.append(el("div", "ebi-color-recent", undefined, el("span", undefined, { text: "Recent" }), recentRow));
     }
 
-    const actions = document.createElement("div");
-    actions.className = "ebi-color-actions";
-    const confirm = document.createElement("button");
-    confirm.type = "button";
-    confirm.className = "ebi-color-confirm";
-    confirm.title = "Confirm color";
-    confirm.setAttribute("aria-label", "Confirm color");
-    confirm.innerHTML = CHECK_ICON;
-    actions.append(confirm);
-    paletteColumn.append(actions);
-
-    const body = document.createElement("div");
-    body.className = "ebi-color-dialog-body";
-    const divider = document.createElement("div");
-    divider.className = "ebi-color-divider";
-    body.append(selection, divider, paletteColumn);
-    dialog.append(header, body);
+    const confirm = el("button", "ebi-color-confirm", {
+      type: "button",
+      title: "Confirm color",
+      "aria-label": "Confirm color",
+      html: CHECK_ICON,
+    });
+    paletteColumn.append(el("div", "ebi-color-actions", undefined, confirm));
+    dialog.append(header, el("div", "ebi-color-dialog-body", undefined, selection, el("div", "ebi-color-divider"), paletteColumn));
 
     function renderDraft(syncHex = true) {
       const rgba = hsvaToRgba(draft);

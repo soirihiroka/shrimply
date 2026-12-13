@@ -123,37 +123,6 @@ pub fn interpolation(index: usize) -> Result<Interpolation, String> {
         .ok_or_else(|| "keyframe interpolation is invalid".to_string())
 }
 
-pub fn set_json_keyframes_enabled(
-    timeline: &mut serde_json::Value,
-    time: Time,
-    current: serde_json::Value,
-    enabled: bool,
-) -> Result<bool, String> {
-    let base = timeline
-        .get_mut("base")
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or_else(|| "inspector timeline base is invalid".to_string())?;
-    if base.contains_key("keyframes") == enabled {
-        return Ok(false);
-    }
-    *base = if enabled {
-        serde_json::json!({
-            "keyframes": [{
-                "id": Uuid::new_v4(),
-                "time": time,
-                "value": current,
-                "interpolation_to_next": Interpolation::default(),
-            }]
-        })
-    } else {
-        serde_json::json!({ "const": current })
-    }
-    .as_object()
-    .expect("timeline base must be an object")
-    .clone();
-    Ok(true)
-}
-
 pub fn copy_keyframes<T: TimelineValueType>(
     value: &TimelineValue<T>,
     selected: &[Time],
@@ -372,19 +341,20 @@ pub fn update_keyframes<T: TimelineValueType>(
 }
 
 pub fn sort_json_keyframes(keyframes: &mut [serde_json::Value]) -> Result<(), String> {
-    let mut times = Vec::with_capacity(keyframes.len());
-    for keyframe in keyframes.iter() {
-        let time: Time = keyframe
+    let mut keyed = Vec::with_capacity(keyframes.len());
+    for (i, kf) in keyframes.iter().enumerate() {
+        let time: Time = kf
             .get("time")
             .cloned()
-            .ok_or_else(|| "keyframe time is missing".to_string())
+            .ok_or("keyframe time is missing")
             .and_then(|t| serde_json::from_value(t).map_err(|e| format!("invalid keyframe time: {e}")))?;
-        times.push(time);
+        keyed.push((time, i));
     }
-    keyframes.sort_by_key(|keyframe| {
-        serde_json::from_value::<Time>(keyframe["time"].clone())
-            .expect("validated keyframe time must remain valid")
-    });
+    keyed.sort_by_key(|&(t, _)| t);
+    let snapshot: Vec<_> = keyframes.to_vec();
+    for (slot, (_, i)) in keyframes.iter_mut().zip(keyed) {
+        *slot = snapshot[i].clone();
+    }
     Ok(())
 }
 
@@ -421,26 +391,73 @@ pub fn delete_scalar_keyframe(value: &mut TimelineValue<f32>, time: Time) -> boo
     true
 }
 
-pub fn set_interpolation<T>(
+pub(crate) trait CurveKeyframe<T: TimelineValueType> {
+    fn kf_id(&self) -> Uuid;
+    fn kf_time(&self) -> Time;
+    fn kf_value(&self) -> &T;
+    fn kf_interpolation(&self) -> Interpolation;
+    fn kf_interpolation_mut(&mut self) -> &mut Interpolation;
+}
+
+impl<T: TimelineValueType> CurveKeyframe<T> for TimelineCurveKeyframe<T> {
+    fn kf_id(&self) -> Uuid {
+        self.id
+    }
+    fn kf_time(&self) -> Time {
+        self.time
+    }
+    fn kf_value(&self) -> &T {
+        &self.value
+    }
+    fn kf_interpolation(&self) -> Interpolation {
+        self.interpolation_to_next
+    }
+    fn kf_interpolation_mut(&mut self) -> &mut Interpolation {
+        &mut self.interpolation_to_next
+    }
+}
+
+impl CurveKeyframe<shrimply_project_document::project::PaintDrawing>
+    for shrimply_project_document::project::PaintDrawingKeyframe
+{
+    fn kf_id(&self) -> Uuid {
+        self.id
+    }
+    fn kf_time(&self) -> Time {
+        self.time
+    }
+    fn kf_value(&self) -> &shrimply_project_document::project::PaintDrawing {
+        &self.value
+    }
+    fn kf_interpolation(&self) -> Interpolation {
+        self.interpolation_to_next
+    }
+    fn kf_interpolation_mut(&mut self) -> &mut Interpolation {
+        &mut self.interpolation_to_next
+    }
+}
+
+pub(crate) fn set_interpolation<T>(
     value: &mut TimelineValue<T>,
     owner_id: Uuid,
     interpolation: Interpolation,
 ) -> bool
 where
-    T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>,
+    T: TimelineValueType,
+    T::Keyframe: CurveKeyframe<T>,
 {
     let TimelineBase::Keyframes(keyframes) = &mut value.base else {
         return false;
     };
     let Some(keyframe) = keyframes
         .iter_mut()
-        .find(|keyframe| keyframe.id == owner_id)
+        .find(|keyframe| keyframe.kf_id() == owner_id)
     else {
         return false;
     };
-    if keyframe.interpolation_to_next == interpolation {
+    if keyframe.kf_interpolation() == interpolation {
         return false;
     }
-    keyframe.interpolation_to_next = interpolation;
+    *keyframe.kf_interpolation_mut() = interpolation;
     true
 }

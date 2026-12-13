@@ -89,47 +89,30 @@ impl Expressive {
     /// The baseline Material seed used when no custom color is supplied.
     pub const DEFAULT_SEED: Color<u8> = Color::from_rgb_u32(0x6750a4);
 
-    /// Generate the light or dark role colors from the seed's sRGB channels.
-    pub fn from_seed(seed: Color<u8>, dark: bool) -> Self {
-        Self::roles(seed, dark, true)
-    }
-
     /// Use the chosen accent's hue across the same tonal roles. System
     /// accents already represent a color choice, unlike a wallpaper seed.
     pub fn from_accent(accent: Color<u8>, dark: bool) -> Self {
-        Self::roles(accent, dark, false)
-    }
-
-    fn roles(seed: Color<u8>, dark: bool, rotate: bool) -> Self {
-        let hue =
-            hue([seed.r, seed.g, seed.b].map(|channel| linearize(f64::from(channel) / 255.0)))
-                .rem_euclid(TAU)
-                .to_degrees();
-        let secondary_rotation = [0.0, 21.0, 51.0, 121.0, 151.0, 191.0, 271.0, 321.0, 360.0]
-            .windows(2)
-            .zip([45.0, 95.0, 45.0, 20.0, 45.0, 90.0, 45.0, 45.0])
-            .find_map(|(range, rotation)| (range[0] < hue && hue < range[1]).then_some(rotation))
-            .unwrap_or(0.0);
-        let tone = |light, dim| if dark { dim } else { light };
-        let palette_hue = |rotation: f64| if rotate { hue + rotation } else { hue };
-        let neutral = |value| hct(palette_hue(15.), 8.0, value);
-        let primary = |value| hct(palette_hue(240.), 40.0, value);
-        let secondary = |value| hct(palette_hue(secondary_rotation), 24.0, value);
+        let hue = hue(accent
+            .to_rgb_array()
+            .map(|channel| linearize(f64::from(channel) / 255.0)))
+        .rem_euclid(TAU)
+        .to_degrees();
+        let role = |chroma, light, dim| hct(hue, chroma, if dark { dim } else { light });
 
         Self {
-            surface: neutral(tone(98.0, 6.0)),
-            surface_bright: neutral(tone(98.0, 24.0)),
-            surface_container: neutral(tone(94.0, 12.0)),
-            surface_container_low: neutral(tone(96.0, 10.0)),
-            on_surface: neutral(tone(10.0, 90.0)),
-            on_surface_variant: hct(palette_hue(15.), 12., tone(30., 80.)),
-            outline: hct(palette_hue(15.), 12., tone(50., 60.)),
-            surface_container_highest: neutral(tone(90., 22.)),
-            outline_variant: hct(palette_hue(15.), 12.0, tone(80.0, 30.0)),
-            primary: primary(tone(40.0, 80.0)),
-            on_primary: primary(tone(100.0, 20.0)),
-            secondary_container: secondary(tone(90.0, 30.0)),
-            on_secondary_container: secondary(tone(30.0, 90.0)),
+            surface: role(8.0, 98.0, 6.0),
+            surface_bright: role(8.0, 98.0, 24.0),
+            surface_container: role(8.0, 94.0, 12.0),
+            surface_container_low: role(8.0, 96.0, 10.0),
+            on_surface: role(8.0, 10.0, 90.0),
+            on_surface_variant: role(12.0, 30.0, 80.0),
+            outline: role(12.0, 50.0, 60.0),
+            surface_container_highest: role(8.0, 90.0, 22.0),
+            outline_variant: role(12.0, 80.0, 30.0),
+            primary: role(40.0, 40.0, 80.0),
+            on_primary: role(40.0, 100.0, 20.0),
+            secondary_container: role(24.0, 90.0, 30.0),
+            on_secondary_container: role(24.0, 30.0, 90.0),
         }
     }
 }
@@ -164,10 +147,9 @@ fn hue(rgb: Rgb) -> f64 {
 }
 
 fn luminance_from_tone(tone: f64) -> f64 {
-    let lightness = (tone + 16.0) / 116.0;
     100.0
         * if tone > 8.0 {
-            lightness.powi(3)
+            ((tone + 16.0) / 116.0).powi(3)
         } else {
             tone / (24389.0 / 27.0)
         }
@@ -201,8 +183,7 @@ fn solve_lightness(hue: f64, chroma: f64, y: f64) -> Option<Rgb> {
             * lightness.powf(1.0 / (SURROUND * conditions.background_scale))
             / conditions.brightness_weight;
         let magnitude = 23.0 * (p2 + 0.305) * t / (23.0 * p1 + t * (11.0 * cos + 108.0 * sin));
-        let a = magnitude * cos;
-        let b = magnitude * sin;
+        let (a, b) = (magnitude * cos, magnitude * sin);
         let response = [
             (460.0 * p2 + 451.0 * a + 288.0 * b) / 1403.0,
             (460.0 * p2 - 891.0 * a - 261.0 * b) / 1403.0,
@@ -220,11 +201,7 @@ fn solve_lightness(hue: f64, chroma: f64, y: f64) -> Option<Rgb> {
         .truncate()
         .to_array();
         let actual_y = LUMINANCE.dot(DVec3::from_array(rgb));
-        if actual_y <= 0.0
-            || rgb
-                .into_iter()
-                .any(|value| !value.is_finite() || value < 0.0)
-        {
+        if actual_y <= 0.0 || rgb.into_iter().any(|v| !v.is_finite() || v < 0.0) {
             return None;
         }
         if iteration == 4 || (actual_y - y).abs() < 0.002 {
@@ -261,11 +238,9 @@ fn gamut_boundary(y: f64, target: f64) -> Rgb {
         if !cut || cyclic_order(left_hue, middle_hue, right_hue) {
             cut = true;
             if cyclic_order(left_hue, target, middle_hue) {
-                right = middle;
-                right_hue = middle_hue;
+                (right, right_hue) = (middle, middle_hue);
             } else {
-                left = middle;
-                left_hue = middle_hue;
+                (left, left_hue) = (middle, middle_hue);
             }
         }
     }
@@ -285,12 +260,9 @@ fn gamut_boundary(y: f64, target: f64) -> Rgb {
             let middle = array::from_fn(|i| left[i] + (right[i] - left[i]) * fraction);
             let middle_hue = hue(middle);
             if cyclic_order(left_hue, target, middle_hue) {
-                right = middle;
-                b = plane;
+                (right, b) = (middle, plane);
             } else {
-                left = middle;
-                left_hue = middle_hue;
-                a = plane;
+                (left, left_hue, a) = (middle, middle_hue, plane);
             }
         }
     }

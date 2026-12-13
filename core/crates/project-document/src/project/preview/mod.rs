@@ -25,6 +25,27 @@ use uuid::Uuid;
 use super::{PaintDrawingKeyframe, PaintItem, Project, Time, VisualItem, VisualSource};
 
 pub(super) const SHADOW_CONTROL_COLOR: Color = Color::new(0.86, 0.31, 1.0, 1.0);
+pub(super) const UNIT_SQUARE_CORNERS: [Vec2; 4] = [
+    Vec2::new(-0.5, -0.5),
+    Vec2::new(0.5, -0.5),
+    Vec2::new(0.5, 0.5),
+    Vec2::new(-0.5, 0.5),
+];
+
+pub(super) fn decorated_bounds(
+    bounds: Rect,
+    outline_width: f32,
+    shadow_offset: Vec2,
+    shadow_width: f32,
+    shadow_blur: f32,
+    padding: Vec2,
+) -> Rect {
+    let footprint = shadow_width.max(0.0) + shadow_blur.max(0.0);
+    bounds
+        .expand(outline_width.max(0.0))
+        .union(bounds.expand(footprint).translated(shadow_offset))
+        .union(bounds.outset(padding.max(Vec2::ZERO)))
+}
 
 pub(super) fn target_mut<T: 'static>(
     edits: &mut dyn PreviewEditSink,
@@ -54,6 +75,12 @@ pub(super) fn screen_to_local(
     local.is_finite().then_some(local)
 }
 
+pub(super) fn angle_delta_degrees(center: Vec2, start: Vec2, current: Vec2) -> f32 {
+    let a = start - center;
+    let b = current - center;
+    (b.y.atan2(b.x) - a.y.atan2(a.x)).to_degrees()
+}
+
 pub(super) fn shadow_offset(
     direction_degrees: f32,
     item_rotation_degrees: f32,
@@ -63,69 +90,119 @@ pub(super) fn shadow_offset(
     Vec2::new(angle.cos(), angle.sin()) * distance.max(0.0)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_shadow_control(
-    painter: &PreviewCanvas,
-    map: Mat3,
-    content_bounds: Rect,
-    offset: Vec2,
-    footprint: f32,
-    footprint_color: Color,
-    require_positive_footprint: bool,
-) {
-    let center = map.transform_point2(content_bounds.center());
-    let shadow = map.transform_point2(content_bounds.center() + offset);
-    if !require_positive_footprint || footprint > 0.0 {
-        let pad = Vec2::splat(footprint.max(0.0));
+#[derive(Clone, Copy)]
+pub(super) struct AppearanceControls {
+    pub outline_width: f32,
+    pub shadow_distance: f32,
+    pub shadow_direction_degrees: f32,
+    pub shadow_width: f32,
+    pub shadow_blur: f32,
+    pub distance_editable: bool,
+    pub direction_editable: bool,
+}
+
+impl AppearanceControls {
+    pub(super) fn resolve(
+        outline_width: &TimelineValue<f32>,
+        shadow_distance: &TimelineValue<f32>,
+        shadow_direction_degrees: &TimelineValue<f32>,
+        shadow_width: &TimelineValue<f32>,
+        shadow_blur: &TimelineValue<f32>,
+        builder: &impl PreviewBuilder,
+    ) -> Self {
+        Self {
+            outline_width: builder.resolve(outline_width).max(0.0),
+            shadow_distance: builder.resolve(shadow_distance).max(0.0),
+            shadow_direction_degrees: builder.resolve(shadow_direction_degrees),
+            shadow_width: builder.resolve(shadow_width).max(0.0),
+            shadow_blur: builder.resolve(shadow_blur).max(0.0),
+            distance_editable: editable(shadow_distance),
+            direction_editable: editable(shadow_direction_degrees),
+        }
+    }
+
+    pub(super) fn shadow_offset(&self, rotation_degrees: f32) -> Vec2 {
+        shadow_offset(
+            self.shadow_direction_degrees,
+            rotation_degrees,
+            self.shadow_distance,
+        )
+    }
+
+    pub(super) fn shadow_editable(&self) -> bool {
+        self.distance_editable || self.direction_editable
+    }
+
+    pub(super) fn draw(
+        &self,
+        painter: &PreviewCanvas,
+        map: Mat3,
+        content_bounds: Rect,
+        rotation_degrees: f32,
+        footprint_color: Color,
+        require_positive_footprint: bool,
+    ) {
+        let pad = Vec2::splat(self.outline_width);
         draw_control_rect(
             painter,
             map,
             Rect {
-                min: content_bounds.min + offset - pad,
-                max: content_bounds.max + offset + pad,
+                min: content_bounds.min - pad,
+                max: content_bounds.max + pad,
             },
-            footprint_color,
+            shrimply_preview_provider_nori::selection_color(),
         );
+        let offset = self.shadow_offset(rotation_degrees);
+        let footprint = self.shadow_width + self.shadow_blur;
+        let center = map.transform_point2(content_bounds.center());
+        let shadow = map.transform_point2(content_bounds.center() + offset);
+        if !require_positive_footprint || footprint > 0.0 {
+            let pad = Vec2::splat(footprint.max(0.0));
+            draw_control_rect(
+                painter,
+                map,
+                Rect {
+                    min: content_bounds.min + offset - pad,
+                    max: content_bounds.max + offset + pad,
+                },
+                footprint_color,
+            );
+        }
+        draw_control_line(painter, center, shadow, SHADOW_CONTROL_COLOR);
+        draw_keypoint(painter, shadow, SHADOW_CONTROL_COLOR);
     }
-    draw_control_line(painter, center, shadow, SHADOW_CONTROL_COLOR);
-    draw_keypoint(painter, shadow, SHADOW_CONTROL_COLOR);
-}
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply_shadow_drag(
-    offset: Vec2,
-    item_rotation_degrees: f32,
-    distance_editable: bool,
-    direction_editable: bool,
-    distance_prop: &mut TimelineValue<f32>,
-    direction_prop: &mut TimelineValue<f32>,
-    distance_state: &mut f32,
-    direction_state: &mut f32,
-    time: Time,
-    require_nonzero: bool,
-) -> bool {
-    let nonzero = offset.length_squared() > f32::EPSILON;
-    if require_nonzero && !nonzero {
-        return false;
-    }
-    let distance = offset.length();
-    let direction =
-        nonzero.then(|| offset.y.atan2(offset.x).to_degrees() + item_rotation_degrees);
-    let d_changed = distance_editable && set_scalar(distance_prop, time, distance);
-    let r_changed = direction_editable
-        && direction.is_some_and(|dir| set_scalar(direction_prop, time, dir));
-    let changed = d_changed | r_changed;
-    if changed || require_nonzero {
-        if distance_editable {
-            *distance_state = distance;
+    pub(super) fn drag_shadow(
+        &mut self,
+        offset: Vec2,
+        rotation_degrees: f32,
+        distance_prop: &mut TimelineValue<f32>,
+        direction_prop: &mut TimelineValue<f32>,
+        time: Time,
+        require_nonzero: bool,
+    ) -> bool {
+        let nonzero = offset.length_squared() > f32::EPSILON;
+        if require_nonzero && !nonzero {
+            return false;
         }
-        if direction_editable
-            && let Some(dir) = direction
-        {
-            *direction_state = dir;
+        let distance = offset.length();
+        let direction = nonzero.then(|| offset.y.atan2(offset.x).to_degrees() + rotation_degrees);
+        let d_changed = self.distance_editable && set_value(distance_prop, time, distance);
+        let r_changed = self.direction_editable
+            && direction.is_some_and(|dir| set_value(direction_prop, time, dir));
+        let changed = d_changed | r_changed;
+        if changed || require_nonzero {
+            if self.distance_editable {
+                self.shadow_distance = distance;
+            }
+            if self.direction_editable
+                && let Some(dir) = direction
+            {
+                self.shadow_direction_degrees = dir;
+            }
         }
+        changed
     }
-    changed
 }
 
 pub(super) fn edit_outcome(changed: bool, committed: bool) -> PreviewEditOutcome {
@@ -140,6 +217,7 @@ pub(super) fn edit_outcome(changed: bool, committed: bool) -> PreviewEditOutcome
 }
 
 pub(super) trait DragPreview {
+    fn draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext);
     fn hover(
         &mut self,
         point: Vec2,
@@ -171,51 +249,58 @@ pub(super) trait DragPreview {
     fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse;
 }
 
-pub(super) fn dispatch_pointer<P: DragPreview>(
-    handler: &mut P,
-    event: PointerEvent<'_>,
-    context: &dyn PreviewContext,
-    edits: &mut dyn PreviewEditSink,
-) -> PreviewResponse {
-    match event {
-        PointerEvent::Hover(input) => {
-            let (cursor, redraw) =
-                handler.hover(input.sample.position, input.modifiers, context);
-            PreviewResponse {
-                handled: cursor.is_some(),
-                redraw,
-                cursor: cursor.map_or(CursorUpdate::Clear, CursorUpdate::Set),
-                edit: PreviewEditOutcome::UNCHANGED,
+pub(super) struct DragProvider<P>(pub(super) P);
+
+impl<P: DragPreview> PreviewProvider for DragProvider<P> {
+    fn on_draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
+        self.0.draw(painter, context);
+    }
+
+    fn on_pointer(
+        &mut self,
+        event: PointerEvent<'_>,
+        context: &dyn PreviewContext,
+        edits: &mut dyn PreviewEditSink,
+    ) -> PreviewResponse {
+        match event {
+            PointerEvent::Hover(input) => {
+                let (cursor, redraw) = self.0.hover(input.sample.position, input.modifiers, context);
+                PreviewResponse {
+                    handled: cursor.is_some(),
+                    redraw,
+                    cursor: cursor.map_or(CursorUpdate::Clear, CursorUpdate::Set),
+                    edit: PreviewEditOutcome::UNCHANGED,
+                }
             }
-        }
-        PointerEvent::Leave => handler.leave().unwrap_or(PreviewResponse::IGNORED),
-        PointerEvent::Begin(input) => {
-            let Some((cursor, redraw)) = handler.begin(
-                input.sample.position,
-                input.button,
-                input.modifiers,
-                context,
-                edits,
-            ) else {
-                return PreviewResponse::IGNORED;
-            };
-            PreviewResponse {
-                handled: true,
-                redraw,
-                cursor: CursorUpdate::Set(cursor),
-                edit: PreviewEditOutcome::UNCHANGED,
+            PointerEvent::Leave => self.0.leave().unwrap_or(PreviewResponse::IGNORED),
+            PointerEvent::Begin(input) => {
+                let Some((cursor, redraw)) = self.0.begin(
+                    input.sample.position,
+                    input.button,
+                    input.modifiers,
+                    context,
+                    edits,
+                ) else {
+                    return PreviewResponse::IGNORED;
+                };
+                PreviewResponse {
+                    handled: true,
+                    redraw,
+                    cursor: CursorUpdate::Set(cursor),
+                    edit: PreviewEditOutcome::UNCHANGED,
+                }
             }
+            PointerEvent::Samples { input, samples } => {
+                let point = samples
+                    .last()
+                    .map_or(input.sample.position, |sample| sample.position);
+                let changed = self.0.drag(point, input.modifiers, context, edits);
+                PreviewResponse::edited(edit_outcome(changed, false))
+            }
+            PointerEvent::End(input) => self.0.end(input.sample.position, context),
+            PointerEvent::Cancel => self.0.cancel(edits),
+            _ => PreviewResponse::IGNORED,
         }
-        PointerEvent::Samples { input, samples } => {
-            let point = samples
-                .last()
-                .map_or(input.sample.position, |sample| sample.position);
-            let changed = handler.drag(point, input.modifiers, context, edits);
-            PreviewResponse::edited(edit_outcome(changed, false))
-        }
-        PointerEvent::End(input) => handler.end(input.sample.position, context),
-        PointerEvent::Cancel => handler.cancel(edits),
-        _ => PreviewResponse::IGNORED,
     }
 }
 
@@ -226,43 +311,71 @@ pub(super) fn editable<T: TimelineValueType>(value: &TimelineValue<T>) -> bool {
         .is_some_and(|expression| expression.enabled)
 }
 
-pub(super) fn set_scalar(value: &mut TimelineValue<f32>, time: Time, next: f32) -> bool {
-    editable(value)
-        && next.is_finite()
-        && set_curve(value, time, next, |l, r| (l - r).abs() <= f32::EPSILON)
+pub(super) fn finish_drag_response(
+    changed: bool,
+    committed: bool,
+    redraw: bool,
+) -> PreviewResponse {
+    PreviewResponse {
+        handled: true,
+        redraw,
+        cursor: CursorUpdate::Clear,
+        edit: edit_outcome(changed, committed),
+    }
 }
 
-pub(super) fn set_vec2(value: &mut TimelineValue<Vec2>, time: Time, next: Vec2) -> bool {
-    editable(value)
-        && next.is_finite()
-        && set_curve(value, time, next, |l, r| l.distance_squared(*r) <= f32::EPSILON)
+pub(super) trait EditableCurveValue:
+    TimelineValueType<Keyframe = TimelineCurveKeyframe<Self>>
+{
+    fn is_finite_value(&self) -> bool;
+    fn approx_equal(&self, other: &Self) -> bool;
 }
 
-pub(super) fn set_vec3(value: &mut TimelineValue<Vec3>, time: Time, next: Vec3) -> bool {
-    editable(value)
-        && next.is_finite()
-        && set_curve(value, time, next, |l, r| l.distance_squared(*r) <= f32::EPSILON)
+impl EditableCurveValue for f32 {
+    fn is_finite_value(&self) -> bool {
+        self.is_finite()
+    }
+    fn approx_equal(&self, other: &Self) -> bool {
+        (self - other).abs() <= f32::EPSILON
+    }
 }
 
-fn set_curve<T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>>(
+impl EditableCurveValue for Vec2 {
+    fn is_finite_value(&self) -> bool {
+        self.is_finite()
+    }
+    fn approx_equal(&self, other: &Self) -> bool {
+        self.distance_squared(*other) <= f32::EPSILON
+    }
+}
+
+impl EditableCurveValue for Vec3 {
+    fn is_finite_value(&self) -> bool {
+        self.is_finite()
+    }
+    fn approx_equal(&self, other: &Self) -> bool {
+        self.distance_squared(*other) <= f32::EPSILON
+    }
+}
+
+pub(super) fn set_value<T: EditableCurveValue>(
     value: &mut TimelineValue<T>,
     time: Time,
     next: T,
-    equal: impl Fn(&T, &T) -> bool,
 ) -> bool {
+    if !editable(value) || !next.is_finite_value() {
+        return false;
+    }
     match &mut value.base {
         TimelineBase::Const(current) => {
-            if equal(current, &next) {
+            if current.approx_equal(&next) {
                 return false;
             }
             *current = next;
         }
         TimelineBase::Keyframes(keyframes) => {
-            if let Some(keyframe) = keyframes
-                .iter_mut()
-                .find(|keyframe| keyframe.time.approx_eq(time))
-            {
-                if keyframe.time == time && equal(&keyframe.value, &next) {
+            if let Some(keyframe) = keyframes.iter_mut().find(|k| k.time.approx_eq(time)) {
+                if keyframe.time == time && keyframe.value.approx_equal(&next) {
                     return false;
                 }
                 keyframe.time = time;
@@ -275,14 +388,13 @@ fn set_curve<T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>>(
                     interpolation_to_next: Default::default(),
                 });
             }
-            keyframes.sort_by_key(|keyframe| keyframe.time);
+            keyframes.sort_by_key(|k| k.time);
         }
     }
     true
 }
 
 mod alpha_mask;
-mod math;
 mod scene_3d;
 mod shape;
 mod text;
@@ -439,6 +551,17 @@ fn resolved_paint_modifiers(
     (path_offsets, shaky_paths, canvas_operations)
 }
 
+fn paint_preview_render(item: &VisualItem, builder: &impl PreviewBuilder) -> PaintPreviewRender {
+    let (path_offsets, shaky_paths, canvas_operations) = resolved_paint_modifiers(item, builder);
+    PaintPreviewRender {
+        path_offsets,
+        shaky_paths,
+        canvas_operations,
+        opacity: builder.resolve(&item.compositing.opacity).clamp(0.0, 1.0),
+        blend_mode: builder.resolve(&item.compositing.blend_mode),
+    }
+}
+
 fn paint_onion_frame(
     item: &VisualItem,
     paint: &PaintItem,
@@ -450,18 +573,11 @@ fn paint_onion_frame(
         time: keyframe.time(),
     };
     let geometry = item.preview_geometry(&builder)?;
-    let (path_offsets, shaky_paths, canvas_operations) = resolved_paint_modifiers(item, &builder);
     Some(resolve_onion_frame(
         paint,
         keyframe.value().clone(),
         geometry,
-        PaintPreviewRender {
-            path_offsets,
-            shaky_paths,
-            canvas_operations,
-            opacity: builder.resolve(&item.compositing.opacity).clamp(0.0, 1.0),
-            blend_mode: builder.resolve(&item.compositing.blend_mode),
-        },
+        paint_preview_render(item, &builder),
         &builder,
     ))
 }
@@ -541,18 +657,14 @@ impl VisualItem {
                 (_, ITEM_PREVIEW_FACET) => {
                     Some(visual_item::provider(self, target, geometry, builder))
                 }
-                (VisualSource::Shape(shape), SHAPE_CONTENT_PREVIEW_FACET) => {
-                    Some(shape::provider(shape, target, geometry, builder))
-                }
-                (VisualSource::Shape(shape), SHAPE_APPEARANCE_PREVIEW_FACET) => {
-                    Some(shape::provider(shape, target, geometry, builder))
-                }
+                (
+                    VisualSource::Shape(shape),
+                    SHAPE_CONTENT_PREVIEW_FACET | SHAPE_APPEARANCE_PREVIEW_FACET,
+                ) => Some(shape::provider(shape, target, geometry, builder)),
                 (VisualSource::Text(text), TEXT_APPEARANCE_PREVIEW_FACET) => {
                     Some(text::provider(text, target, geometry, builder))
                 }
                 (VisualSource::Paint(paint), PAINT_PREVIEW_FACET) => {
-                    let (path_offsets, shaky_paths, canvas_operations) =
-                        resolved_paint_modifiers(self, builder);
                     let onion_frames = match &paint.drawing.base {
                         TimelineBase::Const(_) => [None, None],
                         TimelineBase::Keyframes(keyframes) => {
@@ -576,13 +688,7 @@ impl VisualItem {
                     };
                     Some(paint_preview_provider(
                         paint,
-                        PaintPreviewRender {
-                            path_offsets,
-                            shaky_paths,
-                            canvas_operations,
-                            opacity: builder.resolve(&self.compositing.opacity).clamp(0.0, 1.0),
-                            blend_mode: builder.resolve(&self.compositing.blend_mode),
-                        },
+                        paint_preview_render(self, builder),
                         onion_frames,
                         target,
                         builder,

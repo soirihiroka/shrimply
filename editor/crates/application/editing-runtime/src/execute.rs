@@ -48,8 +48,7 @@ pub(super) async fn call(
         if remote.is_none() {
             return Err("Version history requires a shared project".into());
         }
-        let path = shrimply_project_document::project::active_project_path();
-        return super::project_history::execute(path, call, canceled).await;
+        return project_history::execute(document::active_project_path(), call, canceled).await;
     }
     if call.dry_run {
         return preview::dry_run(&call, &snapshot(project, player, selection)?);
@@ -57,16 +56,11 @@ pub(super) async fn call(
     if preview::is_snapshot_query(&call.name) {
         let snapshot = snapshot(project, player, selection)?;
         if call.name == "get_clip_info" {
-            let (sender, receiver) = async_channel::bounded(1);
-            thread::Builder::new()
-                .name("shrimply-clip-metadata".into())
-                .spawn(move || {
-                    let result = preview::query_call(&call.name, call.arguments, &snapshot)
-                        .and_then(|value| preview::with_state(value, &snapshot.project, "saved"));
-                    let _ = sender.send_blocking(result);
-                })
-                .map_err(|error| error.to_string())?;
-            return receiver.recv().await.map_err(|error| error.to_string())?;
+            return run_blocking("clip metadata", move || {
+                preview::query_call(&call.name, call.arguments, &snapshot)
+                    .and_then(|value| preview::with_state(value, &snapshot.project, "saved"))
+            })
+            .await;
         }
         return preview::query_call(&call.name, call.arguments, &snapshot);
     }
@@ -92,32 +86,23 @@ pub(super) async fn call(
     }
     macro_rules! decode {
         ($type:ty) => {
-            serde_json::from_value::<$type>(call.arguments).map_err(|error| error.to_string())?
+            serde_json::from_value::<$type>(call.arguments).map_err(text)?
         };
     }
     let query_revision = definition
         .read_only
         .then(|| content_revision(&project.borrow()))
         .transpose()?;
-    let result = match call.name.as_str() {
+    let mut result = match call.name.as_str() {
         "player_performance" => Ok(peers.borrow_mut().performance()),
-        "get_ebi_clip" => {
-            super::ebi::get_ebi_clip(project, decode!(GetEbiClipRequest), canceled).await
-        }
+        "get_ebi_clip" => ebi::get_ebi_clip(project, decode!(GetEbiClipRequest), canceled).await,
         "set_ebi_clip" => {
-            super::ebi::set_ebi_clip(
-                project,
-                player,
-                selection,
-                remote,
-                decode!(SetEbiClipRequest),
-                canceled,
-            )
-            .await
+            ebi::set_ebi_clip(project, player, selection, remote, decode!(SetEbiClipRequest), canceled)
+                .await
         }
         "check_project_ebi" => {
             let request = decode!(ProjectFileRequest);
-            super::ebi::check_project_file(
+            ebi::check_project_file(
                 project,
                 request.path,
                 preferences::snapshot(preferences).default_visual_duration,
@@ -125,15 +110,17 @@ pub(super) async fn call(
             )
             .await
         }
-        "get_manim_clip" => get_manim_clip(project, decode!(GetManimClipRequest), canceled).await,
+        "get_manim_clip" => manim::get_manim_clip(project, decode!(GetManimClipRequest), canceled).await,
         "set_manim_clip" => {
-            set_manim_clip(project, player, decode!(SetManimClipRequest), canceled).await
+            manim::set_manim_clip(project, player, decode!(SetManimClipRequest), canceled).await
         }
-        "reload_manim_source" => reload_manim_source(project, decode!(ReloadManimSourceRequest)),
-        "list_tts_models" => list_tts_models(preferences, canceled).await,
-        "list_stt_models" => list_stt_models(preferences, canceled).await,
+        "reload_manim_source" => {
+            manim::reload_manim_source(project, decode!(ReloadManimSourceRequest))
+        }
+        "list_tts_models" => speech::list_tts_models(preferences, canceled).await,
+        "list_stt_models" => speech::list_stt_models(preferences, canceled).await,
         "transcribe_audio" => {
-            transcribe_audio(
+            speech::transcribe_audio(
                 project,
                 player,
                 selection,
@@ -145,7 +132,7 @@ pub(super) async fn call(
             .await
         }
         "generate_tts" => {
-            generate_tts(
+            speech::generate_tts(
                 project,
                 player,
                 selection,
@@ -156,9 +143,9 @@ pub(super) async fn call(
             )
             .await
         }
-        "view_frame" => view_frame(project, decode!(ViewFrameRequest).frame, canceled).await,
+        "view_frame" => frames::view_frame(project, decode!(ViewFrameRequest).frame, canceled).await,
         "analyze_transparent_fill" => {
-            analyze_transparent_fill(
+            frames::analyze_transparent_fill(
                 project,
                 player,
                 decode!(AnalyzeTransparentFillRequest),
@@ -175,33 +162,30 @@ pub(super) async fn call(
             {
                 let mut current = project.borrow_mut();
                 current.cursor_position = Some(position);
-                shrimply_project_document::project::save_view_state(&current);
+                document::save_view_state(&current);
             }
-            shrimply_project_document::project::save()?;
-            serde_json::to_value(shrimply_editing_api::query::frame_time(frame, fps)?)
-                .map_err(|error| error.to_string())
+            document::save()?;
+            to_json(&shrimply_editing_api::query::frame_time(frame, fps)?)
         }
         "project_save" => {
-            shrimply_project_document::project::save()?;
+            document::save()?;
             Ok(json!({"saved":true}))
         }
         "project_close" => {
-            shrimply_project_document::project::save()?;
+            document::save()?;
             Ok(json!({"saved":true,"closing":true}))
         }
         "history_undo" | "history_redo" => {
             if canceled.load(Ordering::Acquire) {
                 return Err("request was canceled before history commit".into());
             }
-            use shrimply_project_document::project as document;
-
             let redo = call.name == "history_redo";
             let captured = EditorSelection::capture(selection, &project.borrow());
             let changed = if let Some(remote) = remote {
                 if let Some(mut candidate) = document::history_destination(redo) {
                     let before = project.borrow().clone();
                     candidate.copy_view_state_from(&before);
-                    let (candidate, _) = super::remote::Session::publish(
+                    let (candidate, _) = remote::Session::publish(
                         remote,
                         before,
                         candidate,
@@ -223,34 +207,19 @@ pub(super) async fn call(
                 document::change_history_saved(&mut project.borrow_mut(), redo)?
             };
             if changed {
-                let project = project.borrow();
-                captured.reconcile(&project).restore(selection, &project);
-                player_state::refresh_project(
-                    player,
-                    ProjectChange {
-                        duration: Some(project.duration()),
-                        frame_rate: Some(project.fps),
-                        audio: true,
-                        video: true,
-                        captions: true,
-                        inspector: true,
-                        audio_beats: true,
-                        audio_waveforms: true,
-                        live_preview: true,
-                        ..Default::default()
-                    },
-                );
+                let current = project.borrow();
+                captured.reconcile(&current).restore(selection, &current);
+                player_state::refresh_project(player, full_project_change(&current));
             }
-            Ok(
-                json!({"changed":changed,"can_undo":shrimply_project_document::project::can_undo(),"can_redo":shrimply_project_document::project::can_redo()}),
-            )
+            Ok(json!({
+                "changed": changed,
+                "can_undo": document::can_undo(),
+                "can_redo": document::can_redo(),
+            }))
         }
-        "get_version" => {
-            serde_json::to_value(BuildVersion::current()).map_err(|error| error.to_string())
-        }
+        "get_version" => to_json(&BuildVersion::current()),
         _ => Err(format!("{} is a CLI lifecycle command", call.name)),
     }?;
-    let mut result = result;
     if let Some(revision) = query_revision
         && let Some(object) = result.as_object_mut()
     {

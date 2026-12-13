@@ -1,8 +1,8 @@
 use crate::{InspectorController, InspectorRuntime, InspectorTarget, section::ControlKind};
 use shrimply_project_document::project::Time;
 use shrimply_property_model::timeline_value::{
-    Interpolation, TimelineBase, TimelineCurveKeyframe, TimelineKeyframe, TimelineStep,
-    TimelineValue, TimelineValueType,
+    Interpolation, TimelineBase, TimelineCurveKeyframe, TimelineStep, TimelineValue,
+    TimelineValueType,
 };
 
 pub use shrimply_keyframe_graph_nori::*;
@@ -133,8 +133,10 @@ pub(crate) fn speed_graph<T>(
     distance: impl Fn(&T, &T) -> f64,
 ) -> Option<ScalarGraph>
 where
-    T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>,
+    T: TimelineValueType,
+    T::Keyframe: crate::keyframe_model::CurveKeyframe<T>,
 {
+    use crate::keyframe_model::CurveKeyframe;
     let TimelineBase::Keyframes(keyframes) = &timeline.base else {
         return None;
     };
@@ -143,23 +145,23 @@ where
         keyframes
             .iter()
             .map(|k| GraphPoint {
-                time: k.time,
+                time: k.kf_time(),
                 value: 0.0,
             })
             .collect(),
         keyframes
             .windows(2)
             .filter_map(|p| {
-                let seconds = p[1].time.signed_sub(p[0].time).as_secs_f64();
+                let seconds = p[1].kf_time().signed_sub(p[0].kf_time()).as_secs_f64();
                 (seconds > f64::EPSILON).then(|| {
-                    let speed = distance(&p[0].value, &p[1].value) / seconds;
+                    let speed = distance(p[0].kf_value(), p[1].kf_value()) / seconds;
                     GraphSegment {
-                        owner_id: p[0].id,
-                        start: p[0].time,
-                        end: p[1].time,
+                        owner_id: p[0].kf_id(),
+                        start: p[0].kf_time(),
+                        end: p[1].kf_time(),
                         start_value: speed,
                         end_value: speed,
-                        interpolation: interpolation_index(p[0].interpolation_to_next),
+                        interpolation: interpolation_index(p[0].kf_interpolation()),
                     }
                 })
             })
@@ -179,10 +181,10 @@ pub(crate) fn step_graph<T: TimelineStep>(
         keyframes
             .iter()
             .map(|k| GraphPoint {
-                time: k.time(),
+                time: k.time,
                 value: T::variants()
                     .iter()
-                    .position(|v| v.value == *k.value())
+                    .position(|v| v.value == k.value)
                     .expect("timeline step value must be one of its declared variants")
                     as f64,
             })

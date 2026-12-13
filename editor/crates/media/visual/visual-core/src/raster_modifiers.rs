@@ -330,18 +330,23 @@ fn operation(
     };
     Ok(Some(match effect {
         RasterModifierEffect::Cache(_) => Operation::RasterBoundary,
-        RasterModifierEffect::CornerPin(effect) => {
-            Operation::Pixel(crate::modifiers::corner_pin(effect, e.evaluation, e.expressions)?)
-        }
+        RasterModifierEffect::CornerPin(effect) => Operation::Pixel(crate::modifiers::corner_pin(
+            effect,
+            e.evaluation,
+            e.expressions,
+        )?),
         RasterModifierEffect::Transform(effect) => Operation::Transform(
             crate::vector_modifiers::transform(effect, e.evaluation, e.expressions).composed(),
         ),
-        RasterModifierEffect::Opacity(effect) => {
-            Operation::Opacity(crate::vector_modifiers::opacity(effect, e.evaluation, e.expressions))
-        }
-        RasterModifierEffect::Sampling(effect) => {
-            Operation::Sampling(sampling(effect, e.evaluation, e.expressions, content_accurate))
-        }
+        RasterModifierEffect::Opacity(effect) => Operation::Opacity(
+            crate::vector_modifiers::opacity(effect, e.evaluation, e.expressions),
+        ),
+        RasterModifierEffect::Sampling(effect) => Operation::Sampling(sampling(
+            effect,
+            e.evaluation,
+            e.expressions,
+            content_accurate,
+        )),
         RasterModifierEffect::TextureBounds(effect) => {
             use shrimply_property_model::TextureAddressMode as Src;
             use shrimply_render_core::TextureAddressMode as Dst;

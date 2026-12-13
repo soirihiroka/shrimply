@@ -521,34 +521,45 @@ impl Importer<'_> {
     }
 
     fn apply_fade(&self, item: &mut Item, side: TransitionSide, length: Time) {
+        fn pick<'a, T>(
+            side: TransitionSide,
+            intro: &'a mut Option<T>,
+            outro: &'a mut Option<T>,
+            duration: fn(&T) -> Time,
+        ) -> (&'a mut Option<T>, Option<Time>) {
+            match side {
+                TransitionSide::Intro => (intro, outro.as_ref().map(duration)),
+                TransitionSide::Outro => (outro, intro.as_ref().map(duration)),
+            }
+        }
         let clamped = |start: Time, end: Time, opposite: Option<Time>| {
             let room = end
                 .saturating_sub(start)
                 .saturating_sub(opposite.unwrap_or(Time::ZERO));
-            let length = length.min(room);
-            (length > Time::ZERO).then_some(length)
+            let len = length.min(room);
+            (len > Time::ZERO).then_some(len)
         };
         match item {
             Item::Video(item) => {
-                let (slot, opposite) = match side {
-                    TransitionSide::Intro => (&mut item.transitions.intro, &item.transitions.outro),
-                    TransitionSide::Outro => (&mut item.transitions.outro, &item.transitions.intro),
-                };
-                if let Some(length) =
-                    clamped(item.start, item.end, opposite.as_ref().map(|f| f.duration))
-                {
-                    *slot = Some(VisualTransition::new(side, length, self.canvas_size));
+                let (slot, opp) = pick(
+                    side,
+                    &mut item.transitions.intro,
+                    &mut item.transitions.outro,
+                    |f| f.duration,
+                );
+                if let Some(len) = clamped(item.start, item.end, opp) {
+                    *slot = Some(VisualTransition::new(side, len, self.canvas_size));
                 }
             }
             Item::Audio(item) => {
-                let (slot, opposite) = match side {
-                    TransitionSide::Intro => (&mut item.transitions.intro, &item.transitions.outro),
-                    TransitionSide::Outro => (&mut item.transitions.outro, &item.transitions.intro),
-                };
-                if let Some(length) =
-                    clamped(item.start, item.end, opposite.as_ref().map(|f| f.duration))
-                {
-                    *slot = Some(AudioTransition::new(side, length));
+                let (slot, opp) = pick(
+                    side,
+                    &mut item.transitions.intro,
+                    &mut item.transitions.outro,
+                    |f| f.duration,
+                );
+                if let Some(len) = clamped(item.start, item.end, opp) {
+                    *slot = Some(AudioTransition::new(side, len));
                 }
             }
         }

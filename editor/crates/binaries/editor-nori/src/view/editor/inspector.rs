@@ -3,9 +3,10 @@ use super::*;
 use crate::app::property;
 use nori_ui::{Expander, Switch};
 use shrimply_framegraph_nori::view::{FrameGraph, plot_bounds};
-use shrimply_inspector_core::InspectorControl;
-use shrimply_inspector_ffi::control::TimelineToggle;
-use shrimply_inspector_ffi::{HeaderCommand, InspectorDocument, InspectorItem};
+use shrimply_inspector_core::{
+    CategoryIcon, HeaderCommand, InspectorControl, InspectorDocument, InspectorItem,
+    control::{self as inspector_control, TimelineToggle},
+};
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Header {
@@ -209,7 +210,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             } else if doc
                 .categories
                 .get(category)
-                .is_some_and(|tab| tab.icon == shrimply_inspector_ffi::CategoryIcon::Code)
+                .is_some_and(|tab| tab.icon == CategoryIcon::Code)
             {
                 ctx.inspector_scroll.set_extent(0., 0.);
                 editor.code.draw(ui, bounds);
@@ -351,11 +352,11 @@ fn document(
     let Some(category) = doc.categories.get(category) else {
         return;
     };
-    if category.icon == shrimply_inspector_ffi::CategoryIcon::Performance {
+    if category.icon == CategoryIcon::Performance {
         performance(ui, ctx, bounds);
         return;
     }
-    if category.icon == shrimply_inspector_ffi::CategoryIcon::Preview
+    if category.icon == CategoryIcon::Preview
         && let Some(data) = &doc.ebi
     {
         inspect(ui, ctx, &doc.target, data, bounds);
@@ -608,7 +609,7 @@ fn measure_control<'a>(
             .max(BUTTON)
     } else if kind == ControlKind::FontFamilies {
         (BUTTON + 2.) * state.families[&i].len().max(1) as f32 + BUTTON
-    } else if shrimply_inspector_ffi::control::stacked_editor(control) {
+    } else if inspector_control::stacked_editor(control) {
         BUTTON
             + match kind {
                 ControlKind::LayeredDrawing => FontId::body().line_height().ceil(),
@@ -857,7 +858,7 @@ fn draw_value(
         );
         row.min.y = row.bottom() - BUTTON;
     }
-    let stacked = shrimply_inspector_ffi::control::stacked_editor(control);
+    let stacked = inspector_control::stacked_editor(control);
     let mut body = row;
     if stacked {
         row.max.y = row.top() + BUTTON;
@@ -990,7 +991,7 @@ fn draw_value(
             }
             return;
         }
-        let model = shrimply_inspector_ffi::control::action(control);
+        let model = inspector_control::action(control);
         let label = shrimply_i18n::text(model.label);
         use shrimply_inspector_core::ActionButtonStyle;
         let style = match control.action_style {

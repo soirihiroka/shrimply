@@ -4,8 +4,8 @@ use shrimply_editing_api::protocol::SessionMesh;
 use shrimply_project_document::project::AssetOrigin;
 use shrimply_project_protocol::{LiveRecordingRequest, MeshHostDevices};
 use shrimply_project_service::{
-    MediaCache, Presence, ProjectClient, RequestError, ServerVersion, SharedWorkspace,
-    SyncRequest as ServerSyncRequest, SyncResponse,
+    MediaCache, Presence, ProjectClient, ProjectVersion, RequestError, ServerVersion,
+    SharedWorkspace, SyncRequest as ServerSyncRequest, SyncResponse,
 };
 
 use super::*;
@@ -42,15 +42,9 @@ pub(super) struct Session {
 
 struct SyncWorker {
     send: async_channel::Sender<SyncRequest>,
-    receive: async_channel::Receiver<SyncResult>,
+    receive: async_channel::Receiver<(Option<ServerVersion>, Option<String>, Result<SyncResponse, String>)>,
     inventory: mpsc::SyncSender<(Instant, MeshHostDevices)>,
 }
-
-type SyncResult = (
-    Option<ServerVersion>,
-    Option<String>,
-    Result<SyncResponse, String>,
-);
 
 struct SyncRequest {
     revision: u64,
@@ -101,11 +95,8 @@ impl SyncWorker {
             }) = incoming.recv_blocking()
             {
                 let deadline = Instant::now() + RECORDING_REQUEST_TIMEOUT;
-                pending_recordings.extend(
-                    recording_requests
-                        .into_iter()
-                        .map(|request| (deadline, request)),
-                );
+                pending_recordings
+                    .extend(recording_requests.into_iter().map(|r| (deadline, r)));
                 let mut warning = None;
                 let mut result = client
                     .sync(
@@ -116,7 +107,7 @@ impl SyncWorker {
                             participants: presence,
                         },
                     )
-                    .map_err(|error| error.to_string())
+                    .map_err(text)
                     .and_then(|mut update| {
                         if let Some(version) = &mut update.version {
                             workspace.bind_media(
@@ -128,32 +119,29 @@ impl SyncWorker {
                         Ok(update)
                     });
                 pending_recordings.retain(|(until, request)| {
-                    let response = if !matches!(request, LiveRecordingRequest::Finish(_))
+                    if !matches!(request, LiveRecordingRequest::Finish(_))
                         && Instant::now() >= *until
                     {
                         warning.get_or_insert_with(|| {
                             "Recording request expired while synchronizing the project.".into()
                         });
                         return false;
-                    } else {
-                        match request {
-                            LiveRecordingRequest::Start(_) if result.is_err() => return true,
-                            LiveRecordingRequest::Start(recording) => client
-                                .start_coordinated_recording(project_id, recording)
-                                .map(|_| ()),
-                            LiveRecordingRequest::Stop(id) | LiveRecordingRequest::Finish(id) => {
-                                client.stop_coordinated_recording(
-                                    project_id,
-                                    *id,
-                                    matches!(request, LiveRecordingRequest::Finish(_)),
-                                )
-                            }
+                    }
+                    let response = match request {
+                        LiveRecordingRequest::Start(_) if result.is_err() => return true,
+                        LiveRecordingRequest::Start(rec) => {
+                            client.start_coordinated_recording(project_id, rec).map(|_| ())
                         }
+                        LiveRecordingRequest::Stop(id) | LiveRecordingRequest::Finish(id) => client
+                            .stop_coordinated_recording(
+                                project_id,
+                                *id,
+                                matches!(request, LiveRecordingRequest::Finish(_)),
+                            ),
                     };
                     match response {
                         Ok(()) => false,
-                        Err(error @ RequestError::Rejected { .. })
-                        | Err(error @ RequestError::Rpc(_))
+                        Err(error @ (RequestError::Rejected { .. } | RequestError::Rpc(_)))
                             if matches!(request, LiveRecordingRequest::Start(_)) =>
                         {
                             warning.get_or_insert_with(|| error.to_string());
@@ -169,9 +157,8 @@ impl SyncWorker {
                 let mut version = result
                     .as_mut()
                     .ok()
-                    .and_then(|update| update.server_version.take());
+                    .and_then(|u| u.server_version.take());
                 if version.is_none() && Instant::now() >= next_version_probe {
-                    // Also cover older servers and servers that reject the sync protocol.
                     version = client.version().ok();
                     next_version_probe = Instant::now() + VERSION_PROBE_INTERVAL;
                 }
@@ -205,7 +192,7 @@ impl OpenProject {
         let version = workspace.get(&client)?;
         let mut project = Arc::unwrap_or_clone(version.project);
         workspace.bind_media(&mut project, &client, &cache)?;
-        shrimply_project_document::project::restore_editor_view(path, &mut project);
+        document::restore_editor_view(path, &mut project);
         Ok(Some((
             Self {
                 workspace,
@@ -271,19 +258,18 @@ impl Session {
         canceled: Arc<AtomicBool>,
     ) -> Result<(Project, MediaRewrites), String> {
         let (workspace, client, cache, revision) = {
-            let mut session = session.borrow_mut();
-            session.publishing = true;
+            let mut s = session.borrow_mut();
+            s.publishing = true;
             (
-                session.workspace.clone(),
-                session.media_client.clone(),
-                session.media_cache.clone(),
-                session.revision,
+                s.workspace.clone(),
+                s.media_client.clone(),
+                s.media_cache.clone(),
+                s.revision,
             )
         };
-        let (sender, receiver) = async_channel::bounded(1);
         let label = label.to_owned();
-        thread::spawn(move || {
-            let head = shrimply_project_service::ProjectVersion {
+        let result = run_blocking("remote publish", move || {
+            let head = ProjectVersion {
                 revision,
                 project: Arc::new(before),
             };
@@ -292,44 +278,38 @@ impl Session {
                 .filter(|item| {
                     !item.file.has_bound_reader()
                         && (item.has_recorded_live_media()
-                            || item.file.project_path().is_some_and(|path| {
-                                matches!(after.asset_origin(path), AssetOrigin::Recording)
-                            }))
+                            || item
+                                .file
+                                .project_path()
+                                .is_some_and(|p| matches!(after.asset_origin(p), AssetOrigin::Recording)))
                 })
                 .map(|item| item.id)
                 .collect();
-            let result = workspace
-                .publish(&client, head, after, &label, operation, &canceled)
-                .and_then(|(version, rewrites)| {
-                    let mut project = Arc::unwrap_or_clone(version.project);
-                    workspace.bind_media(&mut project, &client, &cache)?;
-                    if !recordings.is_empty() {
-                        waveforms::publish_recordings(
-                            &project,
-                            &recordings,
-                            (client.clone(), workspace.link().project_id),
-                        );
-                    }
-                    Ok((version.revision, project, rewrites))
-                });
-            let _ = sender.send_blocking(result);
-        });
-        let result = receiver
-            .recv()
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| result);
-        let mut session = session.borrow_mut();
-        session.publishing = false;
+            let (version, rewrites) =
+                workspace.publish(&client, head, after, &label, operation, &canceled)?;
+            let mut project = Arc::unwrap_or_clone(version.project);
+            workspace.bind_media(&mut project, &client, &cache)?;
+            if !recordings.is_empty() {
+                waveforms::publish_recordings(
+                    &project,
+                    &recordings,
+                    (client.clone(), workspace.link().project_id),
+                );
+            }
+            Ok((version.revision, project, rewrites))
+        })
+        .await;
+        let mut s = session.borrow_mut();
+        s.publishing = false;
         match result {
             Ok((revision, mut project, rewrites)) => {
-                session.revision = revision;
-                session.last_error = None;
-                project.copy_view_state_from(&session.project.borrow());
+                s.revision = revision;
+                s.last_error = None;
+                project.copy_view_state_from(&s.project.borrow());
                 Ok((project, rewrites))
             }
             Err(error) => {
-                session.last_error = Some(error.clone());
+                s.last_error = Some(error.clone());
                 Err(error)
             }
         }
@@ -355,8 +335,8 @@ impl Session {
     }
 
     pub(super) fn annotate(&self, response: &mut Value) {
-        if let Some(response) = response.as_object_mut() {
-            response.insert(
+        if let Some(obj) = response.as_object_mut() {
+            obj.insert(
                 "shared_project".into(),
                 json!({
                     "id": self.workspace.link().project_id,
@@ -397,7 +377,7 @@ impl Session {
                 self.participants = update
                     .participants
                     .into_iter()
-                    .filter(|participant| participant.id != self.id)
+                    .filter(|p| p.id != self.id)
                     .collect();
                 self.mesh = SessionMesh {
                     hosts: update.mesh_devices,
@@ -411,12 +391,8 @@ impl Session {
             if !self.connected {
                 self.mesh = SessionMesh::default();
             }
-            self.next_sync = Instant::now()
-                + if self.connected {
-                    SYNC_INTERVAL
-                } else {
-                    RETRY_INTERVAL
-                };
+            self.next_sync =
+                Instant::now() + if self.connected { SYNC_INTERVAL } else { RETRY_INTERVAL };
             let error = match result {
                 Ok(conflict) => conflict,
                 Err(error) => {
@@ -470,7 +446,7 @@ impl Session {
             return Ok(());
         }
         drop(current);
-        shrimply_project_document::project::commit_peer_snapshot(&draft)?;
+        document::commit_peer_snapshot(&draft)?;
         replace_live_project(&self.project, &self.player, &self.selection, draft);
         Ok(())
     }

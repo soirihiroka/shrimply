@@ -6,9 +6,9 @@ use shrimply_visual_modifiers::{
 };
 
 use crate::{
-    AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlRowRole, InspectorControl,
-    InspectorControlAction, InspectorController, InspectorRuntime, InspectorSection,
-    InspectorTarget, NumberSpec,
+    AnalysisControlPresentation, InspectorControlAction, InspectorController, InspectorRuntime,
+    InspectorSection, InspectorTarget,
+    present::{action_button, choice, enum_text},
 };
 
 pub const EDIT_COMMIT: &str = "edit-sam2-prompts";
@@ -29,41 +29,32 @@ pub(super) fn presentation(
     let base = format!("/modifiers/{index}/effect/effect/config");
     let mut section = InspectorSection::default();
     section.add(
-        crate::selector::selector(
+        choice(
             format!("{base}/model"),
             "Model",
-            super::enum_text(value.model),
-            [
-                ("tiny".to_string(), "Tiny".to_string()),
-                ("small".to_string(), "Small".to_string()),
-                ("base_plus".to_string(), "Base+".to_string()),
-                ("large".to_string(), "Large".to_string()),
-            ],
+            enum_text(value.model),
+            &[("tiny", "Tiny"), ("small", "Small"), ("base_plus", "Base+"), ("large", "Large")],
+            EDIT_COMMIT,
         )
-        .immediate_commit(EDIT_COMMIT)
         .action(InspectorControlAction::SetSam2Model { modifier_id }),
     );
     for (field, label, timeline, minimum) in [
         ("threshold", "Threshold", &value.threshold, -8.0),
         ("softness", "Edge softness", &value.softness, 0.0),
     ] {
-        section.add(super::modifier_scalar_control(
+        section.add(crate::present::layered_scalar(
             format!("{base}/{field}"),
             label,
             timeline,
             runtime,
-            NumberSpec {
-                minimum,
-                maximum: 8.0,
-                drag_step: 0.01,
-                ..NumberSpec::default()
-            },
-            false,
+            crate::present::range(minimum, 8.0, ""),
+            8,
+            "visual-modifier-value",
         ));
     }
     for (point_index, point) in value.points.iter().enumerate() {
         section.add(
-            super::modifier_vector2_control(
+            crate::present::layered_vec2(
                 format!("{base}/points/{point_index}/position"),
                 shrimply_i18n::text_args(
                     "Point %{number}",
@@ -71,67 +62,56 @@ pub(super) fn presentation(
                 ),
                 &point.position,
                 runtime,
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 1.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "x",
-                },
-                false,
+                crate::present::UNIT_X,
+                (["X", "Y"], false),
+                "visual-modifier-vector",
             )
             .action(InspectorControlAction::SetSam2PointPosition {
                 modifier_id,
                 point_id: point.id,
-            })
-            .row_group(point.id, ControlRowRole::Primary),
+            }),
         );
         section.add(
-            crate::selector::selector(
+            choice(
                 format!("{base}/points/{point_index}/label"),
                 "Point type",
-                super::enum_text(point.label),
-                [
-                    ("foreground".to_string(), "Foreground".to_string()),
-                    ("background".to_string(), "Background".to_string()),
-                ],
+                enum_text(point.label),
+                &[("foreground", "Foreground"), ("background", "Background")],
+                EDIT_COMMIT,
             )
-            .immediate_commit(EDIT_COMMIT)
             .action(InspectorControlAction::SetSam2PointLabel {
                 modifier_id,
                 point_id: point.id,
-            })
-            .row_group(point.id, ControlRowRole::Auxiliary),
+            }),
         );
-        let mut remove = InspectorControl::new(
-            ControlKind::Action,
-            format!("{base}/points/{point_index}/remove"),
-            "",
-        )
-        .value("Remove point")
-        .tooltip("Remove point")
-        .action(InspectorControlAction::RemoveSam2Point {
-            modifier_id,
-            point_id: point.id,
-        })
-        .row_group(point.id, ControlRowRole::TrailingAction);
-        remove.prefix_icon = "user-trash-symbolic".to_string();
-        section.add(remove);
+        section.add(
+            action_button(
+                format!("{base}/points/{point_index}/remove"),
+                "",
+                "Remove point",
+                "user-trash-symbolic",
+                InspectorControlAction::RemoveSam2Point {
+                    modifier_id,
+                    point_id: point.id,
+                },
+            )
+            .tooltip("Remove point"),
+        );
     }
     if let Some(box_prompt) = value.box_prompt {
-        let mut remove = InspectorControl::new(
-            ControlKind::Action,
-            format!("{base}/box_prompt/remove"),
-            "Box",
-        )
-        .value("Remove box")
-        .tooltip("Remove box")
-        .action(InspectorControlAction::RemoveSam2Box {
-            modifier_id,
-            box_id: box_prompt.id,
-        });
-        remove.prefix_icon = "user-trash-symbolic".to_string();
-        section.add(remove);
+        section.add(
+            action_button(
+                format!("{base}/box_prompt/remove"),
+                "Box",
+                "Remove box",
+                "user-trash-symbolic",
+                InspectorControlAction::RemoveSam2Box {
+                    modifier_id,
+                    box_id: box_prompt.id,
+                },
+            )
+            .tooltip("Remove box"),
+        );
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -156,7 +136,7 @@ pub(super) fn presentation(
                 can_analyze,
             },
         ));
-        section.add(super::modifier_boolean_control(
+        section.add(crate::present::toggle(
             format!("{base}/invert"),
             "Invert",
             value.invert,
@@ -224,12 +204,12 @@ impl InspectorController {
         modifier_id: uuid::Uuid,
         model: Sam2Model,
     ) -> Result<(), String> {
-        self.edit_sam2(target, modifier_id, |sam2| {
+        self.edit_sam2(target, modifier_id, true, |sam2| {
             if sam2.model == model {
-                return false;
+                return Ok(false);
             }
             sam2.model = model;
-            true
+            Ok(true)
         })
     }
 
@@ -290,21 +270,18 @@ impl InspectorController {
         point_id: uuid::Uuid,
         label: Sam2PointLabel,
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let sam2 = sam2_modifier_mut(&mut project, target, modifier_id)?;
-        let point = sam2
-            .points
-            .iter_mut()
-            .find(|point| point.id == point_id)
-            .ok_or_else(|| "SAM2 point is no longer available".to_string())?;
-        if point.label == label {
-            return Ok(());
-        }
-        point.label = label;
-        shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);
-        drop(project);
-        super::refresh(&self.player_state);
-        Ok(())
+        self.edit_sam2(target, modifier_id, false, |sam2| {
+            let point = sam2
+                .points
+                .iter_mut()
+                .find(|point| point.id == point_id)
+                .ok_or("SAM2 point is no longer available")?;
+            if point.label == label {
+                return Ok(false);
+            }
+            point.label = label;
+            Ok(true)
+        })
     }
 
     pub fn remove_sam2_point(
@@ -313,21 +290,18 @@ impl InspectorController {
         modifier_id: uuid::Uuid,
         point_id: uuid::Uuid,
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let sam2 = sam2_modifier_mut(&mut project, target, modifier_id)?;
-        let index = sam2
-            .points
-            .iter()
-            .position(|point| point.id == point_id)
-            .ok_or_else(|| "SAM2 point is no longer available".to_string())?;
-        sam2.points.remove(index);
-        if sam2.points.is_empty() && sam2.box_prompt.is_none() {
-            sam2.seed_position = None;
-        }
-        shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);
-        drop(project);
-        super::refresh(&self.player_state);
-        Ok(())
+        self.edit_sam2(target, modifier_id, false, |sam2| {
+            let index = sam2
+                .points
+                .iter()
+                .position(|point| point.id == point_id)
+                .ok_or("SAM2 point is no longer available")?;
+            sam2.points.remove(index);
+            if sam2.points.is_empty() && sam2.box_prompt.is_none() {
+                sam2.seed_position = None;
+            }
+            Ok(true)
+        })
     }
 
     pub fn remove_sam2_box(
@@ -336,22 +310,16 @@ impl InspectorController {
         modifier_id: uuid::Uuid,
         box_id: uuid::Uuid,
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let sam2 = sam2_modifier_mut(&mut project, target, modifier_id)?;
-        if sam2
-            .box_prompt
-            .is_none_or(|box_prompt| box_prompt.id != box_id)
-        {
-            return Err("SAM2 box is no longer available".to_string());
-        }
-        sam2.box_prompt = None;
-        if sam2.points.is_empty() {
-            sam2.seed_position = None;
-        }
-        shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);
-        drop(project);
-        super::refresh(&self.player_state);
-        Ok(())
+        self.edit_sam2(target, modifier_id, false, |sam2| {
+            if sam2.box_prompt.is_none_or(|box_prompt| box_prompt.id != box_id) {
+                return Err("SAM2 box is no longer available".into());
+            }
+            sam2.box_prompt = None;
+            if sam2.points.is_empty() {
+                sam2.seed_position = None;
+            }
+            Ok(true)
+        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -407,7 +375,8 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         modifier_id: uuid::Uuid,
-        edit: impl FnOnce(&mut Sam2Modifier) -> bool,
+        invalidate: bool,
+        edit: impl FnOnce(&mut Sam2Modifier) -> Result<bool, String>,
     ) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         let analysis_target = sam2_analysis::AnalysisTarget {
@@ -416,15 +385,19 @@ impl InspectorController {
         };
         let mut project = self.project.borrow_mut();
         let sam2 = sam2_modifier_mut(&mut project, target, modifier_id)?;
-        if !edit(sam2) {
+        if !edit(sam2)? {
             return Ok(());
         }
         #[cfg(not(target_arch = "wasm32"))]
-        sam2_analysis::invalidate_if_stale(
-            &analysis_target,
-            sam2.analysis_generation,
-            sam2.prompt_signature(),
-        );
+        if invalidate {
+            sam2_analysis::invalidate_if_stale(
+                &analysis_target,
+                sam2.analysis_generation,
+                sam2.prompt_signature(),
+            );
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = invalidate;
         shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);
         drop(project);
         super::refresh(&self.player_state);

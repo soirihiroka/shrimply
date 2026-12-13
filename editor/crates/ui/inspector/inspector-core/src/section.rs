@@ -1,7 +1,7 @@
 const DEFAULT_MINIMUM: f64 = -1_000_000.0;
 const DEFAULT_MAXIMUM: f64 = 1_000_000.0;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlKind {
     Boolean,
     Number,
@@ -31,7 +31,6 @@ pub enum ControlKind {
     Analysis,
     AudioModifierMenu,
     VisualModifierMenu,
-    TtsEditor,
     BeatDetection,
     LayeredVector2,
     LayeredVector3,
@@ -84,15 +83,6 @@ pub enum ScalarStorage {
     #[default]
     Float,
     UnsignedInteger,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ControlRowRole {
-    #[default]
-    Standalone,
-    Primary,
-    Auxiliary,
-    TrailingAction,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -334,7 +324,7 @@ pub enum InspectorControlAction {
     PickLiveScreen,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NumberSpec {
     pub minimum: f64,
     pub maximum: f64,
@@ -467,10 +457,7 @@ pub struct InspectorControl {
     pub scalar_storage: ScalarStorage,
     pub width_characters: i32,
     pub prefixes: Vec<String>,
-    pub suffix: String,
     pub prefix_icon: String,
-    pub prefix_icon_rotates: bool,
-    pub prefix_icon_rotation_offset_degrees: f64,
     pub values: Vec<String>,
     pub labels: Vec<String>,
     pub icons: Vec<String>,
@@ -492,19 +479,13 @@ pub struct InspectorControl {
     pub timeline_id: Option<uuid::Uuid>,
     pub scalar_graph: Option<ScalarGraph>,
     pub analysis: Option<AnalysisControlPresentation>,
-    pub tts: Option<Box<crate::tts::EditorPresentation>>,
     pub speech: Option<Box<crate::tts::Binding>>,
     pub project_settings: Option<Box<crate::project::SettingsPresentation>>,
     pub media_access: Option<(&'static str, &'static str)>,
     pub action: Option<InspectorControlAction>,
     pub action_sensitive: bool,
     pub action_style: ActionButtonStyle,
-    pub secondary_action: Option<InspectorControlAction>,
-    pub action_icon: String,
-    pub action_tooltip: String,
     pub drag_payload: String,
-    pub row_group: Option<uuid::Uuid>,
-    pub row_role: ControlRowRole,
     pub busy: bool,
     pub preview_focus: Option<crate::item::ControlPreviewFocus>,
 }
@@ -539,10 +520,7 @@ impl InspectorControl {
             scalar_storage: ScalarStorage::Float,
             width_characters: 8,
             prefixes: Vec::new(),
-            suffix: String::new(),
             prefix_icon: String::new(),
-            prefix_icon_rotates: false,
-            prefix_icon_rotation_offset_degrees: 0.0,
             values: Vec::new(),
             labels: Vec::new(),
             icons: Vec::new(),
@@ -564,19 +542,13 @@ impl InspectorControl {
             timeline_id: None,
             scalar_graph: None,
             analysis: None,
-            tts: None,
             speech: None,
             project_settings: None,
             media_access: None,
             action: None,
             action_sensitive: true,
             action_style: ActionButtonStyle::Default,
-            secondary_action: None,
-            action_icon: String::new(),
-            action_tooltip: String::new(),
             drag_payload: String::new(),
-            row_group: None,
-            row_role: ControlRowRole::Standalone,
             busy: false,
             preview_focus: None,
         }
@@ -642,30 +614,8 @@ impl InspectorControl {
         self
     }
 
-    pub fn secondary_action(mut self, action: InspectorControlAction) -> Self {
-        self.secondary_action = Some(action);
-        self
-    }
-
-    pub fn action_icon(mut self, icon: impl Into<String>, tooltip: impl Into<String>) -> Self {
-        self.action_icon = icon.into();
-        self.action_tooltip = tooltip.into();
-        self
-    }
-
     pub fn drag_payload(mut self, payload: impl Into<String>) -> Self {
         self.drag_payload = payload.into();
-        self
-    }
-
-    pub fn row_group(mut self, group: uuid::Uuid, role: ControlRowRole) -> Self {
-        assert_ne!(
-            role,
-            ControlRowRole::Standalone,
-            "grouped control needs a row role"
-        );
-        self.row_group = Some(group);
-        self.row_role = role;
         self
     }
 
@@ -747,22 +697,6 @@ impl InspectorControl {
 
     pub fn prefixes(mut self, prefixes: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.prefixes = prefixes.into_iter().map(Into::into).collect();
-        self
-    }
-
-    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
-        self.suffix = suffix.into();
-        self
-    }
-
-    pub fn rotating_icon(mut self, icon: impl Into<String>, rotation_offset_degrees: f64) -> Self {
-        assert!(
-            rotation_offset_degrees.is_finite(),
-            "icon rotation offset must be finite",
-        );
-        self.prefix_icon = icon.into();
-        self.prefix_icon_rotates = true;
-        self.prefix_icon_rotation_offset_degrees = rotation_offset_degrees;
         self
     }
 

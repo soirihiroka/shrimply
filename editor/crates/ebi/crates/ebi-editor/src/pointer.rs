@@ -79,7 +79,11 @@ impl EditorBuffer {
     pub fn pointer_down(&mut self, pointer: Pointer) -> bool {
         if pointer.touch {
             self.press = None;
-            self.touch = Some(Touch { down: pointer, last: pointer.position(), scrolling: false });
+            self.touch = Some(Touch {
+                down: pointer,
+                last: pointer.position(),
+                scrolling: false,
+            });
             return false;
         }
         if pointer.modifiers.control
@@ -94,7 +98,12 @@ impl EditorBuffer {
             return true;
         }
         self.mouse = Some(pointer.id);
-        self.pointer_press(pointer.offset, pointer.position(), pointer.time(), pointer.modifiers.shift);
+        self.pointer_press(
+            pointer.offset,
+            pointer.position(),
+            pointer.time(),
+            pointer.modifiers.shift,
+        );
         true
     }
 
@@ -103,7 +112,9 @@ impl EditorBuffer {
             if self.mouse != Some(pointer.id) {
                 return PointerMove::Ignored;
             }
-            if pointer.autoscroll && let Some(press) = &mut self.press {
+            if pointer.autoscroll
+                && let Some(press) = &mut self.press
+            {
                 press.dragged = true;
             }
             self.pointer_drag(pointer.offset, pointer.position());
@@ -117,24 +128,39 @@ impl EditorBuffer {
             return PointerMove::Pending;
         }
         let [x, y] = std::mem::replace(&mut touch.last, pointer.position());
-        PointerMove::Scroll { dx: x - pointer.x, dy: y - pointer.y }
+        PointerMove::Scroll {
+            dx: x - pointer.x,
+            dy: y - pointer.y,
+        }
     }
 
     pub fn pointer_up(&mut self, pointer: Pointer) -> bool {
         if !pointer.touch {
-            if self.mouse == Some(pointer.id) { self.mouse = None; }
+            if self.mouse == Some(pointer.id) {
+                self.mouse = None;
+            }
             return false;
         }
-        let Some(touch) = self.take_touch(pointer.id) else { return false; };
+        let Some(touch) = self.take_touch(pointer.id) else {
+            return false;
+        };
         if !touch.can_select(pointer) {
             return false;
         }
-        if touch.held(pointer) { self.pointer_hold(pointer.offset); } else { self.move_utf16(pointer.offset, false); }
+        if touch.held(pointer) {
+            self.pointer_hold(pointer.offset);
+        } else {
+            self.move_utf16(pointer.offset, false);
+        }
         true
     }
 
     pub fn pointer_is_tap(&self, pointer: Pointer) -> bool {
-        pointer.touch && self.touch.as_ref().is_some_and(|t| t.can_select(pointer) && !t.held(pointer))
+        pointer.touch
+            && self
+                .touch
+                .as_ref()
+                .is_some_and(|t| t.can_select(pointer) && !t.held(pointer))
     }
 
     pub fn pointer_cancel(&mut self, pointer: Pointer) {

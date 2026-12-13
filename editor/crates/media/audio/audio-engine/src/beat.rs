@@ -177,7 +177,10 @@ pub fn timeline_markers(
     }
     let raw_at = |t: Time| {
         item.time_offset
-            .saturating_add(scaled_time_delta(t.signed_sub(item.start), item.playback_speed))
+            .saturating_add(scaled_time_delta(
+                t.signed_sub(item.start),
+                item.playback_speed,
+            ))
             .as_nanos_i128()
     };
     let (raw_start, raw_end) = (raw_at(timeline_start), raw_at(timeline_end));
@@ -243,7 +246,13 @@ struct MarkerRange {
 }
 
 impl MarkerRange {
-    fn push(&self, markers: &mut Vec<Marker>, item: &AudioItem, source_nanos: i128, kind: MarkerKind) {
+    fn push(
+        &self,
+        markers: &mut Vec<Marker>,
+        item: &AudioItem,
+        source_nanos: i128,
+        kind: MarkerKind,
+    ) {
         if !(self.raw_min..=self.raw_max).contains(&source_nanos) {
             return;
         }
@@ -270,7 +279,12 @@ impl MarkerRange {
         let first = (self.raw_min - base).div_euclid(period);
         let last = (self.raw_max - base).div_euclid(period);
         for cycle in first..=last {
-            self.push(markers, item, base.saturating_add(cycle.saturating_mul(period)), kind);
+            self.push(
+                markers,
+                item,
+                base.saturating_add(cycle.saturating_mul(period)),
+                kind,
+            );
         }
     }
 }

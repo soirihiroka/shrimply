@@ -325,7 +325,7 @@ fn feature_control(
         DeviceFeatureKind::Int { .. }
         | DeviceFeatureKind::Float { .. }
         | DeviceFeatureKind::Choice { .. } => {
-            let (minimum, maximum, drag_step, digits, unit) = feature.numeric_bounds()?;
+            let (minimum, maximum, drag_step, digits, _) = feature.numeric_bounds()?;
             if !(minimum.is_finite()
                 && maximum.is_finite()
                 && minimum < maximum
@@ -348,7 +348,6 @@ fn feature_control(
                     digits: digits as i32,
                     unit: "",
                 })
-                .suffix(unit.unwrap_or_default())
                 .live_commit("live-setting");
             if feature.keyframeable {
                 let timeline = match curve {

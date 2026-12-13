@@ -138,7 +138,7 @@ pub fn presentation(
             crate::selector::selector(
                 QUALITY_PATH,
                 "Quality",
-                enum_value(source.settings.quality),
+                crate::present::enum_text(source.settings.quality),
                 enum_choices::<ColmapQuality>(),
             )
             .sensitive(!running)
@@ -148,7 +148,7 @@ pub fn presentation(
             crate::selector::selector(
                 CAMERA_MODEL_PATH,
                 "Camera model",
-                enum_value(source.settings.camera_model),
+                crate::present::enum_text(source.settings.camera_model),
                 enum_choices::<ColmapCameraModel>(),
             )
             .sensitive(!running)
@@ -359,40 +359,21 @@ impl InspectorController {
         target: &InspectorTarget,
         server_url: &str,
     ) -> Result<AnalysisControlPresentation, String> {
-        self.camera_analysis_state(target, server_url)
-            .map(|(presentation, _)| presentation)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn camera_analysis_state(
-        &self,
-        target: &InspectorTarget,
-        server_url: &str,
-    ) -> Result<(AnalysisControlPresentation, String), String> {
         let InspectorTarget::Item(address) = target else {
             return Err("camera source target is not an item".to_string());
         };
         let project = self.project.borrow();
-        let source = selected_source(&project, address)?;
-        let CameraSource::Tracking(source) = source else {
+        let CameraSource::Tracking(source) = selected_source(&project, address)? else {
             return Err("custom camera has no tracking analysis".to_string());
         };
         let status = project_status(&project, address, source);
-        let models = cached_tracking_models(server_url);
-        let can_analyze = models
-            .as_ref()
-            .and_then(|models| models.as_ref().ok())
+        let can_analyze = cached_tracking_models(server_url)
+            .and_then(Result::ok)
             .is_some_and(|models| models.contains(&source.settings.model));
-        Ok((
-            analysis_presentation(
-                &status,
-                camera_reconstruction::has_matching_cache(
-                    selected_item_id(&project, address),
-                    source,
-                ),
-                can_analyze,
-            ),
-            status_label(&status),
+        Ok(analysis_presentation(
+            &status,
+            camera_reconstruction::has_matching_cache(selected_item_id(&project, address), source),
+            can_analyze,
         ))
     }
 
@@ -617,19 +598,9 @@ fn tracking_settings(source: &mut CameraSource) -> Result<&mut TrackingSettings,
     Ok(&mut source.settings)
 }
 
-fn enum_value(value: impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .expect("camera setting enum must serialize")
-        .as_str()
-        .expect("camera setting enum must serialize as text")
-        .to_string()
-}
-
-fn enum_choices<T>() -> impl Iterator<Item = (String, String)>
-where
-    T: IntoEnumIterator + serde::Serialize + ToString,
-{
-    T::iter().map(|value| (enum_value(&value), value.to_string()))
+fn enum_choices<T: IntoEnumIterator + serde::Serialize + ToString>()
+-> impl Iterator<Item = (String, String)> {
+    T::iter().map(|value| (crate::present::enum_text(value), value.to_string()))
 }
 
 fn parse_enum<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {

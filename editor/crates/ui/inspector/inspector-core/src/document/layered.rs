@@ -4,7 +4,7 @@ use shrimply_property_model::{Color, timeline_value::TimelineBool};
 
 use crate::{
     ControlKind, InspectorCommit, InspectorControl, InspectorController, InspectorExpressionOutput,
-    InspectorTarget, TimelineModeChange,
+    InspectorTarget, model::EditKind,
 };
 
 impl InspectorController {
@@ -35,7 +35,10 @@ impl InspectorController {
             }
             ControlKind::LayeredColor => {
                 let out = self.color_expression_output(target, path, timeline(control)?)?;
-                (shrimply_components_core::color::color_hex(out.value, true), out.error)
+                (
+                    shrimply_components_core::color::color_hex(out.value, true),
+                    out.error,
+                )
             }
             ControlKind::LayeredVector2 => {
                 let out = self.vector2_expression_output(target, path, control.timeline_id)?;
@@ -43,7 +46,12 @@ impl InspectorController {
                     panic!("vector expression needs two prefixes")
                 };
                 (
-                    crate::timeline_value::format_vec2(out.value, [x, y], digits, control.number.unit),
+                    crate::timeline_value::format_vec2(
+                        out.value,
+                        [x, y],
+                        digits,
+                        control.number.unit,
+                    ),
                     out.error,
                 )
             }
@@ -53,12 +61,19 @@ impl InspectorController {
                     panic!("vector expression needs three prefixes")
                 };
                 (
-                    crate::timeline_value::format_vec3(out.value, [x, y, z], digits, control.number.unit),
+                    crate::timeline_value::format_vec3(
+                        out.value,
+                        [x, y, z],
+                        digits,
+                        control.number.unit,
+                    ),
                     out.error,
                 )
             }
             ControlKind::LayeredNumber => {
-                let (val, error) = if control.scalar_storage == crate::ScalarStorage::UnsignedInteger {
+                let (val, error) = if control.scalar_storage
+                    == crate::ScalarStorage::UnsignedInteger
+                {
                     let out = self.u32_expression_output(target, path, timeline(control)?)?;
                     (f64::from(out.value), out.error)
                 } else if control.audio_modifier {
@@ -73,7 +88,12 @@ impl InspectorController {
                     (f64::from(out.value), out.error)
                 };
                 (
-                    format!("{:.*}{}", digits, control.display_number(val), control.number.unit),
+                    format!(
+                        "{:.*}{}",
+                        digits,
+                        control.display_number(val),
+                        control.number.unit
+                    ),
                     error,
                 )
             }
@@ -124,33 +144,27 @@ impl InspectorController {
                 InspectorCommit::Immediate(crate::paint::DRAWING_KEYFRAME_COMMIT),
                 |_| {},
             ),
-            ControlKind::LayeredNumber => self.set_json_keyframes_enabled::<f32>(
-                target,
-                path,
-                enabled,
-                commit,
-                |tl| match &mut tl.base {
-                    shrimply_property_model::timeline_value::TimelineBase::Const(v) => {
-                        *v = control.number_constraint.clamp_f32(*v);
-                    }
-                    shrimply_property_model::timeline_value::TimelineBase::Keyframes(ks) => {
-                        for k in ks {
-                            k.value = control.number_constraint.clamp_f32(k.value);
+            ControlKind::LayeredNumber => {
+                self.set_json_keyframes_enabled::<f32>(target, path, enabled, commit, |tl| {
+                    match &mut tl.base {
+                        shrimply_property_model::timeline_value::TimelineBase::Const(v) => {
+                            *v = control.number_constraint.clamp_f32(*v);
+                        }
+                        shrimply_property_model::timeline_value::TimelineBase::Keyframes(ks) => {
+                            for k in ks {
+                                k.value = control.number_constraint.clamp_f32(k.value);
+                            }
                         }
                     }
-                },
-            ),
-            ControlKind::LayeredVector2 => self.set_json_keyframes_enabled::<Vec2>(
-                target,
-                path,
-                enabled,
-                commit,
-                |tl| {
+                })
+            }
+            ControlKind::LayeredVector2 => {
+                self.set_json_keyframes_enabled::<Vec2>(target, path, enabled, commit, |tl| {
                     if let Some(field) = crate::transform::Vec2Field::from_path(path) {
                         crate::transform::normalize_vector_timeline(tl, field);
                     }
-                },
-            ),
+                })
+            }
             ControlKind::LayeredVector3 => {
                 self.set_json_keyframes_enabled::<Vec3>(target, path, enabled, commit, |_| {})
             }
@@ -203,15 +217,12 @@ impl InspectorController {
                 default_expression,
             );
         }
-        self.set_timeline_mode_with_commit(
+        self.set_expression_enabled(
             target,
             path,
-            TimelineModeChange {
-                keyframes: false,
-                enabled,
-                current: serde_json::Value::Null,
-                default_expression,
-            },
+            enabled,
+            default_expression,
+            EditKind::Structural,
             InspectorCommit::Immediate(expression_commit(control)),
         )
     }
@@ -225,12 +236,18 @@ impl InspectorController {
         self.ensure_control_timeline(target, control)?;
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);
         if control.audio_modifier {
-            return self.set_audio_modifier_expression_source(target, owner(control)?, path, source);
+            return self.set_audio_modifier_expression_source(
+                target,
+                owner(control)?,
+                path,
+                source,
+            );
         }
-        self.set_expression_source_with_commit(
+        self.set_expression_source(
             target,
             path,
             source,
+            EditKind::Live,
             InspectorCommit::Coalesced(expression_commit(control)),
         )
     }

@@ -4,7 +4,6 @@ use panko_core::{fraction_floor_i64, fraction_rem_euclid};
 pub fn default_playback_speed() -> Fraction {
     fraction_from_integer(1)
 }
-
 pub fn native_playback_fps() -> Fraction {
     FRACTION_ZERO
 }
@@ -91,20 +90,57 @@ impl VideoItem {
             self.repeat_strategy
         }
     }
+
+    pub fn source_time_offset(&self) -> Time {
+        if matches!(self.content, VideoItemContent::Ebi(_)) {
+            self.animation_time_offset
+        } else {
+            self.time_offset
+        }
+    }
 }
 
-pub fn video_source_time_at(item: &VideoItem, position: Time) -> Option<Time> {
-    if playback_speed_is_zero(item.playback_speed) {
+fn media_source_time_at(
+    start: Time,
+    time_offset: Time,
+    source_duration: Time,
+    playback_speed: Fraction,
+    repeat_strategy: RepeatStrategy,
+    position: Time,
+) -> Option<Time> {
+    if playback_speed_is_zero(playback_speed) {
         return None;
     }
     repeat_source_time(
         Time::ZERO,
-        item.source_duration,
-        item.time_offset.saturating_add(scaled_time_delta(
-            position.signed_sub(item.start),
-            item.playback_speed,
+        source_duration,
+        time_offset.saturating_add(scaled_time_delta(
+            position.signed_sub(start),
+            playback_speed,
         )),
+        repeat_strategy,
+    )
+}
+
+pub fn video_source_time_at(item: &VideoItem, position: Time) -> Option<Time> {
+    media_source_time_at(
+        item.start,
+        item.time_offset,
+        item.source_duration,
+        item.playback_speed,
         item.playback_repeat_strategy(),
+        position,
+    )
+}
+
+pub fn audio_source_time_at(item: &AudioItem, position: Time) -> Option<Time> {
+    media_source_time_at(
+        item.start,
+        item.time_offset,
+        item.source_duration,
+        item.playback_speed,
+        item.repeat_strategy,
+        position,
     )
 }
 
@@ -139,6 +175,7 @@ pub struct GeneratedEventTiming {
     pub playback_speed: Fraction,
     pub repeat_strategy: RepeatStrategy,
 }
+
 impl From<&VideoItem> for GeneratedEventTiming {
     fn from(item: &VideoItem) -> Self {
         Self {
@@ -150,6 +187,7 @@ impl From<&VideoItem> for GeneratedEventTiming {
         }
     }
 }
+
 pub fn generated_event_neighbors(
     item: GeneratedEventTiming,
     index: &panko_core::events::Index,
@@ -159,7 +197,7 @@ pub fn generated_event_neighbors(
     if index.is_empty() || playback_speed_is_zero(item.playback_speed) || item.end < item.start {
         return [None, None];
     }
-    let position = position.max(item.start).min(item.end);
+    let position = position.clamp(item.start, item.end);
     let elapsed = item
         .animation_time_offset
         .saturating_add(scaled_time_delta(
@@ -175,21 +213,19 @@ pub fn generated_event_neighbors(
             elapsed - base
         };
         let adjacent = index.neighbors_in(wanted, FRACTION_ZERO, duration.seconds);
-        for (boundary, base) in [
-            adjacent[0].map(|boundary| (boundary, base)).or_else(|| {
+        let candidates = [
+            adjacent[0].map(|b| (b, base)).or_else(|| {
                 period
                     .zip(index.neighbors_in(duration.seconds, FRACTION_ZERO, duration.seconds)[0])
-                    .map(|(period, boundary)| (boundary, base - period))
+                    .map(|(p, b)| (b, base - p))
             }),
-            adjacent[1].map(|boundary| (boundary, base)).or_else(|| {
+            adjacent[1].map(|b| (b, base)).or_else(|| {
                 period
                     .zip(index.neighbors_in(FRACTION_ZERO, FRACTION_ZERO, duration.seconds)[1])
-                    .map(|(period, boundary)| (boundary, base + period))
+                    .map(|(p, b)| (b, base + p))
             }),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        ];
+        for (boundary, base) in candidates.into_iter().flatten() {
             let source = if reverse {
                 base - boundary
             } else {
@@ -203,7 +239,7 @@ pub fn generated_event_neighbors(
                 continue;
             }
             if at <= position {
-                neighbors[0] = Some(neighbors[0].map_or(at, |previous| previous.max(at)));
+                neighbors[0] = Some(neighbors[0].map_or(at, |prev| prev.max(at)));
             }
             if at >= position {
                 neighbors[1] = Some(neighbors[1].map_or(at, |next| next.min(at)));
@@ -217,12 +253,12 @@ pub fn generated_event_neighbors(
     if !repeating || duration <= Time::ZERO {
         branch(FRACTION_ZERO, false, None);
     } else {
-        let period = duration.seconds
-            * fraction_from_integer(if item.repeat_strategy == RepeatStrategy::PingPong {
-                2
-            } else {
-                1
-            });
+        let mult = if item.repeat_strategy == RepeatStrategy::PingPong {
+            2
+        } else {
+            1
+        };
+        let period = duration.seconds * fraction_from_integer(mult);
         if let Some(cycle) = fraction_floor_i64(elapsed / period) {
             if item.repeat_strategy == RepeatStrategy::Repeat {
                 branch(fraction_from_integer(cycle) * period, false, Some(period));
@@ -233,9 +269,7 @@ pub fn generated_event_neighbors(
                 {
                     let base = fraction_from_integer(cycle) * period;
                     branch(base, false, None);
-                    if item.repeat_strategy == RepeatStrategy::PingPong {
-                        branch(base + period, true, None);
-                    }
+                    branch(base + period, true, None);
                 }
             }
         }
@@ -267,21 +301,6 @@ pub fn generated_source_time_with_extent(
     }
 }
 
-pub fn audio_source_time_at(item: &AudioItem, position: Time) -> Option<Time> {
-    if playback_speed_is_zero(item.playback_speed) {
-        return None;
-    }
-    repeat_source_time(
-        Time::ZERO,
-        item.source_duration,
-        item.time_offset.saturating_add(scaled_time_delta(
-            position.signed_sub(item.start),
-            item.playback_speed,
-        )),
-        item.repeat_strategy,
-    )
-}
-
 pub fn repeat_source_time(
     start: Time,
     end: Time,
@@ -306,7 +325,13 @@ pub fn generated_item_time(item: &VideoItem, position: Time) -> Option<Time> {
     let Some((start, end)) = generated_item_keyframe_span(item) else {
         return Some(local);
     };
-    repeat_local_time(start, end, local, item.repeat_strategy)
+    repeat_span_time(
+        start.seconds,
+        end.seconds,
+        local.seconds,
+        item.repeat_strategy,
+    )
+    .map(|seconds| Time { seconds })
 }
 
 /// Unclamped animation time for authoring generated content at the playhead.
@@ -316,157 +341,48 @@ pub fn generated_item_animation_time(item: &VideoItem, position: Time) -> Time {
         .saturating_add(item.animation_time_offset)
 }
 
-macro_rules! tv_keyframe_span {
-    ($($value:expr),+ $(,)?) => {
-        keyframe_span_from_iter([$(timeline_value_keyframe_span(&$value)),+].into_iter())
-    };
-}
-
 pub fn generated_item_keyframe_span(item: &VideoItem) -> Option<(Time, Time)> {
-    let content_span = match &item.content {
-        VideoItemContent::Text(t) => tv_keyframe_span!(
-            t.text, t.font_style, t.h_align, t.v_align, t.direction, t.font_size, t.font_weight,
-            t.tracking, t.line_height, t.color, t.background_color, t.background_roundness,
-            t.background_padding, t.outline_width, t.outline_color, t.shadow_color,
-            t.shadow_distance, t.shadow_direction_degrees, t.shadow_width, t.shadow_blur,
-        ),
-        VideoItemContent::Shape(s) => tv_keyframe_span!(
-            s.shape, s.rounding_strategy, s.size, s.star_points, s.star_inner_radius_percent,
-            s.arrow_shaft_width_percent, s.arrow_head_length_percent,
-            s.cross_arm_thickness_percent, s.fill, s.outline_color, s.outline_width,
-            s.corner_radius, s.shadow_color, s.shadow_distance, s.shadow_direction_degrees,
-            s.shadow_width, s.shadow_blur,
-        ),
-        VideoItemContent::Paint(paint) => paint::keyframe_span(paint),
-        VideoItemContent::Obj(scene) => obj_scene_keyframe_span(scene),
-        VideoItemContent::Gaussian(scene) => gaussian_scene_keyframe_span(scene),
-        VideoItemContent::Background(background) => background.generator.keyframe_span(),
-        VideoItemContent::LayeredImage(image) => keyframe_span_from_iter(
-            image
-                .layers
-                .iter()
-                .map(|layer| layer.visibility.as_ref().and_then(timeline_value_keyframe_span)),
-        ),
-        VideoItemContent::Media
-        | VideoItemContent::Image
-        | VideoItemContent::Gif
-        | VideoItemContent::AnimatedImage
-        | VideoItemContent::Svg
-        | VideoItemContent::Pdf(_)
-        | VideoItemContent::Manim(_)
-        | VideoItemContent::Ebi(_)
-        | VideoItemContent::Blender(_)
-        | VideoItemContent::FoldedSequence(_)
-        | VideoItemContent::Live(_) => None,
+    let mask_span = |mask: Option<&VisualAlphaMask>| {
+        mask.filter(|m| m.enabled)
+            .and_then(VisitTimelines::keyframe_span)
     };
-    let transform_span = (!matches!(
-        item.content,
-        VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
-    ))
-    .then(|| {
-        tv_keyframe_span!(
-            item.transform.position,
-            item.transform.anchor,
-            item.transform.scale,
-            item.transform.shear,
-            item.transform.rotation_degrees,
-        )
-    })
-    .flatten();
-    keyframe_span_from_iter(
-        [
-            transform_span,
-            timeline_value_keyframe_span(&item.compositing.opacity),
-            timeline_value_keyframe_span(&item.compositing.blend_mode),
-            item.compositing
-                .alpha_mask
-                .as_ref()
-                .filter(|mask| mask.enabled)
-                .and_then(alpha_mask_keyframe_span),
-            timeline_value_keyframe_span(&item.visibility),
-            content_span,
-            keyframe_span_from_iter(item.modifiers.iter().filter(|m| m.enabled).map(|modifier| {
-                keyframe_span_from_iter(
-                    [
-                        modifier.effect.keyframe_span(),
-                        modifier
-                            .alpha_mask
-                            .as_ref()
-                            .filter(|mask| mask.enabled)
-                            .and_then(alpha_mask_keyframe_span),
-                    ]
-                    .into_iter(),
-                )
-            })),
-        ]
-        .into_iter(),
-    )
-}
-
-fn alpha_mask_keyframe_span(mask: &VisualAlphaMask) -> Option<(Time, Time)> {
-    tv_keyframe_span!(
-        mask.center,
-        mask.size,
-        mask.rotation_degrees,
-        mask.feather,
-        mask.rounding,
-    )
-}
-
-fn obj_scene_keyframe_span(scene: &ObjScene) -> Option<(Time, Time)> {
-    let (m, c, mat, sr, env) = (
-        &scene.model,
-        &scene.camera,
-        &scene.material,
-        &scene.shadow_receiver,
-        &scene.environment,
-    );
-    let (toon, out) = (&mat.toon, &mat.toon.outline);
-    tv_keyframe_span!(
-        m.position, m.anchor, m.rotation_degrees, m.rotation_order, m.scale,
-        c.position, c.rotation_degrees, c.vertical_fov_degrees, c.orthographic_height,
-        c.focus_distance, c.background_distance, c.f_stop, c.exposure_ev,
-        mat.base_color, mat.metallic, mat.roughness, mat.subsurface, mat.clearcoat,
-        mat.sheen, mat.transmission, mat.ior,
-        toon.bands, toon.color_levels, toon.shadow_color, toon.shadow_strength,
-        toon.rim_color, toon.rim_strength, toon.rim_power, toon.specular_size, toon.specular_strength,
-        out.color, out.width, out.opacity, out.depth_threshold, out.normal_angle_degrees,
-        out.dog_inner_radius, out.dog_radius_ratio, out.dog_threshold, out.dog_sharpness,
-        out.offset_variation, out.width_variation, out.offset_frequency, out.width_frequency,
-        out.aggressiveness, out.noise_seed, out.noise_evolution,
-        sr.enabled, sr.position, sr.rotation_degrees, sr.opacity,
-        env.rotation_degrees, env.intensity,
-    )
-}
-
-fn gaussian_scene_keyframe_span(scene: &shrimply_3dgs_core::GaussianScene) -> Option<(Time, Time)> {
-    let (m, c) = (&scene.model, &scene.camera);
-    tv_keyframe_span!(
-        m.position, m.anchor, m.rotation_degrees, m.rotation_order, m.scale,
-        c.position, c.rotation_degrees, c.vertical_fov_degrees, c.orthographic_height,
-        c.focus_distance, c.f_stop, c.exposure_ev,
-    )
+    let mut spans = vec![
+        (!matches!(
+            item.content,
+            VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
+        ))
+        .then(|| item.transform.keyframe_span())
+        .flatten(),
+        item.compositing.opacity.keyframe_span(),
+        item.compositing.blend_mode.keyframe_span(),
+        mask_span(item.compositing.alpha_mask.as_ref()),
+        item.visibility.keyframe_span(),
+        item.content.keyframe_span(),
+    ];
+    for modifier in item.modifiers.iter().filter(|m| m.enabled) {
+        spans.push(modifier.effect.keyframe_span());
+        spans.push(mask_span(modifier.alpha_mask.as_ref()));
+    }
+    let end = spans.into_iter().flatten().map(|(_, end)| end).max()?;
+    (end > Time::ZERO).then_some((Time::ZERO, end))
 }
 
 pub fn generated_item_natural_end_position(item: &VideoItem) -> Option<Time> {
-    let (_, end) = generated_item_keyframe_span(item)?;
+    generated_item_natural_span(item).map(|(_, end)| end)
+}
+
+pub fn generated_item_natural_span(item: &VideoItem) -> Option<(Time, Time)> {
+    let (_, span_end) = generated_item_keyframe_span(item)?;
     let delta = next_natural_end_delta(
-        end,
+        span_end,
         item.animation_time_offset,
         item.playback_repeat_strategy(),
     )?;
     if delta <= Time::ZERO {
         return None;
     }
-    Some(item.start.saturating_add(delta))
-}
-
-pub fn generated_item_natural_span(item: &VideoItem) -> Option<(Time, Time)> {
-    let end = generated_item_natural_end_position(item)?;
-    Some((
-        end.saturating_sub(generated_item_keyframe_span(item)?.1),
-        end,
-    ))
+    let end = item.start.saturating_add(delta);
+    Some((end.saturating_sub(span_end), end))
 }
 
 pub fn media_real_span(
@@ -537,16 +453,6 @@ pub fn video_media_span(item: &VideoItem, source_duration: Time) -> Option<(Time
         item.playback_speed,
         item.playback_repeat_strategy(),
     )
-}
-
-impl VideoItem {
-    pub fn source_time_offset(&self) -> Time {
-        if matches!(self.content, VideoItemContent::Ebi(_)) {
-            self.animation_time_offset
-        } else {
-            self.time_offset
-        }
-    }
 }
 
 pub fn media_item_natural_end_position(
@@ -620,11 +526,6 @@ fn previous_natural_start_delta(
     (delta < FRACTION_ZERO).then_some(Time { seconds: delta })
 }
 
-fn repeat_local_time(start: Time, end: Time, time: Time, strategy: RepeatStrategy) -> Option<Time> {
-    repeat_span_time(start.seconds, end.seconds, time.seconds, strategy)
-        .map(|seconds| Time { seconds })
-}
-
 fn repeat_span_time(
     start: Fraction,
     end: Fraction,
@@ -641,47 +542,14 @@ fn repeat_span_time(
     match strategy {
         RepeatStrategy::Repeat => Some(start + fraction_rem_euclid(time - start, span)?),
         RepeatStrategy::PingPong => {
-            let cycle = span * fraction_from_integer(2);
-            let offset = fraction_rem_euclid(time - start, cycle)?;
-            if offset <= span {
-                Some(start + offset)
+            let offset = fraction_rem_euclid(time - start, span * fraction_from_integer(2))?;
+            Some(if offset <= span {
+                start + offset
             } else {
-                Some(end - (offset - span))
-            }
+                end - (offset - span)
+            })
         }
         RepeatStrategy::Hold => Some(if time < start { start } else { end }),
         RepeatStrategy::Empty => None,
     }
-}
-
-pub(super) fn keyframe_span_from_iter(
-    spans: impl Iterator<Item = Option<(Time, Time)>>,
-) -> Option<(Time, Time)> {
-    let mut end = None::<Time>;
-    for (_, span_end) in spans.flatten() {
-        end = Some(end.map_or(span_end, |current| current.max(span_end)));
-    }
-    let end = end?;
-    (end > Time::ZERO).then_some((Time::ZERO, end))
-}
-
-pub(super) fn timeline_value_keyframe_span<T: TimelineValueType>(
-    value: &TimelineValue<T>,
-) -> Option<(Time, Time)> {
-    let TimelineBase::Keyframes(keyframes) = &value.base else {
-        return None;
-    };
-    keyframe_times(keyframes.iter().map(TimelineKeyframe::time))
-}
-
-fn keyframe_times(times: impl Iterator<Item = Time>) -> Option<(Time, Time)> {
-    let mut start = None::<Time>;
-    let mut end = None::<Time>;
-    for time in times {
-        start = Some(start.map_or(time, |current| current.min(time)));
-        end = Some(end.map_or(time, |current| current.max(time)));
-    }
-    let start = start?;
-    let end = end?;
-    (end > start).then_some((start, end))
 }

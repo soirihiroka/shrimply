@@ -3,13 +3,13 @@ use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{
     Time, VideoItem, VideoItemContent, VideoStabilizationMethod, VisualCompositing,
 };
-use shrimply_property_model::timeline_value::{TimelineBase, TimelineBool, TimelineValue};
+use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
 use shrimply_visual_modifiers::VisualKind;
 use std::borrow::Cow;
 
 use crate::{
-    ControlKind, GraphPoint, InspectorControl, InspectorControlAction, InspectorController,
-    InspectorRuntime, InspectorSection, InspectorTarget, LayeredState, NumberSpec, ScalarGraph,
+    ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
+    InspectorSection, InspectorTarget, LayeredState, NumberSpec,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,15 +23,11 @@ pub mod source_images;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoPresentation {
-    pub item_id: uuid::Uuid,
     pub title: &'static str,
-    pub value: Value,
     pub visual: Vec<VideoCard>,
     pub modifiers: Vec<crate::VisualModifierPresentation>,
     pub modifier_choices: Vec<crate::VisualModifierChoice>,
     pub playback: VideoCard,
-    pub stream: Option<VideoStreamPresentation>,
-    pub source_metadata: crate::info::SourceMetadata,
     pub blender: Option<BlenderSourcePresentation>,
     pub manim: Option<crate::manim_parameters::ManimPresentation>,
     pub ebi: Option<ebi_inspection::Inspection>,
@@ -43,12 +39,6 @@ pub struct BlenderSourcePresentation {
     pub asset: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct VideoStreamPresentation {
-    pub selected: u32,
-    pub alpha_mask: Option<u32>,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoCard {
     pub key: &'static str,
@@ -58,14 +48,6 @@ pub struct VideoCard {
     pub alpha_mask: Option<crate::AlphaMaskPresentation>,
     pub preview_facet: Option<shrimply_preview_provider_nori::PreviewFacetKey>,
     pub actions: Vec<crate::item::HeaderAction<VideoCardAction>>,
-    pub scope: VideoCardScope,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum VideoCardScope {
-    #[default]
-    Source,
-    Common,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -113,13 +95,7 @@ impl VideoCard {
             alpha_mask: None,
             preview_facet: None,
             actions: Vec::new(),
-            scope: VideoCardScope::Source,
         }
-    }
-
-    pub(crate) fn common(mut self) -> Self {
-        self.scope = VideoCardScope::Common;
-        self
     }
 
     pub(crate) fn actions(
@@ -317,16 +293,8 @@ impl InspectorController {
         let InspectorTarget::Item(address) = target else {
             unreachable!("validated video target must be an item")
         };
-        if let Some(changed) = playback::set_field(
-            project
-                .video_item_mut(address)
-                .ok_or_else(|| "video item is no longer available".to_string())?,
-            path,
-            text,
-        ) {
-            if !changed? {
-                return Ok(());
-            }
+        let finish = |project: std::cell::RefMut<'_, shrimply_project_document::project::Project>,
+                      inspector: bool| {
             if commit_immediately {
                 shrimply_project_document::project::commit_edit(&project, commit_name);
             }
@@ -335,107 +303,37 @@ impl InspectorController {
                 &self.player_state,
                 player_state::ProjectChange {
                     video: true,
-                    inspector: path == "/motion_blur/enabled",
-                    ..player_state::ProjectChange::default()
-                },
-            );
-            return Ok(());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(changed) = blender::set_field(
-            project
-                .video_item_mut(address)
-                .ok_or_else(|| "video item is no longer available".to_string())?,
-            path,
-            text,
-        ) {
-            if !changed {
-                return Ok(());
-            }
-            if commit_immediately {
-                shrimply_project_document::project::commit_edit(&project, commit_name);
-            }
-            drop(project);
-            player_state::refresh_project(
-                &self.player_state,
-                player_state::ProjectChange {
-                    video: true,
-                    inspector: path == blender::SCENE_PATH,
+                    inspector,
                     ..Default::default()
                 },
             );
-            return Ok(());
-        }
-        if let Some(changed) = crate::background::set_kind(
-            project
+        };
+        let direct = {
+            let item = project
                 .video_item_mut(address)
-                .ok_or_else(|| "video item is no longer available".to_string())?,
-            path,
-            text,
-        ) {
-            if !changed? {
-                return Ok(());
+                .ok_or_else(|| "video item is no longer available".to_string())?;
+            playback::set_field(item, path, text)
+                .map(|r| (r, path == "/motion_blur/enabled"))
+                .or_else(|| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        blender::set_field(item, path, text)
+                            .map(|c| (Ok(c), path == blender::SCENE_PATH))
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    None
+                })
+                .or_else(|| crate::background::set_kind(item, path, text).map(|r| (r, true)))
+                .or_else(|| {
+                    crate::visual_modifiers::set_visual_modifier_field(item, path, text)
+                        .map(|r| (r, commit_immediately))
+                })
+                .or_else(|| crate::generated::set_field(item, path, text).map(|r| (r, true)))
+        };
+        if let Some((changed, inspector)) = direct {
+            if changed? {
+                finish(project, inspector);
             }
-            if commit_immediately {
-                shrimply_project_document::project::commit_edit(&project, commit_name);
-            }
-            drop(project);
-            player_state::refresh_project(
-                &self.player_state,
-                player_state::ProjectChange {
-                    video: true,
-                    inspector: true,
-                    ..player_state::ProjectChange::default()
-                },
-            );
-            return Ok(());
-        }
-        if let Some(changed) = crate::visual_modifiers::set_visual_modifier_field(
-            project
-                .video_item_mut(address)
-                .ok_or_else(|| "video item is no longer available".to_string())?,
-            path,
-            text,
-        ) {
-            if !changed? {
-                return Ok(());
-            }
-            if commit_immediately {
-                shrimply_project_document::project::commit_edit(&project, commit_name);
-            }
-            drop(project);
-            player_state::refresh_project(
-                &self.player_state,
-                player_state::ProjectChange {
-                    video: true,
-                    inspector: commit_immediately,
-                    ..player_state::ProjectChange::default()
-                },
-            );
-            return Ok(());
-        }
-        if let Some(changed) = crate::generated::set_field(
-            project
-                .video_item_mut(address)
-                .ok_or_else(|| "video item is no longer available".to_string())?,
-            path,
-            text,
-        ) {
-            if !changed? {
-                return Ok(());
-            }
-            if commit_immediately {
-                shrimply_project_document::project::commit_edit(&project, commit_name);
-            }
-            drop(project);
-            player_state::refresh_project(
-                &self.player_state,
-                player_state::ProjectChange {
-                    video: true,
-                    inspector: true,
-                    ..player_state::ProjectChange::default()
-                },
-            );
             return Ok(());
         }
         let mut value = crate::model::target_value(&project, target)
@@ -468,32 +366,24 @@ impl InspectorController {
                 shrimply_visual_core::stabilization::request(item);
             }
         }
-        if commit_immediately {
-            shrimply_project_document::project::commit_edit(&project, commit_name);
-        }
-        drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                video: true,
-                inspector: matches!(
-                    path,
-                    "/motion_blur/enabled"
-                        | crate::scene_3d::CAMERA_PROJECTION_PATH
-                        | crate::scene_3d::CAMERA_BACKGROUND_ENABLED_PATH
-                        | crate::scene_3d::CAMERA_BACKGROUND_ADDRESS_PATH
-                        | crate::scene_3d::SHADING_PATH
-                        | crate::scene_3d::OUTLINE_MODE_PATH
-                        | crate::scene_3d::OUTLINE_METHOD_PATH
-                        | crate::scene_3d::TEXTURE_FILTER_PATH
-                        | crate::scene_3d::SHADOW_KIND_PATH
-                        | crate::scene_3d::PATH_TRACING_PATH
-                        | crate::scene_3d::LIGHT_SAMPLING_PATH
-                        | crate::scene_3d::DENOISING_PATH
-                        | crate::scene_3d::ENVIRONMENT_SOURCE_PATH
-                ),
-                ..player_state::ProjectChange::default()
-            },
+        finish(
+            project,
+            matches!(
+                path,
+                "/motion_blur/enabled"
+                    | crate::scene_3d::CAMERA_PROJECTION_PATH
+                    | crate::scene_3d::CAMERA_BACKGROUND_ENABLED_PATH
+                    | crate::scene_3d::CAMERA_BACKGROUND_ADDRESS_PATH
+                    | crate::scene_3d::SHADING_PATH
+                    | crate::scene_3d::OUTLINE_MODE_PATH
+                    | crate::scene_3d::OUTLINE_METHOD_PATH
+                    | crate::scene_3d::TEXTURE_FILTER_PATH
+                    | crate::scene_3d::SHADOW_KIND_PATH
+                    | crate::scene_3d::PATH_TRACING_PATH
+                    | crate::scene_3d::LIGHT_SAMPLING_PATH
+                    | crate::scene_3d::DENOISING_PATH
+                    | crate::scene_3d::ENVIRONMENT_SOURCE_PATH
+            ),
         );
         Ok(())
     }
@@ -755,7 +645,6 @@ pub fn presentation(
     camera_models: Option<&Result<Vec<String>, String>>,
     default_text_font: Option<&shrimply_property_model::FontFamily>,
 ) -> VideoPresentation {
-    let value = serde_json::to_value(item).expect("video inspector item must serialize");
     let mut visual_items = Vec::new();
 
     if let Some(live_card) = crate::live::video_card(address, item, runtime) {
@@ -804,7 +693,6 @@ pub fn presentation(
 
     visual_items.push(compositing_item(
         item,
-        &value,
         runtime,
         item.source_visual_kind() == VisualKind::Raster,
     ));
@@ -818,27 +706,11 @@ pub fn presentation(
         visual_items.push(playback::motion_blur(item));
     }
     VideoPresentation {
-        item_id: item.id,
         title: crate::model::video_title(item),
-        value,
         visual: visual_items,
         modifiers: crate::visual_modifier_presentations(project, address, item, runtime),
         modifier_choices: crate::visual_modifier_catalog(item),
         playback: playback::card(item),
-        stream: matches!(item.content, VideoItemContent::Media).then_some(
-            VideoStreamPresentation {
-                selected: item.track_id,
-                alpha_mask: item.alpha_mask_video,
-            },
-        ),
-        source_metadata: if matches!(
-            item.content,
-            VideoItemContent::Media | VideoItemContent::Gif | VideoItemContent::AnimatedImage
-        ) {
-            crate::info::SourceMetadata::Video(item.track_id)
-        } else {
-            crate::info::SourceMetadata::None
-        },
         blender: match &item.content {
             #[cfg(not(target_arch = "wasm32"))]
             VideoItemContent::Blender(blender) if shrimply_blender_core::SUPPORTED => {
@@ -859,19 +731,19 @@ pub fn presentation(
 
 fn compositing_item(
     item: &VideoItem,
-    video: &Value,
     runtime: InspectorRuntime,
     show_upsampling: bool,
 ) -> VideoCard {
     let local_time = runtime.local_time.unwrap_or(Time::ZERO);
     let mut section = InspectorSection::default();
-    section.add(layered_boolean(
-        video,
-        "/visibility",
-        "Visible",
-        item.visibility.value_at(local_time).get(),
-        runtime,
-    ));
+    section.add(
+        InspectorControl::new(ControlKind::LayeredBoolean, "/visibility", "Visible")
+            .value(item.visibility.value_at(local_time).get().to_string())
+            .layered("/visibility", LayeredState::from(&item.visibility))
+            .graph(crate::keyframe_graph::step_graph(&item.visibility, runtime))
+            .live_commit("visual-bool")
+            .timeline_commits("visual-bool-keyframes", "visual-bool-expression"),
+    );
     if show_upsampling {
         section.add(
             crate::selector::layered_step_selector(
@@ -884,33 +756,16 @@ fn compositing_item(
         );
     }
     section.add(
-        InspectorControl::new(
-            ControlKind::LayeredNumber,
+        crate::present::layered_scalar(
             "/compositing/opacity",
             "Opacity",
+            &item.compositing.opacity,
+            runtime,
+            crate::present::int_range(0.0, 100.0, "%"),
+            8,
+            "visual-compositing-opacity",
         )
-        .value(item.compositing.opacity.value_at(local_time).to_string())
-        .number(NumberSpec {
-            minimum: 0.0,
-            maximum: 100.0,
-            drag_step: 1.0,
-            digits: 0,
-            unit: "%",
-        })
-        .layered(
-            "/compositing/opacity",
-            LayeredState::from(&item.compositing.opacity),
-        )
-        .timeline(
-            item.compositing.opacity.id,
-            crate::transform::scalar_graph(
-                &item.compositing.opacity,
-                item.compositing.opacity.value_at(local_time),
-                runtime,
-            ),
-        )
-        .scale_number_display(100.0)
-        .live_commit("visual-compositing-opacity"),
+        .scale_number_display(100.0),
     );
     section.add(
         crate::selector::layered_step_selector(
@@ -923,7 +778,6 @@ fn compositing_item(
     );
 
     let mut card = VideoCard::new("compositing", "Compositing", section)
-        .common()
         .reset_fields(
             [
                 (
@@ -1009,91 +863,99 @@ fn stabilization_item(item: &VideoItem) -> VideoCard {
         );
     }
     if method == VideoStabilizationMethod::L1 {
-        section.add(stabilization_weight(
-            "/stabilization_first_derivative_weight",
-            "Static-camera weight",
-            "Preference for frames with no camera motion",
-            item.stabilization_first_derivative_weight,
-            "video-stabilization-first-derivative-weight",
-            unavailable,
-        ));
-        section.add(stabilization_weight(
-            "/stabilization_second_derivative_weight",
-            "Constant-motion weight",
-            "Preference for a steady camera velocity",
-            item.stabilization_second_derivative_weight,
-            "video-stabilization-second-derivative-weight",
-            unavailable,
-        ));
-        section.add(stabilization_weight(
-            "/stabilization_third_derivative_weight",
-            "Constant-acceleration weight",
-            "Preference for smoothly changing camera motion",
-            item.stabilization_third_derivative_weight,
-            "video-stabilization-third-derivative-weight",
-            unavailable,
-        ));
+        for (path, label, sub, val, commit) in [
+            (
+                "/stabilization_first_derivative_weight",
+                "Static-camera weight",
+                "Preference for frames with no camera motion",
+                item.stabilization_first_derivative_weight,
+                "video-stabilization-first-derivative-weight",
+            ),
+            (
+                "/stabilization_second_derivative_weight",
+                "Constant-motion weight",
+                "Preference for a steady camera velocity",
+                item.stabilization_second_derivative_weight,
+                "video-stabilization-second-derivative-weight",
+            ),
+            (
+                "/stabilization_third_derivative_weight",
+                "Constant-acceleration weight",
+                "Preference for smoothly changing camera motion",
+                item.stabilization_third_derivative_weight,
+                "video-stabilization-third-derivative-weight",
+            ),
+        ] {
+            section.add(
+                value_number(path, label, f64::from(val))
+                    .subtitle(sub)
+                    .number(crate::present::num(0.0, 1_000.0, 1.0, 1, ""))
+                    .sensitive(!unavailable)
+                    .immediate_commit(commit),
+            );
+        }
     } else if method == VideoStabilizationMethod::MeshFlow {
-        section.add(
-            value_number(
+        for (path, label, sub, val, min, max, commit) in [
+            (
                 "/mesh_flow_rows",
                 "Mesh rows",
-                f64::from(item.mesh_flow_rows),
-            )
-            .subtitle("Number of independently moving cell rows")
-            .number(integer_spec(2.0, 32.0))
-            .sensitive(!unavailable)
-            .immediate_commit("mesh-flow-rows"),
-        );
-        section.add(
-            value_number(
+                "Number of independently moving cell rows",
+                item.mesh_flow_rows,
+                2.0,
+                32.0,
+                "mesh-flow-rows",
+            ),
+            (
                 "/mesh_flow_columns",
                 "Mesh columns",
-                f64::from(item.mesh_flow_columns),
-            )
-            .subtitle("Number of independently moving cell columns")
-            .number(integer_spec(2.0, 32.0))
-            .sensitive(!unavailable)
-            .immediate_commit("mesh-flow-columns"),
-        );
-        section.add(
-            value_number(
+                "Number of independently moving cell columns",
+                item.mesh_flow_columns,
+                2.0,
+                32.0,
+                "mesh-flow-columns",
+            ),
+            (
                 "/mesh_flow_smoothing_radius",
                 "Smoothing radius",
-                f64::from(item.mesh_flow_smoothing_radius),
-            )
-            .subtitle("Neighboring frames considered on each side")
-            .number(integer_spec(1.0, 120.0))
-            .sensitive(!unavailable)
-            .immediate_commit("mesh-flow-smoothing-radius"),
-        );
-        section.add(
-            value_number(
+                "Neighboring frames considered on each side",
+                item.mesh_flow_smoothing_radius,
+                1.0,
+                120.0,
+                "mesh-flow-smoothing-radius",
+            ),
+            (
                 "/mesh_flow_iterations",
                 "Optimization iterations",
-                f64::from(item.mesh_flow_iterations),
-            )
-            .subtitle("Jacobi passes used to minimize the MeshFlow energy")
-            .number(integer_spec(1.0, 500.0))
-            .sensitive(!unavailable)
-            .immediate_commit("mesh-flow-iterations"),
-        );
+                "Jacobi passes used to minimize the MeshFlow energy",
+                item.mesh_flow_iterations,
+                1.0,
+                500.0,
+                "mesh-flow-iterations",
+            ),
+        ] {
+            section.add(
+                value_number(path, label, f64::from(val))
+                    .subtitle(sub)
+                    .number(crate::present::int_range(min, max, ""))
+                    .sensitive(!unavailable)
+                    .immediate_commit(commit),
+            );
+        }
         section.add(
-            crate::selector::selector(
+            crate::present::choice(
                 "/mesh_flow_adaptive_weights",
                 "Adaptive weights",
-                enum_text(item.mesh_flow_adaptive_weights),
-                [
+                crate::present::enum_text(item.mesh_flow_adaptive_weights),
+                &[
                     ("original", "Original"),
                     ("flipped", "Flipped"),
                     ("constant_high", "Constant high"),
                     ("constant_low", "Constant low"),
-                ]
-                .map(|(value, label)| (value.to_string(), label.to_string())),
+                ],
+                "mesh-flow-adaptive-weights",
             )
             .tooltip("Motion-dependent temporal smoothing model")
-            .sensitive(!unavailable)
-            .immediate_commit("mesh-flow-adaptive-weights"),
+            .sensitive(!unavailable),
         );
     }
     if method != VideoStabilizationMethod::Off {
@@ -1169,36 +1031,6 @@ fn stabilization_item(item: &VideoItem) -> VideoCard {
     .cancel_stabilization()
 }
 
-fn stabilization_weight(
-    path: &str,
-    label: &str,
-    subtitle: &str,
-    value: f32,
-    commit_name: &'static str,
-    unavailable: bool,
-) -> InspectorControl {
-    value_number(path, label, f64::from(value))
-        .subtitle(subtitle)
-        .number(NumberSpec {
-            minimum: 0.0,
-            maximum: 1_000.0,
-            drag_step: 1.0,
-            digits: 1,
-            ..NumberSpec::default()
-        })
-        .sensitive(!unavailable)
-        .immediate_commit(commit_name)
-}
-
-fn integer_spec(minimum: f64, maximum: f64) -> NumberSpec {
-    NumberSpec {
-        minimum,
-        maximum,
-        digits: 0,
-        ..NumberSpec::default()
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn stabilization_status(item: &VideoItem) -> &'static str {
     if item.alpha_mask_video.is_some() {
@@ -1216,96 +1048,6 @@ fn stabilization_status(item: &VideoItem) -> &'static str {
     }
 }
 
-fn enum_text(value: impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .expect("video inspector enum must serialize")
-        .as_str()
-        .expect("video inspector enum must serialize as text")
-        .to_string()
-}
-
-fn layered_boolean(
-    value: &Value,
-    path: &str,
-    label: &str,
-    current: bool,
-    runtime: InspectorRuntime,
-) -> InspectorControl {
-    let timeline: TimelineValue<TimelineBool> = serde_json::from_value(
-        value
-            .pointer(path)
-            .cloned()
-            .expect("boolean timeline must exist"),
-    )
-    .expect("boolean timeline must be valid");
-    InspectorControl::new(ControlKind::LayeredBoolean, path, label)
-        .value(current.to_string())
-        .layered(path, layered_state(value, path))
-        .graph(bool_graph(&timeline, runtime))
-        .live_commit("visual-bool")
-        .timeline_commits("visual-bool-keyframes", "visual-bool-expression")
-}
-
-fn bool_graph(
-    timeline: &TimelineValue<TimelineBool>,
-    runtime: InspectorRuntime,
-) -> Option<ScalarGraph> {
-    if !matches!(timeline.base, TimelineBase::Keyframes(_)) {
-        return None;
-    }
-    let crate::keyframe_graph::KeyframeGraph::Step { points } =
-        crate::keyframe_model::step_graph_with(
-            timeline,
-            |value| {
-                if value.get() { 1.0 } else { 0.0 }
-            },
-        )
-    else {
-        unreachable!("boolean timeline must produce a step graph")
-    };
-    Some(ScalarGraph {
-        points: points
-            .into_iter()
-            .map(|point| GraphPoint {
-                time: point.time,
-                value: point.value,
-            })
-            .collect(),
-        segments: Vec::new(),
-        range: runtime.keyframe_range.unwrap_or((Time::ZERO, Time::ZERO)),
-        frame_step: runtime.frame_step,
-        playhead: runtime.keyframe_playhead.unwrap_or(Time::ZERO),
-    })
-}
-
-fn layered_state(value: &Value, path: &str) -> LayeredState {
-    let timeline = object(value, path);
-    let base = timeline
-        .get("base")
-        .and_then(Value::as_object)
-        .expect("video timeline base must be an object");
-    let expression = timeline.get("expression").and_then(Value::as_object);
-    LayeredState {
-        keyframes: base.contains_key("keyframes"),
-        expression: expression
-            .and_then(|value| value.get("enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        expression_source: expression
-            .and_then(|value| value.get("source"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-    }
-}
-
 fn value_number(path: &str, label: &str, value: f64) -> InspectorControl {
     InspectorControl::new(ControlKind::Number, path, label).value(value.to_string())
-}
-
-fn object<'a>(value: &'a Value, path: &str) -> &'a serde_json::Map<String, Value> {
-    value
-        .pointer(path)
-        .and_then(Value::as_object)
-        .expect("video value must be an object")
 }

@@ -268,7 +268,9 @@ impl Op {
             if triangles.is_empty() {
                 return Err("Mesh3D requires at least one triangle".into());
             }
-            if a.opt_list("normals")?.is_some_and(|n| n.len() != positions.len()) {
+            if a.opt_list("normals")?
+                .is_some_and(|n| n.len() != positions.len())
+            {
                 return Err("Mesh3D requires one normal per vertex".into());
             }
             return mesh_value(points.clone(), args.clone());
@@ -278,7 +280,9 @@ impl Op {
                 return Err("Transform3D requires a 3D object".into());
             };
             let f = Args::new(&fields);
-            let points = f.req("points").map_err(|_| "3D object is missing its points")?;
+            let points = f
+                .req("points")
+                .map_err(|_| "3D object is missing its points")?;
             let normal_count = f.opt_list("normals")?.map_or(0, |list| list.len());
             reserve(cost(points.list()?.len() + normal_count))?;
             let points = super::projection::read_points::<3>(points, Unit::Length)?;
@@ -365,7 +369,12 @@ impl Op {
             return object(&points, &triangles, args);
         }
 
-        let segments = a.usize_in("samples", 3, MAX_RESOLUTION, if self == Self::Dot { 12 } else { 24 })?;
+        let segments = a.usize_in(
+            "samples",
+            3,
+            MAX_RESOLUTION,
+            if self == Self::Dot { 12 } else { 24 },
+        )?;
         let radius = a.positive_f64(
             "radius",
             match self {
@@ -378,7 +387,11 @@ impl Op {
             let torus = self == Self::Torus;
             let smooth = a.bool_or("smooth", false)?;
             let rows = a.usize_in("v_samples", 3, MAX_RESOLUTION, (segments / 2).max(3))?;
-            let tube = if torus { a.positive_f64("tube_radius", 20.)? } else { 0. };
+            let tube = if torus {
+                a.positive_f64("tube_radius", 20.)?
+            } else {
+                0.
+            };
             reserve(cost(segments * (rows + 1) * if smooth { 4 } else { 3 }))?;
             let offset = if self == Self::Dot {
                 DVec3::from_array(read_vector(a.req("point")?, Unit::Length)?)
@@ -434,7 +447,11 @@ impl Op {
                 DQuat::from_rotation_arc(DVec3::Z, direction),
             )
         } else {
-            (DVec3::ZERO, a.positive_f64("height", 130.)?, DQuat::IDENTITY)
+            (
+                DVec3::ZERO,
+                a.positive_f64("height", 130.)?,
+                DQuat::IDENTITY,
+            )
         };
         reserve(cost(segments * 6 + 2))?;
         let mut points = Vec::new();

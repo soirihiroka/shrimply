@@ -41,18 +41,17 @@ pub fn stage_source(
     name: &str,
     project_directory: &Path,
 ) -> Result<StagedSource, String> {
-    let canonical_source = if source_file.is_none() {
-        source.canonicalize().ok()
-    } else {
-        None
-    };
+    let canonical_source = source_file
+        .is_none()
+        .then(|| source.canonicalize().ok())
+        .flatten();
     let directory = canonical_source
         .as_ref()
         .filter(|source| source.starts_with(project_directory))
         .and_then(|source| source.parent())
         .map(Path::to_owned)
         .unwrap_or_else(|| project_directory.join("media"));
-    stage_source_in(source, source_file, name, &directory)
+    stage_source_with_canonical(source, source_file, canonical_source, name, &directory)
 }
 
 /// Copy a document-provider source into a caller-owned media directory.
@@ -62,14 +61,23 @@ pub fn stage_source_in(
     name: &str,
     directory: &Path,
 ) -> Result<StagedSource, String> {
+    let canonical_source = source_file
+        .is_none()
+        .then(|| source.canonicalize().ok())
+        .flatten();
+    stage_source_with_canonical(source, source_file, canonical_source, name, directory)
+}
+
+fn stage_source_with_canonical(
+    source: &Path,
+    source_file: Option<fs::File>,
+    canonical_source: Option<PathBuf>,
+    name: &str,
+    directory: &Path,
+) -> Result<StagedSource, String> {
     if Path::new(name).file_name().and_then(|name| name.to_str()) != Some(name) {
         return Err("imported file name must not contain a directory".into());
     }
-    let canonical_source = if source_file.is_none() {
-        source.canonicalize().ok()
-    } else {
-        None
-    };
     fs::create_dir_all(directory)
         .map_err(|error| format!("could not create project media directory: {error}"))?;
     let destination = directory.join(name);

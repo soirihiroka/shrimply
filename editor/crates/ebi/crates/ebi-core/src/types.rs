@@ -320,7 +320,11 @@ impl Type {
             Self::Record(fields) => fields.get(name).cloned().ok_or_else(|| {
                 format!(
                     "unknown field '{name}'; available fields: {}",
-                    fields.keys().map(String::as_str).collect::<Vec<_>>().join(", ")
+                    fields
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )
             }),
             Self::Union(alternatives) => Self::union(
@@ -778,7 +782,8 @@ impl Type {
             Self::List(t, _) | Self::Array(t) | Self::Option(t) => t.check_readable(external),
             Self::Record(fields) => fields.values().all(|ty| ty.check_readable(external)),
             Self::Union(alternatives) => {
-                !alternatives.is_empty() && alternatives.iter().all(|ty| ty.check_readable(external))
+                !alternatives.is_empty()
+                    && alternatives.iter().all(|ty| ty.check_readable(external))
             }
             _ => false,
         }
@@ -951,44 +956,44 @@ impl std::fmt::Display for Type {
             Self::Enum { name, .. } | Self::Variable(name) | Self::BoundedVariable(name, _) => {
                 write!(f, "{name}")
             }
-            Self::Function(sig) => {
-                write!(f, "fn")?;
-                if !sig.capabilities.is_pure() {
-                    write!(f, "<{}>", sig.capabilities)?;
-                }
-                write!(f, "(")?;
-                for (i, parameter) in sig.parameters.iter().enumerate() {
-                    let name = &parameter.name;
-                    let ty = &parameter.ty;
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    if parameter.kind != BindingKind::Let {
-                        write!(
-                            f,
-                            "{} ",
-                            if parameter.kind == BindingKind::Sig {
-                                "sig"
-                            } else {
-                                "mut"
-                            }
-                        )?;
-                    }
-                    write!(f, "{name}: {ty}")?;
-                }
-                write!(f, "): {}", sig.result)
-            }
+            Self::Function(sig) => fmt_signature(f, sig),
             Self::Overloaded(signatures) => {
                 for (index, signature) in signatures.iter().enumerate() {
                     if index > 0 {
                         write!(f, " | ")?;
                     }
-                    write!(f, "{}", Self::Function(signature.clone()))?;
+                    fmt_signature(f, signature)?;
                 }
                 Ok(())
             }
         }
     }
+}
+
+fn fmt_signature(f: &mut std::fmt::Formatter<'_>, sig: &Signature) -> std::fmt::Result {
+    write!(f, "fn")?;
+    if !sig.capabilities.is_pure() {
+        write!(f, "<{}>", sig.capabilities)?;
+    }
+    write!(f, "(")?;
+    for (i, parameter) in sig.parameters.iter().enumerate() {
+        if i > 0 {
+            write!(f, ", ")?;
+        }
+        if parameter.kind != BindingKind::Let {
+            write!(
+                f,
+                "{} ",
+                if parameter.kind == BindingKind::Sig {
+                    "sig"
+                } else {
+                    "mut"
+                }
+            )?;
+        }
+        write!(f, "{}: {}", parameter.name, parameter.ty)?;
+    }
+    write!(f, "): {}", sig.result)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1163,20 +1168,19 @@ impl Value {
     pub fn record(fields: impl IntoIterator<Item = (impl Into<String>, Self)>) -> Self {
         Self::Record(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
     }
-    pub fn fields(&self) -> Result<&imbl::OrdMap<String, Value>, String> {
-        match self { Self::Record(v) => Ok(v), _ => Err("expected a record".into()) }
+    pub fn number(&self) -> Result<Number, String> {
+        self.as_number()
+            .ok_or_else(|| "expected a numeric value".into())
     }
-    pub fn color(&self) -> Result<&Color, String> {
-        match self { Self::Color(v) => Ok(v), _ => Err("expected Color".into()) }
-    }
-    pub fn element(&self) -> Result<&Arc<Element>, String> {
-        match self { Self::Element(v) => Ok(v), _ => Err("expected Element".into()) }
-    }
-    pub fn texture(&self) -> Result<&Arc<crate::math::texture::Texture>, String> {
-        match self { Self::Texture(v) => Ok(v), _ => Err("expected Texture".into()) }
-    }
-    pub fn curve(&self) -> Result<&Arc<crate::curve::Curve>, String> {
-        match self { Self::Curve(v) => Ok(v), _ => Err("expected Curve".into()) }
+    pub(crate) fn as_number(&self) -> Option<Number> {
+        match self {
+            Self::Number(n) => Some(*n),
+            Self::Fraction(value) => Some(Number {
+                value: *value,
+                unit: Unit::Number,
+            }),
+            _ => None,
+        }
     }
     pub fn ty(&self) -> Type {
         match self {
@@ -1295,27 +1299,6 @@ impl Value {
             _ => self.clone(),
         })
     }
-    pub fn number(&self) -> Result<Number, String> {
-        self.as_number()
-            .ok_or_else(|| "expected a numeric value".into())
-    }
-    pub(crate) fn as_number(&self) -> Option<Number> {
-        match self {
-            Self::Number(n) => Some(*n),
-            Self::Fraction(value) => Some(Number {
-                value: *value,
-                unit: Unit::Number,
-            }),
-            _ => None,
-        }
-    }
-    pub fn string(&self) -> Result<&str, String> {
-        match self { Self::String(v) => Ok(v), _ => Err("expected a string".into()) }
-    }
-    pub fn boolean(&self) -> Result<bool, String> {
-        match self { Self::Bool(v) => Ok(*v), _ => Err("expected Bool".into()) }
-    }
-    /// Convert canonical numeric Lists at the native geometry boundary only.
     pub fn vector(&self) -> Result<(Vec<f64>, Unit), String> {
         let values = self.list()?;
         let mut unit = None;
@@ -1381,6 +1364,28 @@ impl Value {
         };
         Ok(value.map(|v| Self::Some(Arc::new(v))).unwrap_or(Self::None))
     }
+}
+
+macro_rules! value_accessors {
+    ($($fn:ident -> $ret:ty : $variant:ident ($val:ident => $out:expr, $err:literal)),* $(,)?) => {
+        impl Value {
+            $(pub fn $fn(&self) -> Result<$ret, String> {
+                match self {
+                    Self::$variant($val) => Ok($out),
+                    _ => Err($err.into()),
+                }
+            })*
+        }
+    };
+}
+value_accessors! {
+    fields  -> &imbl::OrdMap<String, Value>          : Record(v => v, "expected a record"),
+    color   -> &Color                                : Color(v => v, "expected Color"),
+    element -> &Arc<Element>                         : Element(v => v, "expected Element"),
+    texture -> &Arc<crate::math::texture::Texture>   : Texture(v => v, "expected Texture"),
+    curve   -> &Arc<crate::curve::Curve>             : Curve(v => v, "expected Curve"),
+    string  -> &str                                  : String(v => v, "expected a string"),
+    boolean -> bool                                  : Bool(v => *v, "expected Bool"),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -19,7 +19,10 @@ pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
         opt("font_size", Type::length()),
         opt("color", Type::Color),
         opt("display", Type::Bool),
-        opt("font", Type::string_choices(MathFont::OPTIONS.map(|(n, _)| n))),
+        opt(
+            "font",
+            Type::string_choices(MathFont::OPTIONS.map(|(n, _)| n)),
+        ),
         opt("font_weight", Type::number()),
     ];
     parameters.extend(common);
@@ -103,11 +106,19 @@ fn typeset(
         &formula,
         selection,
         context.limits.data.max_bytes,
-        context.limits.max_elements.min(context.limits.data.max_values),
+        context
+            .limits
+            .max_elements
+            .min(context.limits.data.max_values),
     )?;
     context.charge_work(typeset.ink.len())?;
     let id = format!("{}/@latex", root.id);
-    let [width, height] = typeset.size.map(|value| Some(Number { value, unit: Unit::Length }));
+    let [width, height] = typeset.size.map(|value| {
+        Some(Number {
+            value,
+            unit: Unit::Length,
+        })
+    });
     let mut frame = Element {
         id,
         geometry: Geometry::Box {
@@ -173,7 +184,11 @@ pub(crate) fn execute_effect(
         return Err("Tex edits use animation=\"morph\"".into());
     }
     let start = *context.cursor;
-    if context.window().interval(start, context.duration)?.is_none() {
+    if context
+        .window()
+        .interval(start, context.duration)?
+        .is_none()
+    {
         return Ok(Value::Unit);
     }
     if context
@@ -189,13 +204,18 @@ pub(crate) fn execute_effect(
         return Err("the previous Tex edit was clipped before completion".into());
     }
     let Value::Element(current) =
-        context.animation.sample_property(view, Property::Latex, start)?
+        context
+            .animation
+            .sample_property(view, Property::Latex, start)?
     else {
         unreachable!("Tex formula property");
     };
     let formula = current.layout.latex.as_ref().expect("Tex formula source");
     let part = a.opt_str("part")?;
-    let occurrence = a.opt("occurrence").map(|v| v.number()?.usize()).transpose()?;
+    let occurrence = a
+        .opt("occurrence")
+        .map(|v| v.number()?.usize())
+        .transpose()?;
     if occurrence.is_some() && part.is_none() {
         return Err("Tex occurrence requires part=".into());
     }
@@ -204,7 +224,12 @@ pub(crate) fn execute_effect(
         .transpose()?;
     let target = if select {
         let color = a.color_or("color", "blue2")?;
-        typeset(view, formula.clone(), range.map(|r| (r, &color)), &mut context)?
+        typeset(
+            view,
+            formula.clone(),
+            range.map(|r| (r, &color)),
+            &mut context,
+        )?
     } else {
         let text = a.str("code")?;
         let mut target = formula.as_ref().clone();
@@ -223,8 +248,18 @@ pub(crate) fn execute_effect(
     let to = Value::Element(Arc::new(target));
     let mut retained = *context.retained_bytes;
     let mut items = context.limits.data.max_values;
-    value_budget::charge(&to, &mut retained, &mut items, context.limits.data.max_depth)?;
-    context.schedule_property(view.clone(), Property::Latex, Some(Value::Element(current)), to)?;
+    value_budget::charge(
+        &to,
+        &mut retained,
+        &mut items,
+        context.limits.data.max_depth,
+    )?;
+    context.schedule_property(
+        view.clone(),
+        Property::Latex,
+        Some(Value::Element(current)),
+        to,
+    )?;
     *context.retained_bytes = retained;
     Ok(Value::Unit)
 }

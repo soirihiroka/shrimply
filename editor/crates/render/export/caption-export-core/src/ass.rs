@@ -37,12 +37,31 @@ pub fn document(items: &[&CaptionItem], canvas: CanvasSize) -> Result<String, St
                 CaptionEdgeStyle::None,
             )
         };
-        let align = if item.layout_enabled { math::ass_alignment(item) } else { 2 };
-        let outline = if matches!(effect, CaptionEdgeStyle::Glow | CaptionEdgeStyle::Bevel) { EDGE_WIDTH } else { 0 };
-        let shadow = if matches!(effect, CaptionEdgeStyle::HardShadow | CaptionEdgeStyle::SoftShadow) { EDGE_WIDTH } else { 0 };
+        let align = if item.layout_enabled {
+            math::ass_alignment(item)
+        } else {
+            2
+        };
+        let outline = if matches!(effect, CaptionEdgeStyle::Glow | CaptionEdgeStyle::Bevel) {
+            EDGE_WIDTH
+        } else {
+            0
+        };
+        let shadow = if matches!(
+            effect,
+            CaptionEdgeStyle::HardShadow | CaptionEdgeStyle::SoftShadow
+        ) {
+            EDGE_WIDTH
+        } else {
+            0
+        };
         // An opaque box uses the outline color as its fill in ASS. Edge effects
         // are approximated by the remaining shadow when a background is present.
-        let (border, outline, outline_color) = if bg.a > 0 { (3, BACKGROUND_PADDING, bg) } else { (1, outline, edge) };
+        let (border, outline, outline_color) = if bg.a > 0 {
+            (3, BACKGROUND_PADDING, bg)
+        } else {
+            (1, outline, edge)
+        };
         writeln!(
             out,
             "Style: Cue{index},{font},{size},{},{},{},{},0,0,0,0,100,100,0,0,{border},{outline},{shadow},{align},{DEFAULT_MARGIN},{DEFAULT_MARGIN},{DEFAULT_MARGIN},1",
@@ -56,7 +75,10 @@ pub fn document(items: &[&CaptionItem], canvas: CanvasSize) -> Result<String, St
         let spans = markup::parse(&item.text);
         let intervals = math::reveal_intervals(spans.iter().map(|s| s.start_millis), end - start);
         if intervals.is_empty() {
-            return Err(format!("Caption {} has no timed text within its time range.", item.id));
+            return Err(format!(
+                "Caption {} has no timed text within its time range.",
+                item.id
+            ));
         }
         // Emit only text that has appeared in each interval. Unlike karaoke fill
         // alpha, this also prevents future backgrounds, outlines and shadows.
@@ -98,26 +120,37 @@ pub fn document(items: &[&CaptionItem], canvas: CanvasSize) -> Result<String, St
                     u8::from(span.underline),
                 )
                 .unwrap();
-                let visible = span
-                    .ruby
-                    .as_ref()
-                    .map_or_else(|| span.text.clone(), |r| format!("{} ({})", r.base, r.annotation));
+                let visible = span.ruby.as_ref().map_or_else(
+                    || span.text.clone(),
+                    |r| format!("{} ({})", r.base, r.annotation),
+                );
                 // ASS has no portable escape for a literal backslash immediately
                 // before N/n/h. A zero-width separator keeps it literal in libass.
-                out.push_str(
-                    &visible
-                        .replace("\r\n", "\n")
-                        .replace('\r', "\n")
-                        .replace('\\', "\\\u{200b}")
-                        .replace('{', "\\{")
-                        .replace('}', "\\}")
-                        .replace('\n', "\\N"),
-                );
+                write_ass_text(&mut out, &visible);
             }
             out.push('\n');
         }
     }
     Ok(out)
+}
+
+fn write_ass_text(out: &mut String, text: &str) {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push_str("\\N");
+            }
+            '\n' => out.push_str("\\N"),
+            '\\' => out.push_str("\\\u{200b}"),
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            _ => out.push(c),
+        }
+    }
 }
 
 fn color(c: Color<u8>) -> String {

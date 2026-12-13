@@ -337,7 +337,7 @@ impl Svg {
     fn mask_coverage(&self, canvas: &Canvas, mask: &usvg::Mask) {
         let content = || {
             canvas.save();
-            canvas.clip_rect(usvg_rect(mask.rect()), Corners::Round(0.));
+            canvas.clip_rect(usvg_rect(mask.rect().to_rect()), Corners::Round(0.));
             self.group(canvas, mask.root());
             canvas.restore();
         };
@@ -611,7 +611,12 @@ impl Prepared {
                 self.inspect(image.root(), depth + 1)?;
             }
         }
-        self.inspect_chain(group.clip_path(), depth + 1, usvg::ClipPath::root, usvg::ClipPath::clip_path)?;
+        self.inspect_chain(
+            group.clip_path(),
+            depth + 1,
+            usvg::ClipPath::root,
+            usvg::ClipPath::clip_path,
+        )?;
         self.inspect_chain(group.mask(), depth + 1, usvg::Mask::root, usvg::Mask::mask)
     }
 

@@ -26,7 +26,11 @@ pub(crate) fn draw_text(canvas: &Canvas, runs: &[TextRun]) -> Result<Vec<u32>, S
         let baseline = center - ((shape.bounds[1] + shape.bounds[3]) / 2.) as f32;
         canvas.save();
         canvas.translate(Vec2::new(left, baseline));
-        canvas.fill(&draw::outline(&shape.outline), Color::from(Color::<u8>::from(run.color)), draw::FillRule::NonZero);
+        canvas.fill(
+            &draw::outline(&shape.outline),
+            Color::from(Color::<u8>::from(run.color)),
+            draw::FillRule::NonZero,
+        );
         canvas.restore();
         painted.push(index as u32);
     }

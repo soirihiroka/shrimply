@@ -1,5 +1,18 @@
 pub mod catalog;
+pub mod live;
+#[cfg(not(target_arch = "wasm32"))]
+mod cache;
+#[cfg(not(target_arch = "wasm32"))]
+mod client;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod discovery;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod file_sync;
+#[cfg(not(target_arch = "wasm32"))]
+mod workspace;
+
 use uuid::Uuid;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ProjectLink {
     pub server: String,
@@ -11,46 +24,59 @@ impl ProjectLink {
         format!("{}#{}", self.server, self.project_id)
     }
 }
-#[cfg(not(target_arch = "wasm32"))]
-mod cache;
-#[cfg(not(target_arch = "wasm32"))]
-mod client;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod discovery;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod file_sync;
-#[cfg(not(target_arch = "wasm32"))]
-mod http;
-pub mod live;
-#[cfg(not(target_arch = "wasm32"))]
-mod workspace;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use cache::{MediaCache, MediaReader};
-#[cfg(not(target_arch = "wasm32"))]
-pub use client::{ProjectClient, RequestError};
-#[cfg(not(target_arch = "wasm32"))]
-pub use shrimply_editing_api::protocol::Presence;
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_project_protocol as protocol;
-#[cfg(not(target_arch = "wasm32"))]
-pub use shrimply_project_protocol::{
-    LiveControlState, LiveFrame, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
-    MediaBlob, MeshHostDevices, SERVER_PROTOCOL, ServerVersion, blob_digest, version_name,
+pub use {
+    cache::{MediaCache, MediaReader},
+    client::{ProjectClient, RequestError},
+    desktop::*,
+    shrimply_editing_api::protocol::Presence,
+    shrimply_project_protocol::{
+        LiveControlState, LiveFrame, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
+        MediaBlob, MeshHostDevices, SERVER_PROTOCOL, ServerVersion, blob_digest, version_name,
+    },
+    shrimply_rpc::project::{RevisionInfo, RevisionList, StorageInfoReply},
+    shrimply_rpc::project_maintenance::{Action as MaintenanceAction, Plan as MaintenancePlan},
+    workspace::{SharedWorkspace, project_argument},
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use shrimply_rpc::project::{RevisionInfo, RevisionList, StorageInfoReply};
-#[cfg(not(target_arch = "wasm32"))]
-pub use shrimply_rpc::project_maintenance::{Action as MaintenanceAction, Plan as MaintenancePlan};
-#[cfg(not(target_arch = "wasm32"))]
-pub use workspace::{SharedWorkspace, project_argument};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use desktop::*;
+pub(crate) fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_atomic(
+    path: &std::path::Path,
+    sync: bool,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    write(temp.as_file_mut())?;
+    if sync {
+        temp.as_file().sync_all()?;
+    }
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn remove_if_exists(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use super::*;
     use shrimply_project_document::project::Project;
+    use shrimply_project_protocol as protocol;
 
     pub type ProjectVersion = protocol::ProjectVersion<Project>;
     pub type SyncRequest = protocol::SyncRequest<Presence>;
@@ -82,7 +108,7 @@ mod desktop {
 
     pub fn staging_directory() -> Result<tempfile::TempDir, String> {
         let root = shrimply_path_core::cache_directory()?.join("shared-media-staging");
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        tempfile::tempdir_in(root).map_err(|error| error.to_string())
+        std::fs::create_dir_all(&root).map_err(text)?;
+        tempfile::tempdir_in(root).map_err(text)
     }
 }

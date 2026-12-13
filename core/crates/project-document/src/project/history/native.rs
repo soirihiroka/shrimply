@@ -5,8 +5,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use status::request_finish as request_finish_commit_status;
-use status::{request_save as request_save_status_update, set_save as set_save_status};
+use status::{StatusEvent, post as post_status, set_save as set_save_status};
 use view::View;
 
 const RECOVERY_FLUSH_INTERVAL: Duration = Duration::from_millis(150);
@@ -32,10 +31,6 @@ pub(super) struct HistorySender {
 }
 
 impl HistorySender {
-    fn send(&self, job: HistoryJob) -> Result<(), mpsc::SendError<HistoryJob>> {
-        self.jobs.send(job)
-    }
-
     fn update(&self, change: impl FnOnce(&mut PendingUpdates)) -> bool {
         let mut pending = self.updates.lock().expect("project updates lock poisoned");
         if pending.is_none() && self.jobs.send(HistoryJob::Update).is_err() {
@@ -109,15 +104,6 @@ pub fn activate_remote_project(path: &Path, project: &Project) {
     );
 }
 
-pub fn checkpoint_fingerprint(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let mut hash = shrimply_resource_pipeline::fingerprint::Writer::default();
-    std::io::copy(&mut file, &mut hash)
-        .map_err(|error| format!("could not read project: {error}"))?;
-    Ok(hash.finish())
-}
-
 impl Drop for PreparedProject {
     fn drop(&mut self) {
         if self.project.is_some() {
@@ -137,33 +123,12 @@ pub fn prepare_project(path: &Path) -> Result<PreparedProject, ProjectLoadError>
 
 /// Read the saved project without acquiring an editor lock or starting autosave.
 pub fn load_project_snapshot(path: &Path) -> Result<Project, String> {
-    load_project_snapshot_with_fingerprint(path).map(|(project, _)| project)
-}
-
-/// Return the validated project and the identity of the very bytes decoded.
-pub fn load_project_snapshot_with_fingerprint(path: &Path) -> Result<(Project, String), String> {
-    let (outcome, fingerprint) = read_project_with_frame_grid_repair(path)?;
-    match outcome {
-        ProjectValidationOutcome::Valid(project) => Ok((project, fingerprint)),
+    match read_project_with_frame_grid_repair(path)?.0 {
+        ProjectValidationOutcome::Valid(project) => Ok(project),
         ProjectValidationOutcome::FrameGridRepair(_) => {
             Err("Project needs frame-grid repair. Open and save it in the editor first.".into())
         }
     }
-}
-
-/// Check for a new on-disk document without adopting a partially written checkpoint.
-pub fn changed_checkpoint(
-    path: &Path,
-    observed_fingerprint: &str,
-) -> Result<Option<(Project, String)>, String> {
-    if saved_project_fingerprint().as_deref() == Some(observed_fingerprint) {
-        return Ok(None);
-    }
-    let (project, fingerprint) = load_project_snapshot_with_fingerprint(path)?;
-    if checkpoint_fingerprint(path)? != fingerprint {
-        return Err("Project changed while loading. Wait for its next complete save.".into());
-    }
-    Ok(Some((project, fingerprint)))
 }
 
 fn read_project_with_frame_grid_repair(
@@ -187,6 +152,15 @@ pub fn read_project_for_editor(path: &Path) -> Result<ProjectValidationOutcome, 
     read_project_with_frame_grid_repair(path).map(|(outcome, _)| outcome)
 }
 
+struct LockGuard<'a>(&'a Path, bool);
+impl Drop for LockGuard<'_> {
+    fn drop(&mut self) {
+        if self.1 {
+            release_project_lock(self.0);
+        }
+    }
+}
+
 pub fn prepare_project_with_frame_grid_repair(
     path: &Path,
 ) -> Result<ProjectPreparation, ProjectLoadError> {
@@ -197,16 +171,14 @@ pub fn prepare_project_with_frame_grid_repair(
         )));
     }
     acquire_project_lock(path).map_err(project_lock_error)?;
+    let mut lock = LockGuard(path, true);
     let started = Instant::now();
     tracing::info!(path = %path.display(), "Loading project");
-    let (outcome, fingerprint) = read_project_with_frame_grid_repair(path).map_err(|error| {
-        release_project_lock(path);
-        ProjectLoadError::Other(error)
-    })?;
+    let (outcome, fingerprint) =
+        read_project_with_frame_grid_repair(path).map_err(ProjectLoadError::Other)?;
     let mut project = match outcome {
         ProjectValidationOutcome::Valid(project) => project,
         ProjectValidationOutcome::FrameGridRepair(project) => {
-            release_project_lock(path);
             return Ok(ProjectPreparation::FrameGridRepair(project));
         }
     };
@@ -226,10 +198,8 @@ pub fn prepare_project_with_frame_grid_repair(
             }
         }
     })()
-    .map_err(|error| {
-        release_project_lock(path);
-        ProjectLoadError::Other(error)
-    })?;
+    .map_err(ProjectLoadError::Other)?;
+    lock.1 = false;
     tracing::info!(
         path = %path.display(),
         elapsed_ms = started.elapsed().as_millis(),
@@ -258,11 +228,11 @@ fn send_worker_request(
     build: impl FnOnce(Sender<Result<(), String>>) -> HistoryJob,
     dropped_label: &str,
 ) -> Result<(), String> {
-    let sender = ACTIVE_SESSION
-        .with(|slot| slot.borrow().as_ref().map(|worker| worker.sender.clone()))
+    let sender = with_session(|s| s.sender.clone())
         .ok_or_else(|| "project history is unavailable".to_string())?;
     let (response_tx, response_rx) = mpsc::channel();
     sender
+        .jobs
         .send(build(response_tx))
         .map_err(|_| "project history worker stopped unexpectedly".to_string())?;
     response_rx
@@ -273,7 +243,10 @@ fn send_worker_request(
 pub(super) fn save_candidate(project: Arc<Project>, message: &str) -> Result<(), String> {
     begin_commit_status(message);
     let result = send_worker_request(
-        |response_tx| HistoryJob::CommitSaved { project, response_tx },
+        |response_tx| HistoryJob::CommitSaved {
+            project,
+            response_tx,
+        },
         "commit",
     );
     finish_commit_status();
@@ -293,51 +266,31 @@ pub fn clear_remote_save_error() {
     }
 }
 
-/// Adopt an already validated external save without writing over the file that
-/// triggered it. Both autosave's baseline and undo history advance together.
-pub fn adopt_project_snapshot(project: &Project, fingerprint: &str) -> Result<(), String> {
-    adopt_snapshot(project, fingerprint, None)
-}
-
 pub fn has_unpublished_edits() -> bool {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_some_and(|session| session.sender.awaiting_publish.load(Ordering::Acquire))
-    })
+    with_session(|s| s.sender.awaiting_publish.load(Ordering::Acquire)).unwrap_or(false)
 }
 
 pub fn attached_publication_conflict() -> Option<String> {
-    ACTIVE_SESSION.with(|slot| {
-        let slot = slot.borrow();
-        slot.as_ref()?
-            .sender
+    with_session(|s| {
+        s.sender
             .publication_conflict
             .as_ref()?
             .lock()
             .expect("publication conflict lock poisoned")
             .clone()
     })
+    .flatten()
 }
 
 pub fn adopt_attached_snapshot(project: &Project, read_started: Instant) -> Result<(), String> {
     if has_unpublished_edits() {
         return Err("local edits are waiting to be published".into());
     }
-    adopt_snapshot(project, "", Some(read_started))
-}
-
-fn adopt_snapshot(
-    project: &Project,
-    fingerprint: &str,
-    read_started: Option<Instant>,
-) -> Result<(), String> {
     project.validate()?;
     let project = Arc::new(project.clone());
     send_worker_request(
         |response_tx| HistoryJob::Adopt {
             project: project.clone(),
-            fingerprint: fingerprint.to_owned(),
             read_started,
             response_tx,
         },
@@ -362,13 +315,7 @@ pub fn commit_peer_snapshot(project: &Project) -> Result<(), String> {
 }
 
 fn adopt_peer(project: Arc<Project>) {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .expect("project session exists")
-            .document
-            .adopt_peer(project);
-    });
+    with_session_mut(|s| s.document.adopt_peer(project)).expect("project session exists");
     advance_history_revision();
 }
 
@@ -409,7 +356,10 @@ pub fn shutdown_history() -> Result<(), String> {
         advance_history_revision();
         return Ok(());
     }
-    send_worker_request(|response_tx| HistoryJob::Shutdown { response_tx }, "shutdown")?;
+    send_worker_request(
+        |response_tx| HistoryJob::Shutdown { response_tx },
+        "shutdown",
+    )?;
     ACTIVE_SESSION.with(|slot| slot.borrow_mut().take());
     advance_history_revision();
     Ok(())
@@ -433,11 +383,7 @@ pub fn save_as(path: &Path) -> Result<(), String> {
     );
 
     if result.is_ok() && path_changed {
-        ACTIVE_SESSION.with(|slot| {
-            if let Some(session) = slot.borrow_mut().as_mut() {
-                session.attached = false;
-            }
-        });
+        with_session_mut(|s| s.attached = false);
         release_project_lock(&current_path);
         set_active_project_path(path);
     } else if result.is_err() && path_changed {
@@ -490,8 +436,7 @@ pub(super) fn queue_project(project: Arc<Project>, action: &str) -> bool {
 enum HistoryJob {
     Adopt {
         project: Arc<Project>,
-        fingerprint: String,
-        read_started: Option<Instant>,
+        read_started: Instant,
         response_tx: Sender<Result<(), String>>,
     },
     CommitSaved {
@@ -513,9 +458,7 @@ enum HistoryJob {
 }
 
 fn history_worker(project: impl FnOnce() -> Arc<Project>) -> HistorySender {
-    let sender =
-        ACTIVE_SESSION.with(|slot| slot.borrow().as_ref().map(|session| session.sender.clone()));
-    sender.unwrap_or_else(|| {
+    with_session(|s| s.sender.clone()).unwrap_or_else(|| {
         start_history_worker(
             project(),
             active_project_path(),
@@ -634,11 +577,6 @@ impl HistoryWorker {
         }
     }
 
-    fn save_current(&mut self, mode: SaveMode) -> Result<(), String> {
-        let project = self.project.clone();
-        self.save_doc(&project, mode)
-    }
-
     fn save_doc(&mut self, project: &Arc<Project>, mode: SaveMode) -> Result<(), String> {
         save_project(
             &self.path,
@@ -662,19 +600,24 @@ impl HistoryWorker {
                 self.attachment.is_some() || self.in_memory,
             )
         } else {
-            self.save_current(SaveMode::Queued)
+            let project = self.project.clone();
+            self.save_doc(&project, SaveMode::Queued)
         }
     }
 
+    fn clear_pending(&mut self) {
+        self.finish_publish();
+        self.pending_save = false;
+        self.pending_content = false;
+        self.recovery_due = None;
+    }
+
     fn apply_save_result(&mut self, result: &Result<(), String>) {
-        self.pending_save = result.is_err();
-        self.save_failed = self.pending_save;
+        self.save_failed = result.is_err();
         if result.is_ok() {
-            self.finish_publish();
-            self.pending_content = false;
-            self.recovery_due = None;
-        }
-        if self.pending_save {
+            self.clear_pending();
+        } else {
+            self.pending_save = true;
             self.last_update = Instant::now();
         }
     }
@@ -692,7 +635,7 @@ impl HistoryWorker {
                     && let Err(error) = storage::encode_project(&self.path, &self.project)
                         .and_then(|bytes| recovery::write(&self.recovery_path, checkpoint, &bytes))
                 {
-                    request_save_status_update(SaveStatus::Failed(error));
+                    post_status(StatusEvent::Save(SaveStatus::Failed(error)));
                 }
             }
             let job = if self.pending_save {
@@ -713,7 +656,9 @@ impl HistoryWorker {
                 } else {
                     idle_wait
                 };
-                let wait = self.recovery_due.map_or(wait, |due| wait.min(due.duration_since(now)));
+                let wait = self
+                    .recovery_due
+                    .map_or(wait, |due| wait.min(due.duration_since(now)));
                 match receiver.recv_timeout(wait) {
                     Ok(job) => job,
                     Err(mpsc::RecvTimeoutError::Timeout)
@@ -750,12 +695,11 @@ impl HistoryWorker {
             match job {
                 HistoryJob::Adopt {
                     project: updated,
-                    fingerprint: loaded_fingerprint,
                     read_started,
                     response_tx,
                 } => {
                     if let Some(attachment) = &self.attachment
-                        && read_started.is_some_and(|started| started < attachment.published_at)
+                        && read_started < attachment.published_at
                     {
                         let _ = response_tx.send(Err("a newer local edit was published".into()));
                         continue;
@@ -769,12 +713,6 @@ impl HistoryWorker {
                     self.project = updated;
                     if let Some(attachment) = &mut self.attachment {
                         attachment.published = self.project.clone();
-                    }
-                    if read_started.is_none() {
-                        *self
-                            .observed_fingerprint
-                            .lock()
-                            .expect("project receipt lock poisoned") = Some(loaded_fingerprint);
                     }
                     recovery::discard(&self.recovery_path);
                     self.pending_save &= self.attachment.is_some();
@@ -791,27 +729,26 @@ impl HistoryWorker {
                         }
                     });
                     if !had_conflict {
-                        request_save_status_update(SaveStatus::Saved);
+                        post_status(StatusEvent::Save(SaveStatus::Saved));
                     }
                     let _ = response_tx.send(Ok(()));
                 }
-                HistoryJob::CommitSaved { project: updated, response_tx } => {
+                HistoryJob::CommitSaved {
+                    project: updated,
+                    response_tx,
+                } => {
                     if self.pending_content {
-                        if let Err(error) = self.save_current(SaveMode::Queued) {
+                        let current = self.project.clone();
+                        if let Err(error) = self.save_doc(&current, SaveMode::Queued) {
                             let _ = response_tx.send(Err(error));
                             continue;
                         }
-                        self.finish_publish();
-                        self.pending_content = false;
-                        self.pending_save = false;
-                        self.recovery_due = None;
+                        self.clear_pending();
                     }
                     let result = self.save_doc(&updated, SaveMode::Immediate);
                     if result.is_ok() {
-                        self.finish_publish();
                         self.project = updated;
-                        self.pending_save = false;
-                        self.pending_content = false;
+                        self.clear_pending();
                     }
                     let _ = response_tx.send(result);
                 }
@@ -830,10 +767,10 @@ impl HistoryWorker {
                             self.recovery_due
                                 .get_or_insert(Instant::now() + RECOVERY_FLUSH_INTERVAL);
                         }
-                        request_save_status_update(SaveStatus::Pending);
+                        post_status(StatusEvent::Save(SaveStatus::Pending));
                         tracing::debug!(step, "Updated pending project snapshot");
                         for _ in 0..pending.count {
-                            request_finish_commit_status();
+                            post_status(StatusEvent::Finish);
                         }
                     }
                     if let Some(view) = pending.view {
@@ -842,14 +779,21 @@ impl HistoryWorker {
                     self.pending_save = true;
                     self.last_update = Instant::now();
                 }
-                HistoryJob::Save { response_tx, only_pending } => {
+                HistoryJob::Save {
+                    response_tx,
+                    only_pending,
+                } => {
                     let result = self.flush_pending(only_pending);
                     self.apply_save_result(&result);
                     let _ = response_tx.send(result);
                 }
-                HistoryJob::SaveAs { path: new_path, response_tx } => {
+                HistoryJob::SaveAs {
+                    path: new_path,
+                    response_tx,
+                } => {
                     if self.attachment.is_some() {
-                        let result = self.save_current(SaveMode::Queued);
+                        let current = self.project.clone();
+                        let result = self.save_doc(&current, SaveMode::Queued);
                         if result.is_err() || new_path == self.path {
                             let _ = response_tx.send(result);
                             continue;
@@ -868,9 +812,7 @@ impl HistoryWorker {
                         recovery::discard(&self.recovery_path);
                         self.recovery_path = recovery::path(&self.path);
                         self.attachment = None;
-                        self.recovery_due = None;
-                        self.pending_save = false;
-                        self.pending_content = false;
+                        self.clear_pending();
                     }
                     let _ = response_tx.send(result);
                 }
@@ -900,7 +842,7 @@ fn save_project(
 ) -> Result<(), String> {
     let result = if let Some(attachment) = attachment {
         let result = publish_attached(path, project, attachment, mode);
-        request_save_status_update(match &result {
+        post_status(StatusEvent::Save(match &result {
             Ok(()) => attachment
                 .conflict
                 .lock()
@@ -908,7 +850,7 @@ fn save_project(
                 .clone()
                 .map_or(SaveStatus::Saved, SaveStatus::Failed),
             Err(error) => SaveStatus::Failed(error.clone()),
-        });
+        }));
         result
     } else if in_memory {
         View::capture(project).write(path)
@@ -1037,7 +979,7 @@ fn write_project(
     fingerprint: &Mutex<Option<String>>,
     compare_checkpoint: bool,
 ) -> Result<(), String> {
-    request_save_status_update(SaveStatus::Saving);
+    post_status(StatusEvent::Save(SaveStatus::Saving));
     let started = Instant::now();
     tracing::info!(path = %path.display(), "Saving project");
     let result = {
@@ -1045,10 +987,10 @@ fn write_project(
         let mut receipt = fingerprint.lock().expect("project receipt lock poisoned");
         write_local_checkpoint(path, project, &mut receipt, compare_checkpoint)
     };
-    request_save_status_update(match &result {
+    post_status(StatusEvent::Save(match &result {
         Ok(()) => SaveStatus::Saved,
         Err(error) => SaveStatus::Failed(error.clone()),
-    });
+    }));
     if result.is_ok() {
         tracing::info!(
             path = %path.display(),
@@ -1095,8 +1037,9 @@ fn project_lock_error(error: ProjectLockError) -> ProjectLoadError {
         ProjectLockError::AlreadyLockedByOtherInstance { owner } => {
             ProjectLoadError::LockedByOtherInstance { owner }
         }
-        ProjectLockError::CouldNotInspect(error) => ProjectLoadError::Other(error),
-        ProjectLockError::CouldNotCreate(error) => ProjectLoadError::Other(error),
+        ProjectLockError::CouldNotInspect(error) | ProjectLockError::CouldNotCreate(error) => {
+            ProjectLoadError::Other(error)
+        }
         ProjectLockError::RegistryUnavailable => {
             ProjectLoadError::Other("could not acquire the project lock registry".to_string())
         }

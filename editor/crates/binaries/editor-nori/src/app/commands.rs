@@ -269,7 +269,7 @@ impl App {
                 let choices = actions
                     .iter()
                     .map(|control| {
-                        let model = shrimply_inspector_ffi::control::action(control);
+                        let model = shrimply_inspector_core::control::action(control);
                         Choice::new(
                             shrimply_i18n::text(model.label),
                             Command::BinAction(control.action.expect("media bin action")),
@@ -420,7 +420,7 @@ impl App {
                 let tab = self.inspector_tab;
                 let editor = self.active_editor()?;
                 let doc = &editor.document;
-                let Some(shrimply_inspector_ffi::InspectorListItem::Item(item)) = doc
+                let Some(shrimply_inspector_core::InspectorListItem::Item(item)) = doc
                     .categories
                     .get(tab)
                     .and_then(|category| category.items.get(i))
@@ -429,7 +429,7 @@ impl App {
                 };
                 if let Action::Section(_, command) = action {
                     let message = item.apply_header(&editor.inspector, &doc.target, command)?;
-                    if command == shrimply_inspector_ffi::HeaderCommand::ButtonToggle
+                    if command == shrimply_inspector_core::HeaderCommand::ButtonToggle
                         && let Some(toggle) = &item.button_toggle
                         && let Some(focus) = editor.inspector.toggle_preview_focus(
                             &doc.target,
@@ -478,7 +478,7 @@ impl App {
                     control,
                     !model.selected,
                 )?;
-                use shrimply_inspector_ffi::control::TimelineToggle::*;
+                use shrimply_inspector_core::control::TimelineToggle::*;
                 let graphs = &mut editor.inspector_state.graphs;
                 match toggle {
                     Expression => graphs.expressions.transition(index),
@@ -539,7 +539,12 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.ui.dialog.as_ref().is_some_and(|d| d.location.is_some()) {
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.location.is_some())
+        {
             return self.location_action(index);
         }
         let action = Action::Choice(index);
@@ -567,16 +572,16 @@ impl App {
             .as_ref()
             .is_some_and(|session| !session.valid || session.sampling());
         match command {
-            Command::CreateProject => return self.submit_creation(),
-            Command::Caption(edit) => return self.edit_caption(edit),
-            Command::ChooseExport if has_export => return self.choose_export(),
+            Command::CreateProject => self.submit_creation(),
+            Command::Caption(edit) => self.edit_caption(edit),
+            Command::ChooseExport if has_export => self.choose_export(),
             Command::SettingsApply(request) if has_export => {
                 self.ui.dialog.as_mut().unwrap().update_export(&request);
-                return Ok(());
+                Ok(())
             }
             Command::Settings(page) if has_panel => {
                 self.show_settings(page);
-                return Ok(());
+                Ok(())
             }
             Command::SettingsForm(model)
                 if matches!(category, Some(settings::Page::Shortcuts(_))) =>
@@ -584,16 +589,16 @@ impl App {
                 let next = settings::shortcut_prompt(category.unwrap(), &model);
                 self.settings.offset = scroll_offset;
                 self.ui.push_modal(next);
-                return Ok(());
+                Ok(())
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Command::History(revision) => return self.history_command(event_loop, revision),
-            Command::ProjectSetting(op) => return self.project_setting(op),
+            Command::History(revision) => self.history_command(event_loop, revision),
+            Command::ProjectSetting(op) => self.project_setting(op),
             Command::About(About::Version) => {
                 self.submit_clipboard(Request::Write(CopyText::Version));
-                return Ok(());
+                Ok(())
             }
-            Command::About(About::Link(url)) => return open_external(url),
+            Command::About(About::Link(url)) => open_external(url),
             Command::About(page) => {
                 let mut current = self.ui.dialog.take().unwrap();
                 let mut next = if page == About::Overview {
@@ -606,31 +611,31 @@ impl App {
                 current.previous_page = None;
                 next.previous_page = Some(Box::new(current));
                 self.ui.dialog = Some(next);
-                return Ok(());
+                Ok(())
             }
             Command::ShowFolder(path) => {
                 self.show_media_folder(&path);
-                return Ok(());
+                Ok(())
             }
             Command::PropertyValue(property, Some(value)) if is_properties => {
-                return property.set_value(&self.active_editor()?.inspector, &value);
+                property.set_value(&self.active_editor()?.inspector, &value)
             }
             Command::Submenu(items) => {
                 self.command_menu(MenuAnchor::Control(action), items, Default::default());
-                return Ok(());
+                Ok(())
             }
             Command::Options(items) => {
                 self.present_dropdown(action, items);
-                return Ok(());
+                Ok(())
             }
             Command::SettingsChoices(_, values) if has_panel => {
                 let choices = Self::settings_choice_items(&values);
                 self.present_dropdown(action, choices);
-                return Ok(());
+                Ok(())
             }
             Command::PropertyOptions(property) => {
                 self.present_dropdown(action, property.choices());
-                return Ok(());
+                Ok(())
             }
             command => {
                 if picker_blocked {

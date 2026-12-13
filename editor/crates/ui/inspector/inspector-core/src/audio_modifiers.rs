@@ -1,162 +1,36 @@
-use shrimply_audio_modifiers::{AudioModifierEffect, CacheModifier};
+use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect};
 use shrimply_editor_state::player_state::SharedPlayerState;
 use shrimply_project_document::project::{AudioSource, ItemAddress, Project, Time};
-use shrimply_property_model::{Param, modifier_model::ModifierModel, timeline_value::TimelineValue};
+use shrimply_property_model::{modifier_model::ModifierModel, timeline_value::TimelineValue};
 use std::sync::{Mutex, OnceLock};
 
-use crate::{AudioModifierChoice, InspectorTarget};
+use crate::{AudioModifierChoice, InspectorRuntime, InspectorSection, InspectorTarget};
 
 type VoiceModelCatalog = Vec<(String, Vec<String>)>;
 static VOICE_MODELS: OnceLock<Mutex<VoiceModelCatalog>> = OnceLock::new();
 
-#[derive(Clone)]
-pub struct AudioModifierOption {
-    pub value: &'static str,
-    pub label: &'static str,
-}
-
-#[derive(Clone, Copy)]
-pub struct AudioModifierScalarPresentation {
-    pub minimum: f64,
-    pub maximum: f64,
-    pub drag_step: f64,
-    pub digits: usize,
-    pub unit: Option<&'static str>,
-    pub store_multiplier: f64,
-    pub display: fn(f32) -> f64,
-    pub store: fn(f64) -> f32,
-}
-
-#[derive(Clone)]
-pub enum AudioModifierControl {
-    Cache(CacheModifier),
-    Scalar {
-        path: String,
-        label: &'static str,
-        value: TimelineValue<f32>,
-        presentation: AudioModifierScalarPresentation,
-    },
-    Boolean {
-        path: String,
-        label: &'static str,
-        value: bool,
-    },
-    Selector {
-        path: String,
-        label: &'static str,
-        value: String,
-        options: Vec<AudioModifierOption>,
-    },
-    Number {
-        path: String,
-        label: &'static str,
-        value: f64,
-        minimum: f64,
-        maximum: f64,
-        step: f64,
-        digits: i32,
-    },
-    VoiceModel {
-        path: String,
-        label: &'static str,
-        value: String,
-    },
-}
-
-pub fn audio_modifier_controls(effect: &AudioModifierEffect) -> Vec<AudioModifierControl> {
-    if let AudioModifierEffect::Cache(cache) = effect {
-        return vec![AudioModifierControl::Cache(cache.clone())];
+pub fn audio_modifier_section(
+    modifier: &AudioModifier,
+    runtime: InspectorRuntime,
+) -> InspectorSection {
+    let mut section = match &modifier.effect {
+        #[cfg(not(target_arch = "wasm32"))]
+        AudioModifierEffect::Cache(cache) => crate::audio_cache_presentation(cache, modifier.id),
+        #[cfg(target_arch = "wasm32")]
+        AudioModifierEffect::Cache(_) => InspectorSection::default(),
+        effect => {
+            let mut b = crate::present::SectionBuilder::new("/effect/config", runtime)
+                .commits("", "", "")
+                .scalar_width(0);
+            b.params(&effect.params());
+            b.finish(None)
+        }
+    };
+    for control in &mut section.controls {
+        control.target_id = Some(modifier.id);
+        control.audio_modifier = true;
     }
-    effect
-        .params()
-        .into_iter()
-        .filter_map(|param| match param {
-            Param::Scalar {
-                field,
-                label,
-                value,
-                range,
-                ..
-            } => {
-                let unit = (!range.unit.is_empty()).then_some(range.unit);
-                let percentage = unit == Some("%") && range.min >= 0.0 && range.max <= 1.0;
-                let display_multiplier = if percentage { 100.0 } else { 1.0 };
-                Some(AudioModifierControl::Scalar {
-                    path: format!("/effect/config/{field}"),
-                    label,
-                    value: value.clone(),
-                    presentation: AudioModifierScalarPresentation {
-                        minimum: range.min * display_multiplier,
-                        maximum: range.max * display_multiplier,
-                        drag_step: if percentage { 1.0 } else { 0.01 },
-                        digits: if percentage { 0 } else { 2 },
-                        unit,
-                        store_multiplier: if percentage { 0.01 } else { 1.0 },
-                        display: if percentage {
-                            |value| f64::from(value) * 100.0
-                        } else {
-                            f64::from
-                        },
-                        store: if percentage {
-                            |value| (value / 100.0) as f32
-                        } else {
-                            |value| value as f32
-                        },
-                    },
-                })
-            }
-            Param::Boolean {
-                field,
-                label,
-                value,
-                ..
-            } => Some(AudioModifierControl::Boolean {
-                path: format!("/effect/config/{field}"),
-                label,
-                value,
-            }),
-            Param::Selector {
-                field,
-                label,
-                value,
-                options,
-                ..
-            } => Some(AudioModifierControl::Selector {
-                path: format!("/effect/config/{field}"),
-                label,
-                value: value.to_string(),
-                options: options
-                    .iter()
-                    .map(|&(value, label)| AudioModifierOption { value, label })
-                    .collect(),
-            }),
-            Param::Number {
-                field,
-                label,
-                value,
-                range,
-            } => Some(AudioModifierControl::Number {
-                path: format!("/effect/config/{field}"),
-                label,
-                value,
-                minimum: range.min,
-                maximum: range.max,
-                step: range.step,
-                digits: range.digits,
-            }),
-            Param::Resource {
-                field,
-                label,
-                value,
-                ..
-            } => Some(AudioModifierControl::VoiceModel {
-                path: format!("/effect/config/{field}"),
-                label,
-                value: value.to_string(),
-            }),
-            _ => None,
-        })
-        .collect()
+    section
 }
 
 pub fn default_audio_modifier_effect(effect: &AudioModifierEffect) -> AudioModifierEffect {
@@ -227,18 +101,6 @@ pub(crate) fn cached_voice_change_model_catalog(server_url: &str) -> Option<Vec<
     Some(models.clone())
 }
 
-pub fn cached_voice_change_models(server_url: &str, current: &str) -> Option<Vec<String>> {
-    cached_voice_change_model_catalog(server_url)
-        .map(|models| voice_models_with_current(models, current))
-}
-
-fn voice_models_with_current(mut models: Vec<String>, current: &str) -> Vec<String> {
-    if !models.iter().any(|model| model == current) {
-        models.insert(0, current.to_string());
-    }
-    models
-}
-
 pub(crate) fn audio_modifier_key(effect: &AudioModifierEffect) -> String {
     serde_json::to_value(effect)
         .expect("audio modifier effect must serialize")
@@ -263,7 +125,11 @@ pub(crate) fn audio_modifier_number<'a>(
 ) -> Result<&'a TimelineValue<f32>, String> {
     project
         .audio_item(audio_item_address(target)?)
-        .and_then(|item| item.modifiers.iter().find(|modifier| modifier.id == modifier_id))
+        .and_then(|item| {
+            item.modifiers
+                .iter()
+                .find(|modifier| modifier.id == modifier_id)
+        })
         .and_then(|modifier| modifier.effect.number(value_id))
         .ok_or_else(|| "audio modifier number is no longer available".to_string())
 }

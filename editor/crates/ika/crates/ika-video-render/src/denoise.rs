@@ -15,31 +15,29 @@ impl Renderer {
             || length != Some(input.len())
             || length != Some(output.len())
             || length != Some(depth_normal.len())
-            || input.address() == output.address()
-            || depth_normal.address() == input.address()
-            || depth_normal.address() == output.address()
+            || input.id() == output.id()
+            || depth_normal.id() == input.id()
+            || depth_normal.id() == output.id()
         {
             return Err("Invalid GPU denoiser buffers".into());
         }
         let mut stages = Vec::with_capacity(3);
         for (pass, step) in [1_u32, 2, 4].into_iter().enumerate() {
-            let (source, target) = if pass % 2 == 0 { (input, output) } else { (output, input) };
+            let (source, target) = if pass % 2 == 0 {
+                (input, output)
+            } else {
+                (output, input)
+            };
             let mut args = self.arguments("denoise_atrous")?;
-            args.set_val("input", source.address())?
-                .set_val("output", target.address())?
-                .set_val("depth_normal", depth_normal.address())?
+            args.set_buffer("input", source)?
+                .set_buffer("output", target)?
+                .set_buffer("depth_normal", depth_normal)?
                 .set_val("width", size.0)?
                 .set_val("height", size.1)?
                 .set_val("step", step)?;
             stages.push(args);
         }
-        submissions.push(unsafe {
-            self.dispatch_batch(
-                &stages,
-                vec![input.clone(), output.clone(), depth_normal.clone()],
-                [size.0 as usize, size.1 as usize, 1],
-            )
-        }?);
+        submissions.push(self.dispatch_batch(&stages, [size.0 as usize, size.1 as usize, 1])?);
         Ok(())
     }
 }

@@ -274,14 +274,26 @@ fn read_only(sql: &str, limits: Limits) -> Result<Cmd, String> {
     }
 }
 
-fn check_columns(count: usize, limits: Limits, message: impl FnOnce() -> String) -> Result<(), String> {
-    (count <= limits.max_values.min(2000)).then_some(()).ok_or_else(message)
+fn check_columns(
+    count: usize,
+    limits: Limits,
+    message: impl FnOnce() -> String,
+) -> Result<(), String> {
+    (count <= limits.max_values.min(2000))
+        .then_some(())
+        .ok_or_else(message)
 }
 
 fn bind_map(parameters: Option<&Value>) -> Result<BTreeMap<String, Sql>, String> {
     match parameters {
-        Some(Value::Record(fields)) => fields.iter().map(|(k, v)| Ok((k.clone(), input(v)?))).collect(),
-        Some(Value::Dict(fields)) => fields.iter().map(|(k, v)| Ok((k.clone(), json_input(v)?))).collect(),
+        Some(Value::Record(fields)) => fields
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), input(v)?)))
+            .collect(),
+        Some(Value::Dict(fields)) => fields
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), json_input(v)?)))
+            .collect(),
         None => Ok(BTreeMap::new()),
         _ => Err("SQL params require Dict or a named record".into()),
     }
@@ -383,7 +395,11 @@ impl Database {
             );
             let mut statement = db.prepare(&insert).map_err(|error| error.to_string())?;
             for (index, row) in items.iter().enumerate() {
-                consume(&mut cells, columns.len() + 1, "SQL input value budget exceeded")?;
+                consume(
+                    &mut cells,
+                    columns.len() + 1,
+                    "SQL input value budget exceeded",
+                )?;
                 let values = row_values(name, index, row, &items.element_type, &columns)?;
                 for (index, value) in (1..).zip(values) {
                     statement
@@ -508,7 +524,11 @@ impl Database {
                 .run_one_step_blocking(|| Ok(()), || Ok(()))
                 .map_err(|e| format!("SQL execution: {e}"))?
             {
-                consume(&mut cells, columns.len() + 1, "SQL result value budget exceeded")?;
+                consume(
+                    &mut cells,
+                    columns.len() + 1,
+                    "SQL result value budget exceeded",
+                )?;
                 let mut fields = BTreeMap::new();
                 let mut unstructured = ebi_core::Dict::new();
                 for (i, name) in columns.iter().enumerate() {

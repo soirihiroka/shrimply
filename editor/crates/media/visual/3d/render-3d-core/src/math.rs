@@ -1,5 +1,5 @@
 mod bvh;
-pub use bvh::{SoftwareBvhNode, software_bvh};
+pub use bvh::software_bvh;
 use panko::{Color, Mat4, Quat, Vec3, math::camera};
 use shrimply_scene_3d::RotationOrder;
 
@@ -44,6 +44,16 @@ fn xyz_rotation(degrees: Vec3) -> Quat {
 #[inline]
 fn rgb_w(color: Color, w: f32) -> [f32; 4] {
     [color.r, color.g, color.b, w]
+}
+
+#[inline]
+fn unit(v: f32) -> f32 {
+    v.clamp(0.0, 1.0)
+}
+
+#[inline]
+fn half_turn_rad(degrees: f32) -> f32 {
+    degrees.rem_euclid(180.0).to_radians()
 }
 
 fn fill_array<T: Default, U, const N: usize>(items: &[U], f: impl Fn(&U) -> T) -> [T; N] {
@@ -114,13 +124,12 @@ pub fn resolve_scene_uniforms(
         ));
     }
 
-    let point_lights = fill_array::<_, _, MAX_SCENE_LIGHTS>(&params.point_lights, |light| {
-        obj::PointLight {
+    let point_lights =
+        fill_array::<_, _, MAX_SCENE_LIGHTS>(&params.point_lights, |light| obj::PointLight {
             position_radius: light.position.extend(light.radius.max(0.0)).to_array(),
             color_intensity: rgb_w(light.color_linear, light.intensity.max(0.0)),
             range_padding: [light.range.max(MIN_POINT_LIGHT_RANGE), 0.0, 0.0, 0.0],
-        }
-    });
+        });
     let sun_lights = fill_array::<_, _, MAX_SCENE_LIGHTS>(&params.sun_lights, |light| {
         let direction = xyz_rotation(light.rotation_degrees) * Vec3::NEG_Z;
         obj::SunLight {
@@ -143,9 +152,7 @@ pub fn resolve_scene_uniforms(
             normal_composite: (rot * Vec3::Y)
                 .extend(u32::from(ground.composite_enabled) as f32)
                 .to_array(),
-            basis_z_intensity: (rot * Vec3::Z)
-                .extend(ground.intensity.max(0.0))
-                .to_array(),
+            basis_z_intensity: (rot * Vec3::Z).extend(ground.intensity.max(0.0)).to_array(),
             settings: [
                 ground.reflection.clamp(0.0, 1.0),
                 ground.shadow_strength.clamp(0.0, 1.0),
@@ -270,7 +277,9 @@ pub fn resolve_scene_uniforms(
         environment: obj::EnvironmentSettings {
             intensity: params.environment_intensity.max(0.0),
             source: match params.environment_source {
-                shrimply_scene_3d::EnvironmentSource::Composite => obj::EnvironmentSource::Composite,
+                shrimply_scene_3d::EnvironmentSource::Composite => {
+                    obj::EnvironmentSource::Composite
+                }
                 shrimply_scene_3d::EnvironmentSource::Image => obj::EnvironmentSource::Image,
                 shrimply_scene_3d::EnvironmentSource::Black => obj::EnvironmentSource::Black,
             },
@@ -298,7 +307,11 @@ fn sampling_budget(
     let (min_samples, max_samples, relative_error) = if !adaptive {
         (1, 1, 0.0)
     } else if interactive {
-        (INTERACTIVE_MIN_SAMPLES, requested / INTERACTIVE_DIVISOR, 0.18)
+        (
+            INTERACTIVE_MIN_SAMPLES,
+            requested / INTERACTIVE_DIVISOR,
+            0.18,
+        )
     } else {
         (requested, requested * 2, 0.02)
     };
@@ -342,106 +355,85 @@ fn sampling_budget(
     }
 }
 
-pub(crate) fn pbr_settings(params: &SceneRenderParams) -> obj::PbrSettings {
-    let pbr = params.shading_model == obj::ShadingModel::Pbr;
-    obj::PbrSettings {
-        path_tracing: if pbr {
-            params.path_tracing
-        } else {
-            obj::PathTracingMode::Off
-        },
-        light_sampling_quality: params.light_sampling_quality,
-        render_quality: params.render_quality,
-        denoising: if pbr { params.denoising as u32 } else { 0 },
-        subsurface: params.subsurface.clamp(0.0, 1.0),
-        clearcoat: params.clearcoat.clamp(0.0, 1.0),
-        sheen: params.sheen.clamp(0.0, 1.0),
-        transmission: if pbr {
-            params.transmission.clamp(0.0, 1.0)
-        } else {
-            0.0
-        },
-        ior: params
-            .ior
-            .clamp(shrimply_scene_3d::MIN_IOR, shrimply_scene_3d::MAX_IOR),
-        _padding: [0.0; 3],
-    }
+pub(crate) fn pbr_settings(p: &SceneRenderParams) -> obj::PbrSettings {
+    let pbr = p.shading_model == obj::ShadingModel::Pbr;
+    let mut s = obj::PbrSettings::default();
+    s.path_tracing = if pbr {
+        p.path_tracing
+    } else {
+        obj::PathTracingMode::Off
+    };
+    s.light_sampling_quality = p.light_sampling_quality;
+    s.render_quality = p.render_quality;
+    s.denoising = if pbr { p.denoising as u32 } else { 0 };
+    s.subsurface = unit(p.subsurface);
+    s.clearcoat = unit(p.clearcoat);
+    s.sheen = unit(p.sheen);
+    s.transmission = if pbr { unit(p.transmission) } else { 0.0 };
+    s.ior = p
+        .ior
+        .clamp(shrimply_scene_3d::MIN_IOR, shrimply_scene_3d::MAX_IOR);
+    s
 }
 
-pub(crate) fn toon_settings(params: &SceneRenderParams) -> obj::ToonSettings {
+pub(crate) fn toon_settings(p: &SceneRenderParams) -> obj::ToonSettings {
     obj::ToonSettings {
-        shadow: rgb_w(
-            params.toon_shadow_color_linear,
-            params.toon_shadow_strength.clamp(0.0, 1.0),
-        ),
-        rim: rgb_w(
-            params.toon_rim_color_linear,
-            params.toon_rim_strength.max(0.0),
-        ),
-        shading_model: params.shading_model,
-        bands: params.toon_bands.round().clamp(2.0, 16.0),
-        texture_filter: params.toon_texture_filter,
-        rim_power: params.toon_rim_power.max(MIN_NEAR_PLANE),
-        specular_size: params.toon_specular_size.clamp(0.0, 1.0),
-        specular_strength: params.toon_specular_strength.max(0.0),
-        color_levels: params.toon_color_levels.round().clamp(2.0, 32.0),
-        kuwahara_radius: params.toon_kuwahara_radius.round().clamp(0.0, 4.0),
-        kuwahara_strength: params.toon_kuwahara_strength.clamp(0.0, 1.0),
-        shadow_kind: params.toon_shadow_kind,
-        shadow_darkest_tone: params
+        shadow: rgb_w(p.toon_shadow_color_linear, unit(p.toon_shadow_strength)),
+        rim: rgb_w(p.toon_rim_color_linear, p.toon_rim_strength.max(0.0)),
+        shading_model: p.shading_model,
+        bands: p.toon_bands.round().clamp(2.0, 16.0),
+        texture_filter: p.toon_texture_filter,
+        rim_power: p.toon_rim_power.max(MIN_NEAR_PLANE),
+        specular_size: unit(p.toon_specular_size),
+        specular_strength: p.toon_specular_strength.max(0.0),
+        color_levels: p.toon_color_levels.round().clamp(2.0, 32.0),
+        kuwahara_radius: p.toon_kuwahara_radius.round().clamp(0.0, 4.0),
+        kuwahara_strength: unit(p.toon_kuwahara_strength),
+        shadow_kind: p.toon_shadow_kind,
+        shadow_darkest_tone: p
             .toon_shadow_darkest_tone
             .clamp(shrimply_scene_3d::MIN_TOON_SHADOW_TONE, 1.0),
-        shadow_crosshatch_max_directions: params
+        shadow_crosshatch_max_directions: p
             .toon_shadow_crosshatch_max_directions
             .round()
             .clamp(1.0, 6.0),
-        shadow_dot_size: params.toon_shadow_dot_size.clamp(0.25, 64.0),
-        shadow_dot_density: params.toon_shadow_dot_density.clamp(0.001, 1.0),
-        shadow_dot_distribution_randomness: params
-            .toon_shadow_dot_distribution_randomness
-            .clamp(0.0, 1.0),
-        shadow_dot_size_randomness: params.toon_shadow_dot_size_randomness.clamp(0.0, 1.0),
-        shadow_line_direction: params
-            .toon_shadow_line_direction_degrees
-            .rem_euclid(180.0)
-            .to_radians(),
-        shadow_line_width: params.toon_shadow_line_width.clamp(0.25, 64.0),
-        shadow_line_density: params.toon_shadow_line_density.clamp(0.001, 1.0),
-        shadow_line_distribution_randomness: params
-            .toon_shadow_line_distribution_randomness
-            .clamp(0.0, 1.0),
-        shadow_line_width_randomness: params.toon_shadow_line_width_randomness.clamp(0.0, 1.0),
-        shadow_pattern_softness: params.toon_shadow_pattern_softness.clamp(0.0, 4.0),
-        shadow_crosshatch_angle: params
-            .toon_shadow_crosshatch_angle_degrees
-            .rem_euclid(180.0)
-            .to_radians(),
+        shadow_dot_size: p.toon_shadow_dot_size.clamp(0.25, 64.0),
+        shadow_dot_density: p.toon_shadow_dot_density.clamp(0.001, 1.0),
+        shadow_dot_distribution_randomness: unit(p.toon_shadow_dot_distribution_randomness),
+        shadow_dot_size_randomness: unit(p.toon_shadow_dot_size_randomness),
+        shadow_line_direction: half_turn_rad(p.toon_shadow_line_direction_degrees),
+        shadow_line_width: p.toon_shadow_line_width.clamp(0.25, 64.0),
+        shadow_line_density: p.toon_shadow_line_density.clamp(0.001, 1.0),
+        shadow_line_distribution_randomness: unit(p.toon_shadow_line_distribution_randomness),
+        shadow_line_width_randomness: unit(p.toon_shadow_line_width_randomness),
+        shadow_pattern_softness: p.toon_shadow_pattern_softness.clamp(0.0, 4.0),
+        shadow_crosshatch_angle: half_turn_rad(p.toon_shadow_crosshatch_angle_degrees),
         _shadow_quantization_padding: [0.0; 2],
         outline_frequency: [
-            params.toon_outline_offset_frequency.clamp(0.001, 1.0),
-            params.toon_outline_width_frequency.clamp(0.001, 1.0),
+            p.toon_outline_offset_frequency.clamp(0.001, 1.0),
+            p.toon_outline_width_frequency.clamp(0.001, 1.0),
         ],
-        outline_color: params.toon_outline_color_linear.to_array(),
-        outline_mode: params.toon_outline_mode,
-        outline_width: params.toon_outline_width.clamp(0.25, 16.0),
-        outline_opacity: params.toon_outline_opacity.clamp(0.0, 1.0),
-        anti_aliasing: params.anti_aliasing,
-        outline_quality: params.toon_outline_quality,
-        outline_depth_threshold: params.toon_outline_depth_threshold.clamp(0.0, 1.0),
-        outline_normal_cosine: params
+        outline_color: p.toon_outline_color_linear.to_array(),
+        outline_mode: p.toon_outline_mode,
+        outline_width: p.toon_outline_width.clamp(0.25, 16.0),
+        outline_opacity: unit(p.toon_outline_opacity),
+        anti_aliasing: p.anti_aliasing,
+        outline_quality: p.toon_outline_quality,
+        outline_depth_threshold: unit(p.toon_outline_depth_threshold),
+        outline_normal_cosine: p
             .toon_outline_normal_angle_degrees
             .clamp(0.0, 180.0)
             .to_radians()
             .cos(),
-        outline_method: params.toon_outline_method,
-        dog_inner_radius: params.toon_outline_dog_inner_radius.clamp(0.25, 16.0),
-        dog_radius_ratio: params.toon_outline_dog_radius_ratio.clamp(1.01, 4.0),
-        dog_threshold: params.toon_outline_dog_threshold.clamp(0.0, 0.25),
-        dog_sharpness: params.toon_outline_dog_sharpness.clamp(1.0, 64.0),
-        outline_offset_variation: params.toon_outline_offset_variation.clamp(0.0, 16.0),
-        outline_width_variation: params.toon_outline_width_variation.clamp(0.0, 16.0),
-        outline_noise_seed: params.toon_outline_noise_seed,
-        outline_noise_evolution: params.toon_outline_noise_evolution,
-        outline_aggressiveness: params.toon_outline_aggressiveness.clamp(0.1, 8.0),
+        outline_method: p.toon_outline_method,
+        dog_inner_radius: p.toon_outline_dog_inner_radius.clamp(0.25, 16.0),
+        dog_radius_ratio: p.toon_outline_dog_radius_ratio.clamp(1.01, 4.0),
+        dog_threshold: p.toon_outline_dog_threshold.clamp(0.0, 0.25),
+        dog_sharpness: p.toon_outline_dog_sharpness.clamp(1.0, 64.0),
+        outline_offset_variation: p.toon_outline_offset_variation.clamp(0.0, 16.0),
+        outline_width_variation: p.toon_outline_width_variation.clamp(0.0, 16.0),
+        outline_noise_seed: p.toon_outline_noise_seed,
+        outline_noise_evolution: p.toon_outline_noise_evolution,
+        outline_aggressiveness: p.toon_outline_aggressiveness.clamp(0.1, 8.0),
     }
 }

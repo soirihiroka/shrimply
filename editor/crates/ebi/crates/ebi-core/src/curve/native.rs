@@ -39,8 +39,16 @@ pub fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
                     ))),
                     false,
                 ),
-                ("keys", Type::list(crate::curve::values::keyframe_type(val)), false),
-                ("interpolation", Type::string_choices(["linear", "centripetal"]), false),
+                (
+                    "keys",
+                    Type::list(crate::curve::values::keyframe_type(val)),
+                    false,
+                ),
+                (
+                    "interpolation",
+                    Type::string_choices(["linear", "centripetal"]),
+                    false,
+                ),
                 ("closed", Type::Bool, false),
             ],
             curve_type(),
@@ -50,12 +58,18 @@ pub fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
             crate::curve::values::keyframe_type(val),
         ),
         Op::CurveSample => (
-            vec![("curve", curve_type(), true), ("time", Type::duration(), true)],
+            vec![
+                ("curve", curve_type(), true),
+                ("time", Type::duration(), true),
+            ],
             val,
         ),
         Op::CurveDuration => (vec![("curve", curve_type(), true)], Type::duration()),
         Op::CurveAt | Op::CurveDirection => (
-            vec![("curve", curve_type(), true), ("progress", Type::number(), true)],
+            vec![
+                ("curve", curve_type(), true),
+                ("progress", Type::number(), true),
+            ],
             val,
         ),
     }

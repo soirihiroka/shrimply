@@ -50,13 +50,20 @@ impl std::fmt::Debug for TimeMap {
     }
 }
 impl TimeMap {
-    fn charge_metadata(&mut self, bytes: usize, max_bytes: usize, hint: &str) -> Result<(), String> {
+    fn charge_metadata(
+        &mut self,
+        bytes: usize,
+        max_bytes: usize,
+        hint: &str,
+    ) -> Result<(), String> {
         let next = self
             .metadata_bytes
             .checked_add(bytes)
             .ok_or("time map metadata size overflow")?;
         if next > max_bytes {
-            return Err(format!("time map execution metadata exceeds {max_bytes} bytes{hint}"));
+            return Err(format!(
+                "time map execution metadata exceeds {max_bytes} bytes{hint}"
+            ));
         }
         self.metadata_bytes = next;
         Ok(())

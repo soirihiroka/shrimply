@@ -96,38 +96,48 @@ pub fn upsert_expression(
     {
         return Err("provide a nonempty source or an enabled state".into());
     }
-    edit_property(project, &request.address, strip_expression_path(&request.property_path), |property| {
-        let slot = &mut property["expression"];
-        let current: Option<TimelineExpression> =
-            serde_json::from_value(slot.take()).map_err(|error| error.to_string())?;
-        let expression = if let Some(mut expression) = current {
-            expression.update(request.source.clone(), request.enabled);
-            expression
-        } else {
-            TimelineExpression {
-                id: Uuid::new_v4(),
-                source: request
-                    .source
-                    .clone()
-                    .ok_or("a new expression requires source")?,
-                enabled: request.enabled.unwrap_or(true),
-            }
-        };
-        *slot = serde_json::to_value(expression).map_err(|error| error.to_string())?;
-        Ok(())
-    })
+    edit_property(
+        project,
+        &request.address,
+        strip_expression_path(&request.property_path),
+        |property| {
+            let slot = &mut property["expression"];
+            let current: Option<TimelineExpression> =
+                serde_json::from_value(slot.take()).map_err(|error| error.to_string())?;
+            let expression = if let Some(mut expression) = current {
+                expression.update(request.source.clone(), request.enabled);
+                expression
+            } else {
+                TimelineExpression {
+                    id: Uuid::new_v4(),
+                    source: request
+                        .source
+                        .clone()
+                        .ok_or("a new expression requires source")?,
+                    enabled: request.enabled.unwrap_or(true),
+                }
+            };
+            *slot = serde_json::to_value(expression).map_err(|error| error.to_string())?;
+            Ok(())
+        },
+    )
 }
 
 pub fn delete_expression(
     project: &mut Project,
     request: &DeletePropertyExpressionRequest,
 ) -> Result<Uuid, String> {
-    edit_property(project, &request.address, strip_expression_path(&request.property_path), |property| {
-        if property["expression"].take().is_null() {
-            return Err("property has no expression".into());
-        }
-        Ok(())
-    })
+    edit_property(
+        project,
+        &request.address,
+        strip_expression_path(&request.property_path),
+        |property| {
+            if property["expression"].take().is_null() {
+                return Err("property has no expression".into());
+            }
+            Ok(())
+        },
+    )
 }
 
 fn keyframe_times(

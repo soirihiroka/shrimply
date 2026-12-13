@@ -325,8 +325,7 @@ fn measure_boxes<N: Node>(
                     }
                     _ => None,
                 };
-                let resize = target
-                    .is_some_and(|t| child.size()[0].is_none_or(|w| w.value() != t));
+                let resize = target.is_some_and(|t| child.size()[0].is_none_or(|w| w.value() != t));
                 if absolute || resize {
                     measured.restore(child);
                     measure_boxes(child, available, measured, host, text, true)?;
@@ -436,7 +435,10 @@ fn place<N: Node>(
             Align::End => 1.,
         };
         let own = add(low[axis], mul(sub(high[axis], low[axis])?, alignment)?)?;
-        let shift = add(sub(mul(parent[axis], alignment)?, own)?, anchor.offset[axis])?;
+        let shift = add(
+            sub(mul(parent[axis], alignment)?, own)?,
+            anchor.offset[axis],
+        )?;
         position[axis] = add(position[axis], shift)?;
     }
 
@@ -648,7 +650,12 @@ fn list_positions<N: Node>(
     const LIST_SCALE_PERCENT: u64 = 92;
     let minimum_scale = Fraction::new(LIST_SCALE_PERCENT, 100u64);
     let by_id: HashMap<_, _> = node.children().map(|child| (child.id(), child)).collect();
-    let positions_map = |items: &[&N]| -> Result<HashMap<&str, [f64; 2]>, String> {
+    fn positions_map<'a, N: Node>(
+        items: &[&'a N],
+        by_id: &HashMap<&'a str, &'a N>,
+        style: BoxStyle,
+        size: [f64; 2],
+    ) -> Result<HashMap<&'a str, [f64; 2]>, String> {
         let plan = flow_positions(
             items
                 .iter()
@@ -662,9 +669,9 @@ fn list_positions<N: Node>(
             .zip(plan.items.iter())
             .map(|(n, item)| (n.id(), item.position))
             .collect())
-    };
-    let from = positions_map(&selection.from)?;
-    let to = positions_map(&selection.to)?;
+    }
+    let from = positions_map(&selection.from, &by_id, style, size)?;
+    let to = positions_map(&selection.to, &by_id, style, size)?;
     node.children()
         .map(|child| {
             let (a, b) = (from.get(child.id()), to.get(child.id()));

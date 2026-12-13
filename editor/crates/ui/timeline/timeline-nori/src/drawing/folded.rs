@@ -1,9 +1,13 @@
+use super::decoration::*;
+use super::items::*;
+use super::previews::{ProjectedClip, draw_item_drag_status_outline};
+use super::tracks::TrackDrawInput;
 use super::*;
 use crate::items::TimelineItem;
 use crate::project::{ItemAddress, ProjectItem, TrackAddress};
-use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
+use crate::timeline_operation::SequenceTimeline;
 
-const UNPLAYED_OVERLAY_ALPHA: f64 = 0.48;
+const UNPLAYED_OVERLAY_ALPHA: f32 = 0.48;
 
 type ClipTransitionDraw = (ItemAddress, Time, Time, Option<Option<Time>>);
 
@@ -20,7 +24,7 @@ struct ExpandedItem<'a, T> {
 
 pub fn draw_expanded_video_tracks(
     draw: &TimelineDraw<'_>,
-    input: super::tracks::TrackDrawInput<'_>,
+    input: TrackDrawInput<'_>,
     track_index: usize,
     parent_row: usize,
     rows: (usize, usize),
@@ -57,9 +61,12 @@ pub fn draw_expanded_video_tracks(
             } else {
                 None
             };
+            let source_dur = events
+                .as_deref()
+                .map_or(ctx.item.source_duration, |e| e.source_duration());
             draw_video_item(
                 draw.painter,
-                super::source_events::marker(ctx.item, events.as_deref()),
+                video_marker(ctx.item, source_dur),
                 if ctx.sequence_expanded {
                     Icon("folder-open-symbolic")
                 } else {
@@ -71,18 +78,19 @@ pub fn draw_expanded_video_tracks(
                 ctx.selected,
             );
             #[cfg(not(target_arch = "wasm32"))]
-            draw_live_playback_lock(
-                draw.painter,
-                ctx.item,
-                rect(ctx.span.0, ctx.y, ctx.span.1, TRACK_HEIGHT),
-            );
-            super::source_events::draw(draw, ctx.item, events.as_deref(), ctx.y);
-            if !matches!(
-                ctx.item.content,
-                VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
-            ) {
-                let (intro, outro) =
-                    transition_durations(project, ctx.address).unwrap_or_default();
+            {
+                draw_live_playback_lock(
+                    draw.painter,
+                    ctx.item,
+                    rect(ctx.span.0, ctx.y, ctx.span.1, TRACK_HEIGHT),
+                );
+                if ctx.item.is_live() {
+                    draw_recording_progress(draw.painter, ctx.item.id, ctx.span.0, ctx.y, ctx.span.1);
+                }
+            }
+            draw_source_events(draw, ctx.item, (ctx.item.start, ctx.item.end), events.as_deref(), ctx.y);
+            if !matches!(ctx.item.content, VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)) {
+                let (intro, outro) = transition_durations(project, ctx.address).unwrap_or_default();
                 draw_item_transitions(
                     draw.painter,
                     ctx.address,
@@ -114,7 +122,7 @@ pub fn draw_expanded_video_tracks(
 
 pub fn draw_expanded_audio_tracks(
     draw: &TimelineDraw<'_>,
-    input: super::tracks::TrackDrawInput<'_>,
+    input: TrackDrawInput<'_>,
     track_index: usize,
     parent_row: usize,
     rows: (usize, usize),
@@ -144,41 +152,25 @@ pub fn draw_expanded_audio_tracks(
         },
         |item| item.transitions.to_next.as_ref().map(|t| t.duration),
         |(transitions, unplayed), ctx| {
-            let (item_x, item_width) = ctx.span;
-            let detailed = item_width >= MIN_DETAILED_ITEM_WIDTH;
-            if ctx.has_sequence_path {
-                draw_audio_item_with_waveform(
-                    draw,
-                    ctx.item,
-                    ctx.item.start,
-                    ctx.y,
-                    WaveformState::Loaded(None),
-                    Color::GREEN5.alpha_multiply(0.55),
-                    Color::GREEN1,
-                    ctx.selected,
-                    Color::GREEN1,
-                    detailed || ctx.selected,
-                );
-                draw_item_icon(
-                    draw.painter,
-                    rect(item_x, ctx.y, item_width, TRACK_HEIGHT),
-                    if ctx.sequence_expanded {
-                        Icon("folder-open-symbolic")
-                    } else {
-                        Icon("folder-symbolic")
-                    },
-                    Color::GREEN1,
-                );
-            } else {
-                draw_audio_item_into(
-                    draw,
-                    ctx.item,
-                    ctx.item.start,
-                    ctx.y,
-                    ctx.selected,
-                    detailed || ctx.selected,
-                );
-            }
+            let detailed = ctx.span.1 >= MIN_DETAILED_ITEM_WIDTH || ctx.selected;
+            let folder_icon = ctx.has_sequence_path.then(|| {
+                if ctx.sequence_expanded {
+                    Icon("folder-open-symbolic")
+                } else {
+                    Icon("folder-symbolic")
+                }
+            });
+            draw_audio_clip(
+                draw,
+                ctx.item,
+                (ctx.item.start, ctx.item.end),
+                ctx.item.time_offset,
+                ctx.item.start,
+                ctx.y,
+                ctx.selected,
+                detailed,
+                folder_icon,
+            );
             let (intro, outro) = transition_durations(project, ctx.address).unwrap_or_default();
             transitions.push((ctx.address.clone(), ctx.item.start, ctx.item.end, intro, outro));
             unplayed.push((ctx.item.start, ctx.item.end, ctx.played_range));
@@ -220,7 +212,7 @@ pub fn draw_expanded_audio_tracks(
 #[allow(clippy::too_many_arguments)]
 fn draw_expanded_tracks<T: TimelineItem, S>(
     draw: &TimelineDraw<'_>,
-    input: super::tracks::TrackDrawInput<'_>,
+    input: TrackDrawInput<'_>,
     kind: TrackKind,
     tracks: Vec<folded_sequence::ProjectedTrack<T>>,
     (first_visible_row, last_visible_row): (usize, usize),
@@ -246,10 +238,7 @@ fn draw_expanded_tracks<T: TimelineItem, S>(
         input.move_preview.capture_projected(drag, kind, |address| {
             let clip = tracks
                 .iter()
-                .find(|track| {
-                    track.sequence_path == address.sequence_path()
-                        && track.track_id == address.track_id()
-                })?
+                .find(|t| t.sequence_path == address.sequence_path() && t.track_id == address.track_id())?
                 .items
                 .iter()
                 .find(|clip| clip.item.id() == address.item_id())?;
@@ -260,13 +249,19 @@ fn draw_expanded_tracks<T: TimelineItem, S>(
             })
         });
     }
+    let mut clip_transitions = Vec::new();
+    let row_bg = crate::theme::current().sidebar_shade.alpha_multiply(0.22);
     for track in tracks {
         if track.row < first_visible_row || track.row >= last_visible_row {
             continue;
         }
         let y = row_screen_y(track.row, draw.view);
         let track_address = make_track_address(track.sequence_path.clone(), track.track_id);
-        draw_expanded_row_background(draw.painter, y, draw.timeline_x, draw.timeline_width);
+        draw.painter.rect_filled(
+            rect(draw.timeline_x, y, draw.timeline_width, TRACK_HEIGHT),
+            0,
+            row_bg,
+        );
         draw_selected_track_fill(
             draw.painter,
             input.selected_tracks,
@@ -275,15 +270,12 @@ fn draw_expanded_tracks<T: TimelineItem, S>(
             y,
             draw.timeline_width,
         );
-        let mut clip_transitions = Vec::new();
         for projected in track.items {
             let played_range = projected.played_range;
             let mut item = projected.item;
             let address = make_item_address(track.sequence_path.clone(), track.track_id, item.id());
-            let selected = input.selected_nested_items.contains(&address);
             if folded_drag.is_some_and(|drag| {
-                drag.kind == folded_sequence::FoldedDragKind::Move
-                    && drag.preview(&address).is_some()
+                drag.kind == folded_sequence::FoldedDragKind::Move && drag.preview(&address).is_some()
             }) {
                 continue;
             }
@@ -308,7 +300,7 @@ fn draw_expanded_tracks<T: TimelineItem, S>(
                     span: (item_x, item_width),
                     item: &item,
                     address: &address,
-                    selected,
+                    selected: input.selected_nested_items.contains(&address),
                     sequence_expanded,
                     played_range,
                     has_sequence_path: projected.sequence_path.is_some(),
@@ -323,8 +315,8 @@ fn draw_expanded_tracks<T: TimelineItem, S>(
                     .clip_transition_drag
                     .filter(|drag| drag.outgoing == address)
                     .map(|drag| {
-                        drag.target_duration.and_then(|duration| {
-                            context.timeline_clip_transition_duration(project, &address, duration)
+                        drag.target_duration.and_then(|d| {
+                            context.timeline_clip_transition_duration(project, &address, d)
                         })
                     });
                 clip_transitions.push((address.clone(), end, duration, drag_duration));
@@ -359,7 +351,7 @@ fn draw_expanded_tracks<T: TimelineItem, S>(
         };
         finish_track(&mut state, y, &mut clip_transitions, &draw_clips);
         draw_clips(&mut clip_transitions);
-        draw_track_divider(draw.painter, 0.0, y, draw.timeline_x + draw.timeline_width);
+        draw_theme_track_divider(draw.painter, draw.timeline_x, y, draw.timeline_width);
     }
 }
 
@@ -379,42 +371,11 @@ pub(super) fn draw_unplayed_item_ranges(
         ],
         None => [(item_start, item_end), (Time::ZERO, Time::ZERO)],
     };
-    let overlay = Color::BLACK.with_alpha(UNPLAYED_OVERLAY_ALPHA as f32);
+    let overlay = Color::BLACK.with_alpha(UNPLAYED_OVERLAY_ALPHA);
     for (start, end) in ranges {
-        if end <= start {
-            continue;
+        if end > start {
+            let (x, width) = item_rect(start, end, timeline_x, view);
+            painter.rect_filled(rect(x, y, width, TRACK_HEIGHT - 1.0), 0, overlay);
         }
-        let (x, width) = item_rect(start, end, timeline_x, view);
-        painter.rect_filled(rect(x, y, width, TRACK_HEIGHT - 1.0), 0, overlay);
     }
-}
-
-fn draw_expanded_row_background(
-    painter: &TimelinePainter,
-    y: f64,
-    timeline_x: f64,
-    timeline_width: f64,
-) {
-    let theme = crate::theme::current();
-    let border = Stroke::new(1.0, theme.sidebar_border);
-    painter.rect_filled(
-        rect(0.0, y, timeline_x + timeline_width, TRACK_HEIGHT),
-        0,
-        theme.sidebar_shade.alpha_multiply(0.22),
-    );
-    let branch_x = timeline_x - 18.0;
-    painter.line_segment(
-        [
-            vec2(branch_x as f32, y as f32),
-            vec2(branch_x as f32, (y + TRACK_HEIGHT * 0.5) as f32),
-        ],
-        border,
-    );
-    painter.line_segment(
-        [
-            vec2(branch_x as f32, (y + TRACK_HEIGHT * 0.5) as f32),
-            vec2((timeline_x - 6.0) as f32, (y + TRACK_HEIGHT * 0.5) as f32),
-        ],
-        border,
-    );
 }

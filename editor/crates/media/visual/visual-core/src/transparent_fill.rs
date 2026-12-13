@@ -1,31 +1,40 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io::Cursor,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
 };
 
-use cached::Cached;
 use rusqlite::{OptionalExtension, params};
-use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{
     ItemAddress, Project, Time, VideoItem, VideoItemContent, video_source_time_at,
 };
-use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
+use shrimply_visual_modifiers::{
+    RasterModifierEffect, transparent_fill::TransparentFillModifier,
+};
 use uuid::Uuid;
 
-use crate::modifier_input::{MaskStore, render_input_hash};
+use crate::modifier_input::{
+    MaskCache, collect_analysis_frames, extract_raster, for_each_raster_modifier,
+    render_input_hash, render_input_project,
+};
 
 pub mod analysis;
-pub use crate::modifier_input::render_input_project;
 
-pub const CACHE_VERSION: i64 = 3;
-pub const MEMORY_FRAMES: usize = 64;
+const CACHE_VERSION: i64 = 3;
+const MEMORY_FRAMES: usize = 64;
 
 pub struct ResolvedMask {
     pub cache_key: String,
     pub frame: i64,
     pub mask: Option<Arc<[u8]>>,
+}
+
+pub(super) fn fill_effect(effect: &RasterModifierEffect) -> Option<&TransparentFillModifier> {
+    match effect {
+        RasterModifierEffect::TransparentFill(fill) => Some(fill),
+        _ => None,
+    }
 }
 
 pub fn resolve(
@@ -41,10 +50,7 @@ pub fn resolve(
         .modifiers
         .get(modifier_index)
         .ok_or("transparent fill modifier no longer exists")?;
-    let ModifierEffect::Raster(effect) = &modifier.effect else {
-        return Ok(None);
-    };
-    let RasterModifierEffect::TransparentFill(fill) = &**effect else {
+    let Some(fill) = extract_raster(&modifier.effect, fill_effect) else {
         return Ok(None);
     };
     if fill.points.is_empty() {
@@ -73,31 +79,15 @@ pub fn resolve(
 }
 
 #[derive(Clone)]
-pub struct TransparentFillMaskCache {
-    store: Arc<Mutex<MaskStore<u8>>>,
-}
+pub(super) struct TransparentFillMaskCache(MaskCache<u8>);
 
 impl TransparentFillMaskCache {
     pub fn shared() -> Self {
-        static CACHES: LazyLock<Mutex<HashMap<PathBuf, TransparentFillMaskCache>>> =
+        static CACHES: LazyLock<Mutex<HashMap<PathBuf, MaskCache<u8>>>> =
             LazyLock::new(|| Mutex::new(HashMap::new()));
-        let path = project_cache_directory().join("transparent-fill-masks.sqlite");
-        CACHES
-            .lock()
-            .expect("transparent fill cache registry lock is poisoned")
-            .entry(path.clone())
-            .or_insert_with(|| Self::open(&path).expect("open transparent fill mask cache"))
-            .clone()
-    }
-
-    pub fn open(path: &Path) -> Result<Self, String> {
-        let mut store = MaskStore::open(path, MEMORY_FRAMES, "transparent fill")?;
-        let tx = store
-            .connection
-            .transaction()
-            .map_err(|error| format!("begin transparent fill mask cache initialization: {error}"))?;
-        tx.execute_batch(&format!(
-            "CREATE TABLE IF NOT EXISTS masks (
+        let schema = format!(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS masks (
                  cache_key TEXT NOT NULL,
                  frame INTEGER NOT NULL,
                  png BLOB NOT NULL,
@@ -121,16 +111,15 @@ impl TransparentFillMaskCache {
                       AND masks.cache_version = {CACHE_VERSION}
                 );
              DELETE FROM masks
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM analyses WHERE analyses.cache_key = masks.cache_key
-             );"
+             WHERE NOT EXISTS (SELECT 1 FROM analyses WHERE analyses.cache_key = masks.cache_key);
+             COMMIT;"
+        );
+        Self(MaskCache::shared_in(
+            &CACHES,
+            "transparent-fill-masks.sqlite",
+            MEMORY_FRAMES,
+            &schema,
         ))
-        .map_err(|error| format!("initialize transparent fill mask cache: {error}"))?;
-        tx.commit()
-            .map_err(|error| format!("commit transparent fill mask cache initialization: {error}"))?;
-        Ok(Self {
-            store: Arc::new(Mutex::new(store)),
-        })
     }
 
     pub fn get(
@@ -140,55 +129,52 @@ impl TransparentFillMaskCache {
         width: u32,
         height: u32,
     ) -> Result<Option<Arc<[u8]>>, String> {
-        let mut store = self.store.lock().expect("transparent fill mask cache lock is poisoned");
-        if let Some(mask) = store.memory.cache_get(&(key.to_string(), frame)).cloned() {
-            return Ok(Some(mask));
+        self.0.get_or_load(key, frame, |conn| {
+            let Some(encoded) = conn
+                .query_row(
+                    "SELECT masks.png FROM masks INNER JOIN analyses USING (cache_key)
+                     WHERE masks.cache_key = ?1 AND frame = ?2 AND cache_version = ?3
+                       AND width = ?4 AND height = ?5",
+                    params![key, frame, CACHE_VERSION, width, height],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )
+                .optional()
+                .map_err(|e| format!("read transparent fill mask cache: {e}"))?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(Arc::<[u8]>::from(decode_mask(&encoded, width, height)?)))
+        })
+    }
+
+    pub fn clear_key(&self, key: &str) -> Result<(), String> {
+        self.0.clear_key(key, "transparent fill")
+    }
+
+    pub fn insert_batch(&self, key: &str, batch: &[(i64, Vec<u8>)]) -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
         }
-        let Some(encoded) = store
-            .connection
-            .query_row(
-                "SELECT masks.png FROM masks
-                 INNER JOIN analyses USING (cache_key)
-                 WHERE masks.cache_key = ?1 AND frame = ?2 AND cache_version = ?3
-                   AND width = ?4 AND height = ?5",
-                params![key, frame, CACHE_VERSION, width, height],
-                |row| row.get::<_, Vec<u8>>(0),
-            )
-            .optional()
-            .map_err(|error| format!("read transparent fill mask cache: {error}"))?
-        else {
-            return Ok(None);
-        };
-        let mask = Arc::<[u8]>::from(decode_mask(&encoded, width, height)?);
-        store.memory.cache_set((key.to_string(), frame), mask.clone());
-        Ok(Some(mask))
-    }
-
-    pub fn begin_analysis(&self, staging_key: &str) -> Result<(), String> {
-        self.store
-            .lock()
-            .expect("transparent fill mask cache lock is poisoned")
-            .clear_key(staging_key, "transparent fill")
-    }
-
-    pub fn insert_staged_encoded(
-        &self,
-        key: &str,
-        frame: i64,
-        _mask: &[u8],
-        png: Vec<u8>,
-    ) -> Result<(), String> {
-        self.store
-            .lock()
-            .expect("transparent fill mask cache lock is poisoned")
-            .connection
-            .execute(
-                "INSERT OR REPLACE INTO masks (cache_key, frame, png, cache_version)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![key, frame, png, CACHE_VERSION],
-            )
-            .map_err(|error| format!("write transparent fill mask cache: {error}"))?;
-        Ok(())
+        self.0.with_store(|store| {
+            let tx = store
+                .connection
+                .transaction()
+                .map_err(|e| format!("begin transparent fill write: {e}"))?;
+            {
+                let mut stmt = tx
+                    .prepare_cached(
+                        "INSERT OR REPLACE INTO masks (cache_key, frame, png, cache_version)
+                         VALUES (?1, ?2, ?3, ?4)",
+                    )
+                    .map_err(|e| format!("prepare transparent fill write: {e}"))?;
+                for (frame, png) in batch {
+                    stmt.execute(params![key, frame, png, CACHE_VERSION])
+                        .map_err(|e| format!("write transparent fill mask cache: {e}"))?;
+                }
+            }
+            tx.commit()
+                .map_err(|e| format!("commit transparent fill write: {e}"))
+        })
     }
 
     pub fn publish_analysis(
@@ -201,62 +187,59 @@ impl TransparentFillMaskCache {
     ) -> Result<(), String> {
         let frame_count = i64::try_from(frame_count)
             .map_err(|_| "transparent fill frame count is too large".to_string())?;
-        let mut store = self.store.lock().expect("transparent fill mask cache lock is poisoned");
-        store.memory.retain(|(stored, _), _| stored != key);
-        let tx = store
-            .connection
-            .transaction()
-            .map_err(|error| format!("begin transparent fill cache completion: {error}"))?;
-        tx.execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
-            .and_then(|_| tx.execute("DELETE FROM masks WHERE cache_key = ?1", params![key]))
-            .and_then(|_| {
-                tx.execute(
-                    "UPDATE masks SET cache_key = ?1 WHERE cache_key = ?2",
-                    params![key, staging_key],
-                )
-            })
-            .and_then(|_| {
-                tx.execute(
-                    "INSERT INTO analyses (cache_key, width, height, frame_count, completed_at)
-                     VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)",
-                    params![key, width, height, frame_count],
-                )
-            })
-            .map_err(|error| format!("complete transparent fill mask cache: {error}"))?;
-        tx.commit()
-            .map_err(|error| format!("commit transparent fill mask cache: {error}"))
-    }
-
-    pub fn abort_analysis(&self, key: &str) {
-        let _ = self
-            .store
-            .lock()
-            .expect("transparent fill mask cache lock is poisoned")
-            .clear_key(key, "transparent fill");
+        self.0.with_store(|store| {
+            store.memory.retain(|(stored, _), _| stored != key);
+            let tx = store
+                .connection
+                .transaction()
+                .map_err(|e| format!("begin transparent fill cache completion: {e}"))?;
+            tx.execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
+                .and_then(|_| tx.execute("DELETE FROM masks WHERE cache_key = ?1", params![key]))
+                .and_then(|_| {
+                    tx.execute(
+                        "UPDATE masks SET cache_key = ?1 WHERE cache_key = ?2",
+                        params![key, staging_key],
+                    )
+                })
+                .and_then(|_| {
+                    tx.execute(
+                        "INSERT INTO analyses (cache_key, width, height, frame_count, completed_at)
+                         VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)",
+                        params![key, width, height, frame_count],
+                    )
+                })
+                .map_err(|e| format!("complete transparent fill mask cache: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("commit transparent fill mask cache: {e}"))
+        })
     }
 
     pub fn analysis_complete(&self, key: &str, width: u32, height: u32, frame_count: u64) -> bool {
         let Ok(frame_count) = i64::try_from(frame_count) else {
             return false;
         };
-        self.store
-            .lock()
-            .expect("transparent fill mask cache lock is poisoned")
-            .connection
-            .query_row(
-                "SELECT 1 FROM analyses
-                 WHERE cache_key = ?1 AND width = ?2 AND height = ?3 AND frame_count = ?4
-                   AND (SELECT COUNT(*) FROM masks WHERE masks.cache_key = analyses.cache_key) = ?4",
-                params![key, width, height, frame_count],
-                |_| Ok(()),
-            )
-            .optional()
-            .is_ok_and(|value| value.is_some())
+        self.0.with_store(|store| {
+            store
+                .connection
+                .query_row(
+                    "SELECT 1 FROM analyses
+                     WHERE cache_key = ?1 AND width = ?2 AND height = ?3 AND frame_count = ?4
+                       AND (SELECT COUNT(*) FROM masks WHERE masks.cache_key = analyses.cache_key) = ?4",
+                    params![key, width, height, frame_count],
+                    |_| Ok(()),
+                )
+                .optional()
+                .is_ok_and(|v| v.is_some())
+        })
     }
 }
 
-pub fn encode_mask(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
-    let expected = (width as usize).div_ceil(8).saturating_mul(height as usize);
+fn packed_mask_len(width: u32, height: u32) -> usize {
+    (width as usize).div_ceil(8).saturating_mul(height as usize)
+}
+
+pub(super) fn encode_mask(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let expected = packed_mask_len(width, height);
     if mask.len() != expected {
         return Err(format!(
             "transparent fill mask has {} bytes; expected {expected}",
@@ -272,14 +255,14 @@ pub fn encode_mask(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Stri
     encoder
         .write_header()
         .and_then(|mut writer| writer.write_image_data(mask))
-        .map_err(|error| format!("encode transparent fill mask PNG: {error}"))?;
+        .map_err(|e| format!("encode transparent fill mask PNG: {e}"))?;
     Ok(encoded)
 }
 
 fn decode_mask(encoded: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     let mut reader = png::Decoder::new(Cursor::new(encoded))
         .read_info()
-        .map_err(|error| format!("decode transparent fill mask PNG header: {error}"))?;
+        .map_err(|e| format!("decode transparent fill mask PNG header: {e}"))?;
     let mut mask = vec![
         0;
         reader
@@ -288,23 +271,22 @@ fn decode_mask(encoded: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Strin
     ];
     let info = reader
         .next_frame(&mut mask)
-        .map_err(|error| format!("decode transparent fill mask PNG: {error}"))?;
+        .map_err(|e| format!("decode transparent fill mask PNG: {e}"))?;
     if info.width != width
         || info.height != height
         || info.color_type != png::ColorType::Grayscale
         || info.bit_depth != png::BitDepth::One
     {
-        return Err("transparent fill mask PNG format does not match the frame".to_string());
+        return Err("transparent fill mask PNG format does not match the frame".into());
     }
     mask.truncate(info.buffer_size());
-    let expected = (width as usize).div_ceil(8).saturating_mul(height as usize);
-    if mask.len() != expected {
-        return Err("transparent fill mask PNG has invalid packed row data".to_string());
+    if mask.len() != packed_mask_len(width, height) {
+        return Err("transparent fill mask PNG has invalid packed row data".into());
     }
     Ok(mask)
 }
 
-pub fn analysis_cache_key(
+pub(super) fn analysis_cache_key(
     project: &Project,
     address: &ItemAddress,
     modifier_id: Uuid,
@@ -316,74 +298,52 @@ pub fn analysis_cache_key(
     )
 }
 
-#[derive(Clone, Copy)]
-pub struct AnalysisFrame {
-    pub timeline_position: Time,
-    pub sequence_position: Time,
-    pub cache_index: u64,
-}
-
-pub fn analysis_frames(
+pub(super) fn analysis_frames(
     project: &Project,
     address: &ItemAddress,
-) -> Result<Vec<AnalysisFrame>, String> {
+) -> Result<Vec<(Time, Time, u64)>, String> {
     let ItemAddress::Video { sequence_path, .. } = address else {
-        return Err("transparent fill requires a video item".to_string());
+        return Err("transparent fill requires a video item".into());
     };
     let item = project
         .video_item(address)
-        .ok_or_else(|| "transparent fill item no longer exists".to_string())?;
+        .ok_or("transparent fill item no longer exists")?;
     let (start, end) = if let Some(host_id) = sequence_path.first() {
         let host = project
             .video_tracks
             .iter()
             .flat_map(|track| &track.items)
             .find(|host| host.id == *host_id)
-            .ok_or_else(|| "transparent fill sequence host no longer exists".to_string())?;
+            .ok_or("transparent fill sequence host no longer exists")?;
         (host.start, host.end)
     } else {
         (item.start, item.end)
     };
-    let timeline_frames = panko_core::frame_range(start, end, project.fps)
-        .ok_or("project frame rate must be positive for transparent fill")?;
-    let mut cache_indices = HashSet::new();
-    let mut frames = Vec::new();
-    for timeline_frame in timeline_frames {
-        let timeline_position = panko_core::time_from_frame(timeline_frame, project.fps)
-            .ok_or("project frame rate must be positive for transparent fill")?
-            .max(start);
-        let Some(sequence_position) = target_sequence_position(project, address, timeline_position)
+    let frames = collect_analysis_frames(project.fps, start, end, true, |timeline_pos| {
+        let Some(seq_pos) = target_sequence_position(project, sequence_path, item, timeline_pos)
         else {
-            continue;
+            return Ok(None);
         };
         let cache_index = panko_core::frame_index(
-            snapped_transparent_fill_position(project, item, sequence_position),
+            snapped_transparent_fill_position(project, item, seq_pos),
             project.fps,
         )
-        .and_then(|frame| u64::try_from(frame).ok())
+        .filter(|&frame| frame >= 0)
         .ok_or("transparent fill sequence frame is outside the cache range")?;
-        if cache_indices.insert(cache_index) {
-            frames.push(AnalysisFrame {
-                timeline_position,
-                sequence_position,
-                cache_index,
-            });
-        }
-    }
-    if frames.is_empty() {
-        return Err("cannot analyze an item shorter than one project frame".to_string());
-    }
-    Ok(frames)
+        Ok(Some((seq_pos, cache_index)))
+    })?;
+    Ok(frames
+        .into_iter()
+        .map(|(t, s, idx)| (t, s, idx as u64))
+        .collect())
 }
 
 fn target_sequence_position(
     project: &Project,
-    address: &ItemAddress,
+    sequence_path: &[Uuid],
+    item: &VideoItem,
     mut position: Time,
 ) -> Option<Time> {
-    let ItemAddress::Video { sequence_path, .. } = address else {
-        return None;
-    };
     let mut tracks = project.video_tracks.as_slice();
     for host_id in sequence_path {
         let host = tracks
@@ -399,22 +359,14 @@ fn target_sequence_position(
         position = video_source_time_at(host, position)?;
         tracks = &project.folded_sequence(reference.sequence_id)?.video_tracks;
     }
-    let item = project.video_item(address)?;
     (position >= item.start && position < item.end).then_some(position)
 }
 
 pub fn render_position(project: &Project, item: &VideoItem, position: Time) -> Time {
-    let active = item.modifiers.iter().any(|modifier| {
-        modifier.enabled
-            && matches!(
-                &modifier.effect,
-                ModifierEffect::Raster(effect)
-                    if matches!(
-                        &**effect,
-                        RasterModifierEffect::TransparentFill(fill)
-                            if !fill.points.is_empty() && fill.analysis_generation > 0
-                    )
-            )
+    let active = item.modifiers.iter().any(|m| {
+        m.enabled
+            && extract_raster(&m.effect, fill_effect)
+                .is_some_and(|fill| !fill.points.is_empty() && fill.analysis_generation > 0)
     });
     if active {
         snapped_transparent_fill_position(project, item, position)
@@ -437,38 +389,27 @@ pub fn snapped_transparent_fill_position(
 
 pub fn validate_cache(project: &Project) -> Result<(), String> {
     let cache = TransparentFillMaskCache::shared();
-    for address in crate::sequence::video_item_addresses(project)? {
-        let item = project
-            .video_item(&address)
-            .ok_or_else(|| format!("transparent fill item {} no longer exists", address.item_id()))?;
-        for (modifier_index, modifier) in item.modifiers.iter().enumerate() {
-            let ModifierEffect::Raster(effect) = &modifier.effect else {
-                continue;
-            };
-            let RasterModifierEffect::TransparentFill(fill) = &**effect else {
-                continue;
-            };
-            if !modifier.enabled || fill.points.is_empty() {
-                continue;
-            }
-            let count = u64::try_from(analysis_frames(project, &address)?.len())
-                .map_err(|_| "transparent fill frame count is too large")?;
-            let render_project = render_input_project(project, &address, modifier_index)?;
-            let key = analysis_cache_key(&render_project, &address, modifier.id, fill.prompt_signature());
-            if fill.analysis_generation == 0
-                || !cache.analysis_complete(
-                    &key,
-                    project.canvas_size.width,
-                    project.canvas_size.height,
-                    count,
-                )
-            {
-                return Err(format!(
-                    "Transparent Fill on item {} must be analyzed before export",
-                    item.id
-                ));
-            }
+    for_each_raster_modifier(project, fill_effect, |address, item, idx, id, fill| {
+        if fill.points.is_empty() {
+            return Ok(true);
         }
-    }
-    Ok(())
+        let count = u64::try_from(analysis_frames(project, address)?.len())
+            .map_err(|_| "transparent fill frame count is too large")?;
+        let render_project = render_input_project(project, address, idx)?;
+        let key = analysis_cache_key(&render_project, address, id, fill.prompt_signature());
+        if fill.analysis_generation == 0
+            || !cache.analysis_complete(
+                &key,
+                project.canvas_size.width,
+                project.canvas_size.height,
+                count,
+            )
+        {
+            return Err(format!(
+                "Transparent Fill on item {} must be analyzed before export",
+                item.id
+            ));
+        }
+        Ok(true)
+    })
 }

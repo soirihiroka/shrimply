@@ -26,7 +26,12 @@ impl Document {
                 unicode.push((offset + ch.len_utf8(), adjustment));
             }
         }
-        Self { text, version, starts, unicode }
+        Self {
+            text,
+            version,
+            starts,
+            unicode,
+        }
     }
 
     pub fn offset(&self, position: &Value) -> Result<usize, String> {
@@ -37,8 +42,14 @@ impl Document {
         let character = position["character"]
             .as_u64()
             .ok_or("position.character must be a nonnegative UTF-16 offset")?;
-        let (start, line_adj) = *self.starts.get(line).ok_or("position.line exceeds document")?;
-        let end = self.starts.get(line + 1).map_or(self.text.len(), |(o, _)| *o);
+        let (start, line_adj) = *self
+            .starts
+            .get(line)
+            .ok_or("position.line exceeds document")?;
+        let end = self
+            .starts
+            .get(line + 1)
+            .map_or(self.text.len(), |(o, _)| *o);
         let text = self.text[start..end].trim_end_matches(['\r', '\n']);
         let character = usize::try_from(character)
             .ok()
@@ -62,10 +73,16 @@ impl Document {
 
     pub fn position(&self, offset: usize) -> Value {
         let mut offset = self.text.floor_char_boundary(offset.min(self.text.len()));
-        if offset > 0 && self.text.as_bytes().get(offset - 1) == Some(&b'\r') && self.text.as_bytes().get(offset) == Some(&b'\n') {
+        if offset > 0
+            && self.text.as_bytes().get(offset - 1) == Some(&b'\r')
+            && self.text.as_bytes().get(offset) == Some(&b'\n')
+        {
             offset -= 1;
         }
-        let line = self.starts.partition_point(|(s, _)| *s <= offset).saturating_sub(1);
+        let line = self
+            .starts
+            .partition_point(|(s, _)| *s <= offset)
+            .saturating_sub(1);
         let adjustment = self
             .unicode
             .partition_point(|(end, _)| *end <= offset)
@@ -75,7 +92,10 @@ impl Document {
     }
 
     pub fn span_lines(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &str)> {
-        let first = self.starts.partition_point(|(o, _)| *o <= start).saturating_sub(1);
+        let first = self
+            .starts
+            .partition_point(|(o, _)| *o <= start)
+            .saturating_sub(1);
         self.starts
             .iter()
             .enumerate()
@@ -83,7 +103,11 @@ impl Document {
             .take_while(move |(_, (o, _))| *o < end)
             .filter_map(move |(line, (o, _))| {
                 let begin = start.max(*o);
-                let finish = end.min(self.starts.get(line + 1).map_or(self.text.len(), |(o, _)| *o));
+                let finish = end.min(
+                    self.starts
+                        .get(line + 1)
+                        .map_or(self.text.len(), |(o, _)| *o),
+                );
                 let text = self.text[begin..finish].trim_end_matches(['\r', '\n']);
                 (!text.is_empty()).then_some((begin, text))
             })
@@ -99,9 +123,14 @@ impl Document {
         }
         let mut document = self.clone();
         for change in changes {
-            let replacement = change["text"].as_str().ok_or("content change requires text")?;
+            let replacement = change["text"]
+                .as_str()
+                .ok_or("content change requires text")?;
             if let Some(range) = change.get("range") {
-                let (start, end) = (document.offset(&range["start"])?, document.offset(&range["end"])?);
+                let (start, end) = (
+                    document.offset(&range["start"])?,
+                    document.offset(&range["end"])?,
+                );
                 if end < start {
                     return Err("change range ends before it starts".into());
                 }
@@ -122,7 +151,9 @@ impl Document {
 }
 
 pub(crate) fn path(uri: &str) -> Result<PathBuf, String> {
-    let encoded = uri.strip_prefix("file://").ok_or("only file:// document URIs are supported")?;
+    let encoded = uri
+        .strip_prefix("file://")
+        .ok_or("only file:// document URIs are supported")?;
     let encoded = if let Some(path) = encoded.strip_prefix("localhost/") {
         format!("/{path}")
     } else if encoded.starts_with('/') {
@@ -133,9 +164,12 @@ pub(crate) fn path(uri: &str) -> Result<PathBuf, String> {
     let (mut bytes, input, mut i) = (Vec::new(), encoded.as_bytes(), 0);
     while i < input.len() {
         if input[i] == b'%' {
-            let pair = input.get(i + 1..i + 3).ok_or("incomplete file URI percent escape")?;
+            let pair = input
+                .get(i + 1..i + 3)
+                .ok_or("incomplete file URI percent escape")?;
             let pair = std::str::from_utf8(pair).map_err(|_| "invalid file URI percent escape")?;
-            bytes.push(u8::from_str_radix(pair, 16).map_err(|_| "invalid file URI percent escape")?);
+            bytes
+                .push(u8::from_str_radix(pair, 16).map_err(|_| "invalid file URI percent escape")?);
             i += 3;
         } else {
             bytes.push(input[i]);
@@ -157,8 +191,16 @@ pub(crate) fn path(uri: &str) -> Result<PathBuf, String> {
 
 pub fn uri(path: &Path) -> Result<String, String> {
     let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
-    let path = absolute.to_str().ok_or("file path must be UTF-8")?.replace('\\', "/");
-    let mut uri = if path.starts_with('/') { "file://" } else { "file:///" }.to_owned();
+    let path = absolute
+        .to_str()
+        .ok_or("file path must be UTF-8")?
+        .replace('\\', "/");
+    let mut uri = if path.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    }
+    .to_owned();
     for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
             uri.push(byte as char);

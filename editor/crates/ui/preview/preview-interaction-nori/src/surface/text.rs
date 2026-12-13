@@ -79,8 +79,9 @@ impl Surface {
             input.button == PointerButton::Primary
                 && matches!(input.tool, PointerTool::Mouse | PointerTool::Touch)
         };
+        let selecting = self.selecting_text();
         let selection = self.text.selection_mut(clock);
-        if self.selecting_text() {
+        if selecting {
             let redraw = match event {
                 PointerEvent::Samples { input, .. } | PointerEvent::End(input)
                     if text_input(input) =>

@@ -849,7 +849,10 @@ impl App {
                                     axis,
                                     position.x,
                                 ) {
-                                    self.ui.gesture = Gesture::Scrub { scrub, lock: None };
+                                    self.ui.gesture = Gesture::Scrub {
+                                        scrub: Box::new(scrub),
+                                        lock: None,
+                                    };
                                 }
                             }
                             Some(Action::MediaFile(index))
@@ -1616,7 +1619,10 @@ impl App {
             return;
         }
         if key == Key::Named(NamedKey::Escape)
-            && matches!(self.ui.gesture, Gesture::Timeline { .. } | Gesture::Divider(_))
+            && matches!(
+                self.ui.gesture,
+                Gesture::Timeline { .. } | Gesture::Divider(_)
+            )
         {
             self.cancel_input();
             return;

@@ -27,7 +27,14 @@ pub(super) fn document(items: &[&CaptionItem]) -> String {
         for span in markup::parse(&item.text) {
             let mut push_part = |text: String, ruby: Option<u8>| {
                 let pen = pens.len();
-                pens.push(pen_xml(pen, item, span.bold, span.italic, span.underline, ruby));
+                pens.push(pen_xml(
+                    pen,
+                    item,
+                    span.bold,
+                    span.italic,
+                    span.underline,
+                    ruby,
+                ));
                 parts.push((pen, text, span.start_millis));
             };
             if let Some(ruby) = span.ruby {
@@ -71,7 +78,12 @@ pub(super) fn document(items: &[&CaptionItem]) -> String {
     out.push_str("</head>\n<body>\n");
     for cue in cues {
         let start = cue.item.start.as_nanos_i128().max(1_000_000) / 1_000_000;
-        let end = cue.item.end.as_nanos_i128().max(start * 1_000_000 + 1_000_000) / 1_000_000;
+        let end = cue
+            .item
+            .end
+            .as_nanos_i128()
+            .max(start * 1_000_000 + 1_000_000)
+            / 1_000_000;
         write!(
             out,
             "<p t=\"{start}\" d=\"{}\" wp=\"{}\" ws=\"{}\">",
@@ -85,7 +97,7 @@ pub(super) fn document(items: &[&CaptionItem]) -> String {
             if start_millis > 0 {
                 write!(out, " t=\"{start_millis}\"").unwrap();
             }
-            write!(out, ">{}</s>", escape(&text)).unwrap();
+            write!(out, ">{}</s>", quick_xml::escape::escape(text.as_str())).unwrap();
             if i == 0 {
                 out.push_str(ZERO_WIDTH_SPACE);
             }
@@ -97,7 +109,11 @@ pub(super) fn document(items: &[&CaptionItem]) -> String {
 }
 
 fn window_style_xml(id: usize, item: &CaptionItem) -> String {
-    let justify: u8 = match if item.layout_enabled { item.h_align } else { HorizontalAlign::Center } {
+    let justify: u8 = match if item.layout_enabled {
+        item.h_align
+    } else {
+        HorizontalAlign::Center
+    } {
         HorizontalAlign::Left => 0,
         HorizontalAlign::Right => 1,
         HorizontalAlign::Center => 2,
@@ -144,13 +160,23 @@ fn pen_xml(
         )
         .unwrap();
     }
-    for (enabled, attr) in [(bold, " b=\"1\""), (italic, " i=\"1\""), (underline, " u=\"1\"")] {
+    for (enabled, attr) in [
+        (bold, " b=\"1\""),
+        (italic, " i=\"1\""),
+        (underline, " u=\"1\""),
+    ] {
         if enabled {
             value.push_str(attr);
         }
     }
     if item.styling_enabled && item.edge_style != CaptionEdgeStyle::None {
-        write!(value, " ec=\"{}\" et=\"{}\"", color(item.edge_color), item.edge_style as u8).unwrap();
+        write!(
+            value,
+            " ec=\"{}\" et=\"{}\"",
+            color(item.edge_color),
+            item.edge_style as u8
+        )
+        .unwrap();
     }
     if let Some(ruby) = ruby {
         write!(value, " rb=\"{ruby}\"").unwrap();
@@ -185,14 +211,6 @@ fn color(c: Color<u8>) -> String {
         (c.r, c.g, c.b)
     };
     format!("#{r:02X}{g:02X}{b:02X}")
-}
-
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 #[cfg(test)]

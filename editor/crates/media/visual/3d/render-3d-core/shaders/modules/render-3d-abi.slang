@@ -272,16 +272,3 @@ public struct TextureMapping
     public uint4 settings;
     public float4 rotation_filter;
 };
-
-public struct MeshMaterial
-{
-    public float4 base_color_factor;
-    public float4 metallic_roughness_normal_alpha;
-    public uint4 flags;
-    public TextureMapping base_color_texture;
-    public TextureMapping metallic_roughness_texture;
-    public TextureMapping normal_texture;
-    public uint4 surface;
-    public PbrSettings pbr;
-    public ToonSettings toon;
-};

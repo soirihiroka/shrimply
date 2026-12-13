@@ -7,14 +7,13 @@ const SETTINGS_KEY: &str = "keyboard_shortcuts";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
-    Gtk,
     AppKit,
     Nori,
     Android,
 }
 
 impl Platform {
-    const ALL: [Self; 4] = [Self::Gtk, Self::AppKit, Self::Nori, Self::Android];
+    const ALL: [Self; 3] = [Self::AppKit, Self::Nori, Self::Android];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,11 +111,11 @@ macro_rules! commands {
             fn defaults(self, platform: Platform) -> impl Iterator<Item = Chord> {
                 let defaults: &[&str] = match self { $(Self::$name => &[$($default),*],)+ };
                 let alias = match (self, platform) {
-                    (Self::Redo, Platform::Gtk | Platform::Nori | Platform::Android) => Some("Primary+Y"),
+                    (Self::Redo, Platform::Nori | Platform::Android) => Some("Primary+Y"),
                     (Self::Shortcuts, Platform::AppKit) => Some("Primary+Alt+/"),
-                    (Self::Shortcuts, Platform::Gtk | Platform::Nori) => Some("Primary+?"),
+                    (Self::Shortcuts, Platform::Nori) => Some("Primary+?"),
                     (Self::Fullscreen, Platform::AppKit) => Some("Primary+Secondary+F"),
-                    (Self::Fullscreen, Platform::Gtk | Platform::Nori) => Some("F11"),
+                    (Self::Fullscreen, Platform::Nori) => Some("F11"),
                     _ => None,
                 };
                 defaults.iter().copied().chain(alias).map(|key| key.parse().expect("valid shortcut default"))
@@ -126,38 +125,38 @@ macro_rules! commands {
 }
 
 commands! {
-    NewProject Editor "new-project" "New Project" ["Primary+N"] Gtk AppKit Nori;
-    OpenProject Editor "open-project" "Open Project…" ["Primary+O"] Gtk AppKit Nori;
-    Save Editor "save" "Save" ["Primary+S"] Gtk AppKit Nori;
-    SaveAs Editor "save-as" "Save As…" ["Primary+Shift+S"] Gtk AppKit Nori;
+    NewProject Editor "new-project" "New Project" ["Primary+N"] AppKit Nori;
+    OpenProject Editor "open-project" "Open Project…" ["Primary+O"] AppKit Nori;
+    Save Editor "save" "Save" ["Primary+S"] AppKit Nori;
+    SaveAs Editor "save-as" "Save As…" ["Primary+Shift+S"] AppKit Nori;
     Import Editor "import" "Import" ["Primary+I"] AppKit;
-    Export Editor "export" "Export media" ["Primary+E"] Gtk AppKit Nori;
-    Undo Editor "undo" "Undo" ["Primary+Z"] Gtk AppKit Nori Android;
-    Redo Editor "redo" "Redo" ["Primary+Shift+Z"] Gtk AppKit Nori Android;
-    Preferences Editor "preferences" "Settings" ["Primary+,"] Gtk AppKit Nori;
-    Shortcuts Editor "show-shortcuts" "Shortcuts" [] Gtk AppKit Nori;
-    Inspector Editor "toggle-inspector" "Toggle Inspector" ["Primary+1"] Gtk AppKit Nori;
-    Timeline Editor "toggle-timeline" "Toggle Timeline" ["Primary+2"] Gtk AppKit Nori;
-    Fullscreen Editor "fullscreen-preview" "Fullscreen Preview" [] Gtk AppKit Nori;
-    Close Editor "close" "Close Window" ["Primary+W"] Gtk AppKit Nori;
+    Export Editor "export" "Export media" ["Primary+E"] AppKit Nori;
+    Undo Editor "undo" "Undo" ["Primary+Z"] AppKit Nori Android;
+    Redo Editor "redo" "Redo" ["Primary+Shift+Z"] AppKit Nori Android;
+    Preferences Editor "preferences" "Settings" ["Primary+,"] AppKit Nori;
+    Shortcuts Editor "show-shortcuts" "Shortcuts" [] AppKit Nori;
+    Inspector Editor "toggle-inspector" "Toggle Inspector" ["Primary+1"] AppKit Nori;
+    Timeline Editor "toggle-timeline" "Toggle Timeline" ["Primary+2"] AppKit Nori;
+    Fullscreen Editor "fullscreen-preview" "Fullscreen Preview" [] AppKit Nori;
+    Close Editor "close" "Close Window" ["Primary+W"] AppKit Nori;
     Quit Editor "quit" "Quit Shrimply" ["Primary+Q"] AppKit Nori;
-    PlayPause Playback "play-pause" "Play / Pause" ["Space"] Gtk AppKit Nori Android;
-    StepPlayback Playback "step-playback" "Step playback" ["L"] Gtk AppKit Nori Android;
-    PreviousFrame Playback "previous-frame" "Previous Frame" ["Left"] Gtk AppKit Nori Android;
-    NextFrame Playback "next-frame" "Next Frame" ["Right"] Gtk AppKit Nori Android;
-    Copy Timeline "timeline-copy" "Copy selection" ["Primary+C"] Gtk AppKit Nori Android;
-    Cut Timeline "timeline-cut" "Cut selection" ["Primary+X"] Gtk AppKit Nori Android;
-    Paste Timeline "timeline-paste" "Paste" ["Primary+V"] Gtk AppKit Nori Android;
-    ReplaceProperties Timeline "timeline-replace-properties" "Replace selected item properties" ["Primary+Shift+V"] Gtk AppKit Nori Android;
-    Group Timeline "timeline-group" "Group selection" ["Primary+G"] Gtk AppKit Nori Android;
-    Ungroup Timeline "timeline-ungroup" "Ungroup selection" ["Primary+Shift+G"] Gtk AppKit Nori Android;
-    Split Timeline "timeline-split" "Split all clips at playhead" ["S"] Gtk AppKit Nori Android;
-    SplitLeft Timeline "timeline-split-left" "Split all clips and select left" ["Shift+S"] Gtk AppKit Nori Android;
-    RippleTrim Timeline "timeline-ripple-trim" "Ripple trim selected clip to playhead" ["Q"] Gtk AppKit Nori Android;
-    Delete Timeline "timeline-delete" "Delete selection" ["D", "Delete", "Backspace"] Gtk AppKit Nori Android;
-    RippleCut Timeline "timeline-ripple-cut" "Ripple cut" ["Shift+D", "Shift+Delete", "Shift+Backspace"] Gtk AppKit Nori Android;
-    Zoom Timeline "timeline-zoom" "Toggle timeline zoom" ["Z"] Gtk AppKit Nori Android;
-    CopyPreviewText Preview "preview-copy-text" "Copy preview text" ["Primary+C"] Gtk AppKit Nori Android;
+    PlayPause Playback "play-pause" "Play / Pause" ["Space"] AppKit Nori Android;
+    StepPlayback Playback "step-playback" "Step playback" ["L"] AppKit Nori Android;
+    PreviousFrame Playback "previous-frame" "Previous Frame" ["Left"] AppKit Nori Android;
+    NextFrame Playback "next-frame" "Next Frame" ["Right"] AppKit Nori Android;
+    Copy Timeline "timeline-copy" "Copy selection" ["Primary+C"] AppKit Nori Android;
+    Cut Timeline "timeline-cut" "Cut selection" ["Primary+X"] AppKit Nori Android;
+    Paste Timeline "timeline-paste" "Paste" ["Primary+V"] AppKit Nori Android;
+    ReplaceProperties Timeline "timeline-replace-properties" "Replace selected item properties" ["Primary+Shift+V"] AppKit Nori Android;
+    Group Timeline "timeline-group" "Group selection" ["Primary+G"] AppKit Nori Android;
+    Ungroup Timeline "timeline-ungroup" "Ungroup selection" ["Primary+Shift+G"] AppKit Nori Android;
+    Split Timeline "timeline-split" "Split all clips at playhead" ["S"] AppKit Nori Android;
+    SplitLeft Timeline "timeline-split-left" "Split all clips and select left" ["Shift+S"] AppKit Nori Android;
+    RippleTrim Timeline "timeline-ripple-trim" "Ripple trim selected clip to playhead" ["Q"] AppKit Nori Android;
+    Delete Timeline "timeline-delete" "Delete selection" ["D", "Delete", "Backspace"] AppKit Nori Android;
+    RippleCut Timeline "timeline-ripple-cut" "Ripple cut" ["Shift+D", "Shift+Delete", "Shift+Backspace"] AppKit Nori Android;
+    Zoom Timeline "timeline-zoom" "Toggle timeline zoom" ["Z"] AppKit Nori Android;
+    CopyPreviewText Preview "preview-copy-text" "Copy preview text" ["Primary+C"] AppKit Nori Android;
 }
 
 impl Command {
@@ -407,7 +406,11 @@ pub fn resolve(
     platform: Platform,
     chord: Chord,
 ) -> Option<Command> {
-    store.borrow().snapshot.shortcuts.find(scope, platform, chord)
+    store
+        .borrow()
+        .snapshot
+        .shortcuts
+        .find(scope, platform, chord)
 }
 
 pub fn resolve_in_focus(
@@ -497,4 +500,150 @@ fn save_error(error: impl std::fmt::Display) -> String {
         "Could not save shortcuts: %{error}",
         &[("error", error.to_string())],
     )
+}
+
+pub struct ShortcutSettings {
+    platform: Platform,
+}
+
+fn search_keywords(command: Command, bindings: &[Chord]) -> Vec<String> {
+    std::iter::once(command.id().to_owned())
+        .chain(bindings.is_empty().then(|| text("Unassigned").into_owned()))
+        .chain(bindings.iter().flat_map(|chord| {
+            let ctrl = chord.label(Platform::Nori);
+            [
+                chord.to_string(),
+                chord.label(Platform::AppKit),
+                ctrl.replace("Ctrl", "Cmd"),
+                ctrl.replace("Ctrl", "Command"),
+                ctrl,
+            ]
+        }))
+        .collect()
+}
+
+impl ShortcutSettings {
+    pub const fn new(platform: Platform) -> Self {
+        Self { platform }
+    }
+
+    pub fn snapshot(&self, store: &SharedPreferences) -> crate::remote::SettingsDocument {
+        use crate::remote::*;
+        let keymap = keymap(store);
+        let platform = self.platform;
+        let groups = Scope::ALL.map(|scope| {
+            let rows = Command::ALL
+                .iter()
+                .copied()
+                .filter(|&command| command.scope() == scope && command.available(platform))
+                .map(|command| {
+                    let bindings = keymap.bindings(command, platform).collect::<Vec<_>>();
+                    let display = if bindings.is_empty() {
+                        text("Unassigned").into_owned()
+                    } else {
+                        bindings
+                            .iter()
+                            .map(|c| c.label(platform))
+                            .collect::<Vec<_>>()
+                            .join(" / ")
+                    };
+                    let key = command.id().to_owned();
+                    let label = text(command.label()).into_owned();
+                    let prompt = ShortcutPrompt {
+                        title: label.clone(),
+                        instruction: text("Press the keys you want to assign.").into_owned(),
+                        confirm_label: text("Apply").into_owned(),
+                        command_key: key.clone(),
+                        clear: SettingsAction::command(
+                            text("Clear Shortcut"),
+                            SettingsCommand::ShortcutClear { key: key.clone() },
+                        )
+                        .enabled(!bindings.is_empty()),
+                        reset: SettingsAction::command(
+                            text("Restore Default"),
+                            SettingsCommand::ShortcutReset { key },
+                        )
+                        .enabled(keymap.customized(command)),
+                    };
+                    SettingsRow::new(
+                        label,
+                        ControlKind::Shortcut {
+                            display,
+                            prompt: Box::new(prompt),
+                        },
+                    )
+                    .selector(command.id())
+                    .keywords(search_keywords(command, &bindings))
+                })
+                .collect();
+            SettingsGroup::new(scope.label(), rows)
+        });
+        let mut all = SettingsPage::new(
+            "shortcuts:all",
+            "All Shortcuts",
+            "keys-symbolic",
+            "#7651A6",
+            groups.to_vec(),
+        );
+        all.searchable = false;
+        let categories = Scope::ALL.into_iter().zip(groups).map(|(scope, group)| {
+            let (icon, color) = match scope {
+                Scope::Editor => ("preferences-desktop-keyboard-shortcuts-symbolic", "#7651A6"),
+                Scope::Playback => ("media-playback-start-symbolic", "#218051"),
+                Scope::Timeline => ("view-list-symbolic", "#B95728"),
+                Scope::Preview => ("view-fullscreen-symbolic", "#336AC6"),
+            };
+            SettingsPage::new(
+                format!("shortcuts:{}", scope.id()),
+                scope.label(),
+                icon,
+                color,
+                vec![group],
+            )
+        });
+        let mut document = SettingsDocument::new(std::iter::once(all).chain(categories));
+        document.header_action = Some(HeaderAction {
+            category: Some("shortcuts:all".into()),
+            action: SettingsAction::form(
+                text("Reset"),
+                FormTarget::Confirm(ConfirmPrompt {
+                    title: text("Reset All Shortcuts").into_owned(),
+                    body: text("Restore the default shortcuts for every command?").into_owned(),
+                    choices: vec![SettingsAction::command(
+                        text("Reset All"),
+                        SettingsCommand::ShortcutResetAll,
+                    )],
+                }),
+            )
+            .enabled(Command::ALL.iter().copied().any(|c| keymap.customized(c))),
+        });
+        document
+    }
+
+    pub fn apply(
+        &self,
+        store: &SharedPreferences,
+        command: &crate::remote::SettingsCommand,
+    ) -> Result<(), String> {
+        use crate::remote::SettingsCommand;
+        let lookup = |key: &str| {
+            Command::from_id(key)
+                .filter(|&command| command.available(self.platform))
+                .ok_or_else(|| text("Unknown shortcut command").into_owned())
+        };
+        let change = match command {
+            SettingsCommand::ShortcutSet { key, chord } => Change::Set(
+                lookup(key)?,
+                chord
+                    .as_deref()
+                    .and_then(|c| c.parse().ok())
+                    .ok_or_else(|| text("Press a supported key combination.").into_owned())?,
+            ),
+            SettingsCommand::ShortcutClear { key } => Change::Disable(lookup(key)?),
+            SettingsCommand::ShortcutReset { key } => Change::Reset(lookup(key)?),
+            SettingsCommand::ShortcutResetAll => Change::ResetAll,
+            _ => return Err(text("Unknown shortcut command").into_owned()),
+        };
+        self::change(store, change)
+    }
 }

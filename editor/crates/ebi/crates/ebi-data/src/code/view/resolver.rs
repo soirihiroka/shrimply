@@ -41,7 +41,8 @@ enum Artifact {
     Endpoint(Arc<Endpoint>),
     Flow(Arc<super::Flow>),
 }
-static CONTENT: SharedCache<String, Artifact> = SharedCache::new(MAX_CACHE_BYTES, MAX_LAYOUT_ENTRIES);
+static CONTENT: SharedCache<String, Artifact> =
+    SharedCache::new(MAX_CACHE_BYTES, MAX_LAYOUT_ENTRIES);
 static IDENTITIES: SharedCache<Identity, Hint> =
     SharedCache::new(MAX_LAYOUT_HINT_BYTES, MAX_LAYOUT_ENTRIES);
 

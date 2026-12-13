@@ -102,9 +102,11 @@ void transport_scatter(inout TransportWork state)
     bool front_face = dot(normal, view) >= 0.0;
     if (!front_face)
         normal = -normal;
-    PbrSample sample = pbr_sample(
-        normal, view, front_face, state.surface.base_color,
-        state.surface.metallic, state.surface.roughness, settings, state.seed);
+    PbrSurface pbr = {
+        state.surface.world_position, normal, view,
+        state.surface.base_color, state.surface.metallic, state.surface.roughness, settings
+    };
+    PbrSample sample = pbr_sample(pbr, front_face, state.seed);
     float survival = 1.0;
     if (sample.valid && state.path_bounce >= 2u)
     {

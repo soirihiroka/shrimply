@@ -1,10 +1,8 @@
-//! Typography for application controls and native shaping.
-
-use crate::{Font, descriptor::validate_family};
+//! Typography for application controls and shaping.
+use crate::{Font, validate_family};
 use std::sync::Arc;
 
-/// Ordered family preferences. The native shaper uses the first face that
-/// covers each glyph, then its platform fallback.
+/// Ordered family preferences. The shaper uses the first face covering each glyph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub struct FontStack {
@@ -23,24 +21,20 @@ impl FontStack {
         if validate_family(family).is_err() || self.entries[0].eq_ignore_ascii_case(family) {
             return self;
         }
-        let mut entries = Vec::with_capacity(self.entries.len() + 1);
-        entries.push(family.to_owned());
-        entries.extend(
-            self.entries
-                .iter()
-                .filter(|name| !name.eq_ignore_ascii_case(family))
-                .cloned(),
-        );
+        let entries = std::iter::once(family.to_owned())
+            .chain(
+                self.entries
+                    .iter()
+                    .filter(|name| !name.eq_ignore_ascii_case(family))
+                    .cloned(),
+            )
+            .collect();
         Self::from_entries(entries)
     }
 
     pub fn fallback(self, family: impl Into<String>) -> Self {
         let family = family.into();
-        if self
-            .entries
-            .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(&family))
-        {
+        if self.entries.iter().any(|e| e.eq_ignore_ascii_case(&family)) {
             return self;
         }
         let mut entries = self.entries.to_vec();
@@ -52,15 +46,11 @@ impl FontStack {
         for entry in &entries {
             validate_family(entry).expect("valid font stack family");
         }
-        let native_names = entries.join(",");
+        let native_names = entries.join(",").into();
         Self {
             entries: entries.into(),
-            native_names: native_names.into(),
+            native_names,
         }
-    }
-
-    pub fn families(&self) -> &[String] {
-        &self.entries
     }
 
     pub fn native_names(&self) -> &Arc<str> {
@@ -74,18 +64,19 @@ impl From<&FontStack> for Font {
     }
 }
 
+#[repr(u16)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FontWeight {
-    Thin,
-    ExtraLight,
-    Light,
+    Thin = 100,
+    ExtraLight = 200,
+    Light = 300,
     #[default]
-    Normal,
-    Medium,
-    Semibold,
-    Bold,
-    ExtraBold,
-    Black,
+    Normal = 400,
+    Medium = 500,
+    Semibold = 600,
+    Bold = 700,
+    ExtraBold = 800,
+    Black = 900,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -128,21 +119,6 @@ impl TextStyle {
 
     pub fn weight(mut self, weight: FontWeight) -> Self {
         self.weight = weight;
-        self
-    }
-
-    pub fn style(mut self, style: FontStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    pub fn italic(self) -> Self {
-        self.style(FontStyle::Italic)
-    }
-
-    pub fn tracking(mut self, pixels: f32) -> Self {
-        assert!(pixels.is_finite(), "font tracking must be finite");
-        self.tracking = pixels;
         self
     }
 }
@@ -188,18 +164,8 @@ impl Typography {
         }
     }
 
-    pub fn body(mut self, style: TextStyle) -> Self {
-        self.body = style;
-        self
-    }
-
     pub fn heading(mut self, level: HeadingLevel, style: TextStyle) -> Self {
         self.headings[level as usize] = style;
-        self
-    }
-
-    pub fn monospace(mut self, style: TextStyle) -> Self {
-        self.monospace = style;
         self
     }
 
@@ -231,6 +197,7 @@ impl Default for Typography {
         ))
     }
 }
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SubpixelOrder {
     Rgb,

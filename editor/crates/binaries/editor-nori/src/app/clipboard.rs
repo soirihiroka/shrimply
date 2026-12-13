@@ -142,7 +142,7 @@ impl App {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Input {
     Entry(u64),
-    Code(shrimply_code_editor_ffi::InputStamp),
+    Code(ebi_editor::surface::InputStamp),
 }
 
 impl App {

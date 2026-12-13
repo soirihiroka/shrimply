@@ -81,7 +81,12 @@ pub fn decoration_outset(
         expressions,
     )
     .max(panko::Vec2::ZERO);
-    [outset[0].max(padding.y), outset[1].max(padding.x), outset[2].max(padding.y), outset[3].max(padding.x)]
+    [
+        outset[0].max(padding.y),
+        outset[1].max(padding.x),
+        outset[2].max(padding.y),
+        outset[3].max(padding.x),
+    ]
 }
 
 pub struct PreparedText {
@@ -564,7 +569,14 @@ impl TextRendering<'_> {
 
     fn shadow(&self, path: &Path, color: Color) {
         let t = self.text;
-        generated::draw_shadow(self.canvas, path, color, t.shadow_offset, t.shadow_width, t.shadow_blur);
+        generated::draw_shadow(
+            self.canvas,
+            path,
+            color,
+            t.shadow_offset,
+            t.shadow_width,
+            t.shadow_blur,
+        );
     }
 
     fn stroke(&self, path: &Path, color: Color, width: f32) {

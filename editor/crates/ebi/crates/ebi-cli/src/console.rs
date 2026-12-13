@@ -44,7 +44,8 @@ pub(crate) fn repl() -> Result<u8, String> {
         && stdout.is_terminal()
         && std::env::var_os("TERM").is_none_or(|t| t != "dumb");
     let (mut input, mut output) = (stdin.lock(), stdout.lock());
-    let (mut editor, mut source, mut pending) = (terminal::Editor::default(), String::new(), String::new());
+    let (mut editor, mut source, mut pending) =
+        (terminal::Editor::default(), String::new(), String::new());
     let (mut incomplete, mut failed) = (None::<Diagnostic>, false);
     let source_limit = engine.limits.max_source_bytes;
     let line_io = |e: io::Error| format!("Ebi REPL: {e}");
@@ -59,22 +60,32 @@ pub(crate) fn repl() -> Result<u8, String> {
                 }
                 let text = format!("{source}{pending}{line}");
                 let mut completion = expression_completion(
-                    &text, prefix_len + cursor, std::iter::empty(), false, CompletionScope::Script, None,
+                    &text,
+                    prefix_len + cursor,
+                    std::iter::empty(),
+                    false,
+                    CompletionScope::Script,
+                    None,
                 )?;
-                completion.replacement.start = completion.replacement.start.checked_sub(prefix_len)?;
+                completion.replacement.start =
+                    completion.replacement.start.checked_sub(prefix_len)?;
                 completion.replacement.end -= prefix_len;
                 Some(completion)
             })
         } else {
             let mut line = String::new();
-            input.by_ref().take(source_limit as u64 + 1).read_line(&mut line).map(|bytes| {
-                if bytes == 0 {
-                    terminal::Input::Eof
-                } else {
-                    line.truncate(line.trim_end_matches(['\r', '\n']).len());
-                    terminal::Input::Line(line)
-                }
-            })
+            input
+                .by_ref()
+                .take(source_limit as u64 + 1)
+                .read_line(&mut line)
+                .map(|bytes| {
+                    if bytes == 0 {
+                        terminal::Input::Eof
+                    } else {
+                        line.truncate(line.trim_end_matches(['\r', '\n']).len());
+                        terminal::Input::Line(line)
+                    }
+                })
         }
         .map_err(line_io)?;
         let line = match line {
@@ -95,7 +106,11 @@ pub(crate) fn repl() -> Result<u8, String> {
         if pending.is_empty() {
             match line.trim() {
                 ".exit" => break,
-                ".reset" => { engine.clear_cache(); source.clear(); continue; }
+                ".reset" => {
+                    engine.clear_cache();
+                    source.clear();
+                    continue;
+                }
                 "" => continue,
                 _ => {}
             }
@@ -105,7 +120,9 @@ pub(crate) fn repl() -> Result<u8, String> {
             pending.clear();
             incomplete = None;
             failed = true;
-            if !interactive { break; }
+            if !interactive {
+                break;
+            }
             continue;
         }
         pending.push_str(&line);
@@ -113,14 +130,21 @@ pub(crate) fn repl() -> Result<u8, String> {
             Err(error)
                 if error.code == "S002"
                     && (error.span.start == pending.len()
-                        || error.message.starts_with("unterminated string; expected closing \"\"\"")
-                        || error.message.starts_with("unterminated string; expected closing '''")) =>
+                        || error
+                            .message
+                            .starts_with("unterminated string; expected closing \"\"\"")
+                        || error
+                            .message
+                            .starts_with("unterminated string; expected closing '''")) =>
             {
                 incomplete = Some(error);
                 pending.push('\n');
                 continue;
             }
-            Err(error) => { eprintln!("{error}"); failed = true; }
+            Err(error) => {
+                eprintln!("{error}");
+                failed = true;
+            }
             Ok(module) if !module.statements.is_empty() => {
                 pending.push('\n');
                 let previous = source.len();
@@ -154,27 +178,57 @@ impl Display for Printable<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.0 {
             Node::Scalar { text, tone } => {
-                if *tone == "string" || text.chars().any(char::is_control) { write!(f, "{text:?}") } else { f.write_str(text) }
+                if *tone == "string" || text.chars().any(char::is_control) {
+                    write!(f, "{text:?}")
+                } else {
+                    f.write_str(text)
+                }
             }
-            Node::Tree { label, entries, omitted } => {
+            Node::Tree {
+                label,
+                entries,
+                omitted,
+            } => {
                 write!(f, "{label} {{")?;
                 for (i, (key, value)) in entries.iter().enumerate() {
-                    if i != 0 { f.write_str(", ")?; }
+                    if i != 0 {
+                        f.write_str(", ")?;
+                    }
                     write!(f, "{key:?}: {}", Printable(value))?;
                 }
-                if *omitted != 0 { write!(f, ", … {omitted} more")?; }
+                if *omitted != 0 {
+                    write!(f, ", … {omitted} more")?;
+                }
                 f.write_str("}")
             }
-            Node::Table { columns, rows, truncated } => {
-                writeln!(f, "{}", columns.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join("\t"))?;
+            Node::Table {
+                columns,
+                rows,
+                truncated,
+            } => {
+                writeln!(
+                    f,
+                    "{}",
+                    columns
+                        .iter()
+                        .map(|n| format!("{n:?}"))
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                )?;
                 for (i, row) in rows.iter().enumerate() {
-                    if i != 0 { writeln!(f)?; }
+                    if i != 0 {
+                        writeln!(f)?;
+                    }
                     for (col, cell) in row.iter().enumerate() {
-                        if col != 0 { f.write_str("\t")?; }
+                        if col != 0 {
+                            f.write_str("\t")?;
+                        }
                         write!(f, "{}", Printable(cell))?;
                     }
                 }
-                if *truncated { f.write_str("\n…")?; }
+                if *truncated {
+                    f.write_str("\n…")?;
+                }
                 Ok(())
             }
         }

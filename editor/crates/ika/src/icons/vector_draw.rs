@@ -48,7 +48,7 @@ pub fn draw_with_stylesheet(
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct IconKey {
-    name: String,
+    source: usize,
     stylesheet: Option<String>,
     color: [u32; 3],
     size: [u32; 2],
@@ -64,9 +64,10 @@ fn icon_tile(
         static ICONS: RefCell<Cache<IconKey, VectorTile, VectorTile>> =
             RefCell::new(Cache::new(8 * 1024 * 1024, 256));
     }
+    let source = super::svg(name).ok_or_else(|| format!("unknown symbolic icon: {name}"))?;
     let color = color.with_alpha(1.);
     let key = IconKey {
-        name: name.into(),
+        source: source.as_ptr() as usize,
         stylesheet: stylesheet.map(str::to_owned),
         color: color.to_rgb_array().map(f32::to_bits),
         size,

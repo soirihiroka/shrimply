@@ -1,36 +1,36 @@
 #[cfg(feature = "preview")]
-use super::preview;
-use serde::{Deserialize, Serialize};
-#[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
-    Color, Cursor, PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditSink,
-    PreviewProvider, PreviewResponse, PreviewTarget,
+    Color, Cursor, PointerInput, PreviewBuilder, PreviewCanvas, PreviewContext, PreviewProvider,
+    PreviewTarget,
 };
-use shrimply_property_model::timeline_value::*;
+#[cfg(feature = "preview")]
+use shrimply_property_model::Time;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ChromaticAberrationModifier {
-    pub red_offset_x: TimelineValue<f32>,
-    pub red_offset_y: TimelineValue<f32>,
-    pub blue_offset_x: TimelineValue<f32>,
-    pub blue_offset_y: TimelineValue<f32>,
+#[cfg(feature = "preview")]
+use super::preview::{self, DragController};
+
+shrimply_property_model::define_modifier! {
+    pub struct ChromaticAberrationModifier(
+        "Chromatic aberration",
+        ["RGB split", "color fringe", "colour fringe", "glitch"]
+    ) {
+        number red_offset_x = -2.0,
+        number red_offset_y = 0.0,
+        number blue_offset_x = 2.0,
+        number blue_offset_y = 0.0,
+    }
 }
 
-#[derive(Clone)]
 #[cfg(feature = "preview")]
 struct ChromaticPreview {
-    target: PreviewTarget,
-    snapshot: ChromaticAberrationModifier,
     map: panko::Mat3,
     center: panko::Vec2,
     offsets: [panko::Vec2; 2],
     editable: [bool; 2],
-    active: Option<usize>,
-    changed: bool,
 }
 
+#[cfg(feature = "preview")]
 impl ChromaticAberrationModifier {
-    #[cfg(feature = "preview")]
     pub(crate) fn preview_provider(
         &self,
         target: PreviewTarget,
@@ -40,122 +40,80 @@ impl ChromaticAberrationModifier {
             return None;
         }
         let (map, size) = preview::screen_map(target, builder)?;
-        Some(Box::new(ChromaticPreview {
+        preview::drag_preview(
+            self,
             target,
-            snapshot: self.clone(),
-            map,
-            center: size * 0.5,
-            offsets: [
-                panko::Vec2::new(
-                    builder.resolve(&self.red_offset_x),
-                    builder.resolve(&self.red_offset_y),
-                ),
-                panko::Vec2::new(
-                    builder.resolve(&self.blue_offset_x),
-                    builder.resolve(&self.blue_offset_y),
-                ),
-            ],
-            editable: [
-                preview::editable(&self.red_offset_x) || preview::editable(&self.red_offset_y),
-                preview::editable(&self.blue_offset_x) || preview::editable(&self.blue_offset_y),
-            ],
-            active: None,
-            changed: false,
-        }))
+            ChromaticPreview {
+                map,
+                center: size * 0.5,
+                offsets: [
+                    panko::Vec2::new(
+                        builder.resolve(&self.red_offset_x),
+                        builder.resolve(&self.red_offset_y),
+                    ),
+                    panko::Vec2::new(
+                        builder.resolve(&self.blue_offset_x),
+                        builder.resolve(&self.blue_offset_y),
+                    ),
+                ],
+                editable: [
+                    preview::editable(&self.red_offset_x) || preview::editable(&self.red_offset_y),
+                    preview::editable(&self.blue_offset_x)
+                        || preview::editable(&self.blue_offset_y),
+                ],
+            },
+        )
     }
 }
 
 #[cfg(feature = "preview")]
-impl ChromaticPreview {
-    fn hit(&self, point: panko::Vec2) -> Option<usize> {
-        (0..2).find(|&i| {
-            self.editable[i]
-                && preview::hit(point, self.map.transform_point2(self.center + self.offsets[i]))
-        })
-    }
-}
+impl DragController<ChromaticAberrationModifier> for ChromaticPreview {
+    type Drag = usize;
 
-#[cfg(feature = "preview")]
-impl PreviewProvider for ChromaticPreview {
-    fn on_draw(&mut self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
+    fn draw(&self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
         let center = self.map.transform_point2(self.center);
         for (offset, color) in [
             (self.offsets[0], Color::new(1.0, 0.27, 0.27, 1.0)),
             (self.offsets[1], Color::new(0.31, 0.51, 1.0, 1.0)),
         ] {
-            let endpoint = self.map.transform_point2(self.center + offset);
-            preview::draw_line(painter, center, endpoint, color);
-            preview::draw_handle(painter, endpoint, color);
+            preview::draw_spoke(
+                painter,
+                center,
+                self.map.transform_point2(self.center + offset),
+                color,
+            );
         }
     }
 
-    fn on_pointer(
+    fn hit(&self, point: panko::Vec2, _context: &dyn PreviewContext) -> Option<(usize, Cursor)> {
+        (0..2)
+            .find(|&i| {
+                self.editable[i]
+                    && preview::hit(
+                        point,
+                        self.map.transform_point2(self.center + self.offsets[i]),
+                    )
+            })
+            .map(|i| (i, Cursor::Move))
+    }
+
+    fn drag(
         &mut self,
-        event: PointerEvent<'_>,
-        _context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> PreviewResponse {
-        let time = edits.keyframe_time();
-        match event {
-            PointerEvent::Hover(input) if self.hit(input.sample.position).is_some() => {
-                preview::hover_cursor(Cursor::Move)
-            }
-            PointerEvent::Begin(input) => {
-                self.active = self.hit(input.sample.position);
-                if self.active.is_some() {
-                    PreviewResponse::handled()
-                } else {
-                    PreviewResponse::IGNORED
-                }
-            }
-            PointerEvent::Samples { input, .. } => {
-                let Some(index) = self.active else {
-                    return PreviewResponse::IGNORED;
-                };
-                let Some(local) = preview::inverse_point(self.map, input.sample.position) else {
-                    return PreviewResponse::IGNORED;
-                };
-                let value = local - self.center;
-                let modifier = preview::target_mut::<ChromaticAberrationModifier>(edits, self.target);
-                let (x, y) = if index == 0 {
-                    (&mut modifier.red_offset_x, &mut modifier.red_offset_y)
-                } else {
-                    (&mut modifier.blue_offset_x, &mut modifier.blue_offset_y)
-                };
-                let changed = preview::set_scalar(x, time, value.x)
-                    | preview::set_scalar(y, time, value.y);
-                if changed {
-                    self.offsets[index] = value;
-                }
-                self.changed |= changed;
-                preview::edit_response(changed, false)
-            }
-            PointerEvent::End(_) if self.active.take().is_some() => {
-                preview::edit_response(std::mem::take(&mut self.changed), true)
-            }
-            PointerEvent::Cancel => {
-                self.active = None;
-                preview::cancel(edits, self.target, &self.snapshot, &mut self.changed)
-            }
-            _ => PreviewResponse::IGNORED,
+        index: usize,
+        input: &PointerInput,
+        modifier: &mut ChromaticAberrationModifier,
+        time: Time,
+    ) -> Option<bool> {
+        let value = preview::inverse_point(self.map, input.sample.position)? - self.center;
+        let (x, y) = if index == 0 {
+            (&mut modifier.red_offset_x, &mut modifier.red_offset_y)
+        } else {
+            (&mut modifier.blue_offset_x, &mut modifier.blue_offset_y)
+        };
+        let changed = preview::set_scalar(x, time, value.x) | preview::set_scalar(y, time, value.y);
+        if changed {
+            self.offsets[index] = value;
         }
+        Some(changed)
     }
 }
-
-impl Default for ChromaticAberrationModifier {
-    fn default() -> Self {
-        Self {
-            red_offset_x: TimelineValue::<f32>::new_const(-2.0),
-            red_offset_y: TimelineValue::<f32>::new_const(0.0),
-            blue_offset_x: TimelineValue::<f32>::new_const(2.0),
-            blue_offset_y: TimelineValue::<f32>::new_const(0.0),
-        }
-    }
-}
-
-shrimply_property_model::impl_modifier_model!(
-    ChromaticAberrationModifier,
-    "Chromatic aberration",
-    keywords: ["RGB split", "color fringe", "colour fringe", "glitch"],
-    number: [red_offset_x, red_offset_y, blue_offset_x, blue_offset_y],
-);

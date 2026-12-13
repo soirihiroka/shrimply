@@ -26,7 +26,10 @@ impl RgbaFrame {
 
     pub fn png(&self) -> Result<Vec<u8>, String> {
         let width = self.width.try_into().map_err(|_| "negative frame width")?;
-        let height = self.height.try_into().map_err(|_| "negative frame height")?;
+        let height = self
+            .height
+            .try_into()
+            .map_err(|_| "negative frame height")?;
         ika::image::encode_png(width, height, &self.pixels)
     }
 }

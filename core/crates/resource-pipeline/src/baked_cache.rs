@@ -170,7 +170,11 @@ where
         }
     }
 
-    pub fn status(&self, key: &K, check_ready: impl FnOnce(&K) -> Result<(), String>) -> BakeStatus {
+    pub fn status(
+        &self,
+        key: &K,
+        check_ready: impl FnOnce(&K) -> Result<(), String>,
+    ) -> BakeStatus {
         if let Some(status) = self.job_status(key) {
             return status;
         }
@@ -298,7 +302,10 @@ where
         match fs::remove_dir_all((self.cache_dir)(key)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("could not invalidate {} cache: {error}", self.label)),
+            Err(error) => Err(format!(
+                "could not invalidate {} cache: {error}",
+                self.label
+            )),
         }
     }
 

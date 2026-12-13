@@ -148,13 +148,21 @@ fn parse(bytes: &[u8], limits: Limits) -> Result<Parsed<'_>, String> {
         1 => (
             10,
             usize::from(u16::from_le_bytes(
-                bytes.get(8..10).ok_or("truncated NPY header")?.try_into().unwrap(),
+                bytes
+                    .get(8..10)
+                    .ok_or("truncated NPY header")?
+                    .try_into()
+                    .unwrap(),
             )),
         ),
         2 | 3 => (
             12,
             usize::try_from(u32::from_le_bytes(
-                bytes.get(8..12).ok_or("truncated NPY header")?.try_into().unwrap(),
+                bytes
+                    .get(8..12)
+                    .ok_or("truncated NPY header")?
+                    .try_into()
+                    .unwrap(),
             ))
             .map_err(|_| "NPY header too large")?,
         ),

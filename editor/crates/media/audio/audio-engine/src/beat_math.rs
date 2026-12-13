@@ -129,14 +129,16 @@ pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatAnal
     }
 
     let prominence = ((correlation_peak - correlation_median) / correlation_peak).clamp(0.0, 1.0);
-    let onset_support = beat_indices.iter().map(|&i| normalized[i]).sum::<f32>()
-        / beat_indices.len() as f32;
+    let onset_support =
+        beat_indices.iter().map(|&i| normalized[i]).sum::<f32>() / beat_indices.len() as f32;
     let phase_scores = std::array::from_fn::<_, 4, _>(|phase| {
         let (sum, count) = beat_indices
             .iter()
             .enumerate()
             .filter(|(i, _)| i % 4 == phase)
-            .fold((0.0_f32, 0_u32), |(s, c), (_, &b)| (s + normalized[b], c + 1));
+            .fold((0.0_f32, 0_u32), |(s, c), (_, &b)| {
+                (s + normalized[b], c + 1)
+            });
         sum / count.max(1) as f32
     });
     let mut phases = [0, 1, 2, 3];
@@ -178,8 +180,11 @@ fn dynamic_period_curve(
     let scores: Vec<Vec<f32>> = anchors
         .par_iter()
         .map(|&anchor| {
-            let window = &onset[anchor.saturating_sub(half_window)..anchor.saturating_add(half_window).min(onset.len())];
-            let mut row: Vec<f32> = (min_lag..=max_lag).map(|lag| autocorr(window, lag)).collect();
+            let window = &onset[anchor.saturating_sub(half_window)
+                ..anchor.saturating_add(half_window).min(onset.len())];
+            let mut row: Vec<f32> = (min_lag..=max_lag)
+                .map(|lag| autocorr(window, lag))
+                .collect();
             let peak = row.iter().copied().fold(0.0_f32, f32::max);
             for (i, score) in row.iter_mut().enumerate() {
                 if peak > f32::EPSILON {
@@ -227,7 +232,9 @@ fn dynamic_period_curve(
         let (left, right) = (anchor_periods[a] as f32, anchor_periods[a + 1] as f32);
         let span = (end - start).max(1) as f32;
         for (offset, period) in curve[start..=end].iter_mut().enumerate() {
-            *period = (left + (right - left) * (offset as f32 / span)).round().max(1.0) as usize;
+            *period = (left + (right - left) * (offset as f32 / span))
+                .round()
+                .max(1.0) as usize;
         }
     }
     curve

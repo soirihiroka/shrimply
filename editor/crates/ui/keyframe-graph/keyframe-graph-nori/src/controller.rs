@@ -433,7 +433,10 @@ impl FrameGraphState {
         frame_step: Time,
         playhead: Time,
     ) -> Self {
-        assert!(item_range.1 >= item_range.0, "frame graph range is reversed");
+        assert!(
+            item_range.1 >= item_range.0,
+            "frame graph range is reversed"
+        );
         assert!(frame_step > Time::ZERO, "frame graph step must be positive");
         let minimum_seconds_per_pixel = step_min_scale(&graph, frame_step);
         Self {
@@ -533,7 +536,10 @@ impl FrameGraphState {
     }
 
     pub fn set_item_range(&mut self, item_range: GraphDomain) {
-        assert!(item_range.1 >= item_range.0, "frame graph range is reversed");
+        assert!(
+            item_range.1 >= item_range.0,
+            "frame graph range is reversed"
+        );
         self.item_range = item_range;
         self.playhead = self.playhead.clamp(item_range.0, item_range.1);
         self.view.clamp(item_range, self.viewport_width);
@@ -674,9 +680,15 @@ impl FrameGraphState {
         let content_height = graph_content_height(height);
         let domain = self.domain(width);
         if button == FrameGraphPointerButton::Secondary {
-            if let Some(time) =
-                hit_graph_point(&self.graph, domain, width, content_height, self.frame_step, x, y)
-            {
+            if let Some(time) = hit_graph_point(
+                &self.graph,
+                domain,
+                width,
+                content_height,
+                self.frame_step,
+                x,
+                y,
+            ) {
                 if !key_is_selected(&self.selected_keys, time) {
                     self.set_selection(vec![time], Some(time));
                 }
@@ -702,11 +714,7 @@ impl FrameGraphState {
                     touch: false,
                 }];
             }
-            return vec![FrameGraphAction::ContextMenuRequested {
-                x,
-                y,
-                touch: false,
-            }];
+            return vec![FrameGraphAction::ContextMenuRequested { x, y, touch: false }];
         }
 
         if let Some(scrollbar) = self.scrollbar(width, height) {
@@ -731,8 +739,16 @@ impl FrameGraphState {
         let target = if y <= CURSOR_LANE_HEIGHT {
             Some(DragTarget::Cursor)
         } else {
-            hit_graph_point(&self.graph, domain, width, content_height, self.frame_step, x, y)
-                .map(DragTarget::Point)
+            hit_graph_point(
+                &self.graph,
+                domain,
+                width,
+                content_height,
+                self.frame_step,
+                x,
+                y,
+            )
+            .map(DragTarget::Point)
         };
         let mut actions = Vec::new();
         match target {
@@ -930,8 +946,13 @@ impl FrameGraphState {
                 }
             };
             let handled = self.apply_scroll_callback(width, |sb, set| {
-                sb.scroll_pages_at(scrollbar, Some(vec2(pointer_x as f32, pointer_y as f32)), pages, set)
-                    .handled
+                sb.scroll_pages_at(
+                    scrollbar,
+                    Some(vec2(pointer_x as f32, pointer_y as f32)),
+                    pages,
+                    set,
+                )
+                .handled
             });
             if handled {
                 return true;
@@ -971,7 +992,9 @@ impl FrameGraphState {
 
     pub fn key(&mut self, key: FrameGraphKey) -> Vec<FrameGraphAction> {
         match key {
-            FrameGraphKey::PreviousFrame => self.seek(self.playhead.saturating_sub(self.frame_step)),
+            FrameGraphKey::PreviousFrame => {
+                self.seek(self.playhead.saturating_sub(self.frame_step))
+            }
             FrameGraphKey::NextFrame => self.seek(self.playhead.saturating_add(self.frame_step)),
             FrameGraphKey::Start => self.seek(self.item_range.0),
             FrameGraphKey::End => self.seek(self.item_range.1),
@@ -1234,7 +1257,8 @@ impl FrameGraphState {
 
     fn retain_valid_selection(&mut self) {
         let times = self.graph.key_times();
-        self.selected_keys.retain(|selected| key_is_selected(&times, *selected));
+        self.selected_keys
+            .retain(|selected| key_is_selected(&times, *selected));
         self.focused_key = self
             .focused_key
             .filter(|focused| key_is_selected(&self.selected_keys, *focused));
@@ -1251,32 +1275,33 @@ impl FrameGraphState {
         let cursor = panko::DVec2::new(x, y);
         let mut closest: Option<(f64, Uuid, Interpolation)> = None;
         let mut progresses = Vec::new();
-        let mut check_segment = |owner_id,
-                                 interpolation,
-                                 start: Time,
-                                 end: Time,
-                                 range: (f64, f64),
-                                 sample_value: &mut dyn FnMut(f64) -> Option<f64>| {
-            fill_curve_progresses(interpolation, &mut progresses);
-            let mut previous = None;
-            for &progress in &progresses {
-                let Some(value) = sample_value(progress) else {
-                    previous = None;
-                    continue;
-                };
-                let pt = panko::DVec2::new(
-                    time_x(segment_time(start, end, progress), width, domain),
-                    value_y(value, height, range),
-                );
-                if let Some(prev) = previous {
-                    let distance = panko_geometry::distance_to_dsegment(cursor, prev, pt);
-                    if closest.is_none_or(|(best, _, _)| distance < best) {
-                        closest = Some((distance, owner_id, interpolation));
+        let mut check_segment =
+            |owner_id,
+             interpolation,
+             start: Time,
+             end: Time,
+             range: (f64, f64),
+             sample_value: &mut dyn FnMut(f64) -> Option<f64>| {
+                fill_curve_progresses(interpolation, &mut progresses);
+                let mut previous = None;
+                for &progress in &progresses {
+                    let Some(value) = sample_value(progress) else {
+                        previous = None;
+                        continue;
+                    };
+                    let pt = panko::DVec2::new(
+                        time_x(segment_time(start, end, progress), width, domain),
+                        value_y(value, height, range),
+                    );
+                    if let Some(prev) = previous {
+                        let distance = panko_geometry::distance_to_dsegment(cursor, prev, pt);
+                        if closest.is_none_or(|(best, _, _)| distance < best) {
+                            closest = Some((distance, owner_id, interpolation));
+                        }
                     }
+                    previous = Some(pt);
                 }
-                previous = Some(pt);
-            }
-        };
+            };
         match &self.graph {
             KeyframeGraph::Step { .. } => return None,
             KeyframeGraph::RawValue {
@@ -1286,7 +1311,10 @@ impl FrameGraphState {
                 let range = raw_range(points, segments, &mut range_progresses);
                 for s in segments {
                     let mut f = |p| {
-                        Some(s.start_value + (s.end_value - s.start_value) * s.interpolation.value(p))
+                        Some(
+                            s.start_value
+                                + (s.end_value - s.start_value) * s.interpolation.value(p),
+                        )
                     };
                     check_segment(s.owner_id, s.interpolation, s.start, s.end, range, &mut f);
                 }
@@ -1326,9 +1354,8 @@ impl FrameGraphState {
 }
 
 fn step_min_scale(graph: &KeyframeGraph, frame_step: Time) -> Option<f64> {
-    matches!(graph, KeyframeGraph::Step { .. }).then(|| {
-        frame_step.as_secs_f64() / shrimply_discrete_keyframe_graph_nori::MAX_FRAME_WIDTH
-    })
+    matches!(graph, KeyframeGraph::Step { .. })
+        .then(|| frame_step.as_secs_f64() / shrimply_discrete_keyframe_graph_nori::MAX_FRAME_WIDTH)
 }
 
 fn graph_content_height(height: f64) -> f64 {
@@ -1569,9 +1596,7 @@ fn raw_segments_preserving(points: &[KeyframePoint], previous: &[RawSegment]) ->
     points
         .windows(2)
         .map(|pair| {
-            let owner = previous
-                .iter()
-                .find(|s| s.start.approx_eq(pair[0].time));
+            let owner = previous.iter().find(|s| s.start.approx_eq(pair[0].time));
             let interpolation = owner
                 .or_else(|| {
                     previous
@@ -1623,7 +1648,12 @@ fn draw_selection_box(
         return;
     }
     painter.rect_bordered(
-        Rect::from_xywh(left as f32, top as f32, (right - left) as f32, (bottom - top) as f32),
+        Rect::from_xywh(
+            left as f32,
+            top as f32,
+            (right - left) as f32,
+            (bottom - top) as f32,
+        ),
         0,
         Color::<f32>::from_rgb8_alpha(0x61, 0xa7, 0xff, 0.18),
         Color::<f32>::from_rgb8_alpha(0x8c, 0xc3, 0xff, 0.78),

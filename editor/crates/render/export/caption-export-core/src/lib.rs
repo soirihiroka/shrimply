@@ -36,9 +36,15 @@ impl CaptionFormat {
         }
     }
 
-    pub fn label(self) -> &'static str { self.info().0 }
-    pub fn extension(self) -> &'static str { self.info().1 }
-    pub fn mime_type(self) -> &'static str { self.info().2 }
+    pub fn label(self) -> &'static str {
+        self.info().0
+    }
+    pub fn extension(self) -> &'static str {
+        self.info().1
+    }
+    pub fn mime_type(self) -> &'static str {
+        self.info().2
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,6 +75,10 @@ fn has_text(item: &CaptionItem) -> bool {
     !markup::plain_text(&item.text).trim().is_empty()
 }
 
+pub(crate) fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Serializes all files without touching the filesystem. Confirm replacement of
 /// these exact paths before passing them to `write_export`.
 pub fn prepare_export(
@@ -78,7 +88,10 @@ pub fn prepare_export(
 ) -> Result<Vec<CaptionOutput>, String> {
     let mut path = path.to_path_buf();
     let ext = settings.format.extension();
-    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    {
         path.set_extension(ext);
     }
     let tracks = project.caption_tracks.iter().filter(|track| track.enabled);
@@ -119,11 +132,7 @@ pub fn prepare_export(
             CaptionFormat::Txt => {
                 let paragraphs: Vec<_> = items
                     .iter()
-                    .map(|item| {
-                        markup::plain_text(&item.text)
-                            .replace("\r\n", "\n")
-                            .replace('\r', "\n")
-                    })
+                    .map(|item| normalize_newlines(&markup::plain_text(&item.text)))
                     .collect();
                 format!("{}\n", paragraphs.join("\n\n"))
             }
@@ -149,7 +158,11 @@ pub fn write_export(outputs: Vec<CaptionOutput>) -> Result<Vec<PathBuf>, String>
             return Err(format!(
                 "Could not save {}: {error}.\nFiles already exported: {}",
                 path.display(),
-                if completed.is_empty() { "none" } else { &completed },
+                if completed.is_empty() {
+                    "none"
+                } else {
+                    &completed
+                },
             ));
         }
         written.push(path);

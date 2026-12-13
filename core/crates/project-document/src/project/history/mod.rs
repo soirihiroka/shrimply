@@ -50,12 +50,16 @@ pub enum PublishError {
     Conflict(String),
 }
 
+fn with_session<R>(f: impl FnOnce(&ActiveSession) -> R) -> Option<R> {
+    ACTIVE_SESSION.with(|slot| slot.borrow().as_ref().map(f))
+}
+
+fn with_session_mut<R>(f: impl FnOnce(&mut ActiveSession) -> R) -> Option<R> {
+    ACTIVE_SESSION.with(|slot| slot.borrow_mut().as_mut().map(f))
+}
+
 pub fn session_is_attached() -> bool {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_some_and(|session| session.attached)
-    })
+    with_session(|s| s.attached).unwrap_or(false)
 }
 
 /// An editor invalidation token that also changes when a session is replaced.
@@ -65,44 +69,29 @@ pub fn history_revision() -> u64 {
 
 fn advance_history_revision() {
     HISTORY_REVISION.set(
-        history_revision()
+        HISTORY_REVISION
+            .get()
             .checked_add(1)
             .expect("project history revision overflow"),
     );
 }
 
 pub fn committed_project() -> Option<Arc<Project>> {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|session| session.document.current().clone())
-    })
+    with_session(|s| s.document.current().clone())
 }
 
 pub fn history_destination(redo: bool) -> Option<Project> {
-    ACTIVE_SESSION.with(|slot| {
-        let slot = slot.borrow();
-        Some((**slot.as_ref()?.document.history_destination(redo)?).clone())
-    })
+    with_session(|s| s.document.history_destination(redo).map(|p| (**p).clone())).flatten()
 }
 
 fn commit_session(project: Arc<Project>, coalesce_group: Option<&str>) {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .expect("project history is unavailable")
-            .document
-            .commit(project, coalesce_group);
-    });
+    with_session_mut(|s| s.document.commit(project, coalesce_group))
+        .expect("project history is unavailable");
     advance_history_revision();
 }
 
 fn change_session_history(project: &mut Project, redo: bool) -> bool {
-    let changed = ACTIVE_SESSION.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .is_some_and(|session| session.document.change_history(project, redo))
-    });
+    let changed = with_session_mut(|s| s.document.change_history(project, redo)).unwrap_or(false);
     if changed {
         advance_history_revision();
     }
@@ -112,14 +101,13 @@ fn change_session_history(project: &mut Project, redo: bool) -> bool {
 /// Exact bytes last read or durably written for the current document.
 /// The receipt belongs to this history owner and is released with it.
 pub fn saved_project_fingerprint() -> Option<String> {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()?
-            .fingerprint
+    with_session(|s| {
+        s.fingerprint
             .lock()
             .expect("project receipt lock poisoned")
             .clone()
     })
+    .flatten()
 }
 
 pub struct PreparedProject {
@@ -156,60 +144,78 @@ pub fn activate_project(mut prepared: PreparedProject) -> Project {
 }
 
 pub fn commit_edit(project: &Project, message: &str) -> bool {
-    commit(project, message, None)
+    commit_unchecked(project, message, None)
+}
+
+pub fn commit_coalesced_edit(project: &Project, group: &str) -> bool {
+    commit_unchecked(project, group, Some(group))
 }
 
 pub fn commit_edit_checked(project: &Project, message: &str) -> Result<(), String> {
-    commit_checked(project, message, false)
+    commit_checked(project, message, None, false)
 }
 
 /// Apply an interactive edit to local history and publish it through the save worker.
 pub fn commit_optimistic_coalesced_edit(project: &Project, group: &str) -> Result<(), String> {
-    commit_checked(project, group, true)
+    commit_checked(project, group, Some(group), true)
 }
 
-fn commit_checked(project: &Project, message: &str, optimistic: bool) -> Result<(), String> {
+fn commit_unchecked(project: &Project, message: &str, coalesce_group: Option<&str>) -> bool {
+    project
+        .validate()
+        .unwrap_or_else(|error| panic!("cannot commit invalid project: {error}"));
+    commit_validated(project, message, coalesce_group, false).is_ok()
+}
+
+fn commit_checked(
+    project: &Project,
+    message: &str,
+    coalesce_group: Option<&str>,
+    optimistic: bool,
+) -> Result<(), String> {
     project
         .validate()
         .map_err(|error| format!("cannot commit invalid project: {error}"))?;
+    commit_validated(project, message, coalesce_group, optimistic)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn requires_publication() -> bool {
+    with_session(|s| s.publish_before_commit).unwrap_or(false)
+}
+
+fn commit_validated(
+    project: &Project,
+    message: &str,
+    coalesce_group: Option<&str>,
+    _optimistic: bool,
+) -> Result<(), String> {
     if PROVISIONAL_EDIT.get() {
         return Ok(());
     }
-    queue_and_commit(
-        project,
-        message,
-        optimistic.then_some(message),
-        #[cfg(not(target_arch = "wasm32"))]
-        optimistic,
-    )
-}
-
-pub fn commit_coalesced_edit(project: &Project, group: &str) -> bool {
-    commit(project, group, Some(group))
+    let project = Arc::new(project.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    if !_optimistic && requires_publication() {
+        save_candidate(project.clone(), message)?;
+    } else if !queue_project(project.clone(), message) {
+        return Err("project history worker rejected the edit".into());
+    }
+    #[cfg(target_arch = "wasm32")]
+    browser::queue_project(project.clone(), message);
+    commit_session(project, coalesce_group);
+    Ok(())
 }
 
 pub fn finish_coalesced_edit() {
-    ACTIVE_SESSION.with(|slot| {
-        if let Some(session) = slot.borrow_mut().as_mut() {
-            session.document.finish_coalesced_edit();
-        }
-    });
+    with_session_mut(|s| s.document.finish_coalesced_edit());
 }
 
 pub fn can_undo() -> bool {
-    can_change_history(false)
+    with_session(|s| s.document.history_destination(false).is_some()).unwrap_or(false)
 }
 
 pub fn can_redo() -> bool {
-    can_change_history(true)
-}
-
-fn can_change_history(redo: bool) -> bool {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_some_and(|session| session.document.history_destination(redo).is_some())
-    })
+    with_session(|s| s.document.history_destination(true).is_some()).unwrap_or(false)
 }
 
 pub fn undo(project: &mut Project) -> bool {
@@ -230,51 +236,6 @@ fn queue_history_change(project: &mut Project, redo: bool, action: &str) -> bool
     }
     queue_project(Arc::new(project.clone()), action);
     true
-}
-
-fn commit(project: &Project, message: &str, coalesce_group: Option<&str>) -> bool {
-    project
-        .validate()
-        .unwrap_or_else(|error| panic!("cannot commit invalid project: {error}"));
-    if PROVISIONAL_EDIT.get() {
-        return true;
-    }
-    queue_and_commit(
-        project,
-        message,
-        coalesce_group,
-        #[cfg(not(target_arch = "wasm32"))]
-        false,
-    )
-    .is_ok()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn requires_publication() -> bool {
-    ACTIVE_SESSION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_some_and(|session| session.publish_before_commit)
-    })
-}
-
-fn queue_and_commit(
-    project: &Project,
-    message: &str,
-    coalesce_group: Option<&str>,
-    #[cfg(not(target_arch = "wasm32"))] optimistic: bool,
-) -> Result<(), String> {
-    let project = Arc::new(project.clone());
-    #[cfg(not(target_arch = "wasm32"))]
-    if !optimistic && requires_publication() {
-        save_candidate(project.clone(), message)?;
-    } else if !queue_project(project.clone(), message) {
-        return Err("project history worker rejected the edit".into());
-    }
-    #[cfg(target_arch = "wasm32")]
-    browser::queue_project(project.clone(), message);
-    commit_session(project, coalesce_group);
-    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

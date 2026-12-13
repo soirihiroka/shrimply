@@ -7,7 +7,13 @@ macro_rules! center_preview {
                 target: shrimply_preview_provider_nori::PreviewTarget,
                 builder: &impl shrimply_preview_provider_nori::PreviewBuilder,
             ) -> Option<Box<dyn shrimply_preview_provider_nori::PreviewProvider>> {
-                crate::modifiers::preview::center_point(self, target, builder, |m| &m.center, |m| &mut m.center)
+                crate::modifiers::preview::center_point(
+                    self,
+                    target,
+                    builder,
+                    |m| &m.center,
+                    |m| &mut m.center,
+                )
             }
         }
     };
@@ -178,7 +184,9 @@ pub mod displacement_map {
             target: shrimply_preview_provider_nori::PreviewTarget,
             builder: &impl shrimply_preview_provider_nori::PreviewBuilder,
         ) -> Option<Box<dyn shrimply_preview_provider_nori::PreviewProvider>> {
-            use crate::modifiers::preview::{PRIMARY_COLOR, SECONDARY_COLOR, ScalarHandle, TERTIARY_COLOR, scalar_handles};
+            use crate::modifiers::preview::{
+                PRIMARY_COLOR, SECONDARY_COLOR, ScalarHandle, TERTIARY_COLOR, scalar_handles,
+            };
             use shrimply_preview_provider_nori::Cursor;
             scalar_handles(
                 self,
@@ -206,7 +214,10 @@ pub mod displacement_map {
                         cursor: Cursor::Grab,
                         get: |m: &Self| &m.phase,
                         get_mut: |m: &mut Self| &mut m.phase,
-                        offset: |v, s| panko::Vec2::from_angle(v.to_radians()) * (s.min_element() * 0.18).max(48.0),
+                        offset: |v, s| {
+                            panko::Vec2::from_angle(v.to_radians())
+                                * (s.min_element() * 0.18).max(48.0)
+                        },
                         from_delta: |d, _| d.y.atan2(d.x).to_degrees(),
                     },
                 ],
@@ -280,8 +291,18 @@ pub mod erode_dilate {
         ErodeDilateOperation,
         ErodeDilateOperation::Dilate,
         &[
-            TimelineStepVariant { value: ErodeDilateOperation::Erode, key: "erode", label: "Erode", icon: None },
-            TimelineStepVariant { value: ErodeDilateOperation::Dilate, key: "dilate", label: "Dilate", icon: None },
+            TimelineStepVariant {
+                value: ErodeDilateOperation::Erode,
+                key: "erode",
+                label: "Erode",
+                icon: None
+            },
+            TimelineStepVariant {
+                value: ErodeDilateOperation::Dilate,
+                key: "dilate",
+                label: "Dilate",
+                icon: None
+            },
         ]
     );
 
@@ -408,14 +429,33 @@ pub mod halftone {
         HalftoneMode,
         HalftoneMode::Monochrome,
         &[
-            TimelineStepVariant { value: HalftoneMode::Monochrome, key: "monochrome", label: "Monochrome", icon: None },
-            TimelineStepVariant { value: HalftoneMode::RgbDots, key: "rgb_dots", label: "RGB dots", icon: None },
-            TimelineStepVariant { value: HalftoneMode::CmykDots, key: "cmyk_dots", label: "CMYK dots", icon: None },
+            TimelineStepVariant {
+                value: HalftoneMode::Monochrome,
+                key: "monochrome",
+                label: "Monochrome",
+                icon: None
+            },
+            TimelineStepVariant {
+                value: HalftoneMode::RgbDots,
+                key: "rgb_dots",
+                label: "RGB dots",
+                icon: None
+            },
+            TimelineStepVariant {
+                value: HalftoneMode::CmykDots,
+                key: "cmyk_dots",
+                label: "CMYK dots",
+                icon: None
+            },
         ]
     );
 
-    fn default_rgb_distance() -> TimelineValue<f32> { TimelineValue::new_const(4.0) }
-    fn default_channel_angle_offset() -> TimelineValue<f32> { TimelineValue::new_const(30.0) }
+    fn default_rgb_distance() -> TimelineValue<f32> {
+        TimelineValue::new_const(4.0)
+    }
+    fn default_channel_angle_offset() -> TimelineValue<f32> {
+        TimelineValue::new_const(30.0)
+    }
 
     shrimply_property_model::define_modifier! {
         pub struct HalftoneModifier("Halftone", ["dots", "comic", "print", "newspaper"]) {
@@ -491,8 +531,18 @@ pub mod kuwahara {
         KuwaharaVersion,
         KuwaharaVersion::Classic,
         &[
-            TimelineStepVariant { value: KuwaharaVersion::Classic, key: "classic", label: "Classic", icon: None },
-            TimelineStepVariant { value: KuwaharaVersion::Generalized, key: "generalized", label: "Generalized", icon: None },
+            TimelineStepVariant {
+                value: KuwaharaVersion::Classic,
+                key: "classic",
+                label: "Classic",
+                icon: None
+            },
+            TimelineStepVariant {
+                value: KuwaharaVersion::Generalized,
+                key: "generalized",
+                label: "Generalized",
+                icon: None
+            },
         ]
     );
 
@@ -562,8 +612,12 @@ pub mod opacity {
 
 pub mod path_offset {
     use shrimply_property_model::{NumberRange as R, Param, timeline_value::TimelineValue};
-    fn default_amplitude() -> TimelineValue<f32> { TimelineValue::new_const(2.0) }
-    fn default_spacing() -> TimelineValue<f32> { TimelineValue::new_const(12.0) }
+    fn default_amplitude() -> TimelineValue<f32> {
+        TimelineValue::new_const(2.0)
+    }
+    fn default_spacing() -> TimelineValue<f32> {
+        TimelineValue::new_const(12.0)
+    }
     shrimply_property_model::define_modifier! {
         pub struct PathOffsetModifier("Path offset", ["wiggle", "wave", "displace", "distortion", "warp"]) {
             #[serde(default = "default_amplitude")]
@@ -603,7 +657,9 @@ pub mod pixelate_mosaic {
             target: shrimply_preview_provider_nori::PreviewTarget,
             builder: &impl shrimply_preview_provider_nori::PreviewBuilder,
         ) -> Option<Box<dyn shrimply_preview_provider_nori::PreviewProvider>> {
-            use crate::modifiers::preview::{PRIMARY_COLOR, SECONDARY_COLOR, ScalarHandle, scalar_handles};
+            use crate::modifiers::preview::{
+                PRIMARY_COLOR, SECONDARY_COLOR, ScalarHandle, scalar_handles,
+            };
             use shrimply_preview_provider_nori::Cursor;
             scalar_handles(
                 self,
@@ -716,7 +772,9 @@ pub mod scanlines_crt {
             target: shrimply_preview_provider_nori::PreviewTarget,
             builder: &impl shrimply_preview_provider_nori::PreviewBuilder,
         ) -> Option<Box<dyn shrimply_preview_provider_nori::PreviewProvider>> {
-            use crate::modifiers::preview::{PRIMARY_COLOR, SECONDARY_COLOR, ScalarHandle, scalar_handles};
+            use crate::modifiers::preview::{
+                PRIMARY_COLOR, SECONDARY_COLOR, ScalarHandle, scalar_handles,
+            };
             use shrimply_preview_provider_nori::Cursor;
             const CURVATURE_SCALE: f32 = 0.25;
             scalar_handles(
@@ -748,8 +806,12 @@ pub mod scanlines_crt {
 
 pub mod shaky_path {
     use shrimply_property_model::{NumberRange as R, Param, timeline_value::TimelineValue};
-    fn default_amplitude() -> TimelineValue<f32> { TimelineValue::new_const(4.0) }
-    fn default_step_size() -> TimelineValue<f32> { TimelineValue::new_const(10.0) }
+    fn default_amplitude() -> TimelineValue<f32> {
+        TimelineValue::new_const(4.0)
+    }
+    fn default_step_size() -> TimelineValue<f32> {
+        TimelineValue::new_const(10.0)
+    }
     shrimply_property_model::define_modifier! {
         pub struct ShakyPathModifier("Shaky path", ["shake", "jitter", "wiggle", "distortion", "warp", "roughen"]) {
             #[serde(default = "default_amplitude")]
@@ -791,7 +853,9 @@ pub mod text_mask {
 
     pub const SNAP_THRESHOLD: f32 = 0.5;
 
-    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Display, EnumIter)]
+    #[derive(
+        Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Display, EnumIter,
+    )]
     #[serde(rename_all = "snake_case")]
     pub enum TextMaskPartialMode {
         #[default]
@@ -800,7 +864,9 @@ pub mod text_mask {
         Snap,
     }
 
-    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Display, EnumIter)]
+    #[derive(
+        Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Display, EnumIter,
+    )]
     #[serde(rename_all = "snake_case")]
     pub enum TextMaskDirection {
         #[default]
@@ -908,7 +974,9 @@ pub mod vignette {
             target: shrimply_preview_provider_nori::PreviewTarget,
             builder: &impl shrimply_preview_provider_nori::PreviewBuilder,
         ) -> Option<Box<dyn shrimply_preview_provider_nori::PreviewProvider>> {
-            use crate::modifiers::preview::{PRIMARY_COLOR, SECONDARY_COLOR, ScalarHandle, scalar_handles};
+            use crate::modifiers::preview::{
+                PRIMARY_COLOR, SECONDARY_COLOR, ScalarHandle, scalar_handles,
+            };
             use shrimply_preview_provider_nori::Cursor;
             scalar_handles(
                 self,
@@ -920,8 +988,16 @@ pub mod vignette {
                         cursor: Cursor::ResizeHorizontal,
                         get: |m: &Self| &m.midpoint,
                         get_mut: |m: &mut Self| &mut m.midpoint,
-                        offset: |v, s| panko::Vec2::X * v.clamp(0.0, 1.0) * s.x * 0.5 * core::f32::consts::SQRT_2,
-                        from_delta: |d, s| (d.x / (s.x * 0.5).max(1.0) / core::f32::consts::SQRT_2).clamp(0.0, 1.0),
+                        offset: |v, s| {
+                            panko::Vec2::X
+                                * v.clamp(0.0, 1.0)
+                                * s.x
+                                * 0.5
+                                * core::f32::consts::SQRT_2
+                        },
+                        from_delta: |d, s| {
+                            (d.x / (s.x * 0.5).max(1.0) / core::f32::consts::SQRT_2).clamp(0.0, 1.0)
+                        },
                     },
                     ScalarHandle {
                         color: SECONDARY_COLOR,

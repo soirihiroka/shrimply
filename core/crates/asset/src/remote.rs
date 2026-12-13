@@ -1,8 +1,12 @@
 //! The editor and headless media loader share bounded HTTP asset responses.
 use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
 pub fn is_url(path: &str) -> bool {
     path.starts_with("http://") || path.starts_with("https://")
 }
+
 fn normalized_url(path: &str) -> Result<reqwest::Url, String> {
     let mut url =
         reqwest::Url::parse(path).map_err(|error| format!("invalid asset URL: {error}"))?;
@@ -14,7 +18,7 @@ fn normalized_url(path: &str) -> Result<reqwest::Url, String> {
 }
 
 pub fn canonical_url(path: &str) -> Result<String, String> {
-    normalized_url(path).map(|url| url.to_string())
+    normalized_url(path).map(Into::into)
 }
 
 /// Preserve the shared source address without storing request credentials.
@@ -44,7 +48,7 @@ pub fn is_google_font_resource(url: &str) -> bool {
 pub async fn load(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let response = reqwest::Client::new()
         .get(normalized_url(url)?)
-        .timeout(Duration::from_secs(30))
+        .timeout(TIMEOUT)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)

@@ -29,7 +29,10 @@ pub fn points_type(dimensions: usize, unit: Unit) -> Type {
     Type::list(Type::vec(Type::num(unit), dimensions))
 }
 fn approx(value: f64, unit: Unit) -> Result<Value, String> {
-    Ok(Value::num(crate::math::functions::approximate(value)?, unit))
+    Ok(Value::num(
+        crate::math::functions::approximate(value)?,
+        unit,
+    ))
 }
 
 pub fn read_points<const N: usize>(value: &Value, unit: Unit) -> Result<Vec<[f64; N]>, String> {
@@ -1248,13 +1251,13 @@ impl Plot {
             )),
             (Some(Self::Plane(plane)), PlotPoints) => vector_list(&plane.points, Unit::Number),
             (Some(Self::Plane(plane)), PlotPaint) => Ok(plane.paint.value()),
-            (Some(Self::Plane(plane)), PlotRadius | PlotStrokeWidth) => Ok(Value::length(
-                if property == PlotRadius {
+            (Some(Self::Plane(plane)), PlotRadius | PlotStrokeWidth) => {
+                Ok(Value::length(if property == PlotRadius {
                     plane.radius
                 } else {
                     plane.width
-                },
-            )),
+                }))
+            }
             _ => Err(format!("{} does not have property {property:?}", root.id)),
         }
     }
@@ -1347,16 +1350,28 @@ impl Series {
             ("columns", Value::scalar(self.columns as u64)),
             ("triangles", triangle_list(&self.triangles)),
             ("normals", vector_list(&self.normals, Unit::Number)?),
-            ("vertex_shader", Stage::Vertex.value(self.vertex_shader.as_deref())),
-            ("fragment_shader", Stage::Fragment.value(self.fragment_shader.as_deref())),
-            ("generator", Value::opt(self.generator.as_deref().map(Generator::value))),
+            (
+                "vertex_shader",
+                Stage::Vertex.value(self.vertex_shader.as_deref()),
+            ),
+            (
+                "fragment_shader",
+                Stage::Fragment.value(self.fragment_shader.as_deref()),
+            ),
+            (
+                "generator",
+                Value::opt(self.generator.as_deref().map(Generator::value)),
+            ),
             ("model", vector_list(&self.model, Unit::Number)?),
             ("lit", Value::Bool(self.lit)),
             ("opaque", Value::Bool(self.opaque)),
             ("width", Value::length(self.width)),
             ("radius", Value::length(self.radius)),
             ("fill", self.paint.value()),
-            ("alternate_fill", Value::opt(self.back.as_ref().map(Paint::value))),
+            (
+                "alternate_fill",
+                Value::opt(self.back.as_ref().map(Paint::value)),
+            ),
         ]))
     }
 }

@@ -482,10 +482,12 @@ fn measure<N: PlanNode>(
     })
 }
 
+type TargetList<E> = Arc<[Arc<E>]>;
+
 fn collect_targets<'a, N: PlanNode>(
     elements: impl Iterator<Item = &'a Arc<N::Element>>,
     check_conflicts: bool,
-) -> Result<Arc<[Arc<N::Element>]>, LayoutError<N::Location>>
+) -> Result<TargetList<N::Element>, LayoutError<N::Location>>
 where
     N::Element: 'a,
 {
@@ -497,7 +499,9 @@ where
             && !Arc::ptr_eq(&old, element)
             && old != *element
         {
-            return Err(format!("Animation target identity '{id}' refers to different elements").into());
+            return Err(
+                format!("Animation target identity '{id}' refers to different elements").into(),
+            );
         }
     }
     Ok(unique.into_values().collect::<Vec<_>>().into())

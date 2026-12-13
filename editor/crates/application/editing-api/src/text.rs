@@ -1,4 +1,4 @@
-use crate::{edit::MutationResult, preview, protocol::*, query};
+use crate::{edit::MutationResult, protocol::*, query};
 use regex::{Captures, Regex, RegexBuilder};
 use serde_json::json;
 use shrimply_project_document::project::{ItemMut, Project, VideoItemContent};
@@ -24,15 +24,16 @@ pub fn apply(
         return Err("range must have a positive duration".into());
     }
     let (regex, replacement, global, sed) = replacement(request)?;
-    let snapshot = preview::saved_snapshot(project.clone(), String::new());
     let addresses = if let Some(addresses) = &request.addresses {
         for address in addresses {
-            query::get_clip(&snapshot, Some(address), None)?;
+            if project.item(address).is_none() {
+                return Err("clip was not found in the live project".into());
+            }
         }
         addresses.clone()
     } else {
-        query::query_clips(
-            &snapshot,
+        query::query_clips_in_project(
+            project,
             &QueryClipsRequest {
                 all: true,
                 scope: Some(request.scope.clone().unwrap_or_default()),

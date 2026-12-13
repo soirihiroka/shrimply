@@ -3,7 +3,9 @@ use shrimply_preview_render_core::{
     ExternalLayers, Layer, LivePreviewFrame, LivePreviewPixels, ManimFrame, RasterMorph,
     ScopeSource, Source,
 };
-use shrimply_render_core::{LayerBlendMode, LayerKind, Nv12LayerParams, VideoSampleMethod, math::Mat3};
+use shrimply_render_core::{
+    LayerBlendMode, LayerKind, Nv12LayerParams, VideoSampleMethod, math::Mat3,
+};
 use shrimply_visual_core::{
     gaussian::Prepared as GaussianPlan,
     generated::{CanvasExtent, GeneratedFrame, Region},
@@ -165,8 +167,8 @@ pub(super) fn render_layers<B: Backend>(
                 (s.sources.video(s.renderer, video)?, None)
             }
             Source::Generated(frame) => {
-                let bounded = viewport_canvases.is_none_or(|c| c[index])
-                    && frame.canvas_bounds_supported();
+                let bounded =
+                    viewport_canvases.is_none_or(|c| c[index]) && frame.canvas_bounds_supported();
                 let extent = layer.canvas_extent(bounded);
                 let out = backend.render_generated(frame, extent, submissions)?;
                 generated_region = (extent != CanvasExtent::Full).then_some(out.region);

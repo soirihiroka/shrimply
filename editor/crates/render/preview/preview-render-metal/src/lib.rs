@@ -105,7 +105,13 @@ impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
 
     fn png_capture(&self) -> shrimply_preview_render_core::playback::PngCapture {
         let frame = Mutex::new(self.clone());
-        Arc::new(move || frame.lock().expect("Metal preview capture poisoned").capture_rgba()?.png())
+        Arc::new(move || {
+            frame
+                .lock()
+                .expect("Metal preview capture poisoned")
+                .capture_rgba()?
+                .png()
+        })
     }
 }
 
@@ -116,7 +122,12 @@ pub struct Startup {
 
 impl Startup {
     pub fn shaders_ready(&self) -> Result<bool, String> {
-        match self.warmup.lock().expect("Metal preview warmup state poisoned").as_ref() {
+        match self
+            .warmup
+            .lock()
+            .expect("Metal preview warmup state poisoned")
+            .as_ref()
+        {
             None => Ok(false),
             Some(Ok(())) => Ok(true),
             Some(Err(error)) => Err(error.clone()),
@@ -187,7 +198,11 @@ pub fn spawn_worker(
     config: RenderResourceConfig,
     observer: Option<PlaybackRenderObserver>,
     wake: Option<Wake>,
-) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>, Startup) {
+) -> (
+    VideoCommandSender,
+    EventReceiver<VideoEvent<Frame>>,
+    Startup,
+) {
     spawn(project, config, observer, wake, true, None)
 }
 
@@ -216,7 +231,11 @@ fn spawn(
     wake: Option<Wake>,
     editable: bool,
     target: Option<CaptureTarget>,
-) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>, Startup) {
+) -> (
+    VideoCommandSender,
+    EventReceiver<VideoEvent<Frame>>,
+    Startup,
+) {
     let (sender, events, mut channels) = channels(observer, wake);
     channels.editable = editable;
     let startup = Startup::default();

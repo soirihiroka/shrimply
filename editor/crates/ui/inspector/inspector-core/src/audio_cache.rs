@@ -1,8 +1,6 @@
 use shrimply_audio_modifiers::{CacheFormat, CacheModifier, OpusCacheQuality};
 
-use crate::{
-    CacheControlPresentation, CacheStatus, ControlKind, InspectorControl, InspectorSection,
-};
+use crate::{CacheStatus, ControlKind, InspectorControl, InspectorSection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioCachePreset {
@@ -73,16 +71,9 @@ pub fn audio_cache_status(id: uuid::Uuid) -> CacheStatus {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct AudioCachePresentation {
-    pub section: InspectorSection,
-    pub status: CacheStatus,
-}
-
 #[cfg(not(target_arch = "wasm32"))]
-pub fn audio_cache_presentation(value: &CacheModifier, id: uuid::Uuid) -> AudioCachePresentation {
-    let status = audio_cache_status(id);
-    let control = audio_cache_control(status.clone());
+pub fn audio_cache_presentation(value: &CacheModifier, id: uuid::Uuid) -> InspectorSection {
+    let control = crate::cache_control_presentation(audio_cache_status(id), "");
     let mut section = InspectorSection::default();
     section.add(
         InspectorControl::new(ControlKind::AudioCachePreset, "", "Format")
@@ -111,7 +102,7 @@ pub fn audio_cache_presentation(value: &CacheModifier, id: uuid::Uuid) -> AudioC
             ])
             .tooltip(control.tooltip),
     );
-    AudioCachePresentation { section, status }
+    section
 }
 
 pub struct CacheStatusTracker<K> {
@@ -177,10 +168,6 @@ impl<K: Clone + Eq> CacheStatusTracker<K> {
 pub struct CacheStatusPoll<K> {
     pub changed: bool,
     pub finished: Vec<K>,
-}
-
-pub fn audio_cache_control(status: CacheStatus) -> CacheControlPresentation {
-    crate::cache_control_presentation(status, "")
 }
 
 impl crate::InspectorController {

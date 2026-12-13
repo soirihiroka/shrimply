@@ -358,7 +358,9 @@ impl Runtime<'_, '_> {
                         Any if selected => return Ok(Value::Bool(true)),
                         All if !selected => return Ok(Value::Bool(false)),
                         Find if selected => return Ok(Value::some(item.clone())),
-                        Position if selected => return Ok(Value::some(Value::scalar(position as u64))),
+                        Position if selected => {
+                            return Ok(Value::some(Value::scalar(position as u64)));
+                        }
                         _ => {}
                     }
                 }

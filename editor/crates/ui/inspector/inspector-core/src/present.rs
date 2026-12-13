@@ -2,7 +2,7 @@
 use serde::Serialize;
 use shrimply_project_document::project::Time;
 use shrimply_property_model::{
-    Color,
+    Color, NumberRange, Param,
     timeline_value::{TimelineBool, TimelineStep, TimelineValue, TimelineVector},
 };
 use uuid::Uuid;
@@ -20,10 +20,6 @@ pub(crate) const UNIT: NumberSpec = NumberSpec {
     unit: "",
 };
 pub(crate) const UNIT_X: NumberSpec = NumberSpec { unit: "x", ..UNIT };
-pub(crate) const SIGNED_UNIT: NumberSpec = NumberSpec {
-    minimum: -1.0,
-    ..UNIT
-};
 pub(crate) const PX_INT: NumberSpec = NumberSpec {
     minimum: -1_000_000.0,
     maximum: 1_000_000.0,
@@ -98,6 +94,16 @@ pub(crate) fn eval_time(runtime: InspectorRuntime) -> Time {
     runtime.local_time.unwrap_or(Time::ZERO)
 }
 
+pub(crate) fn number_spec(r: NumberRange) -> NumberSpec {
+    NumberSpec {
+        minimum: r.min,
+        maximum: r.max,
+        drag_step: r.step,
+        digits: r.digits,
+        unit: r.unit,
+    }
+}
+
 pub(crate) fn layered_scalar(
     path: impl Into<String>,
     label: impl Into<String>,
@@ -109,13 +115,21 @@ pub(crate) fn layered_scalar(
 ) -> InspectorControl {
     let path = path.into();
     let value = timeline.value_at(eval_time(runtime));
-    InspectorControl::new(ControlKind::LayeredNumber, &path, label)
+    let mut control = InspectorControl::new(ControlKind::LayeredNumber, &path, label)
         .value(value.to_string())
         .number(spec)
-        .width_characters(width)
         .layered(path, LayeredState::from(timeline))
-        .timeline(timeline.id, keyframe_graph::scalar_graph(timeline, runtime, f64::from))
-        .live_commit(commit)
+        .timeline(
+            timeline.id,
+            keyframe_graph::scalar_graph(timeline, runtime, f64::from),
+        );
+    if width > 0 {
+        control = control.width_characters(width);
+    }
+    if !commit.is_empty() {
+        control = control.live_commit(commit);
+    }
+    control
 }
 
 pub(crate) fn layered_u32(
@@ -123,8 +137,7 @@ pub(crate) fn layered_u32(
     label: impl Into<String>,
     timeline: &TimelineValue<u32>,
     runtime: InspectorRuntime,
-    minimum: u32,
-    maximum: u32,
+    (minimum, maximum): (u32, u32),
     width: i32,
     (edit_commit, kf_commit, expr_commit): (&'static str, &'static str, &'static str),
 ) -> InspectorControl {
@@ -149,8 +162,7 @@ pub(crate) fn layered_vec2(
     timeline: &TimelineValue<panko::Vec2>,
     runtime: InspectorRuntime,
     spec: NumberSpec,
-    prefixes: [&str; 2],
-    lock: bool,
+    (prefixes, lock): ([&str; 2], bool),
     commit: &'static str,
 ) -> InspectorControl {
     let path = path.into();
@@ -163,7 +175,11 @@ pub(crate) fn layered_vec2(
         .layered(path, LayeredState::from(timeline))
         .timeline(
             timeline.id,
-            keyframe_graph::speed_graph(timeline, runtime, <panko::Vec2 as TimelineVector>::distance),
+            keyframe_graph::speed_graph(
+                timeline,
+                runtime,
+                <panko::Vec2 as TimelineVector>::distance,
+            ),
         )
         .live_commit(commit);
     if lock { control.lock() } else { control }
@@ -176,7 +192,6 @@ pub(crate) fn layered_vec3(
     runtime: InspectorRuntime,
     spec: NumberSpec,
     lock: bool,
-    rotating: bool,
     commit: &'static str,
 ) -> InspectorControl {
     let path = path.into();
@@ -189,15 +204,14 @@ pub(crate) fn layered_vec3(
         .layered(path, LayeredState::from(timeline))
         .timeline(
             timeline.id,
-            keyframe_graph::speed_graph(timeline, runtime, <panko::Vec3 as TimelineVector>::distance),
+            keyframe_graph::speed_graph(
+                timeline,
+                runtime,
+                <panko::Vec3 as TimelineVector>::distance,
+            ),
         )
         .live_commit(commit);
-    let control = if lock { control.lock() } else { control };
-    if rotating {
-        control.rotating_icon("go-up-symbolic", 0.0)
-    } else {
-        control
-    }
+    if lock { control.lock() } else { control }
 }
 
 pub(crate) fn layered_color(
@@ -247,7 +261,10 @@ pub(crate) fn layered_text(
     InspectorControl::new(ControlKind::LayeredText, &path, label)
         .value(timeline.value_at(eval_time(runtime)))
         .layered(path, LayeredState::from(timeline))
-        .timeline(timeline.id, crate::timeline_text::speed_graph(timeline, runtime))
+        .timeline(
+            timeline.id,
+            crate::timeline_text::speed_graph(timeline, runtime),
+        )
         .live_commit(edit_commit)
         .timeline_commits(kf_commits.toggle, expr_commit)
         .text_keyframe_commits(kf_commits)
@@ -409,38 +426,6 @@ impl SectionBuilder {
         ))
     }
 
-    pub(crate) fn rot(
-        &mut self,
-        field: &str,
-        label: &str,
-        tl: &TimelineValue<f32>,
-        spec: NumberSpec,
-    ) -> &mut Self {
-        self.rot_offset(field, label, tl, spec, 0.0)
-    }
-
-    pub(crate) fn rot_offset(
-        &mut self,
-        field: &str,
-        label: &str,
-        tl: &TimelineValue<f32>,
-        spec: NumberSpec,
-        offset: f64,
-    ) -> &mut Self {
-        self.add(
-            layered_scalar(
-                self.path(field),
-                label,
-                tl,
-                self.runtime,
-                spec,
-                self.scalar_width,
-                self.scalar_commit,
-            )
-            .rotating_icon("go-up-symbolic", offset),
-        )
-    }
-
     pub(crate) fn int(
         &mut self,
         field: &str,
@@ -476,8 +461,7 @@ impl SectionBuilder {
             label,
             tl,
             self.runtime,
-            minimum,
-            maximum,
+            (minimum, maximum),
             self.scalar_width,
             commits,
         ))
@@ -509,8 +493,7 @@ impl SectionBuilder {
             tl,
             self.runtime,
             spec,
-            prefixes,
-            lock,
+            (prefixes, lock),
             self.vector_commit,
         );
         if let Some(expr) = self.vector_expr_commit {
@@ -525,9 +508,8 @@ impl SectionBuilder {
         label: &str,
         tl: &TimelineValue<panko::Vec3>,
         spec: NumberSpec,
-        rotating: bool,
     ) -> &mut Self {
-        self.vec3_locked(field, label, tl, spec, false, rotating)
+        self.vec3_locked(field, label, tl, spec, false)
     }
 
     pub(crate) fn vec3_locked(
@@ -537,7 +519,6 @@ impl SectionBuilder {
         tl: &TimelineValue<panko::Vec3>,
         spec: NumberSpec,
         lock: bool,
-        rotating: bool,
     ) -> &mut Self {
         let mut c = layered_vec3(
             self.path(field),
@@ -546,7 +527,6 @@ impl SectionBuilder {
             self.runtime,
             spec,
             lock,
-            rotating,
             self.vector_commit,
         );
         if let Some(expr) = self.vector_expr_commit {
@@ -639,10 +619,224 @@ impl SectionBuilder {
         self.add(enum_choice(self.path(field), label, value, options, commit))
     }
 
+    pub(crate) fn params(&mut self, params: &[Param<'_>]) -> &mut Self {
+        for param in params {
+            match param {
+                Param::Scalar {
+                    field,
+                    label,
+                    value,
+                    range,
+                    integer,
+                    ..
+                } => {
+                    let pct = range.unit == "%" && range.min >= 0.0 && range.max <= 1.0;
+                    if pct {
+                        let path = self.path(field);
+                        let current = f64::from(value.value_at(eval_time(self.runtime))) * 100.0;
+                        let mut c =
+                            InspectorControl::new(ControlKind::LayeredNumber, &path, *label)
+                                .value(current.to_string())
+                                .number(NumberSpec {
+                                    minimum: range.min * 100.0,
+                                    maximum: range.max * 100.0,
+                                    drag_step: 1.0,
+                                    digits: 0,
+                                    unit: "%",
+                                })
+                                .store_multiplier(0.01)
+                                .layered(path, LayeredState::from(*value))
+                                .timeline(
+                                    value.id,
+                                    keyframe_graph::scalar_graph(value, self.runtime, |v| {
+                                        f64::from(v) * 100.0
+                                    }),
+                                );
+                        if self.scalar_width > 0 {
+                            c = c.width_characters(self.scalar_width);
+                        }
+                        if !self.scalar_commit.is_empty() {
+                            c = c.live_commit(self.scalar_commit);
+                        }
+                        self.add(c);
+                    } else {
+                        let spec = number_spec(*range);
+                        if *integer {
+                            self.int(field, label, value, spec);
+                        } else {
+                            self.f32(field, label, value, spec);
+                        }
+                    }
+                }
+                Param::Vec2 {
+                    field,
+                    label,
+                    value,
+                    range,
+                    lock,
+                } => {
+                    self.vec2(field, label, value, number_spec(*range), *lock);
+                }
+                Param::Vec3 {
+                    field,
+                    label,
+                    value,
+                    range,
+                    ..
+                } => {
+                    self.vec3(field, label, value, number_spec(*range));
+                }
+                Param::Color {
+                    field,
+                    label,
+                    value,
+                } => {
+                    self.color(field, label, value);
+                }
+                Param::Boolean {
+                    field,
+                    label,
+                    value,
+                    commit,
+                } => {
+                    self.toggle(field, label, *value, commit);
+                }
+                Param::Selector {
+                    field,
+                    label,
+                    value,
+                    options,
+                    commit,
+                } => {
+                    self.choice(field, label, *value, options, commit);
+                }
+                Param::Number {
+                    field,
+                    label,
+                    value,
+                    range,
+                } => {
+                    self.add(
+                        InspectorControl::new(ControlKind::Number, self.path(field), *label)
+                            .value(value.to_string())
+                            .number(number_spec(*range)),
+                    );
+                }
+                Param::Resource {
+                    field,
+                    label,
+                    value,
+                    ..
+                } => {
+                    self.add(
+                        InspectorControl::new(ControlKind::VoiceModel, self.path(field), *label)
+                            .value(*value),
+                    );
+                }
+            }
+        }
+        self
+    }
+
     pub(crate) fn finish(mut self, target: Option<Uuid>) -> InspectorSection {
         if let Some(id) = target {
             self.section.set_target(id);
         }
         self.section
     }
+}
+
+pub(crate) fn dynamic_control(
+    path: String,
+    label: &str,
+    control: &shrimply_property_model::DynamicControl,
+    value: &shrimply_property_model::DynamicValue,
+    commit: &'static str,
+) -> Option<InspectorControl> {
+    use shrimply_property_model::{DynamicControl as C, DynamicValue as V};
+    let mut ctrl = match (control, value) {
+        (
+            C::Number {
+                minimum,
+                maximum,
+                step,
+                integer: true,
+                ..
+            },
+            V::Integer(v),
+        ) => InspectorControl::new(ControlKind::Number, path, label)
+            .value(v.to_string())
+            .number(NumberSpec {
+                minimum: minimum.unwrap_or(NumberSpec::default().minimum),
+                maximum: maximum.unwrap_or(NumberSpec::default().maximum),
+                drag_step: *step,
+                digits: 0,
+                ..NumberSpec::default()
+            })
+            .integer(),
+        (
+            C::Number {
+                minimum,
+                maximum,
+                step,
+                integer: false,
+                ..
+            },
+            V::Float(v),
+        ) => InspectorControl::new(ControlKind::Number, path, label)
+            .value(v.to_string())
+            .number(NumberSpec {
+                minimum: minimum.unwrap_or(NumberSpec::default().minimum),
+                maximum: maximum.unwrap_or(NumberSpec::default().maximum),
+                drag_step: *step,
+                digits: decimal_digits(*step),
+                ..NumberSpec::default()
+            }),
+        (
+            C::Fraction,
+            V::Fraction {
+                numerator,
+                denominator,
+            },
+        ) => InspectorControl::new(ControlKind::Fraction, path, label)
+            .components(vec![numerator.to_string(), denominator.to_string()])
+            .number(NumberSpec {
+                drag_step: 0.05,
+                digits: 2,
+                ..NumberSpec::default()
+            }),
+        (C::Color { alpha }, V::Color(c)) => {
+            let mut ctrl = InspectorControl::new(ControlKind::Color, path, label).components(
+                [c.r, c.g, c.b, if *alpha { c.a } else { u8::MAX }]
+                    .map(|v| v.to_string())
+                    .to_vec(),
+            );
+            if !*alpha {
+                ctrl = ctrl.without_alpha();
+            }
+            ctrl
+        }
+        (C::Selector { options }, V::Option(v)) => {
+            crate::selector::selector(path, label, v, options.iter().cloned())
+        }
+        (C::Selector { options }, V::Integer(v)) => {
+            crate::selector::selector(path, label, v.to_string(), options.iter().cloned())
+        }
+        (C::Boolean, V::Boolean(v)) => {
+            InspectorControl::new(ControlKind::Boolean, path, label).value(v.to_string())
+        }
+        (C::Text, V::String(v)) => InspectorControl::new(ControlKind::Text, path, label).value(v),
+        _ => return None,
+    };
+    if !commit.is_empty() {
+        ctrl = ctrl.immediate_commit(commit);
+    }
+    Some(ctrl)
+}
+
+fn decimal_digits(step: f64) -> i32 {
+    format!("{step:.8}")
+        .trim_end_matches('0')
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len() as i32)
 }

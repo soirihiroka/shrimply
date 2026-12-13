@@ -99,6 +99,8 @@ pub struct Contract {
 }
 
 fn test(relation: Relation, a: Bounds, b: Bounds, gap: f64) -> Option<bool> {
+    let overlaps =
+        (0..2).all(|i| a.min.values[i] < b.max.values[i] && a.max.values[i] > b.min.values[i]);
     Some(match relation {
         Relation::Above => calc("+", a.max.values[1], gap).ok()? <= b.min.values[1],
         Relation::Below => a.min.values[1] >= calc("+", b.max.values[1], gap).ok()?,
@@ -106,28 +108,18 @@ fn test(relation: Relation, a: Bounds, b: Bounds, gap: f64) -> Option<bool> {
         Relation::RightOf => a.min.values[0] >= calc("+", b.max.values[0], gap).ok()?,
         Relation::Contains => inside(b, a),
         Relation::InsideCanvas => inside(a, b),
-        Relation::Overlaps => {
-            a.min.values[0] < b.max.values[0]
-                && a.max.values[0] > b.min.values[0]
-                && a.min.values[1] < b.max.values[1]
-                && a.max.values[1] > b.min.values[1]
-        }
+        Relation::Overlaps => overlaps,
         Relation::Disjoint => {
-            a.max.values[0] <= b.min.values[0]
-                || b.max.values[0] <= a.min.values[0]
-                || a.max.values[1] <= b.min.values[1]
-                || b.max.values[1] <= a.min.values[1]
+            (0..2).any(|i| a.max.values[i] <= b.min.values[i] || b.max.values[i] <= a.min.values[i])
         }
         Relation::Touches => {
-            !test(Relation::Overlaps, a, b, gap)?
-                && (a.max.values[0] == b.min.values[0]
-                    || b.max.values[0] == a.min.values[0]
-                    || a.max.values[1] == b.min.values[1]
-                    || b.max.values[1] == a.min.values[1])
-                && a.min.values[0] <= b.max.values[0]
-                && a.max.values[0] >= b.min.values[0]
-                && a.min.values[1] <= b.max.values[1]
-                && a.max.values[1] >= b.min.values[1]
+            !overlaps
+                && (0..2).any(|i| {
+                    a.max.values[i] == b.min.values[i] || b.max.values[i] == a.min.values[i]
+                })
+                && (0..2).all(|i| {
+                    a.min.values[i] <= b.max.values[i] && a.max.values[i] >= b.min.values[i]
+                })
         }
     })
 }
@@ -235,10 +227,9 @@ pub fn evaluate_with(
         );
     }
     for element in targets() {
-        let mut ids = Vec::new();
-        element.ids(&mut ids);
-        if ids.iter().any(|id| {
-            animation.tracks.get(id).is_some_and(|v| {
+        let mut unsupported = false;
+        element.visit_ids(&mut |id| {
+            unsupported |= animation.tracks.get(id).is_some_and(|v| {
                 v.contains_key(&Property::Rotation)
                     || v.contains_key(&Property::Scale)
                     || v.contains_key(&Property::StretchX)
@@ -253,8 +244,9 @@ pub fn evaluate_with(
                                 )
                         })
                     })
-            })
-        }) {
+            });
+        });
+        if unsupported {
             return result(
                 Evidence::Unknown,
                 format!(
@@ -306,9 +298,12 @@ pub fn evaluate_with(
         let proved = match predicate.relation {
             Relation::InsideCanvas => Some(inside(a.union(c), b.intersection(d))),
             Relation::Contains => Some(inside(b.union(d), a.intersection(c))),
-            Relation::Overlaps => {
-                test(Relation::Overlaps, a.intersection(c), b.intersection(d), gap)
-            }
+            Relation::Overlaps => test(
+                Relation::Overlaps,
+                a.intersection(c),
+                b.intersection(d),
+                gap,
+            ),
             Relation::Touches => Some(a == c && b == d),
             relation => test(relation, a.union(c), b.union(d), gap),
         };
@@ -392,20 +387,17 @@ pub(crate) fn bounds_at(
                     dimension(element.layout.height)?,
                 ],
             );
-            children
-                .iter()
-                .try_fold(initial, |acc, child| Ok::<_, String>(acc.union(bounds(child)?)))?
+            children.iter().try_fold(initial, |acc, child| {
+                Ok::<_, String>(acc.union(bounds(child)?))
+            })?
         }
         Geometry::Code { pending: true, .. } => {
             return Err("code layout is unresolved; native layout must resolve the sampled source/styles before computing visual bounds".into());
         }
-        Geometry::Code { children, .. } => Bounds::enclosing(
-            children
-                .iter()
-                .map(bounds)
-                .collect::<Result<Vec<_>, _>>()?,
-        )
-        .ok_or("empty group")?,
+        Geometry::Code { children, .. } => {
+            Bounds::enclosing(children.iter().map(bounds).collect::<Result<Vec<_>, _>>()?)
+                .ok_or("empty group")?
+        }
         Geometry::Outline { bounds, .. } | Geometry::Path { bounds, .. } => *bounds,
         Geometry::Text {
             bounds, pending, ..

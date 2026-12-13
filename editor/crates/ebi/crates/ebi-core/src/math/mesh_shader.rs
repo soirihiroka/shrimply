@@ -91,7 +91,11 @@ impl Stage {
         })?;
         let mut buffer = ArgumentBuffer {
             words: vec![0; slots],
-            address_tag: if self == Self::Vertex { VERTEX_ADDRESS } else { 0 },
+            address_tag: if self == Self::Vertex {
+                VERTEX_ADDRESS
+            } else {
+                0
+            },
             text_bytes: 0,
             textures: Vec::new(),
         };
@@ -121,7 +125,11 @@ impl Stage {
     }
 
     fn program_value(self, program: &Program) -> Value {
-        let words = program.words.iter().map(|&word| Value::scalar(u64::from(word))).collect();
+        let words = program
+            .words
+            .iter()
+            .map(|&word| Value::scalar(u64::from(word)))
+            .collect();
         Value::Variant {
             ty: Arc::new(self.ty()),
             tag: "program".into(),
@@ -130,10 +138,21 @@ impl Stage {
                 Value::List(List::typed(Type::number(), words)),
                 Value::scalar(program.instructions as u64),
                 Value::String(program.varying.clone()),
-                Value::List(program.text.map(|n| Value::scalar(n as u64)).to_vec().into()),
+                Value::List(
+                    program
+                        .text
+                        .map(|n| Value::scalar(n as u64))
+                        .to_vec()
+                        .into(),
+                ),
                 Value::List(List::typed(
                     Type::Texture,
-                    program.textures.iter().cloned().map(Value::Texture).collect(),
+                    program
+                        .textures
+                        .iter()
+                        .cloned()
+                        .map(Value::Texture)
+                        .collect(),
                 )),
             ]
             .into(),
@@ -494,38 +513,61 @@ impl Generator {
         Type::record([
             (Self::COUNTS[0], Type::number()),
             (Self::COUNTS[1], Type::number()),
-            (Stage::GenerateVertices.parameter(), Stage::GenerateVertices.ty()),
-            (Stage::GenerateTriangles.parameter(), Stage::GenerateTriangles.ty()),
+            (
+                Stage::GenerateVertices.parameter(),
+                Stage::GenerateVertices.ty(),
+            ),
+            (
+                Stage::GenerateTriangles.parameter(),
+                Stage::GenerateTriangles.ty(),
+            ),
         ])
     }
 
     pub fn read(value: &Value) -> Result<Self, String> {
-        let fields = value
-            .fields()
-            .map_err(|_| "mesh generator requires output counts and both generation functions".to_owned())?;
+        let fields = value.fields().map_err(|_| {
+            "mesh generator requires output counts and both generation functions".to_owned()
+        })?;
         let a = Args::named(fields, "mesh generator");
         let count = |name, minimum, maximum| {
             let n = a.usize(name)?;
             if (minimum..=maximum).contains(&n) {
                 Ok(n as u32)
             } else {
-                Err(format!("mesh generator {name} must be between {minimum} and {maximum}"))
+                Err(format!(
+                    "mesh generator {name} must be between {minimum} and {maximum}"
+                ))
             }
         };
         Ok(Self {
             vertex_count: count(Self::COUNTS[0], 3, Self::MAX_VERTICES)?,
             triangle_count: count(Self::COUNTS[1], 1, Self::MAX_TRIANGLES)?,
-            vertices: Program::read(Stage::GenerateVertices, a.req(Stage::GenerateVertices.parameter())?)?,
-            triangles: Program::read(Stage::GenerateTriangles, a.req(Stage::GenerateTriangles.parameter())?)?,
+            vertices: Program::read(
+                Stage::GenerateVertices,
+                a.req(Stage::GenerateVertices.parameter())?,
+            )?,
+            triangles: Program::read(
+                Stage::GenerateTriangles,
+                a.req(Stage::GenerateTriangles.parameter())?,
+            )?,
         })
     }
 
     pub fn value(&self) -> Value {
         Value::record([
             (Self::COUNTS[0], Value::scalar(u64::from(self.vertex_count))),
-            (Self::COUNTS[1], Value::scalar(u64::from(self.triangle_count))),
-            (Stage::GenerateVertices.parameter(), Stage::GenerateVertices.program_value(&self.vertices)),
-            (Stage::GenerateTriangles.parameter(), Stage::GenerateTriangles.program_value(&self.triangles)),
+            (
+                Self::COUNTS[1],
+                Value::scalar(u64::from(self.triangle_count)),
+            ),
+            (
+                Stage::GenerateVertices.parameter(),
+                Stage::GenerateVertices.program_value(&self.vertices),
+            ),
+            (
+                Stage::GenerateTriangles.parameter(),
+                Stage::GenerateTriangles.program_value(&self.triangles),
+            ),
         ])
     }
 }

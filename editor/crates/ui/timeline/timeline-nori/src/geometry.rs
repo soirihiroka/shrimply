@@ -5,7 +5,11 @@ pub fn timeline_track_content_height(
     project: &Project,
     virtual_tracks: &[(TrackKind, usize)],
 ) -> f64 {
-    (items::track_rows(project).len() + virtual_tracks.len() + 1).max(1) as f64 * TRACK_HEIGHT
+    (crate::rows::rows(project).len() + virtual_tracks.len() + 1).max(1) as f64 * TRACK_HEIGHT
+}
+
+pub(crate) fn track_content_height_for_rows(row_count: usize, virtual_count: usize) -> f64 {
+    (row_count + virtual_count + 1).max(1) as f64 * TRACK_HEIGHT
 }
 
 pub fn visible_track_height(height: f64) -> f64 {
@@ -33,6 +37,16 @@ pub(crate) struct TrackViewport {
 }
 
 impl TrackViewport {
+    pub fn clamp(self, view: &mut TimelineViewState, min_seconds_per_pixel: f64) {
+        view.clamp(
+            self.duration_seconds,
+            self.timeline_width,
+            min_seconds_per_pixel,
+            self.track_content_height,
+            self.height,
+        );
+    }
+
     pub fn can_scroll_y(self) -> bool {
         let visible = visible_track_height(self.height);
         visible > 0. && self.track_content_height > visible
@@ -83,11 +97,11 @@ pub fn scrollbar_bounds(
     height: f64,
     view: TimelineViewState,
 ) -> shrimply_components_nori::Rect {
-    shrimply_components_nori::Rect::from_xywh(
-        timeline_x(view) as f32,
-        RULER_HEIGHT as f32,
-        timeline_width.max(0.0) as f32,
-        visible_track_height(height) as f32,
+    rect(
+        timeline_x(view),
+        RULER_HEIGHT,
+        timeline_width,
+        visible_track_height(height),
     )
 }
 
@@ -98,7 +112,7 @@ pub fn x_to_time(x: f64, view: TimelineViewState) -> f64 {
 pub use crate::math::{frame_width, time_to_x};
 
 pub fn frame_step_seconds(project: &Project) -> f64 {
-    frame_step(project).as_secs_f64()
+    project.frame_step().as_secs_f64()
 }
 
 pub fn frame_step(project: &Project) -> Time {

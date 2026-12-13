@@ -257,52 +257,58 @@ impl VideoBackend for VideoToolboxBackend {
             Pixel::NV12
         };
         let mut hardware_frames = None;
-        let encoder = core::open_video_encoder(settings.video_encoder.format().ffmpeg, |encoder, options| {
-            core::configure_video_encoder(
-                encoder,
-                project,
-                settings,
-                Pixel::VIDEOTOOLBOX,
-                global_header,
-            )?;
-            let size = project.canvas_size;
-            let frames = VideoToolboxFrames::new([size.width, size.height], pixel)?;
-            frames.attach(encoder)?;
-            hardware_frames = Some(frames);
-            let flag = |b| if b { "1" } else { "0" };
-            let profile = match self.config.profile {
-                VideoToolboxProfile::H264Baseline => "baseline",
-                VideoToolboxProfile::H264Main | VideoToolboxProfile::HevcMain => "main",
-                VideoToolboxProfile::H264High => "high",
-                VideoToolboxProfile::HevcMain10 => "main10",
-            };
-            for (k, v) in [
-                ("allow_sw", "0"),
-                ("require_sw", "0"),
-                ("profile", profile),
-                ("prio_speed", flag(self.config.prioritize_speed)),
-                ("power_efficient", flag(self.config.power_efficient)),
-                ("spatial_aq", flag(self.config.spatial_aq)),
-            ] {
-                options.set(k, v);
-            }
-            options.set("max_ref_frames", &self.config.max_reference_frames.to_string());
-            if settings.video_encoder.codec() == ExportVideoCodec::H264 {
+        let encoder = core::open_video_encoder(
+            settings.video_encoder.format().ffmpeg,
+            |encoder, options| {
+                core::configure_video_encoder(
+                    encoder,
+                    project,
+                    settings,
+                    Pixel::VIDEOTOOLBOX,
+                    global_header,
+                )?;
+                let size = project.canvas_size;
+                let frames = VideoToolboxFrames::new([size.width, size.height], pixel)?;
+                frames.attach(encoder)?;
+                hardware_frames = Some(frames);
+                let flag = |b| if b { "1" } else { "0" };
+                let profile = match self.config.profile {
+                    VideoToolboxProfile::H264Baseline => "baseline",
+                    VideoToolboxProfile::H264Main | VideoToolboxProfile::HevcMain => "main",
+                    VideoToolboxProfile::H264High => "high",
+                    VideoToolboxProfile::HevcMain10 => "main10",
+                };
+                for (k, v) in [
+                    ("allow_sw", "0"),
+                    ("require_sw", "0"),
+                    ("profile", profile),
+                    ("prio_speed", flag(self.config.prioritize_speed)),
+                    ("power_efficient", flag(self.config.power_efficient)),
+                    ("spatial_aq", flag(self.config.spatial_aq)),
+                ] {
+                    options.set(k, v);
+                }
                 options.set(
-                    "coder",
-                    match self.config.h264_entropy {
-                        H264Entropy::Cavlc => "cavlc",
-                        H264Entropy::Cabac => "cabac",
-                    },
+                    "max_ref_frames",
+                    &self.config.max_reference_frames.to_string(),
                 );
-            }
-            if self.config.rate_control == VideoToolboxRateControl::ConstantBitrate {
-                options.set("constant_bit_rate", "1");
-            } else if settings.max_bitrate_kbps != 0 {
-                encoder.set_max_bit_rate(settings.max_bitrate_kbps as usize * 1_000);
-            }
-            Ok(())
-        })?;
+                if settings.video_encoder.codec() == ExportVideoCodec::H264 {
+                    options.set(
+                        "coder",
+                        match self.config.h264_entropy {
+                            H264Entropy::Cavlc => "cavlc",
+                            H264Entropy::Cabac => "cabac",
+                        },
+                    );
+                }
+                if self.config.rate_control == VideoToolboxRateControl::ConstantBitrate {
+                    options.set("constant_bit_rate", "1");
+                } else if settings.max_bitrate_kbps != 0 {
+                    encoder.set_max_bit_rate(settings.max_bitrate_kbps as usize * 1_000);
+                }
+                Ok(())
+            },
+        )?;
         self.hardware_frames = hardware_frames;
         Ok(encoder)
     }
@@ -343,7 +349,11 @@ impl VideoBackend for VideoToolboxBackend {
             .ok_or("Metal export renderer was not prepared")?
             .render_rgba(project, position, cancelled)?;
         Ok(RenderedFrame {
-            frame: core::rgba_frame(project.canvas_size.width, project.canvas_size.height, &pixels)?,
+            frame: core::rgba_frame(
+                project.canvas_size.width,
+                project.canvas_size.height,
+                &pixels,
+            )?,
             timing: FrameTiming::default(),
         })
     }

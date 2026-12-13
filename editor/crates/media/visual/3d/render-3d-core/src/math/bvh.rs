@@ -1,17 +1,9 @@
-use crate::ObjRenderSession;
+use crate::{ObjRenderSession, obj::SoftwareBvhNode};
 use panko::{Mat4, Vec3};
 
 use super::point3;
 
 const LEAF_TRIANGLES: usize = 4;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct SoftwareBvhNode {
-    pub minimum: [f32; 4],
-    pub maximum: [f32; 4],
-    pub range: [u32; 4],
-}
 
 pub struct SoftwareBvh {
     pub nodes: Vec<SoftwareBvhNode>,

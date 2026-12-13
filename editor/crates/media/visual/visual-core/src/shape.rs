@@ -79,7 +79,8 @@ pub struct RasterKey {
 impl GeneratedVisual for PreparedShape {
     fn supports_local_raster(&self) -> bool {
         let s = &self.shape;
-        s.shadow_color.a == 0 || !generated::has_shadow(s.shadow_offset, s.shadow_width, s.shadow_blur)
+        s.shadow_color.a == 0
+            || !generated::has_shadow(s.shadow_offset, s.shadow_width, s.shadow_blur)
     }
 
     fn cache_key(&self) -> Option<CanvasContentKey> {
@@ -129,7 +130,8 @@ impl GeneratedVisual for PreparedShape {
 impl generated::VectorDrawing for PreparedShape {
     fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
         let mut work = 1_048_576;
-        let path = draw::shake(&geometry::path(&self.shape), &effects::shaky_paths(operations), &mut work)?;
+        let base_path = geometry::path(&self.shape);
+        let path = draw::shake(&base_path, &effects::shaky_paths(operations), &mut work)?;
         generated::draw_ika_operations(canvas, operations, &mut || {
             canvas.save();
             canvas.translate(self.content_offset);
@@ -155,10 +157,8 @@ impl generated::VectorDrawing for PreparedShape {
 impl PreparedShape {
     pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
         let s = &self.shape;
-        let mut path = panko_geometry::morph_path(
-            &geometry::path(s),
-            panko_geometry::MorphFillType::Winding,
-        );
+        let mut path =
+            panko_geometry::morph_path(&geometry::path(s), panko_geometry::MorphFillType::Winding);
         for point in path
             .contours
             .iter_mut()
@@ -178,7 +178,10 @@ impl PreparedShape {
         }
         appearance.push(MorphPaintLayer::fill(s.fill.into()));
         if s.outline_width > 0.0 {
-            appearance.push(MorphPaintLayer::stroke(s.outline_color.into(), s.outline_width));
+            appearance.push(MorphPaintLayer::stroke(
+                s.outline_color.into(),
+                s.outline_width,
+            ));
         }
         Some(crate::vector_morph::MorphScene {
             objects: vec![crate::vector_morph::MorphObject { path, appearance }],
@@ -280,7 +283,11 @@ fn draw_transition(
                 } else {
                     0. ..visible
                 };
-                canvas.stroke(&draw::trim(path, range, tolerance)?, trace.into(), line(width));
+                canvas.stroke(
+                    &draw::trim(path, range, tolerance)?,
+                    trace.into(),
+                    line(width),
+                );
             } else {
                 let style = (progress * 2. - 1.).clamp(0., 1.);
                 draw_shadow(canvas, shape, path, style);
@@ -297,7 +304,12 @@ fn draw_transition(
             }
         }
         Create => {
-            draw_shape(canvas, shape, &draw::trim(path, 0. ..progress, tolerance)?, 1.);
+            draw_shape(
+                canvas,
+                shape,
+                &draw::trim(path, 0. ..progress, tolerance)?,
+                1.,
+            );
         }
         _ => {
             let applied = effects::EffectPath {
@@ -308,7 +320,11 @@ fn draw_transition(
                 trace_width: fallback_width,
                 draw_finished_facet: true,
             }
-            .draw(canvas, |path, opacity| draw_shape(canvas, shape, path, opacity), work)?;
+            .draw(
+                canvas,
+                |path, opacity| draw_shape(canvas, shape, path, opacity),
+                work,
+            )?;
             if !applied {
                 draw_shape(canvas, shape, path, 1.);
             }

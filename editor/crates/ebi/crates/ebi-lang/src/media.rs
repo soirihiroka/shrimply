@@ -68,9 +68,18 @@ pub(crate) fn resource(path: &str, asset: Arc<media::Asset>) -> Result<Value, St
     );
     let [width, height] = math::media::intrinsic_size([asset.width, asset.height])?;
     native::make_element_with_geometry(
-        if asset.kind == media::Kind::Video { "Video" } else { "Image" },
+        if asset.kind == media::Kind::Video {
+            "Video"
+        } else {
+            "Image"
+        },
         &args,
-        Geometry::Media { asset, width, height, fit: Default::default() },
+        Geometry::Media {
+            asset,
+            width,
+            height,
+            fit: Default::default(),
+        },
         path,
         &[],
         Span::default(),
@@ -132,7 +141,12 @@ fn sized_element(
     native::make_element_with_geometry(
         name,
         args,
-        Geometry::Media { asset, width, height, fit },
+        Geometry::Media {
+            asset,
+            width,
+            height,
+            fit,
+        },
         context.module,
         context.identity,
         context.span,

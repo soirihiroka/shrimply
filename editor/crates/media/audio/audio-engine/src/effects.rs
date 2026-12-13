@@ -1,8 +1,8 @@
+pub(crate) use shrimply_audio_modifiers::dsp::db_gain;
 use shrimply_audio_modifiers::{
     AudioModifierEffect as Eff, BuiltinDspState, DenoiseEngine, PitchModifier, PitchQuality,
     dsp::{apply_stereo_gains, for_each_frame, lerp},
 };
-pub(crate) use shrimply_audio_modifiers::dsp::db_gain;
 use shrimply_project_document::project::{AudioItem, Time};
 use shrimply_rubberband::{BLOCK_SIZE as PITCH_BLOCK_SIZE, LiveShifter, Shift, Window};
 
@@ -17,7 +17,7 @@ pub(super) struct Processor {
 }
 
 enum EffectState {
-    Builtin(BuiltinDspState),
+    Builtin(Box<BuiltinDspState>),
     Rnnoise(Box<RnnoiseState>),
     DeepFilterNet(Box<DeepFilterNetState>),
     Pitch(Box<PitchState>),
@@ -36,7 +36,7 @@ impl Processor {
         let mut states = Vec::with_capacity(item.modifiers.len());
         for modifier in &item.modifiers {
             if !modifier.enabled {
-                states.push(EffectState::Builtin(BuiltinDspState::Stateless));
+                states.push(EffectState::Builtin(Box::new(BuiltinDspState::stateless())));
                 continue;
             }
             states.push(match &modifier.effect {
@@ -53,7 +53,7 @@ impl Processor {
                     )),
                 },
                 Eff::Pitch(v) => EffectState::Pitch(Box::new(PitchState::new(sr, v))),
-                effect => EffectState::Builtin(BuiltinDspState::new(effect, sr)),
+                effect => EffectState::Builtin(Box::new(BuiltinDspState::new(effect, sr))),
             });
         }
         Ok(Self {

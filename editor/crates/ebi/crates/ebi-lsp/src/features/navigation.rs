@@ -2,7 +2,11 @@
 use super::*;
 use crate::stdlib;
 
-pub(crate) fn definition(workspace: &Workspace, uri: &str, position: &Value) -> Result<Value, String> {
+pub(crate) fn definition(
+    workspace: &Workspace,
+    uri: &str,
+    position: &Value,
+) -> Result<Value, String> {
     let (opened, offset) = workspace.doc_at(uri, position)?;
     let document = &opened.document;
     let Some((analysis, module)) = workspace.module(uri) else {
@@ -10,12 +14,22 @@ pub(crate) fn definition(workspace: &Workspace, uri: &str, position: &Value) -> 
     };
     let len = document.text.len();
     let syntax = opened.syntax();
-    let reference = syntax.type_references.iter().find(|r| contains(r.span, offset));
+    let reference = syntax
+        .type_references
+        .iter()
+        .find(|r| contains(r.span, offset));
     let local = |name: &str| {
-        definition_symbols(module, len, name, offset, &syntax.declarations, reference.is_some())
-            .into_iter()
-            .map(|s| location_json(uri, document, s.selection))
-            .collect::<Vec<_>>()
+        definition_symbols(
+            module,
+            len,
+            name,
+            offset,
+            &syntax.declarations,
+            reference.is_some(),
+        )
+        .into_iter()
+        .map(|s| location_json(uri, document, s.selection))
+        .collect::<Vec<_>>()
     };
     let named = |name: &str| {
         let targets = local(name);
@@ -30,14 +44,19 @@ pub(crate) fn definition(workspace: &Workspace, uri: &str, position: &Value) -> 
         }
         stdlib::location(name).into_iter().collect()
     };
-    let expression = reference.is_none().then(|| expression_at(&module.ast, offset)).flatten();
+    let expression = reference
+        .is_none()
+        .then(|| expression_at(&module.ast, offset))
+        .flatten();
     let argument = (reference.is_none() && expression.is_none())
         .then(|| call_position(analysis, module, offset))
         .flatten()
         .and_then(|call| {
             let name = call.named.as_ref()?;
             if call.value.is_none_or(|s| offset >= s.start)
-                || !syntax.highlights.iter().any(|h| h.start <= offset && offset < h.end && &document.text[h.start..h.end] == name)
+                || !syntax.highlights.iter().any(|h| {
+                    h.start <= offset && offset < h.end && &document.text[h.start..h.end] == name
+                })
             {
                 return None;
             }
@@ -61,14 +80,19 @@ pub(crate) fn definition(workspace: &Workspace, uri: &str, position: &Value) -> 
             }
         }
     } else if let Some(h) = syntax.highlights.iter().find(|h| {
-        h.start <= offset && offset < h.end && matches!(h.kind.as_ref(), "tag" | "type" | "variable" | "function")
+        h.start <= offset
+            && offset < h.end
+            && matches!(h.kind.as_ref(), "tag" | "type" | "variable" | "function")
     }) {
         named(&document.text[h.start..h.end])
     } else {
         Vec::new()
     };
     if targets.is_empty()
-        && syntax.highlights.iter().any(|h| h.start <= offset && offset < h.end && h.kind.as_ref() == "string")
+        && syntax
+            .highlights
+            .iter()
+            .any(|h| h.start <= offset && offset < h.end && h.kind.as_ref() == "string")
     {
         for statement in &module.ast.statements {
             if contains(statement.span, offset)
@@ -98,11 +122,18 @@ fn imported(
     };
     let document = Document::new(source, 0);
     if let Some(name) = member {
-        definition_symbols(imported, document.text.len(), name, document.text.len(), &[], false)
-            .into_iter()
-            .filter(|s| s.root)
-            .map(|s| location_json(&uri, &document, s.selection))
-            .collect()
+        definition_symbols(
+            imported,
+            document.text.len(),
+            name,
+            document.text.len(),
+            &[],
+            false,
+        )
+        .into_iter()
+        .filter(|s| s.root)
+        .map(|s| location_json(&uri, &document, s.selection))
+        .collect()
     } else {
         vec![location_json(&uri, &document, Span::default())]
     }
@@ -140,7 +171,9 @@ fn definition_symbols(
             .iter()
             .filter(|d| match &d.kind {
                 DeclarationKind::TypeParameter => d.name == name,
-                DeclarationKind::EnumVariant(q) => qualified.is_some_and(|(p, m)| d.name == m && q.as_ref() == p),
+                DeclarationKind::EnumVariant(q) => {
+                    qualified.is_some_and(|(p, m)| d.name == m && q.as_ref() == p)
+                }
             })
             .map(|d| {
                 let is_variant = matches!(d.kind, DeclarationKind::EnumVariant(_));
@@ -150,7 +183,11 @@ fn definition_symbols(
                     span: d.span,
                     selection: d.span,
                     scope: d.scope,
-                    kind: if is_variant { SymbolKind::EnumVariant } else { SymbolKind::TypeParameter },
+                    kind: if is_variant {
+                        SymbolKind::EnumVariant
+                    } else {
+                        SymbolKind::TypeParameter
+                    },
                     forward: true,
                     root: is_variant,
                 }
@@ -159,7 +196,13 @@ fn definition_symbols(
     let Some(symbol) = select_symbol(
         candidates.filter(|s| {
             !type_context
-                || matches!(s.kind, SymbolKind::Module | SymbolKind::Enum | SymbolKind::TypeAlias | SymbolKind::TypeParameter)
+                || matches!(
+                    s.kind,
+                    SymbolKind::Module
+                        | SymbolKind::Enum
+                        | SymbolKind::TypeAlias
+                        | SymbolKind::TypeParameter
+                )
         }),
         name,
         offset,
@@ -167,7 +210,11 @@ fn definition_symbols(
     .filter(|s| s.selection.end > s.selection.start) else {
         return Vec::new();
     };
-    if symbol.ty.as_ref().is_some_and(|ty| ty.signatures().len() > 1) {
+    if symbol
+        .ty
+        .as_ref()
+        .is_some_and(|ty| ty.signatures().len() > 1)
+    {
         symbols(module, length)
             .into_iter()
             .filter(|c| c.kind == SymbolKind::Function && c.name == name && c.scope == symbol.scope)

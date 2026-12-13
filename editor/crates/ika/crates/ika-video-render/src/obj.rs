@@ -115,7 +115,12 @@ impl Renderer {
     ) -> Result<Buffer, String> {
         self.upload_object(plan)?;
         let pixel_bytes = checked_rgba_bytes(plan.width, plan.height, "3D output")?;
-        let float_bytes = checked_pixel_bytes(plan.width, plan.height, size_of::<[f32; 4]>(), "3D float output")?;
+        let float_bytes = checked_pixel_bytes(
+            plan.width,
+            plan.height,
+            size_of::<[f32; 4]>(),
+            "3D float output",
+        )?;
         let output = self.allocate(pixel_bytes)?;
         let fallback = self.upload(&[0; size_of::<[f32; 4]>()])?;
         let empty_texture = SoftwareTexture {
@@ -138,7 +143,11 @@ impl Renderer {
                 .set_val("output", buffer.address())?
                 .set_val("count", pixels)?;
             submissions.push(unsafe {
-                self.dispatch(args, vec![background.clone(), buffer.clone()], [pixels as usize, 1, 1])
+                self.dispatch(
+                    args,
+                    vec![background.clone(), buffer.clone()],
+                    [pixels as usize, 1, 1],
+                )
             }?);
             self.float_mips(&buffer, size, submissions)?;
             (texture, buffer)
@@ -147,42 +156,56 @@ impl Renderer {
         };
         let denoising = plan.params.denoising != shrimply_scene_3d::DenoisingMethod::Off
             && plan.params.shading_model == shader::ShadingModel::Pbr;
-        let oidn = denoising && match plan.params.denoising {
-            #[cfg(target_os = "linux")]
-            shrimply_scene_3d::DenoisingMethod::Auto => {
-                shrimply_denoise_oidn::vulkan_supported(self.device_uuid())
-            }
-            #[cfg(target_os = "linux")]
-            shrimply_scene_3d::DenoisingMethod::OpenImageDenoise => true,
-            #[cfg(target_os = "android")]
-            shrimply_scene_3d::DenoisingMethod::Auto => false,
-            #[cfg(target_os = "android")]
-            shrimply_scene_3d::DenoisingMethod::OpenImageDenoise => {
-                return Err(
+        let oidn = denoising
+            && match plan.params.denoising {
+                #[cfg(target_os = "linux")]
+                shrimply_scene_3d::DenoisingMethod::Auto => {
+                    shrimply_denoise_oidn::vulkan_supported(self.device_uuid())
+                }
+                #[cfg(target_os = "linux")]
+                shrimply_scene_3d::DenoisingMethod::OpenImageDenoise => true,
+                #[cfg(target_os = "android")]
+                shrimply_scene_3d::DenoisingMethod::Auto => false,
+                #[cfg(target_os = "android")]
+                shrimply_scene_3d::DenoisingMethod::OpenImageDenoise => {
+                    return Err(
                     "Open Image Denoise is unavailable on Android Vulkan; select Auto or À-trous"
                         .into(),
                 );
-            }
-            shrimply_scene_3d::DenoisingMethod::Atrous
-            | shrimply_scene_3d::DenoisingMethod::Off => false,
-            _ => {
-                return Err(
+                }
+                shrimply_scene_3d::DenoisingMethod::Atrous
+                | shrimply_scene_3d::DenoisingMethod::Off => false,
+                _ => {
+                    return Err(
                     "Selected denoiser is unavailable on this Vulkan device; select Auto or À-trous"
                         .into(),
                 );
-            }
-        };
+                }
+            };
         let region_outline = plan.params.toon_outline_mode != shader::OutlineMode::Off
             && plan.params.toon_outline_method == shader::OutlineMethod::RegionBoundary;
-        let guide = if region_outline { self.allocate(float_bytes)? } else { fallback.clone() };
+        let guide = if region_outline {
+            self.allocate(float_bytes)?
+        } else {
+            fallback.clone()
+        };
         let distance = if region_outline {
-            self.allocate(checked_pixel_bytes(plan.width, plan.height, size_of::<[f32; 2]>(), "3D outline")?)?
+            self.allocate(checked_pixel_bytes(
+                plan.width,
+                plan.height,
+                size_of::<[f32; 2]>(),
+                "3D outline",
+            )?)?
         } else {
             fallback.clone()
         };
         let mut uniforms = plan.uniforms;
         let denoise_buffer = || {
-            if denoising { self.buffer(float_bytes, false, oidn) } else { Ok(fallback.clone()) }
+            if denoising {
+                self.buffer(float_bytes, false, oidn)
+            } else {
+                Ok(fallback.clone())
+            }
         };
         let (beauty, denoise_background, alpha, depth_normal, filtered, filtered_background) = (
             denoise_buffer()?,
@@ -192,7 +215,11 @@ impl Renderer {
             denoise_buffer()?,
             denoise_buffer()?,
         );
-        let albedo = if oidn { denoise_buffer()? } else { fallback.clone() };
+        let albedo = if oidn {
+            denoise_buffer()?
+        } else {
+            fallback.clone()
+        };
         uniforms.pbr.denoising = u32::from(denoising);
         uniforms.transmission_background[1] = u32::from(background.is_some()) as f32;
         let scene = self.upload(&pack_scene_uniforms(&uniforms))?;
@@ -273,8 +300,17 @@ impl Renderer {
                 .any(|m| m.flags[3] != 0 && m.pbr.transmission > 0.0);
         let specialization = plan.params.shading_model as u32
             | if transport { TRANSPORT } else { 0 }
-            | if plan.params.grounds.is_empty() { 0 } else { GROUNDS }
-            | if plan.params.grounds.iter().any(|g| g.reflection > 0.0 && g.opacity > 0.0) {
+            | if plan.params.grounds.is_empty() {
+                0
+            } else {
+                GROUNDS
+            }
+            | if plan
+                .params
+                .grounds
+                .iter()
+                .any(|g| g.reflection > 0.0 && g.opacity > 0.0)
+            {
                 GROUND_REFLECTIONS
             } else {
                 0
@@ -283,11 +319,25 @@ impl Renderer {
         if self.device.word_storage {
             self.object_wavefront(plan, data, &retained, specialization, submissions)?;
         } else {
-            self.dispatch_obj_stage("obj_compute", specialization, state.address(), retained.clone(), extent, submissions)?;
+            self.dispatch_obj_stage(
+                "obj_compute",
+                specialization,
+                state.address(),
+                retained.clone(),
+                extent,
+                submissions,
+            )?;
         }
         if region_outline {
             for name in ["obj_outline_distance_compute", "obj_outline_compute"] {
-                self.dispatch_obj_stage(name, specialization, state.address(), retained.clone(), extent, submissions)?;
+                self.dispatch_obj_stage(
+                    name,
+                    specialization,
+                    state.address(),
+                    retained.clone(),
+                    extent,
+                    submissions,
+                )?;
             }
         }
         if denoising {
@@ -295,12 +345,17 @@ impl Renderer {
             if oidn {
                 self.denoise_oidn(
                     super::oidn::Guides {
-                        colors: [(&beauty, &filtered), (&denoise_background, &filtered_background)],
+                        colors: [
+                            (&beauty, &filtered),
+                            (&denoise_background, &filtered_background),
+                        ],
                         albedo: &albedo,
                         depth_normal: &depth_normal,
                         size: (plan.width, plan.height),
                         quality: match plan.params.render_quality {
-                            shader::RenderQuality::Interactive => shrimply_denoise_oidn::Quality::Interactive,
+                            shader::RenderQuality::Interactive => {
+                                shrimply_denoise_oidn::Quality::Interactive
+                            }
                             shader::RenderQuality::Final => shrimply_denoise_oidn::Quality::Final,
                         },
                     },
@@ -308,11 +363,27 @@ impl Renderer {
                 )?;
             }
             if !oidn {
-                for (input, output) in [(&beauty, &filtered), (&denoise_background, &filtered_background)] {
-                    self.denoise_atrous(input, output, &depth_normal, (plan.width, plan.height), submissions)?;
+                for (input, output) in [
+                    (&beauty, &filtered),
+                    (&denoise_background, &filtered_background),
+                ] {
+                    self.denoise_atrous(
+                        input,
+                        output,
+                        &depth_normal,
+                        (plan.width, plan.height),
+                        submissions,
+                    )?;
                 }
             }
-            self.dispatch_obj_stage("obj_denoise_composite_compute", specialization, state.address(), retained, extent, submissions)?;
+            self.dispatch_obj_stage(
+                "obj_denoise_composite_compute",
+                specialization,
+                state.address(),
+                retained,
+                extent,
+                submissions,
+            )?;
         }
         Ok(output)
     }
@@ -326,7 +397,11 @@ impl Renderer {
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
         let budget = &plan.uniforms.sampling;
-        let transport_steps = if options & TRANSPORT != 0 { budget.transport_bounces as u32 + 1 } else { 1 };
+        let transport_steps = if options & TRANSPORT != 0 {
+            budget.transport_bounces as u32 + 1
+        } else {
+            1
+        };
         let bytes_per_ray = TRANSPORT_BYTES
             .checked_add(SAMPLE_BYTES)
             .and_then(|v| v.checked_add(ACCUMULATION_BYTES))
@@ -349,9 +424,15 @@ impl Renderer {
         resources.extend([transport, sample, accumulation]);
         let mut cycle = vec!["obj_surface_prepare_compute"];
         if plan.params.shading_model != shader::ShadingModel::Depth {
-            cycle.extend(["obj_surface_direct_compute", "obj_surface_environment_compute"]);
+            cycle.extend([
+                "obj_surface_direct_compute",
+                "obj_surface_environment_compute",
+            ]);
             if plan.params.shading_model == shader::ShadingModel::Pbr && options & TRANSPORT != 0 {
-                cycle.extend(["obj_surface_reservoir_compute", "obj_surface_visibility_compute"]);
+                cycle.extend([
+                    "obj_surface_reservoir_compute",
+                    "obj_surface_visibility_compute",
+                ]);
             }
             if plan.params.shading_model == shader::ShadingModel::Toon {
                 cycle.push("obj_surface_toon_finish_compute");
@@ -359,7 +440,10 @@ impl Renderer {
         }
         cycle.push("obj_surface_finish_compute");
         if options & TRANSPORT != 0 {
-            cycle.extend(["obj_transport_scatter_compute", "obj_transport_trace_compute"]);
+            cycle.extend([
+                "obj_transport_scatter_compute",
+                "obj_transport_trace_compute",
+            ]);
             if options & GROUNDS != 0 {
                 cycle.extend([
                     "obj_ground_prepare_compute",
@@ -372,7 +456,10 @@ impl Renderer {
             }
             cycle.extend(["obj_transport_miss_compute", "obj_transport_unwind_compute"]);
         } else {
-            cycle.extend(["obj_transport_scatter_compute", "obj_transport_unwind_compute"]);
+            cycle.extend([
+                "obj_transport_scatter_compute",
+                "obj_transport_unwind_compute",
+            ]);
         }
         let mut schedule = vec!["obj_sample_init_compute"];
         for _ in 0..budget.maximum_samples {
@@ -415,16 +502,20 @@ impl Renderer {
                         Ok(args)
                     })
                     .collect::<Result<Vec<_>, String>>()?;
-                let stages = schedule
-                    .iter()
-                    .map(|name| &arguments[names.binary_search(name).expect("prepared object stage")]);
+                let stages = schedule.iter().map(|name| {
+                    &arguments[names.binary_search(name).expect("prepared object stage")]
+                });
                 let mut retained = resources.clone();
                 retained.push(state);
                 submissions.push(unsafe {
                     self.dispatch_batch(
                         stages,
                         retained,
-                        [data.wavefront_extent[0] as usize, data.wavefront_extent[1] as usize, 1],
+                        [
+                            data.wavefront_extent[0] as usize,
+                            data.wavefront_extent[1] as usize,
+                            1,
+                        ],
                     )
                 }?);
             }
@@ -433,12 +524,20 @@ impl Renderer {
     }
 
     fn upload_object(&mut self, plan: &PreparedFrame) -> Result<(), String> {
-        if self.object.as_ref().is_some_and(|u| &u.identity == plan.session.identity()) {
+        if self
+            .object
+            .as_ref()
+            .is_some_and(|u| &u.identity == plan.session.identity())
+        {
             return Ok(());
         }
         let session = &plan.session;
         let bvh = shrimply_render_3d_core::software_bvh(session)?;
-        let materials: Vec<_> = session.materials().iter().map(ComputeMaterial::from).collect();
+        let materials: Vec<_> = session
+            .materials()
+            .iter()
+            .map(ComputeMaterial::from)
+            .collect();
         let colors: Vec<_> = session.colors().iter().map(|c| c.to_array()).collect();
         let atlas = session.texture_atlas();
         let pixels: Vec<_> = atlas
@@ -446,7 +545,8 @@ impl Renderer {
             .iter()
             .map(|c| c.to_array().map(|ch| f32::from(ch) / 255.0))
             .collect();
-        let (material_texture, texture) = self.float_texture((atlas.width, atlas.height), Some(&pixels))?;
+        let (material_texture, texture) =
+            self.float_texture((atlas.width, atlas.height), Some(&pixels))?;
         let mut submissions = Vec::new();
         self.float_mips(&texture, (atlas.width, atlas.height), &mut submissions)?;
         if let Some(last) = submissions.last() {
@@ -482,7 +582,11 @@ impl Renderer {
             return Ok((empty, fallback.clone()));
         };
         identity.verify_current()?;
-        if !self.object_environment.as_ref().is_some_and(|e| &e.identity == identity) {
+        if !self
+            .object_environment
+            .as_ref()
+            .is_some_and(|e| &e.identity == identity)
+        {
             let decoded = shrimply_render_3d_core::load_environment(identity.path())
                 .map_err(|e| e.to_string())?;
             identity.verify_current()?;
@@ -496,7 +600,10 @@ impl Renderer {
                 buffer,
             });
         }
-        let env = self.object_environment.as_ref().expect("uploaded 3D environment");
+        let env = self
+            .object_environment
+            .as_ref()
+            .expect("uploaded 3D environment");
         Ok((env.texture, env.buffer.clone()))
     }
 
@@ -512,7 +619,11 @@ impl Renderer {
         let (mut count, mut levels) = (0_usize, 0);
         loop {
             count = count
-                .checked_add((width as usize).checked_mul(height as usize).ok_or("3D mip size overflow")?)
+                .checked_add(
+                    (width as usize)
+                        .checked_mul(height as usize)
+                        .ok_or("3D mip size overflow")?,
+                )
                 .ok_or("3D texture size overflow")?;
             levels += 1;
             if width == 1 && height == 1 {
@@ -521,7 +632,9 @@ impl Renderer {
             width = (width / 2).max(1);
             height = (height / 2).max(1);
         }
-        let length = count.checked_mul(size_of::<[f32; 4]>()).ok_or("3D texture size overflow")?;
+        let length = count
+            .checked_mul(size_of::<[f32; 4]>())
+            .ok_or("3D texture size overflow")?;
         let buffer = if let Some(pixels) = pixels {
             if (size.0 as usize).checked_mul(size.1 as usize) != Some(pixels.len()) {
                 return Err("3D texture pixels do not match its dimensions".into());
@@ -563,7 +676,11 @@ impl Renderer {
                 .set_val("output_width", out_w)?
                 .set_val("output_height", out_h)?;
             submissions.push(unsafe {
-                self.dispatch(args, vec![buffer.clone()], [out_w as usize * out_h as usize, 1, 1])
+                self.dispatch(
+                    args,
+                    vec![buffer.clone()],
+                    [out_w as usize * out_h as usize, 1, 1],
+                )
             }?);
             (offset, width, height) = (next, out_w, out_h);
         }

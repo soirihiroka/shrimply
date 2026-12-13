@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Display,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -14,8 +15,7 @@ use shrimply_project_protocol::{
     LEGACY_CHECKPOINT_FIELD, LivePlaybackClaim, LivePlaybackOwner, ProjectSummary, ProjectVersion,
     PublishRequest, SyncResponse, blob_digest, valid_digest,
 };
-use shrimply_rpc::decode;
-use shrimply_rpc::project as rpc;
+use shrimply_rpc::{decode, project as rpc};
 use uuid::Uuid;
 
 use crate::{
@@ -24,6 +24,9 @@ use crate::{
 };
 
 const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
+const PRESENCE_TTL: Duration = Duration::from_secs(5);
+const HTTP_CAPTURE_LEASE_SECONDS: i64 = 90;
+
 pub(super) type Document = BTreeMap<String, Value>;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -44,9 +47,6 @@ struct PlayingLiveClip {
     started: Instant,
 }
 
-const PRESENCE_TTL: Duration = Duration::from_secs(5);
-const HTTP_CAPTURE_LEASE_SECONDS: i64 = 90;
-
 #[derive(Debug)]
 pub(super) enum Failure {
     BadRequest(String),
@@ -55,10 +55,28 @@ pub(super) enum Failure {
     Missing,
 }
 
-impl From<rusqlite::Error> for Failure {
-    fn from(error: rusqlite::Error) -> Self {
+impl Failure {
+    pub(super) fn storage(error: impl Display) -> Self {
         Self::Storage(error.to_string())
     }
+
+    pub(super) fn bad_request(error: impl Display) -> Self {
+        Self::BadRequest(error.to_string())
+    }
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::storage(error)
+    }
+}
+
+pub(super) fn has_project_column(db: &Connection, column: &str) -> Result<bool, Failure> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name = ?1)",
+        [column],
+        |row| row.get(0),
+    )?)
 }
 
 struct Session {
@@ -99,23 +117,22 @@ impl Session {
                     "presence name must be between 1 and 128 bytes".into(),
                 ));
             }
-            let id = presence.id;
             if !["playing", "scrubbing"]
                 .into_iter()
-                .any(|activity| presence.state.get(activity) == Some(&Value::Bool(true)))
+                .any(|k| presence.state.get(k) == Some(&Value::Bool(true)))
             {
                 presence.playing_live.clear();
             }
-            let previous = self.participants.get(&id).map(|(_, presence)| presence);
+            let previous = self.participants.get(&presence.id).map(|(_, p)| p);
             for claim in &mut presence.playing_live {
                 claim.started = previous
-                    .and_then(|previous| {
-                        previous.playing_live.iter().find(|prior| {
-                            prior.clip.item_id == claim.clip.item_id
-                                && prior.clip.sequence_path == claim.clip.sequence_path
+                    .and_then(|prev| {
+                        prev.playing_live.iter().find(|p| {
+                            p.clip.item_id == claim.clip.item_id
+                                && p.clip.sequence_path == claim.clip.sequence_path
                         })
                     })
-                    .map_or(now, |prior| prior.started);
+                    .map_or(now, |p| p.started);
             }
             joined |= self
                 .participants
@@ -163,8 +180,7 @@ impl PreparedDocument {
         previous: Option<(Reader<'_>, &Document, Digest)>,
     ) -> Result<Self, Failure> {
         let document = read_document(payload)?;
-        let typed: Project =
-            decode(payload).map_err(|error| Failure::BadRequest(error.to_string()))?;
+        let typed: Project = decode(payload).map_err(Failure::bad_request)?;
         typed.validate_text_files().map_err(Failure::BadRequest)?;
         typed.validate_asset_files().map_err(Failure::BadRequest)?;
         let media = document_media(&typed)?;
@@ -249,20 +265,12 @@ impl Store {
                  PRIMARY KEY (project, url)
              ) WITHOUT ROWID;",
         )?;
-        if !connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name = 'opened_at')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )? {
+        if !has_project_column(&connection, "opened_at")? {
             connection.execute("ALTER TABLE projects ADD COLUMN opened_at INTEGER", [])?;
         }
-        if !connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name = 'name')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )? {
-            let transaction = connection.transaction()?;
-            transaction.execute(
+        if !has_project_column(&connection, "name")? {
+            let tx = connection.transaction()?;
+            tx.execute(
                 "ALTER TABLE projects ADD COLUMN name TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
@@ -271,32 +279,27 @@ impl Store {
                 struct Name {
                     name: String,
                 }
-
-                let mut statement = transaction.prepare("SELECT id, document FROM projects")?;
-                statement
-                    .query_map([], |row| {
-                        let document: Vec<u8> = row.get(1)?;
-                        let name = if let Some(payload) = document.strip_prefix(LEGACY_HEADER) {
-                            rmp_serde::from_slice::<Name>(payload).ok()
-                        } else if document.starts_with(b"{") {
-                            serde_json::from_slice::<Name>(&document).ok()
-                        } else {
-                            decode::<Name>(&document).ok()
-                        };
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            name.map_or(String::new(), |name| name.name),
-                        ))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?
+                let mut stmt = tx.prepare("SELECT id, document FROM projects")?;
+                stmt.query_map([], |row| {
+                    let doc: Vec<u8> = row.get(1)?;
+                    let name = if let Some(payload) = doc.strip_prefix(LEGACY_HEADER) {
+                        rmp_serde::from_slice::<Name>(payload).ok()
+                    } else if doc.starts_with(b"{") {
+                        serde_json::from_slice::<Name>(&doc).ok()
+                    } else {
+                        decode::<Name>(&doc).ok()
+                    };
+                    Ok((row.get::<_, String>(0)?, name.map_or(String::new(), |n| n.name)))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
             };
             for (id, name) in names {
-                transaction.execute(
+                tx.execute(
                     "UPDATE projects SET name = ?1 WHERE id = ?2",
                     params![name, id],
                 )?;
             }
-            transaction.commit()?;
+            tx.commit()?;
         }
         history::migrate(&mut connection)?;
         Ok(Self {
@@ -308,7 +311,6 @@ impl Store {
 
     pub(super) fn signing_key(&self) -> Result<ring::hmac::Key, Failure> {
         use ring::rand::{SecureRandom, SystemRandom};
-
         let mut key = [0; 32];
         SystemRandom::new()
             .fill(&mut key)
@@ -326,20 +328,16 @@ impl Store {
     }
 
     pub(super) fn list(&self) -> Result<Vec<ProjectSummary>, Failure> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT id, name, opened_at FROM projects ORDER BY opened_at DESC, name COLLATE NOCASE, id")?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get(2)?,
-            ))
+        let mut stmt = self.connection.prepare(
+            "SELECT id, name, opened_at FROM projects ORDER BY opened_at DESC, name COLLATE NOCASE, id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get(2)?))
         })?;
         rows.map(|row| {
             let (id, name, opened_at) = row?;
             Ok(ProjectSummary {
-                id: Uuid::parse_str(&id).map_err(|error| Failure::Storage(error.to_string()))?,
+                id: Uuid::parse_str(&id).map_err(Failure::storage)?,
                 name: if name.trim().is_empty() { id } else { name },
                 opened_at,
             })
@@ -357,7 +355,6 @@ impl Store {
                 "upload media after creating the project".into(),
             ));
         }
-        let key = id.to_string();
         let PreparedDocument {
             document,
             root,
@@ -367,18 +364,19 @@ impl Store {
         else {
             return Err(Failure::BadRequest("new projects need a document".into()));
         };
-        let transaction = self.connection.transaction()?;
-        let created = transaction.execute(
+        let key = id.to_string();
+        let tx = self.connection.transaction()?;
+        let created = tx.execute(
             "INSERT INTO projects (id, revision, name, opened_at) VALUES (?1, 0, ?2, unixepoch()) ON CONFLICT(id) DO NOTHING",
             params![key, project_name(&document)],
         )?;
         if created == 0 {
-            transaction.rollback()?;
+            tx.rollback()?;
             return Err(Failure::Conflict(self.session(id)?.revision));
         }
-        objects.write(&transaction, &key)?;
-        history::record(&transaction, &key, 0, root, "Create project")?;
-        transaction.commit()?;
+        objects.write(&tx, &key)?;
+        history::record(&tx, &key, 0, root, "Create project")?;
+        tx.commit()?;
         let session = Session::new(0, document, root);
         let version = session.version();
         self.sessions.insert(id, session);
@@ -390,19 +388,12 @@ impl Store {
     }
 
     pub(super) fn get(&mut self, id: Uuid) -> Result<ProjectVersion<Document>, Failure> {
-        let version = self.document(id)?;
+        let version = self.session(id)?.version();
         self.record_access(id)?;
         Ok(version)
     }
 
-    pub(super) fn document(&mut self, id: Uuid) -> Result<ProjectVersion<Document>, Failure> {
-        Ok(self.session(id)?.version())
-    }
-
-    pub(super) fn publication_base(
-        &mut self,
-        id: Uuid,
-    ) -> Result<(Arc<Document>, Digest), Failure> {
+    pub(super) fn publication_base(&mut self, id: Uuid) -> Result<(Arc<Document>, Digest), Failure> {
         let session = self.session(id)?;
         Ok((session.document.clone(), session.root))
     }
@@ -417,9 +408,9 @@ impl Store {
 
     pub(super) fn delete(&mut self, id: Uuid) -> Result<(), Failure> {
         let key = id.to_string();
-        let transaction = self.connection.transaction()?;
+        let tx = self.connection.transaction()?;
         let unreferenced = {
-            let mut query = transaction.prepare(
+            let mut query = tx.prepare(
                 "SELECT digest FROM project_media AS current WHERE project = ?1 AND NOT EXISTS (
                     SELECT 1 FROM project_media WHERE digest = current.digest AND project <> ?1
                 )",
@@ -428,12 +419,12 @@ impl Store {
                 .query_map([&key], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
         };
-        transaction.execute("DELETE FROM operation_receipts WHERE project = ?1", [&key])?;
-        transaction.execute("DELETE FROM projects WHERE id = ?1", [&key])?;
+        tx.execute("DELETE FROM operation_receipts WHERE project = ?1", [&key])?;
+        tx.execute("DELETE FROM projects WHERE id = ?1", [&key])?;
         for digest in &unreferenced {
-            transaction.execute("DELETE FROM blobs WHERE digest = ?1", [digest])?;
+            tx.execute("DELETE FROM blobs WHERE digest = ?1", [digest])?;
         }
-        transaction.commit()?;
+        tx.commit()?;
         self.sessions.remove(&id);
         for digest in unreferenced {
             if let Err(error) = self.blobs.remove_blob(&digest) {
@@ -475,12 +466,15 @@ impl Store {
 
     pub(super) fn media(&self, project: Uuid, digest: &str) -> Result<rpc::Blob, Failure> {
         validate_digest(digest)?;
-        self.connection.query_row(
-            "SELECT blob.digest, blob.length, blob.original_filename, blob.display_name
-             FROM project_media JOIN blobs AS blob USING (digest) WHERE project = ?1 AND digest = ?2",
-            params![project.to_string(), digest],
-            |row| blob_fields(row, 0),
-        ).optional()?.ok_or(Failure::Missing)
+        self.connection
+            .query_row(
+                "SELECT blob.digest, blob.length, blob.original_filename, blob.display_name
+                 FROM project_media JOIN blobs AS blob USING (digest) WHERE project = ?1 AND digest = ?2",
+                params![project.to_string(), digest],
+                |row| blob_fields(row, 0),
+            )
+            .optional()?
+            .ok_or(Failure::Missing)
     }
 
     pub(super) fn completed_upload(
@@ -506,20 +500,20 @@ impl Store {
         filename: Option<&str>,
     ) -> Result<(), Failure> {
         let display_name = filename
-            .and_then(|name| Path::new(name).file_stem())
-            .and_then(|name| name.to_str())
+            .and_then(|n| Path::new(n).file_stem())
+            .and_then(|n| n.to_str())
             .unwrap_or(digest);
-        let transaction = self.connection.unchecked_transaction()?;
-        transaction.execute(
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO blobs (digest, length, original_filename, display_name) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(digest) DO NOTHING",
             params![digest, history::sql_revision(length)?, filename, display_name],
         )?;
-        transaction.execute(
+        tx.execute(
             "INSERT INTO project_media VALUES (?1, ?2) ON CONFLICT(project, digest) DO NOTHING",
             params![project.to_string(), digest],
         )?;
-        transaction.commit()?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -531,11 +525,7 @@ impl Store {
         )?)
     }
 
-    pub(super) fn record_blob_metadata(
-        &self,
-        digest: &str,
-        metadata: &[u8],
-    ) -> Result<(), Failure> {
+    pub(super) fn record_blob_metadata(&self, digest: &str, metadata: &[u8]) -> Result<(), Failure> {
         self.connection.execute(
             "UPDATE blobs SET metadata = ?2 WHERE digest = ?1 AND metadata IS NULL",
             params![digest, metadata],
@@ -639,14 +629,15 @@ impl Store {
     }
 
     fn http_blob(&self, project: Uuid, url: &str) -> Result<Option<rpc::Blob>, Failure> {
-        let digest: Option<String> = self.connection.query_row(
-            "SELECT digest FROM project_http_assets WHERE project = ?1 AND url = ?2 AND digest IS NOT NULL",
-            params![project.to_string(), url],
-            |row| row.get(0),
-        ).optional()?;
-        digest
-            .map(|digest| self.media(project, &digest))
-            .transpose()
+        let digest: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT digest FROM project_http_assets WHERE project = ?1 AND url = ?2 AND digest IS NOT NULL",
+                params![project.to_string(), url],
+                |row| row.get(0),
+            )
+            .optional()?;
+        digest.map(|d| self.media(project, &d)).transpose()
     }
 
     pub(super) fn sync(
@@ -662,7 +653,7 @@ impl Store {
             participants: session
                 .participants
                 .values()
-                .map(|(_, presence)| presence.clone())
+                .map(|(_, p)| p.clone())
                 .collect(),
             server_version: None,
             mesh_devices: Vec::new(),
@@ -677,17 +668,20 @@ impl Store {
     }
 
     fn operation(&self, id: Uuid, operation: Uuid) -> Result<Option<(u64, Vec<u8>)>, Failure> {
-        let row = self.connection.query_row(
-            "SELECT revision, request FROM operation_receipts WHERE project = ?1 AND operation = ?2",
-            params![id.to_string(), operation.to_string()],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
-        ).optional()?;
-        row.map(|(revision, digest)| Ok((from_disk_revision(revision)?, digest)))
+        let row = self
+            .connection
+            .query_row(
+                "SELECT revision, request FROM operation_receipts WHERE project = ?1 AND operation = ?2",
+                params![id.to_string(), operation.to_string()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()?;
+        row.map(|(rev, digest)| Ok((from_disk_revision(rev)?, digest)))
             .transpose()
     }
 
     pub(super) fn receipt(&self, id: Uuid, operation: Uuid) -> Result<Option<u64>, Failure> {
-        Ok(self.operation(id, operation)?.map(|(revision, _)| revision))
+        Ok(self.operation(id, operation)?.map(|(rev, _)| rev))
     }
 
     pub(super) fn publish(
@@ -699,7 +693,6 @@ impl Store {
             return Err(Failure::BadRequest("invalid operation digest".into()));
         }
         if let Some((revision, recorded)) = self.operation(id, request.operation_id)? {
-            // Older databases stored the legacy command JSON in this column.
             if !recorded.starts_with(b"{") && recorded != request.operation_digest.as_bytes() {
                 return Err(Failure::BadRequest(
                     "operation ID was used for a different edit".into(),
@@ -718,8 +711,7 @@ impl Store {
         {
             return Err(Failure::Conflict(current_revision));
         }
-        let media = request.media.iter().chain(request.project.media.iter());
-        for digest in media {
+        for digest in request.media.iter().chain(request.project.media.iter()) {
             match self.media(id, digest) {
                 Ok(blob) if self.blobs.has_blob(digest, blob.length)? => {}
                 Ok(_) | Err(Failure::Missing) => {
@@ -737,10 +729,9 @@ impl Store {
             ..
         } = request.project;
         let key = id.to_string();
-        let operation = request.operation_id.to_string();
         let previous_revision = i64::try_from(current_revision)
             .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
-        let transaction = self.connection.transaction()?;
+        let tx = self.connection.transaction()?;
         let revision = if root == session.root {
             previous_revision
         } else {
@@ -748,31 +739,31 @@ impl Store {
                 .checked_add(1)
                 .ok_or_else(|| Failure::Storage("project revision exhausted".into()))?
         };
-        let changed = transaction.execute(
+        let changed = tx.execute(
             "UPDATE projects SET revision = ?1, name = ?2 WHERE id = ?3 AND revision = ?4",
             params![revision, project_name(&document), key, previous_revision],
         )?;
         if changed != 1 {
-            transaction.rollback()?;
+            tx.rollback()?;
             self.sessions.remove(&id);
             return Err(Failure::Conflict(self.session(id)?.revision));
         }
         if revision != previous_revision {
             if let Some(objects) = objects {
-                objects.write(&transaction, &key)?;
+                objects.write(&tx, &key)?;
             }
-            history::record(&transaction, &key, revision, root, &request.label)?;
+            history::record(&tx, &key, revision, root, &request.label)?;
         }
-        transaction.execute(
+        tx.execute(
             "INSERT INTO operation_receipts VALUES (?1, ?2, ?3, ?4)",
             params![
                 key,
-                operation,
+                request.operation_id.to_string(),
                 request.operation_digest.as_bytes(),
                 revision
             ],
         )?;
-        transaction.commit()?;
+        tx.commit()?;
         let revision = from_disk_revision(revision)?;
         if revision != current_revision {
             let session = self.sessions.get_mut(&id).expect("session was opened");
@@ -788,7 +779,7 @@ impl Store {
         id: Uuid,
         revision: u64,
         name: &str,
-    ) -> Result<shrimply_rpc::project::RevisionInfo, Failure> {
+    ) -> Result<rpc::RevisionInfo, Failure> {
         history::name(&self.connection, &id.to_string(), revision, name)
     }
 
@@ -797,16 +788,15 @@ impl Store {
         match self.sessions.entry(id) {
             Entry::Occupied(entry) => Ok(entry.into_mut()),
             Entry::Vacant(entry) => {
-                let revision = self
+                let key = id.to_string();
+                let revision: i64 = self
                     .connection
-                    .query_row(
-                        "SELECT revision FROM projects WHERE id = ?1",
-                        [id.to_string()],
-                        |row| row.get::<_, i64>(0),
-                    )
+                    .query_row("SELECT revision FROM projects WHERE id = ?1", [&key], |row| {
+                        row.get(0)
+                    })
                     .optional()?
                     .ok_or(Failure::Missing)?;
-                let (project, root) = history::load(&self.connection, &id.to_string(), revision)?;
+                let (project, root) = history::load(&self.connection, &key, revision)?;
                 Ok(entry.insert(Session::new(from_disk_revision(revision)?, project, root)))
             }
         }
@@ -849,20 +839,17 @@ fn typed_document(document: &Document) -> Result<Project, Failure> {
         let Value::String(legacy) = legacy else {
             return Err(Failure::BadRequest("invalid legacy checkpoint".into()));
         };
-        let bytes = STANDARD
-            .decode(legacy)
-            .map_err(|error| Failure::BadRequest(error.to_string()))?;
+        let bytes = STANDARD.decode(legacy).map_err(Failure::bad_request)?;
         return decode_shrimp(&bytes).map_err(Failure::BadRequest);
     }
     let fields = serde::de::value::MapDeserializer::<_, serde_value::DeserializerError>::new(
         document.clone().into_iter(),
     );
-    Project::deserialize(fields).map_err(|error| Failure::BadRequest(error.to_string()))
+    Project::deserialize(fields).map_err(Failure::bad_request)
 }
 
 fn read_document(payload: &[u8]) -> Result<Document, Failure> {
-    let project: Document =
-        decode(payload).map_err(|error| Failure::BadRequest(error.to_string()))?;
+    let project: Document = decode(payload).map_err(Failure::bad_request)?;
     if project.contains_key(LEGACY_CHECKPOINT_FIELD) {
         return Err(Failure::BadRequest(
             "project document contains a reserved checkpoint field".into(),
@@ -880,48 +867,41 @@ pub(super) fn decode_document(bytes: &[u8]) -> Result<Document, Failure> {
     }
     if bytes.starts_with(b"{") {
         let legacy: BTreeMap<String, serde_json::Value> =
-            serde_json::from_slice(bytes).map_err(|error| Failure::Storage(error.to_string()))?;
+            serde_json::from_slice(bytes).map_err(Failure::storage)?;
         return legacy
             .into_iter()
-            .map(|(key, value)| legacy_value(value).map(|value| (key, value)))
+            .map(|(k, v)| legacy_value(v).map(|v| (k, v)))
             .collect();
     }
-    decode(bytes).map_err(|error| Failure::Storage(error.to_string()))
+    decode(bytes).map_err(Failure::storage)
 }
 
 fn legacy_value(value: serde_json::Value) -> Result<Value, Failure> {
     use serde_json::Value as Legacy;
-
     Ok(match value {
-        Legacy::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                Value::I64(value)
-            } else if let Some(value) = number.as_u64() {
-                Value::U64(value)
-            } else if let Some(value) = number
+        Legacy::Number(n) => {
+            if let Some(v) = n.as_i64() {
+                Value::I64(v)
+            } else if let Some(v) = n.as_u64() {
+                Value::U64(v)
+            } else if let Some(v) = n
                 .as_f64()
-                .filter(|value| serde_json::Number::from_f64(*value).as_ref() == Some(&number))
+                .filter(|v| serde_json::Number::from_f64(*v).as_ref() == Some(&n))
             {
-                Value::F64(value)
+                Value::F64(v)
             } else {
-                serde_value::to_value(number)
-                    .map_err(|error| Failure::Storage(error.to_string()))?
+                serde_value::to_value(n).map_err(Failure::storage)?
             }
         }
-        Legacy::Array(items) => Value::Seq(
-            items
-                .into_iter()
-                .map(legacy_value)
-                .collect::<Result<_, _>>()?,
-        ),
+        Legacy::Array(items) => Value::Seq(items.into_iter().map(legacy_value).collect::<Result<_, _>>()?),
         Legacy::Object(fields) => Value::Map(
             fields
                 .into_iter()
-                .map(|(key, value)| legacy_value(value).map(|value| (Value::String(key), value)))
+                .map(|(k, v)| legacy_value(v).map(|v| (Value::String(k), v)))
                 .collect::<Result<_, _>>()?,
         ),
-        Legacy::String(text) => Value::String(text),
-        Legacy::Bool(value) => Value::Bool(value),
+        Legacy::String(t) => Value::String(t),
+        Legacy::Bool(v) => Value::Bool(v),
         Legacy::Null => Value::Unit,
     })
 }

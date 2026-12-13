@@ -27,11 +27,11 @@ pub fn binary_type(op: &str, a: &Type, b: &Type) -> Result<Type, String> {
         return binary_type(op, a, inner);
     }
     if matches!(a, Type::Series(_)) || matches!(b, Type::Series(_)) {
-        let inner = |ty: &'static ()| ty;
-        let _ = inner;
-        let a = match a { Type::Series(inner) => inner.as_ref(), _ => a };
-        let b = match b { Type::Series(inner) => inner.as_ref(), _ => b };
-        return crate::dataframe::binary_type(op, a, b).map(Type::series);
+        let strip = |ty: &Type| match ty {
+            Type::Series(inner) => inner.as_ref(),
+            _ => ty,
+        };
+        return crate::dataframe::binary_type(op, strip(a), strip(b)).map(Type::series);
     }
     if matches!(op, "and" | "or") && *a == Type::Bool && *b == Type::Bool {
         return Ok(Type::Bool);
@@ -334,10 +334,7 @@ pub fn binary(op: &str, a: Value, b: Value) -> Result<Value, String> {
             let Type::List(inner, _) = ty else {
                 unreachable!("checked List result")
             };
-            let list_first = matches!(op, "/") || !matches!(scalar, Value::List(_));
-            // Wait: preserve operand order!
             map_list(list, inner, |_, value| {
-                let _ = list_first;
                 binary(op, value.clone(), scalar.clone())
             })
         }

@@ -1,10 +1,32 @@
-from fractions import Fraction
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BeforeValidator, Field, TypeAdapter, model_validator
 
-from api.media import AudioUpload
 from api.gpu import Precision
+from api.media import AudioUpload
+from api.protocol import (
+    AudioInput,
+    ErrorEvent,
+    InputPurpose,
+    NumberInput,
+    NumberValue,
+    ProtocolModel,
+    QueuedEvent,
+    Rational,
+    SelectInput,
+    SelectOption,
+    SelectValue,
+    TableColumn,
+    TableInput,
+    TableValue,
+    TextInput,
+    TextValue,
+    ToggleInput,
+    ToggleValue,
+    VisibleWhen,
+    ratio,
+    validate_model_inputs,
+)
 
 type ModelId = Literal[
     "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
@@ -16,25 +38,7 @@ type ModelId = Literal[
     "IndexTeam/IndexTTS-2.5",
 ]
 type WorkerState = Literal["stopped", "loading", "generating", "ready"]
-type InputPurpose = Literal["text", "duration", "speed_factor"]
-MODEL_IDS: tuple[ModelId, ...] = (
-    "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-    "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-    "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
-    "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
-    "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
-    "IndexTeam/IndexTTS-2",
-    "IndexTeam/IndexTTS-2.5",
-)
-
-
-class ProtocolModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class Rational(ProtocolModel):
-    numerator: int
-    denominator: int = Field(gt=0)
+MODEL_IDS: tuple[ModelId, ...] = get_args(ModelId.__value__)
 
 
 def validate_reference_audio(value):
@@ -60,145 +64,15 @@ def validate_reference_audio(value):
 type Audio = Annotated[AudioUpload, BeforeValidator(validate_reference_audio)]
 
 
-class VisibleWhen(ProtocolModel):
-    input: str = Field(min_length=1)
-    values: list[str | bool] = Field(min_length=1)
-
-
-class SelectOption(ProtocolModel):
-    value: str = Field(min_length=1)
-    label: str = Field(min_length=1)
-    purpose: InputPurpose | None = None
-
-
-class TextInput(ProtocolModel):
-    kind: Literal["text"] = "text"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
-    default: str = ""
-    required: bool = False
-    multiline: bool = False
-    max_length: int = Field(default=4096, gt=0)
-    purpose: InputPurpose | None = None
-    visible_when: VisibleWhen | None = None
-
-
-class SelectInput(ProtocolModel):
-    kind: Literal["select"] = "select"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
-    options: list[SelectOption] = Field(min_length=1)
-    default: str = Field(min_length=1)
-    visible_when: VisibleWhen | None = None
-
-    @model_validator(mode="after")
-    def validate_default(self) -> Self:
-        option_values = [option.value for option in self.options]
-        if len(option_values) != len(set(option_values)):
-            raise ValueError(f"Input {self.key} has duplicate options")
-        if self.default not in option_values:
-            raise ValueError(f"Default option {self.default!r} does not exist")
-        return self
-
-
-class AudioInput(ProtocolModel):
-    kind: Literal["audio"] = "audio"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
-    required: bool = True
-    visible_when: VisibleWhen | None = None
-
-
-class ToggleInput(ProtocolModel):
-    kind: Literal["toggle"] = "toggle"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
-    default: bool = False
-    visible_when: VisibleWhen | None = None
-
-
-class NumberInput(ProtocolModel):
-    kind: Literal["number"] = "number"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
-    default: Rational
-    minimum: Rational
-    maximum: Rational
-    step: Rational
-    presentation: Literal["number", "slider"] = "number"
-    purpose: InputPurpose | None = None
-    visible_when: VisibleWhen | None = None
-
-    @model_validator(mode="after")
-    def validate_range(self) -> Self:
-        default = Fraction(self.default.numerator, self.default.denominator)
-        minimum = Fraction(self.minimum.numerator, self.minimum.denominator)
-        maximum = Fraction(self.maximum.numerator, self.maximum.denominator)
-        if self.step.numerator <= 0:
-            raise ValueError("Number input step must be positive")
-        if minimum > maximum or not minimum <= default <= maximum:
-            raise ValueError("Number input default must be within its range")
-        return self
-
-
-class TableColumn(ProtocolModel):
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
-    required: bool = False
-    max_length: int = Field(default=1024, gt=0)
-
-
-class TableInput(ProtocolModel):
-    kind: Literal["table"] = "table"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
-    columns: list[TableColumn] = Field(min_length=1)
-    visible_when: VisibleWhen | None = None
-
-    @model_validator(mode="after")
-    def validate_columns(self) -> Self:
-        keys = [column.key for column in self.columns]
-        if len(keys) != len(set(keys)):
-            raise ValueError(f"Input {self.key} has duplicate table columns")
-        return self
+class AudioValue(ProtocolModel):
+    kind: Literal["audio"]
+    value: Audio
 
 
 type InputDefinition = Annotated[
     TextInput | SelectInput | AudioInput | ToggleInput | NumberInput | TableInput,
     Field(discriminator="kind"),
 ]
-
-
-class TextValue(ProtocolModel):
-    kind: Literal["text"]
-    value: str
-
-
-class SelectValue(ProtocolModel):
-    kind: Literal["select"]
-    value: str
-
-
-class AudioValue(ProtocolModel):
-    kind: Literal["audio"]
-    value: Audio
-
-
-class ToggleValue(ProtocolModel):
-    kind: Literal["toggle"]
-    value: bool
-
-
-class NumberValue(ProtocolModel):
-    kind: Literal["number"]
-    value: Rational
-
-
-class TableValue(ProtocolModel):
-    kind: Literal["table"]
-    rows: list[dict[str, str]]
-
-
 type InputValue = Annotated[
     TextValue | SelectValue | AudioValue | ToggleValue | NumberValue | TableValue,
     Field(discriminator="kind"),
@@ -212,50 +86,7 @@ class ModelInfo(ProtocolModel):
 
     @model_validator(mode="after")
     def validate_input_keys(self) -> Self:
-        keys = [model_input.key for model_input in self.inputs]
-        if len(keys) != len(set(keys)):
-            raise ValueError(f"Model {self.id} has duplicate input keys")
-        inputs = {model_input.key: model_input for model_input in self.inputs}
-        purposes = [
-            model_input.purpose
-            for model_input in self.inputs
-            if isinstance(model_input, (TextInput, NumberInput))
-            and model_input.purpose is not None
-        ]
-        if len(purposes) != len(set(purposes)):
-            raise ValueError(f"Model {self.id} has duplicate input purposes")
-        for model_input in self.inputs:
-            condition = model_input.visible_when
-            if condition is None:
-                continue
-            controller = inputs.get(condition.input)
-            if isinstance(controller, SelectInput):
-                options = {option.value for option in controller.options}
-                if any(
-                    not isinstance(value, str) or value not in options
-                    for value in condition.values
-                ):
-                    raise ValueError(
-                        f"Input {model_input.key} has an invalid select condition"
-                    )
-            elif isinstance(controller, ToggleInput):
-                if any(not isinstance(value, bool) for value in condition.values):
-                    raise ValueError(
-                        f"Input {model_input.key} has an invalid toggle condition"
-                    )
-            else:
-                raise ValueError(
-                    f"Input {model_input.key} has a missing or invalid controller"
-                )
-        option_purposes = {
-            option.purpose
-            for model_input in self.inputs
-            if isinstance(model_input, SelectInput)
-            for option in model_input.options
-            if option.purpose is not None
-        }
-        if not option_purposes.issubset(purposes):
-            raise ValueError(f"Model {self.id} has an unmatched option purpose")
+        validate_model_inputs(self.id, self.inputs, check_purposes=True)
         return self
 
 
@@ -268,12 +99,9 @@ class SynthesisRequest(ProtocolModel):
     inputs: dict[str, InputValue]
 
 
-SYNTHESIS_REQUEST_VALIDATOR = TypeAdapter(SynthesisRequest)
-
-
 class Speech(ProtocolModel):
     wav: bytes = Field(min_length=44)
-    speed_factor: Rational = Rational(numerator=1, denominator=1)
+    speed_factor: Rational = ratio(1)
 
     @model_validator(mode="after")
     def validate_result(self) -> Self:
@@ -296,17 +124,6 @@ class ResultEvent(ProtocolModel):
     result: Speech
 
 
-class ErrorEvent(ProtocolModel):
-    kind: Literal["error"] = "error"
-    code: str
-    message: str
-
-
-class QueuedEvent(ProtocolModel):
-    kind: Literal["queued"] = "queued"
-    position: int = Field(ge=1)
-
-
 type WorkerEvent = Annotated[
     ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")
 ]
@@ -314,4 +131,46 @@ type StreamEvent = Annotated[
     QueuedEvent | ProgressEvent | ResultEvent | ErrorEvent,
     Field(discriminator="kind"),
 ]
+SYNTHESIS_REQUEST_VALIDATOR = TypeAdapter(SynthesisRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)
+
+__all__ = [
+    "Audio",
+    "AudioInput",
+    "AudioValue",
+    "ErrorEvent",
+    "InputDefinition",
+    "InputPurpose",
+    "InputValue",
+    "MODEL_IDS",
+    "ModelId",
+    "ModelInfo",
+    "ModelsResponse",
+    "NumberInput",
+    "NumberValue",
+    "Precision",
+    "ProgressEvent",
+    "ProtocolModel",
+    "QueuedEvent",
+    "Rational",
+    "ResultEvent",
+    "SYNTHESIS_REQUEST_VALIDATOR",
+    "SelectInput",
+    "SelectOption",
+    "SelectValue",
+    "Speech",
+    "StreamEvent",
+    "SynthesisRequest",
+    "TableColumn",
+    "TableInput",
+    "TableValue",
+    "TextInput",
+    "TextValue",
+    "ToggleInput",
+    "ToggleValue",
+    "VisibleWhen",
+    "WORKER_EVENT_VALIDATOR",
+    "WorkerEvent",
+    "WorkerState",
+    "ratio",
+]

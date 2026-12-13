@@ -45,7 +45,12 @@ impl Recording {
                     quad: Option<[[f32; 2]; 4]>,
                 }
 
-                fn flatten(nodes: &[Node<'_>], parent: usize, depth: usize, out: &mut Vec<RenderedElement>) {
+                fn flatten(
+                    nodes: &[Node<'_>],
+                    parent: usize,
+                    depth: usize,
+                    out: &mut Vec<RenderedElement>,
+                ) {
                     for &index in &nodes[parent].children {
                         let node = &nodes[index];
                         out.push(RenderedElement {
@@ -54,7 +59,12 @@ impl Recording {
                             depth,
                             quad: node.quad.unwrap_or_else(|| {
                                 let [min, max] = node.bounds.expect("rendered element bounds");
-                                [min.to_array(), [max.x, min.y], max.to_array(), [min.x, max.y]]
+                                [
+                                    min.to_array(),
+                                    [max.x, min.y],
+                                    max.to_array(),
+                                    [min.x, max.y],
+                                ]
                             }),
                         });
                         flatten(nodes, index, depth + 1, out);
@@ -66,18 +76,27 @@ impl Recording {
                 Command::visit(&self.commands, &|_| true, &mut |cmd| {
                     let hit = match cmd {
                         Command::Draw(draw) => draw.hit.as_deref(),
-                        Command::Canvas { hit, .. } | Command::Mesh(_, _, hit) => Some(hit.as_ref()),
+                        Command::Canvas { hit, .. } | Command::Mesh(_, _, hit) => {
+                            Some(hit.as_ref())
+                        }
                         _ => None,
                     };
-                    let Some(hit) = hit else { return; };
+                    let Some(hit) = hit else {
+                        return;
+                    };
                     let mut parent = 0;
                     let points = hit.quad.map(Vec2::from_array);
-                    let [min, max] = points.into_iter().fold([points[0]; 2], |[lo, hi], p| [lo.min(p), hi.max(p)]);
+                    let [min, max] = points
+                        .into_iter()
+                        .fold([points[0]; 2], |[lo, hi], p| [lo.min(p), hi.max(p)]);
                     for id in hit.ancestors.iter().chain(std::iter::once(&hit.id)) {
                         parent = *indices.entry((parent, id.as_str())).or_insert_with(|| {
                             let index = nodes.len();
                             nodes[parent].children.push(index);
-                            nodes.push(Node { id, ..Default::default() });
+                            nodes.push(Node {
+                                id,
+                                ..Default::default()
+                            });
                             index
                         });
                         let bounds = nodes[parent].bounds.get_or_insert([min, max]);
@@ -100,8 +119,16 @@ fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>
             Command::Mesh(..) => None,
             Command::Replay(recording) => hit(&recording.commands, point, tolerance)?,
             Command::Canvas { list, hit } => list.depth_at(point).map(|_| hit.as_ref()),
-            Command::Layer { commands, depth: true, .. } => hit_depth(commands, point, tolerance),
-            Command::Layer { commands, depth: false, .. } => hit(commands, point, tolerance)?,
+            Command::Layer {
+                commands,
+                depth: true,
+                ..
+            } => hit_depth(commands, point, tolerance),
+            Command::Layer {
+                commands,
+                depth: false,
+                ..
+            } => hit(commands, point, tolerance)?,
             Command::Draw(draw) => {
                 let Some((candidate, _)) = pick_primitive(draw, point, tolerance) else {
                     continue;
@@ -153,10 +180,17 @@ fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<(&Hit
     if let Some((stroke, width)) = &draw.stroke {
         let inv = draw.geometry.transform.inverse().matrix2;
         let margin = tolerance * inv.x_axis.length().max(inv.y_axis.length());
-        if !draw.geometry.bounds.inflate(margin, margin).contains(local.to_array().into()) {
+        if !draw
+            .geometry
+            .bounds
+            .inflate(margin, margin)
+            .contains(local.to_array().into())
+        {
             return None;
         }
-        return stroke.depth_at(local, width * 0.5 + margin).map(|z| (hit, z));
+        return stroke
+            .depth_at(local, width * 0.5 + margin)
+            .map(|z| (hit, z));
     }
     let [x, y, offset] = draw.geometry.depth.unwrap_or_default();
     let tolerance = if draw.stroke_hit { tolerance } else { 0. };
@@ -181,7 +215,11 @@ impl Renderer {
         if options.width == 0 || options.height == 0 {
             return Err("pick canvas dimensions must be positive".into());
         }
-        if point[0] < 0. || point[1] < 0. || point[0] >= options.width as f32 || point[1] >= options.height as f32 {
+        if point[0] < 0.
+            || point[1] < 0.
+            || point[0] >= options.width as f32
+            || point[1] >= options.height as f32
+        {
             return Ok(None);
         }
         let recording = self.record(scene, time, options)?;

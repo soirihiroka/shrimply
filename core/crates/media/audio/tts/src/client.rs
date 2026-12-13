@@ -1,13 +1,17 @@
-use super::*;
-use panko_core::fraction_is_finite;
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use std::time::Duration;
+
+use panko_core::{deserialize_fraction, fraction_is_finite, serialize_fraction};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use shrimply_compute_client::AudioUpload;
 pub use shrimply_compute_client::CancellationToken;
-use std::time::Duration;
+
+use super::*;
 
 const MESSAGE_PACK: &str = "application/msgpack";
 const MESSAGE_PACK_STREAM: &str = "application/x-msgpack-stream";
 const STREAM_HEADER_BYTES: usize = 8;
+const MODELS_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[derive(Serialize)]
 pub struct SpeechRequest {
     model: String,
@@ -75,7 +79,7 @@ enum SpeechEvent {
 pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<SpeechRequest, String> {
     tracing::info!(model = %model.id, "Preparing text-to-speech request");
     if settings.model.as_deref() != Some(model.id.as_str()) {
-        return Err("Text-to-speech settings do not match the selected model".to_string());
+        return Err("Text-to-speech settings do not match the selected model".into());
     }
     let mut inputs = BTreeMap::new();
     let mut text = "";
@@ -115,9 +119,8 @@ pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<Speech
 }
 
 fn speech_filename(model: &str, text: &str) -> String {
-    // Keep each UTF-8 filename below the common 255-byte filesystem limit.
     fn filename_part(value: &str, max_bytes: usize) -> String {
-        let safe = value
+        let safe: String = value
             .chars()
             .map(|ch| {
                 if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
@@ -126,7 +129,7 @@ fn speech_filename(model: &str, text: &str) -> String {
                     ch
                 }
             })
-            .collect::<String>();
+            .collect();
         let single_line = safe.split_whitespace().collect::<Vec<_>>().join(" ");
         if single_line.len() > max_bytes {
             let end = single_line.floor_char_boundary(max_bytes);
@@ -147,6 +150,7 @@ fn speech_filename(model: &str, text: &str) -> String {
 }
 
 fn encode_value(definition: &InputDefinition, value: &TtsValue) -> Result<InputValue, String> {
+    let label = definition.label();
     match (definition, value) {
         (
             InputDefinition::Text {
@@ -157,10 +161,10 @@ fn encode_value(definition: &InputDefinition, value: &TtsValue) -> Result<InputV
             TtsValue::Text { value },
         ) => {
             if *required && value.trim().is_empty() {
-                return Err(format!("{} is required", definition.label()));
+                return Err(format!("{label} is required"));
             }
             if value.chars().count() > *max_length {
-                return Err(format!("{} is too long", definition.label()));
+                return Err(format!("{label} is too long"));
             }
             Ok(InputValue::Text {
                 value: value.clone(),
@@ -168,16 +172,15 @@ fn encode_value(definition: &InputDefinition, value: &TtsValue) -> Result<InputV
         }
         (InputDefinition::Select { options, .. }, TtsValue::Select { value }) => {
             if !options.iter().any(|option| option.value == *value) {
-                return Err(format!("{} has an invalid value", definition.label()));
+                return Err(format!("{label} has an invalid value"));
             }
             Ok(InputValue::Select {
                 value: value.clone(),
             })
         }
         (InputDefinition::Audio { .. }, TtsValue::Audio { value }) => {
-            let path = value.path();
             let data = value.read()?;
-            tracing::info!(input = definition.key(), path = %path.display(), audio_bytes = data.len(), "Read text-to-speech reference audio");
+            tracing::info!(input = definition.key(), path = %value.path().display(), audio_bytes = data.len(), "Read text-to-speech reference audio");
             Ok(InputValue::Audio {
                 value: AudioUpload::Encoded { data },
             })
@@ -192,102 +195,107 @@ fn encode_value(definition: &InputDefinition, value: &TtsValue) -> Result<InputV
             TtsValue::Number { value },
         ) => {
             if !fraction_is_finite(*value) {
-                return Err(format!("{} has an invalid denominator", definition.label()));
+                return Err(format!("{label} has an invalid denominator"));
             }
             if value < minimum || value > maximum {
-                return Err(format!(
-                    "{} is outside its allowed range",
-                    definition.label()
-                ));
+                return Err(format!("{label} is outside its allowed range"));
             }
             Ok(InputValue::Number { value: *value })
         }
         (InputDefinition::Table { .. }, TtsValue::Table { rows }) => {
             Ok(InputValue::Table { rows: rows.clone() })
         }
-        _ => Err(format!("{} has the wrong value type", definition.label())),
+        _ => Err(format!("{label} has the wrong value type")),
     }
 }
 
-fn models_endpoint(server_url: &str) -> Result<String, String> {
+fn endpoint(server_url: &str, path: &str) -> Result<String, String> {
     let server_url = server_url.trim();
     if server_url.is_empty() {
-        return Err("Server URL is empty".to_string());
+        return Err("Server URL is empty".into());
     }
-    let endpoint = format!("{}/tts/models", server_url.trim_end_matches('/'));
-    tracing::info!(%endpoint, "Requesting text-to-speech models");
-    Ok(endpoint)
+    Ok(format!("{}{path}", server_url.trim_end_matches('/')))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn models(server_url: &str) -> Result<Vec<TtsModel>, String> {
-    let endpoint = models_endpoint(server_url)?;
-    let response = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|error| error.to_string())?
-        .get(&endpoint)
-        .header(ACCEPT, MESSAGE_PACK)
-        .send()
-        .map_err(|error| error.to_string())?;
-    let status = response.status();
-    check_models_response(&endpoint, status, response.headers().get(CONTENT_TYPE))?;
-    let body = response.bytes().map_err(|error| error.to_string())?;
-    decode_models(status, &body)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub async fn models(server_url: &str) -> Result<Vec<TtsModel>, String> {
-    let endpoint = models_endpoint(server_url)?;
-    let response = reqwest::Client::new()
-        .get(&endpoint)
-        .timeout(Duration::from_secs(5))
-        .header(ACCEPT, MESSAGE_PACK)
-        .send()
-        .await
-        .map_err(|e| e.without_url().to_string())?;
-    let status = response.status();
-    check_models_response(&endpoint, status, response.headers().get(CONTENT_TYPE))?;
-    let body = response
-        .bytes()
-        .await
-        .map_err(|error| error.without_url().to_string())?;
-    decode_models(status, &body)
-}
-
-fn check_models_response(
-    endpoint: &str,
-    status: reqwest::StatusCode,
-    content_type: Option<&reqwest::header::HeaderValue>,
-) -> Result<(), String> {
-    let content_type = content_type
+fn content_type(headers: &HeaderMap) -> &str {
+    headers
+        .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    tracing::info!(%endpoint, %status, %content_type, "Received text-to-speech models response");
-    if status.is_success() && !content_type.starts_with(MESSAGE_PACK) {
-        return Err(format!(
-            "Server returned {content_type:?}, expected {MESSAGE_PACK}"
-        ));
+        .unwrap_or_default()
+}
+
+fn check_content_type(ct: &str, expected: &str) -> Result<(), String> {
+    if !ct.starts_with(expected) {
+        return Err(format!("Server returned {ct:?}, expected {expected}"));
     }
     Ok(())
 }
 
-fn decode_models(status: reqwest::StatusCode, body: &[u8]) -> Result<Vec<TtsModel>, String> {
+fn server_error(status: reqwest::StatusCode, body: &[u8]) -> String {
+    let message = rmp_serde::from_slice::<ErrorEnvelope>(body)
+        .map(|error| error.error.message)
+        .unwrap_or_else(|_| status.to_string());
+    format!("Server returned {status}: {message}")
+}
+
+fn finish_models(
+    endpoint: &str,
+    status: reqwest::StatusCode,
+    ct: &str,
+    body: &[u8],
+) -> Result<Vec<TtsModel>, String> {
+    tracing::info!(%endpoint, %status, content_type = %ct, "Received text-to-speech models response");
     if !status.is_success() {
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(body)
-            .map(|error| error.error.message)
-            .unwrap_or_else(|_| status.to_string());
-        return Err(format!("Server returned {status}: {message}"));
+        return Err(server_error(status, body));
     }
+    check_content_type(ct, MESSAGE_PACK)?;
     rmp_serde::from_slice::<ModelsResponse>(body)
         .map(|response| response.models)
         .map_err(|error| format!("Invalid server response: {error}"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn models(server_url: &str) -> Result<Vec<TtsModel>, String> {
+    let url = endpoint(server_url, "/tts/models")?;
+    tracing::info!(endpoint = %url, "Requesting text-to-speech models");
+    let response = reqwest::blocking::Client::builder()
+        .timeout(MODELS_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?
+        .get(&url)
+        .header(ACCEPT, MESSAGE_PACK)
+        .send()
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    let ct = content_type(response.headers()).to_string();
+    let body = response.bytes().map_err(|e| e.to_string())?;
+    finish_models(&url, status, &ct, &body)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn models(server_url: &str) -> Result<Vec<TtsModel>, String> {
+    let url = endpoint(server_url, "/tts/models")?;
+    tracing::info!(endpoint = %url, "Requesting text-to-speech models");
+    let response = reqwest::Client::new()
+        .get(&url)
+        .timeout(MODELS_TIMEOUT)
+        .header(ACCEPT, MESSAGE_PACK)
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    let status = response.status();
+    let ct = content_type(response.headers()).to_string();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    finish_models(&url, status, &ct, &body)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn synthesize(
     server_url: &str,
-    cancellation: &shrimply_compute_client::CancellationToken,
+    cancellation: &CancellationToken,
     request: &SpeechRequest,
     on_progress: impl FnMut(&str) -> bool,
 ) -> Result<Speech, String> {
@@ -305,33 +313,29 @@ pub fn synthesize(
 
 pub async fn synthesize_async(
     server_url: &str,
-    cancellation: &shrimply_compute_client::CancellationToken,
+    cancellation: &CancellationToken,
     request: &SpeechRequest,
     on_progress: impl FnMut(&str) -> bool,
 ) -> Result<Speech, String> {
-    let server_url = server_url.trim();
-    if server_url.is_empty() {
-        return Err("Server URL is empty".to_string());
-    }
+    let url = endpoint(server_url, "/speech")?;
     tracing::info!("Encoding text-to-speech request");
     let body = rmp_serde::to_vec_named(request)
         .map_err(|error| format!("Could not encode speech request: {error}"))?;
-    let endpoint = format!("{}/speech", server_url.trim_end_matches('/'));
-    tracing::info!(%endpoint, body_bytes = body.len(), "Sending text-to-speech request");
+    tracing::info!(endpoint = %url, body_bytes = body.len(), "Sending text-to-speech request");
     let builder = reqwest::Client::builder();
     #[cfg(not(target_arch = "wasm32"))]
     let builder = builder
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(MODELS_TIMEOUT)
         .read_timeout(shrimply_compute_client::COMPUTE_STREAM_READ_TIMEOUT);
     let request = builder
         .build()
-        .map_err(|error| error.to_string())?
-        .post(&endpoint)
+        .map_err(|e| e.to_string())?
+        .post(&url)
         .header(ACCEPT, MESSAGE_PACK_STREAM)
         .header(CONTENT_TYPE, MESSAGE_PACK)
         .body(body);
     let (request, _job) = cancellation.manage_async(request)?;
-    let response = receive_speech(request, &endpoint, cancellation, on_progress);
+    let response = receive_speech(request, &url, cancellation, on_progress);
     #[cfg(target_arch = "wasm32")]
     let response = cancellation.until_cancelled(response);
     response.await
@@ -340,7 +344,7 @@ pub async fn synthesize_async(
 async fn receive_speech(
     request: reqwest::RequestBuilder,
     endpoint: &str,
-    cancellation: &shrimply_compute_client::CancellationToken,
+    cancellation: &CancellationToken,
     mut on_progress: impl FnMut(&str) -> bool,
 ) -> Result<Speech, String> {
     let response = request.send().await.map_err(|error| {
@@ -348,29 +352,15 @@ async fn receive_speech(
         format!("Compute server connection failed: {error}")
     })?;
     let status = response.status();
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    tracing::info!(%endpoint, %status, %content_type, "Received text-to-speech response headers");
+    let ct = content_type(response.headers()).to_string();
+    tracing::info!(%endpoint, %status, content_type = %ct, "Received text-to-speech response headers");
     if !status.is_success() {
-        let body = response.bytes().await.map_err(|error| error.to_string())?;
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
-            .map(|error| error.error.message)
-            .unwrap_or_else(|_| status.to_string());
-        return Err(format!("Server returned {status}: {message}"));
+        let body = response.bytes().await.map_err(|e| e.to_string())?;
+        return Err(server_error(status, &body));
     }
-    if !content_type.starts_with(MESSAGE_PACK_STREAM) {
-        return Err(format!(
-            "Server returned {content_type:?}, expected {MESSAGE_PACK_STREAM}"
-        ));
-    }
+    check_content_type(&ct, MESSAGE_PACK_STREAM)?;
     #[cfg(not(target_arch = "wasm32"))]
     let (mut response, mut buffered) = (response, Vec::new());
-    // Fetch delivers the response body asynchronously. Parse the same length-prefixed
-    // MessagePack events as the desktop streaming client.
     #[cfg(target_arch = "wasm32")]
     let mut buffered = response
         .bytes()
@@ -394,10 +384,9 @@ async fn receive_speech(
                 .try_into()
                 .expect("speech event header is complete"),
         ))
-        .map_err(|_| "Server event is too large".to_string())?;
-        if length > shrimply_compute_client::MAXIMUM_COMPUTE_EVENT_BYTES {
-            return Err("Server event is too large".to_string());
-        }
+        .ok()
+        .filter(|&len| len <= shrimply_compute_client::MAXIMUM_COMPUTE_EVENT_BYTES)
+        .ok_or("Server event is too large")?;
         let event_bytes = STREAM_HEADER_BYTES
             .checked_add(length)
             .ok_or("Server event is too large")?;
@@ -406,30 +395,23 @@ async fn receive_speech(
         if buffered.len() < event_bytes {
             return Err("Speech event ended early".into());
         }
-        let payload = buffered[STREAM_HEADER_BYTES..event_bytes].to_vec();
+        let event = rmp_serde::from_slice::<SpeechEvent>(
+            &buffered[STREAM_HEADER_BYTES..event_bytes],
+        )
+        .map_err(|error| format!("Invalid server event: {error}"))?;
         buffered.drain(..event_bytes);
         tracing::debug!(%endpoint, event_bytes = length, "Reading text-to-speech event payload");
-        match rmp_serde::from_slice::<SpeechEvent>(&payload)
-            .map_err(|error| format!("Invalid server event: {error}"))?
-        {
+        let progress = match event {
             SpeechEvent::Queued { position } => {
-                let message = shrimply_compute_client::queued_status(position);
-                if !on_progress(&message) {
-                    cancellation.cancel();
-                    return Err("Speech generation cancelled".to_string());
-                }
+                shrimply_compute_client::queued_status(position)
             }
             SpeechEvent::Progress { message } => {
                 tracing::info!(%endpoint, %message, "Text-to-speech progress");
-                if !on_progress(&message) {
-                    tracing::info!(%endpoint, "Cancelling text-to-speech response");
-                    cancellation.cancel();
-                    return Err("Speech generation cancelled".to_string());
-                }
+                message
             }
             SpeechEvent::Result { result } => {
                 if cancellation.is_cancelled() {
-                    return Err("Speech generation cancelled".to_string());
+                    return Err("Speech generation cancelled".into());
                 }
                 tracing::info!(%endpoint, wav_bytes = result.wav.len(), "Text-to-speech request completed");
                 return Ok(result);
@@ -438,6 +420,11 @@ async fn receive_speech(
                 tracing::error!(%endpoint, %message, "Text-to-speech server returned an error");
                 return Err(message);
             }
+        };
+        if !on_progress(&progress) {
+            tracing::info!(%endpoint, "Cancelling text-to-speech response");
+            cancellation.cancel();
+            return Err("Speech generation cancelled".into());
         }
     }
 }
@@ -447,7 +434,7 @@ async fn read_until(
     response: &mut reqwest::Response,
     buffered: &mut Vec<u8>,
     needed: usize,
-    cancellation: &shrimply_compute_client::CancellationToken,
+    cancellation: &CancellationToken,
 ) -> Result<(), String> {
     while buffered.len() < needed {
         if cancellation.is_cancelled() {

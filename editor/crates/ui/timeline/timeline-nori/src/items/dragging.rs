@@ -1,3 +1,4 @@
+use super::placement::{group_collides_with_project, group_existing_track, group_ignores_item};
 use super::*;
 use shrimply_project_document::project::{video_media_span, video_natural_end_position};
 use shrimply_timeline_snap::SnapRepo;
@@ -12,40 +13,28 @@ pub fn dragged_group_for_hit(
 ) -> Option<DraggedGroup> {
     let (hit_start, _) = item_times(project, hit)?;
     let pointer_time = Time::from_seconds_f64(x_to_time(x, view));
-    let mut group_items: Vec<_> = selected_items
+    let mut items: Vec<_> = selected_items
         .iter()
         .copied()
-        .filter_map(|key| {
-            let (start, end) = item_times(project, key)?;
-            Some(DraggedGroupItem { key, start, end })
-        })
+        .filter_map(|key| item_times(project, key).map(|(start, end)| DraggedGroupItem { key, start, end }))
         .collect();
-
-    if group_items.iter().all(|item| item.key != hit) {
+    if items.iter().all(|item| item.key != hit) {
         let (start, end) = item_times(project, hit)?;
-        group_items = vec![DraggedGroupItem {
-            key: hit,
-            start,
-            end,
-        }];
+        items = vec![DraggedGroupItem { key: hit, start, end }];
     }
-
     Some(DraggedGroup {
         grabbed: hit,
         grabbed_start: hit_start,
         pointer_offset: pointer_time.signed_sub(hit_start),
         target_start: hit_start,
-        track_offsets: vec![TrackOffset {
-            kind: hit.kind,
-            offset: 0,
-        }],
+        track_offsets: [0; 4],
         new_tracks: Vec::new(),
         collision_mode,
         valid_drop: true,
         preview_status: DragPreviewStatus::Clear,
         blocked_indicators: Vec::new(),
         overwrite_indicators: Vec::new(),
-        items: group_items,
+        items,
         cross_scope_preview_row: None,
         hover_track: None,
     })
@@ -59,7 +48,7 @@ pub fn update_dragged_group(
     y: f64,
     snap_repository: &SnapRepo,
 ) {
-    let previous_position = drag_position(group);
+    let previous = (group.collision_mode == DragCollisionMode::Block).then(|| drag_position(group));
     let content_y = y + view.scroll_y;
     let target = Time::from_seconds_f64(x_to_time(x, view)).signed_sub(group.pointer_offset);
     let target = crate::snapping::snap_to_frame(snap_repository, target, project.frame_step());
@@ -78,11 +67,10 @@ pub fn update_dragged_group(
         .then(|| crate::math::track_row_at_y(content_y))
         .flatten()
         .map(|row| {
-            // An inserted row can shift the track beneath a stationary pointer.
             group
                 .hover_track
-                .filter(|(previous, track)| {
-                    *previous == row
+                .filter(|(prev, track)| {
+                    *prev == row
                         && match track {
                             DragTrackRow::Original(_) => true,
                             DragTrackRow::Provisional(key) => {
@@ -99,9 +87,9 @@ pub fn update_dragged_group(
                 - group.grabbed.track_index as isize
                 - track_offset(group, key.kind);
             for offset in &mut group.track_offsets {
-                offset.offset += delta;
+                *offset += delta;
             }
-            resolve_dragged_group(project, group, previous_position);
+            resolve_dragged_group(project, group, previous);
             return;
         }
         Some((_, DragTrackRow::Original(row))) => {
@@ -118,107 +106,91 @@ pub fn update_dragged_group(
         return;
     };
     set_track_offsets(project, group, offset);
-
-    resolve_dragged_group(project, group, previous_position);
+    resolve_dragged_group(project, group, previous);
 }
 
-pub fn drag_position(group: &DraggedGroup) -> DragPosition {
+fn drag_position(group: &DraggedGroup) -> DragPosition {
     DragPosition {
         target_start: group.target_start,
-        track_offsets: group.track_offsets.clone(),
+        track_offsets: group.track_offsets,
         new_tracks: group.new_tracks.clone(),
         valid_drop: group.valid_drop,
     }
 }
 
-pub fn restore_drag_position(group: &mut DraggedGroup, position: DragPosition) {
-    group.target_start = position.target_start;
-    group.track_offsets = position.track_offsets;
-    group.new_tracks = position.new_tracks;
-    group.valid_drop = position.valid_drop;
-}
-
-pub fn resolve_dragged_group(project: &Project, group: &mut DraggedGroup, previous: DragPosition) {
-    match group.collision_mode {
-        DragCollisionMode::Overwrite => resolve_overwrite_drag(project, group),
-        DragCollisionMode::Block => resolve_block_drag(project, group, previous),
-        DragCollisionMode::NewTrack => resolve_new_track_drag(project, group),
-    }
-}
-
-pub fn resolve_overwrite_drag(project: &Project, group: &mut DraggedGroup) {
+fn resolve_dragged_group(project: &Project, group: &mut DraggedGroup, previous: Option<DragPosition>) {
     group.overwrite_indicators.clear();
     group.blocked_indicators.clear();
-    let Some(placements) = dragged_group_placements(project, group) else {
-        group.valid_drop = false;
-        group.preview_status = DragPreviewStatus::Blocked;
-        return;
-    };
-    if placements_collide(&placements) {
-        group.valid_drop = false;
-        group.blocked_indicators = placement_indicators(&placements);
-        group.preview_status = DragPreviewStatus::Blocked;
-        return;
-    }
-
-    group.overwrite_indicators = overwrite_indicators(project, group, &placements);
-    group.valid_drop = true;
-    group.preview_status = if !group.overwrite_indicators.is_empty() {
-        DragPreviewStatus::Overwrite
-    } else if group.new_tracks.is_empty() {
-        DragPreviewStatus::Clear
-    } else {
-        DragPreviewStatus::NewTrack
-    };
-}
-
-pub fn resolve_block_drag(project: &Project, group: &mut DraggedGroup, previous: DragPosition) {
-    group.overwrite_indicators.clear();
-    group.blocked_indicators.clear();
-    if can_place_dragged_group(project, group) {
-        group.valid_drop = true;
-        group.preview_status = if group.new_tracks.is_empty() {
+    let clear_status = |new_tracks: &[(TrackKind, usize)]| {
+        if new_tracks.is_empty() {
             DragPreviewStatus::Clear
         } else {
             DragPreviewStatus::NewTrack
-        };
-        return;
-    }
-
-    if let Some(placements) = dragged_group_placements(project, group) {
-        group.blocked_indicators = placement_indicators(&placements);
-    }
-    restore_drag_position(group, previous);
-    group.preview_status = DragPreviewStatus::Blocked;
-}
-
-pub fn resolve_new_track_drag(project: &Project, group: &mut DraggedGroup) {
-    group.overwrite_indicators.clear();
-    group.blocked_indicators.clear();
-    if !can_place_dragged_group(project, group) {
-        add_collision_tracks(project, group);
-    }
-
-    let Some(placements) = dragged_group_placements(project, group) else {
-        group.valid_drop = false;
-        group.preview_status = DragPreviewStatus::Blocked;
-        return;
+        }
     };
-    if placements_collide(&placements)
-        || placements_collide_with_project(project, group, &placements)
-    {
-        group.valid_drop = false;
-        group.blocked_indicators = placement_indicators(&placements);
-        group.preview_status = DragPreviewStatus::Blocked;
-        return;
+    match group.collision_mode {
+        DragCollisionMode::Overwrite => {
+            let Some(placements) = dragged_group_placements(project, group) else {
+                group.valid_drop = false;
+                group.preview_status = DragPreviewStatus::Blocked;
+                return;
+            };
+            if placements_collide(&placements) {
+                group.valid_drop = false;
+                fill_placement_indicators(&placements, &mut group.blocked_indicators);
+                group.preview_status = DragPreviewStatus::Blocked;
+                return;
+            }
+            fill_collision_indicators_by(
+                project,
+                &placements,
+                |p| group_existing_track(group, p),
+                |k, t, i| group_ignores_item(group, k, t, i),
+                &mut group.overwrite_indicators,
+            );
+            group.valid_drop = true;
+            group.preview_status = if !group.overwrite_indicators.is_empty() {
+                DragPreviewStatus::Overwrite
+            } else {
+                clear_status(&group.new_tracks)
+            };
+        }
+        DragCollisionMode::Block => {
+            if can_place_dragged_group(project, group) {
+                group.valid_drop = true;
+                group.preview_status = clear_status(&group.new_tracks);
+                return;
+            }
+            if let Some(placements) = dragged_group_placements(project, group) {
+                fill_placement_indicators(&placements, &mut group.blocked_indicators);
+            }
+            if let Some(prev) = previous {
+                group.target_start = prev.target_start;
+                group.track_offsets = prev.track_offsets;
+                group.new_tracks = prev.new_tracks;
+                group.valid_drop = prev.valid_drop;
+            }
+            group.preview_status = DragPreviewStatus::Blocked;
+        }
+        DragCollisionMode::NewTrack => {
+            if !can_place_dragged_group(project, group) {
+                add_collision_tracks(project, group);
+            }
+            let Some(placements) = dragged_group_placements(project, group) else {
+                group.valid_drop = false;
+                group.preview_status = DragPreviewStatus::Blocked;
+                return;
+            };
+            if placements_collide(&placements) || group_collides_with_project(project, group, &placements) {
+                group.valid_drop = false;
+                fill_placement_indicators(&placements, &mut group.blocked_indicators);
+                group.preview_status = DragPreviewStatus::Blocked;
+                return;
+            }
+            group.valid_drop = true;
+            group.preview_status = clear_status(&group.new_tracks);
+        }
     }
-
-    group.valid_drop = true;
-    group.preview_status = if group.new_tracks.is_empty() {
-        DragPreviewStatus::Clear
-    } else {
-        DragPreviewStatus::NewTrack
-    };
 }
 
 pub fn item_natural_end_edges_at_address(project: &Project, address: &ItemAddress) -> Vec<Time> {
@@ -240,15 +212,8 @@ fn item_natural_end_edges(project: &Project, item: &ItemRef<'_>) -> Vec<Time> {
                 item,
                 project.canvas_size,
             );
-            let first =
-                video_natural_end_position(item, duration).filter(|marker| *marker > item.start);
-            push_natural_end_times(
-                &mut local,
-                item.start,
-                item.end,
-                first,
-                video_natural_end_interval(item),
-            );
+            let first = video_natural_end_position(item, duration).filter(|m| *m > item.start);
+            push_natural_end_times(&mut local, item.start, item.end, first, video_natural_end_interval(item));
         }
         ItemRef::Audio(item) => push_natural_end_times(
             &mut local,
@@ -261,12 +226,8 @@ fn item_natural_end_edges(project: &Project, item: &ItemRef<'_>) -> Vec<Time> {
                 item.playback_speed,
                 item.repeat_strategy,
             )
-            .filter(|marker| *marker > item.start),
-            media_natural_end_interval(
-                item.source_duration,
-                item.playback_speed,
-                item.repeat_strategy,
-            ),
+            .filter(|m| *m > item.start),
+            media_natural_end_interval(item.source_duration, item.playback_speed, item.repeat_strategy),
         ),
         ItemRef::Comment(_) | ItemRef::Caption(_) => {}
     }
@@ -274,32 +235,21 @@ fn item_natural_end_edges(project: &Project, item: &ItemRef<'_>) -> Vec<Time> {
 }
 
 fn item_natural_span(project: &Project, item: &ItemRef<'_>) -> Option<(Time, Time)> {
-    let (start, end) = match item {
-        ItemRef::Video(item) if item.repeats_keyframes() => generated_item_natural_span(item)?,
+    match item {
+        ItemRef::Video(item) if item.repeats_keyframes() => generated_item_natural_span(item),
         ItemRef::Video(item) => video_media_span(
             item,
             shrimply_project_document::source_events::duration_for_item(item, project.canvas_size),
-        )?,
+        ),
         ItemRef::Audio(item) => media_real_span(
             item.start,
             item.time_offset,
             item.source_duration,
             item.playback_speed,
             item.repeat_strategy,
-        )?,
-        ItemRef::Comment(_) => return None,
-        ItemRef::Caption(_) => return None,
-    };
-    Some((start, end))
-}
-
-fn item_natural_span_at_address(project: &Project, address: &ItemAddress) -> Option<(Time, Time)> {
-    let item = project.item(address)?;
-    let (start, end) = item_natural_span(project, &item)?;
-    let track = address.track();
-    let start = project.sequence_time_to_timeline(&track, start)?;
-    let end = project.sequence_time_to_timeline(&track, end)?;
-    Some((start.min(end), start.max(end)))
+        ),
+        ItemRef::Comment(_) | ItemRef::Caption(_) => None,
+    }
 }
 
 pub fn item_natural_snap_targets_for_item(
@@ -317,25 +267,23 @@ pub fn item_natural_snap_targets_for_item(
         .collect()
 }
 
-pub fn item_natural_snap_targets_at_address(project: &Project, address: &ItemAddress) -> Vec<Time> {
-    project.item(address).map_or_else(Vec::new, |item| {
-        item_natural_snap_targets_for_item(project, &address.track(), &item)
-    })
-}
-
-pub fn item_natural_resize_candidates_at_address(
-    project: &Project,
-    address: &ItemAddress,
-) -> Vec<Time> {
-    let mut targets = item_natural_snap_targets_at_address(project, address);
-    if let (Some((start, end)), Some((current_start, current_end))) = (
-        item_natural_span_at_address(project, address),
-        project.timeline_item_times(address),
-    ) {
-        let duration = end.saturating_sub(start);
+pub fn item_natural_resize_candidates_at_address(project: &Project, address: &ItemAddress) -> Vec<Time> {
+    let Some(item) = project.item(address) else {
+        return Vec::new();
+    };
+    let track = address.track();
+    let mut targets = item_natural_snap_targets_for_item(project, &track, &item);
+    if let Some((start, end)) = item_natural_span(project, &item)
+        && let (Some(tl_start), Some(tl_end), Some((cur_start, cur_end))) = (
+            project.sequence_time_to_timeline(&track, start),
+            project.sequence_time_to_timeline(&track, end),
+            project.timeline_item_times(address),
+        )
+    {
+        let duration = tl_start.max(tl_end).saturating_sub(tl_start.min(tl_end));
         targets.extend([
-            current_end.saturating_sub(duration),
-            current_start.saturating_add(duration),
+            cur_end.saturating_sub(duration),
+            cur_start.saturating_add(duration),
         ]);
     }
     targets
@@ -385,57 +333,30 @@ pub fn target_track_index(group: &DraggedGroup, item: &DraggedGroupItem) -> Opti
 }
 
 pub fn track_offset(group: &DraggedGroup, kind: TrackKind) -> isize {
-    group
-        .track_offsets
-        .iter()
-        .find(|offset| offset.kind == kind)
-        .map(|offset| offset.offset)
-        .unwrap_or(0)
+    group.track_offsets[kind_order(kind)]
 }
 
 pub fn set_track_offset(group: &mut DraggedGroup, kind: TrackKind, offset: isize) {
-    if let Some(existing) = group
-        .track_offsets
-        .iter_mut()
-        .find(|existing| existing.kind == kind)
-    {
-        existing.offset = offset;
-    } else {
-        group.track_offsets.push(TrackOffset { kind, offset });
-    }
+    group.track_offsets[kind_order(kind)] = offset;
 }
 
 pub fn set_track_offsets(project: &Project, group: &mut DraggedGroup, track_offset: isize) {
-    group.track_offsets.clear();
+    group.track_offsets = [0; 4];
     group.new_tracks.clear();
-    let mut kinds = Vec::new();
-    for item in &group.items {
-        if kinds.contains(&item.key.kind) {
-            continue;
-        }
-        kinds.push(item.key.kind);
-    }
-    for kind in kinds {
+    for kind in ALL_TRACK_KINDS {
         let Some((source_min, source_max)) = group_track_bounds(group, kind) else {
             continue;
         };
-        let existing_track_count = track_count(project, kind) as isize;
+        let count = track_count(project, kind);
+        let count_i = count as isize;
         let span = (source_max - source_min + 1) as usize;
-        let needed_before = (-(source_min + track_offset)).max(0) as usize;
-        let needed_after = (source_max + track_offset + 1 - existing_track_count).max(0) as usize;
-        let new_before = needed_before.min(span);
-        let new_after = needed_after.min(span);
-        let min_offset = -source_min;
-        let max_offset = existing_track_count + new_after as isize - 1 - source_max;
-        let offset = (track_offset + new_before as isize).clamp(min_offset, max_offset);
+        let new_before = (-(source_min + track_offset)).max(0).min(span as isize) as usize;
+        let new_after = (source_max + track_offset + 1 - count_i).max(0).min(span as isize) as usize;
+        let offset = (track_offset + new_before as isize)
+            .clamp(-source_min, count_i + new_after as isize - 1 - source_max);
         set_track_offset(group, kind, offset);
-        group
-            .new_tracks
-            .extend((0..new_before).map(|index| (kind, index)));
-        let existing_track_count = track_count(project, kind);
-        group
-            .new_tracks
-            .extend((0..new_after).map(|index| (kind, existing_track_count + index)));
+        group.new_tracks.extend((0..new_before).map(|i| (kind, i)));
+        group.new_tracks.extend((0..new_after).map(|i| (kind, count + i)));
     }
 }
 
@@ -446,87 +367,34 @@ pub fn group_track_bounds(group: &DraggedGroup, kind: TrackKind) -> Option<(isiz
         .filter(|item| item.key.kind == kind)
         .map(|item| item.key.track_index as isize);
     let first = tracks.next()?;
-    let mut min = first;
-    let mut max = first;
-    for track in tracks {
-        min = min.min(track);
-        max = max.max(track);
-    }
-    Some((min, max))
+    Some(tracks.fold((first, first), |(lo, hi), t| (lo.min(t), hi.max(t))))
 }
 
 pub fn target_item_times(group: &DraggedGroup, item: &DraggedGroupItem) -> Option<(Time, Time)> {
     let delta = group.target_start.signed_sub(group.grabbed_start);
     let start = item.start.saturating_add(delta);
-    let end = start.saturating_add(item.end.signed_sub(item.start));
-    Some((start, end))
+    Some((start, start.saturating_add(item.end.signed_sub(item.start))))
 }
 
 pub fn move_dragged_group(project: &mut Project, group: &DraggedGroup) -> Option<Vec<ItemKey>> {
     let placements = dragged_group_placements(project, group)?;
-    if placements_collide(&placements)
-        || (group.collision_mode != DragCollisionMode::Overwrite
-            && placements_collide_with_project(project, group, &placements))
-    {
+    let overwrite = group.collision_mode == DragCollisionMode::Overwrite;
+    if placements_collide(&placements) || (!overwrite && group_collides_with_project(project, group, &placements)) {
         return None;
     }
-
     let mut selection = Vec::with_capacity(placements.len());
-    let overwrite = group.collision_mode == DragCollisionMode::Overwrite;
-    for kind in [
-        TrackKind::Comment,
-        TrackKind::Caption,
-        TrackKind::Video,
-        TrackKind::Audio,
-    ] {
+    for kind in ALL_TRACK_KINDS {
         let new_tracks = new_track_indices(group, kind);
         dispatch_track_kind!(kind, |T| {
-            move_track_items::<T>(project, &placements, &new_tracks, overwrite, &mut selection)?
+            commit_placements::<T>(
+                project,
+                &placements,
+                &new_tracks,
+                overwrite,
+                TimelineItem::set_times,
+                &mut selection,
+            )?
         });
     }
     Some(selection)
-}
-
-fn move_track_items<T: TimelineTrack>(
-    project: &mut Project,
-    placements: &[ItemPlacement],
-    new_track_indices: &[usize],
-    overwrite: bool,
-    selection: &mut Vec<ItemKey>,
-) -> Option<()> {
-    let mut moved = Vec::new();
-    for placement in placements
-        .iter()
-        .copied()
-        .filter(|placement| placement.key.kind == T::KIND)
-    {
-        let item = T::tracks(project)
-            .get(placement.key.track_index)?
-            .items()
-            .get(placement.key.item_index)?
-            .clone();
-        moved.push((placement, item));
-    }
-
-    remove_track_items::<T>(project, placements)?;
-    if overwrite {
-        overwrite_track_items::<T>(project, placements, new_track_indices)?;
-    }
-    insert_new_tracks(T::tracks_mut(project), new_track_indices)?;
-    for (placement, mut item) in moved {
-        item.set_times(placement.start, placement.end);
-        let target_items = T::tracks_mut(project)
-            .get_mut(placement.target_track_index)?
-            .items_mut();
-        let item_index = insert_sorted(target_items, item);
-        push_moved_selection(
-            selection,
-            ItemKey {
-                kind: T::KIND,
-                track_index: placement.target_track_index,
-                item_index,
-            },
-        );
-    }
-    Some(())
 }

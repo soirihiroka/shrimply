@@ -34,7 +34,10 @@ pub fn run_with_runtime(
     mut output: impl Write,
     runtime: Option<RuntimeQuery<'_>>,
 ) -> Result<u8, String> {
-    let mut server = Server { runtime, ..Default::default() };
+    let mut server = Server {
+        runtime,
+        ..Default::default()
+    };
     while let Some(message) = transport::read(&mut input)? {
         if message.get("method").and_then(Value::as_str) == Some("exit") {
             return Ok(u8::from(!server.shutdown));
@@ -92,7 +95,12 @@ impl Server<'_> {
             }
             let roots = params["workspaceFolders"]
                 .as_array()
-                .map(|folders| folders.iter().filter_map(|f| f["uri"].as_str()).collect::<Vec<_>>())
+                .map(|folders| {
+                    folders
+                        .iter()
+                        .filter_map(|f| f["uri"].as_str())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_else(|| params["rootUri"].as_str().into_iter().collect());
             for uri in roots {
                 match text::path(uri).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
@@ -122,18 +130,28 @@ impl Server<'_> {
             )];
         }
         if !self.initialized {
-            return id.map_or_else(Vec::new, |id| vec![error(id, -32002, "server is not initialized")]);
+            return id.map_or_else(Vec::new, |id| {
+                vec![error(id, -32002, "server is not initialized")]
+            });
         }
         if self.shutdown {
-            return id.map_or_else(Vec::new, |id| vec![error(id, -32600, "server has shut down; send exit")]);
+            return id.map_or_else(Vec::new, |id| {
+                vec![error(id, -32600, "server has shut down; send exit")]
+            });
         }
         let doc = &params["textDocument"];
         match method {
-            "ebi/stdlib" => id.map_or_else(Vec::new, |id| vec![response(id, json!(stdlib::content()))]),
+            "ebi/stdlib" => {
+                id.map_or_else(Vec::new, |id| vec![response(id, json!(stdlib::content()))])
+            }
             "ebi/runtime" => {
                 let Some(id) = id else { return Vec::new() };
                 let Some(query) = self.runtime.as_mut() else {
-                    return vec![error(id, -32601, "Runtime queries require shrimply ebi lsp")];
+                    return vec![error(
+                        id,
+                        -32601,
+                        "Runtime queries require shrimply ebi lsp",
+                    )];
                 };
                 let result = doc["uri"]
                     .as_str()
@@ -150,7 +168,9 @@ impl Server<'_> {
             "textDocument/didOpen" => (|| {
                 let uri = doc["uri"].as_str().ok_or("didOpen requires URI")?;
                 let text = doc["text"].as_str().ok_or("didOpen requires text")?;
-                let version = doc["version"].as_i64().ok_or("didOpen requires integer version")?;
+                let version = doc["version"]
+                    .as_i64()
+                    .ok_or("didOpen requires integer version")?;
                 check_source_len(text)?;
                 self.workspace.open(uri, text.into(), version)?;
                 Ok(self.workspace.refresh(Some(uri)))
@@ -158,9 +178,17 @@ impl Server<'_> {
             .unwrap_or_else(|msg: String| vec![log(msg)]),
             "textDocument/didChange" => (|| {
                 let uri = doc["uri"].as_str().ok_or("didChange requires URI")?;
-                let version = doc["version"].as_i64().ok_or("didChange requires integer version")?;
-                let changes = params["contentChanges"].as_array().ok_or("didChange requires contentChanges")?;
-                let opened = self.workspace.documents.get_mut(uri).ok_or("changed document is not open")?;
+                let version = doc["version"]
+                    .as_i64()
+                    .ok_or("didChange requires integer version")?;
+                let changes = params["contentChanges"]
+                    .as_array()
+                    .ok_or("didChange requires contentChanges")?;
+                let opened = self
+                    .workspace
+                    .documents
+                    .get_mut(uri)
+                    .ok_or("changed document is not open")?;
                 if version <= opened.document.version {
                     return Ok(Vec::new());
                 }
@@ -208,7 +236,9 @@ impl Server<'_> {
             | "textDocument/semanticTokens/full" => {
                 let Some(id) = id else { return Vec::new() };
                 let result = (|| {
-                    let uri = doc["uri"].as_str().ok_or("request requires textDocument.uri")?;
+                    let uri = doc["uri"]
+                        .as_str()
+                        .ok_or("request requires textDocument.uri")?;
                     match method {
                         "textDocument/completion" => features::completion(
                             &self.workspace,
@@ -217,25 +247,51 @@ impl Server<'_> {
                             params["context"]["triggerCharacter"].as_str(),
                         ),
                         "textDocument/hover" => {
-                            let mut hover = features::hover(&self.workspace, uri, &params["position"])?;
-                            features::animation_hover(&mut self.workspace, uri, &params["position"], &mut hover);
+                            let mut hover =
+                                features::hover(&self.workspace, uri, &params["position"])?;
+                            features::animation_hover(
+                                &mut self.workspace,
+                                uri,
+                                &params["position"],
+                                &mut hover,
+                            );
                             if let Some(query) = self.runtime.as_mut() {
-                                runtime::hover(&self.workspace, uri, &params["position"], &mut hover, &mut **query);
+                                runtime::hover(
+                                    &self.workspace,
+                                    uri,
+                                    &params["position"],
+                                    &mut hover,
+                                    &mut **query,
+                                );
                             }
                             Ok(hover)
                         }
-                        "textDocument/definition" => features::definition(&self.workspace, uri, &params["position"]),
-                        "textDocument/signatureHelp" => features::signature(&self.workspace, uri, &params["position"]),
-                        "textDocument/inlayHint" => features::inlay_hints(&mut self.workspace, uri, &params["range"]),
-                        "textDocument/formatting" => features::formatting(&self.workspace, uri, &params["options"]),
-                        "textDocument/semanticTokens/full" => features::semantic_tokens(&self.workspace, uri),
+                        "textDocument/definition" => {
+                            features::definition(&self.workspace, uri, &params["position"])
+                        }
+                        "textDocument/signatureHelp" => {
+                            features::signature(&self.workspace, uri, &params["position"])
+                        }
+                        "textDocument/inlayHint" => {
+                            features::inlay_hints(&mut self.workspace, uri, &params["range"])
+                        }
+                        "textDocument/formatting" => {
+                            features::formatting(&self.workspace, uri, &params["options"])
+                        }
+                        "textDocument/semanticTokens/full" => {
+                            features::semantic_tokens(&self.workspace, uri)
+                        }
                         _ => features::document_symbols(&self.workspace, uri),
                     }
                 })();
                 reply(id, -32602, result)
             }
             _ => id.map_or_else(Vec::new, |id| {
-                vec![error(id, -32601, format!("method '{method}' is not implemented"))]
+                vec![error(
+                    id,
+                    -32601,
+                    format!("method '{method}' is not implemented"),
+                )]
             }),
         }
     }

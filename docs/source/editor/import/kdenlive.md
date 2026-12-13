@@ -5,17 +5,8 @@ project. This is a one-way conversion. The import uses original media paths
 and ignores proxies. See [Editing](../index.md#supported-formats) for how Shrimply
 handles MKV and WebM sources in imported projects.
 
-Only the **Supported** and **Approximate** rows below are converted. Anything
-else is left out, even when Shrimply has a similar feature.
-
-## Status meanings
-
-| Status | Meaning |
-| --- | --- |
-| Supported | The handled fields come across. |
-| Approximate | Comes across, with some detail simplified or dropped. |
-| Not imported | Left out, or kept only as a media path Shrimply may not play. |
-| Import stops | Import fails and writes nothing. |
+Only the **Supported** and **Approximate** rows below are converted; everything
+else is omitted.
 
 ## Project and timeline
 

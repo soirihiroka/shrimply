@@ -182,7 +182,9 @@ impl ShaderTarget {
 
 pub(crate) fn mesh_context(stage: Stage) -> Type {
     if stage.generated() {
-        return Type::record(["index", "triangle_count", "vertex_count"].map(|n| (n, Type::number())));
+        return Type::record(
+            ["index", "triangle_count", "vertex_count"].map(|n| (n, Type::number())),
+        );
     }
     let mut fields = std::collections::BTreeMap::from([
         ("position".into(), Type::vec(Type::length(), 3)),

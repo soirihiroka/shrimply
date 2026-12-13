@@ -3,7 +3,6 @@ mod audio_cache;
 pub mod audio_generator;
 mod audio_modifiers;
 pub mod background;
-pub mod benchmarking;
 pub mod camera_source;
 pub mod caption;
 pub mod comment;
@@ -12,7 +11,6 @@ pub mod document;
 pub mod ebi_parameters;
 mod edit_transaction;
 pub mod expression_editor;
-pub mod file_selection;
 pub mod font_cache;
 pub mod font_selector;
 pub mod gaussian_3d;
@@ -45,6 +43,7 @@ pub mod track;
 pub mod transform;
 pub mod transition;
 pub mod tts;
+pub mod ui;
 mod value;
 pub use edit_transaction::{InspectorEditTransaction, InspectorGraphEdit, same_graph_control};
 pub mod video;
@@ -54,16 +53,14 @@ pub mod visual_modifiers;
 
 pub use alpha_mask::AlphaMaskPresentation;
 pub use audio_cache::{
-    AudioCachePresentation, AudioCachePreset, CacheStatusPoll, CacheStatusTracker,
-    audio_cache_control, audio_cache_preset,
-};
-pub use audio_modifiers::{
-    AudioModifierControl, AudioModifierOption, AudioModifierScalarPresentation,
-    audio_modifier_catalog, audio_modifier_controls, audio_title, cached_voice_change_models,
-    default_audio_modifier_effect, same_audio_modifier_effect,
+    AudioCachePreset, CacheStatusPoll, CacheStatusTracker, audio_cache_preset,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use audio_modifiers::voice_change_model_catalog;
+pub use audio_modifiers::{
+    audio_modifier_catalog, audio_modifier_section, audio_title, default_audio_modifier_effect,
+    same_audio_modifier_effect,
+};
 pub use camera_source::CameraSourcePresentation;
 pub use document::BasicInspectorAction;
 pub use info::InspectorMedia;
@@ -71,23 +68,25 @@ pub use keyframe_graph::{GraphPoint, GraphSegment, InspectorGraphKind, ScalarGra
 pub use layered::LayeredState;
 pub use model::{
     AudioCacheStatus, AudioModifierChoice, AudioModifierKeyframeMove, CacheControlPresentation,
-    CacheStatus, CameraAnalysis, InspectorAnalysisBackend,
-    InspectorCapabilities, InspectorCommit, InspectorController, InspectorDetail,
-    InspectorExpressionOutput, InspectorRuntime, InspectorSnapshot, TimelineModeChange,
+    CacheStatus, CameraAnalysis, InspectorAnalysisBackend, InspectorCapabilities, InspectorCommit,
+    InspectorController, InspectorDetail, InspectorExpressionOutput, InspectorRuntime,
     VisualCacheBake, VisualCacheStatus, cache_control_presentation,
+};
+pub use ui::{
+    CategoryIcon, HeaderCommand, InspectorCategory, InspectorDocument, InspectorItem,
+    InspectorListItem, MediaBinSelection, control, media_bin_matches, property_navigation,
+    property_section,
 };
 pub use project::{MediaFileProperties, MediaSyncAction, ProjectPresentation};
 pub use section::{
-    ActionButtonStyle, AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlRowRole,
-    InspectorControl, InspectorControlAction, InspectorSection, KeyframeCommits, NumberConstraint,
-    NumberMapping, NumberSpec, ProgressButtonPresentation, ScalarStorage, TextKeyframeCommits,
+    ActionButtonStyle, AnalysisControlPresentation, AnalysisTooltip, ControlKind, InspectorControl,
+    InspectorControlAction, InspectorSection, KeyframeCommits, NumberConstraint, NumberMapping,
+    NumberSpec, ProgressButtonPresentation, ScalarStorage, TextKeyframeCommits,
 };
 pub use target::InspectorTarget;
 pub use track::TrackPresentation;
 pub use transition::{TransitionPresentation, TransitionType};
-pub use video::{
-    VideoCard, VideoCardScope, VideoPresentation, VideoReset, VideoStreamPresentation,
-};
+pub use video::{VideoCard, VideoPresentation, VideoReset};
 pub use visual_modifiers::{
     VisualModifierAlphaMaskPresentation, VisualModifierChoice, VisualModifierPresentation,
     default_visual_modifier_effect, visual_modifier_catalog, visual_modifier_presentations,

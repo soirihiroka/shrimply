@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use shrimply_property_model::{
     Color,
     timeline_value::{
-        TimelineBool, TimelineStepVariant, TimelineValue, deserialize_timeline_value,
+        KeyframeSpan, TimelineBool, TimelineStepVariant, TimelineValue, TimelineVisitor,
+        TimelineVisitorMut, VisitTimelines, deserialize_timeline_value, impl_visit_timelines,
     },
 };
 
@@ -20,14 +21,19 @@ pub const DEFAULT_PERLIN_SCALE: f32 = 256.0;
 pub const DEFAULT_CHECKER_SIZE: f32 = 64.0;
 pub const DEFAULT_VORONOI_SIZE: f32 = 96.0;
 
-fn find_timeline_mut<T, const N: usize>(
-    values: [&mut TimelineValue<T>; N],
-    id: uuid::Uuid,
-) -> Option<&mut TimelineValue<T>>
-where
-    T: shrimply_property_model::timeline_value::TimelineValueType,
-{
-    values.into_iter().find(|value| value.id == id)
+macro_rules! step_enum {
+    (pub enum $name:ident { $( $(#[$attr:meta])* $var:ident ($key:expr, $label:expr) ),+ $(,)? } default = $def:ident) => {
+        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $( $(#[$attr])* $var ),+
+        }
+        shrimply_property_model::timeline_value::timeline_step_type!(
+            $name,
+            $name::$def,
+            &[$(TimelineStepVariant { value: $name::$var, key: $key, label: $label, icon: None }),+]
+        );
+    };
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -35,6 +41,8 @@ pub struct Background {
     #[serde(default)]
     pub generator: BackgroundGenerator,
 }
+
+impl_visit_timelines!(Background, fields: [generator]);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, strum::Display, strum::EnumIter)]
 pub enum BackgroundKind {
@@ -55,23 +63,6 @@ pub enum BackgroundKind {
     Voronoi,
     #[strum(to_string = "Test Pattern")]
     TestPattern,
-}
-
-impl BackgroundKind {
-    pub fn generator(self) -> BackgroundGenerator {
-        match self {
-            Self::SolidColor => BackgroundGenerator::SolidColor(Box::default()),
-            Self::ColorGradient => BackgroundGenerator::ColorGradient(Box::default()),
-            Self::Grid => BackgroundGenerator::Grid(Box::default()),
-            Self::WhiteNoise => BackgroundGenerator::WhiteNoise(Box::default()),
-            Self::PerlinNoise => BackgroundGenerator::PerlinNoise(Box::default()),
-            Self::CenteredLines => BackgroundGenerator::CenteredLines(Box::default()),
-            Self::Rainbow => BackgroundGenerator::Rainbow(Box::default()),
-            Self::Checkerboard => BackgroundGenerator::Checkerboard(Box::default()),
-            Self::Voronoi => BackgroundGenerator::Voronoi(Box::default()),
-            Self::TestPattern => BackgroundGenerator::TestPattern,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -95,521 +86,91 @@ impl Default for BackgroundGenerator {
     }
 }
 
+macro_rules! dispatch_background {
+    ($($var:ident),+ $(,)?) => {
+        impl BackgroundKind {
+            pub fn generator(self) -> BackgroundGenerator {
+                match self {
+                    $(Self::$var => BackgroundGenerator::$var(Box::default()),)+
+                    Self::TestPattern => BackgroundGenerator::TestPattern,
+                }
+            }
+        }
+
+        impl BackgroundGenerator {
+            pub fn kind(&self) -> BackgroundKind {
+                match self {
+                    $(Self::$var(_) => BackgroundKind::$var,)+
+                    Self::TestPattern => BackgroundKind::TestPattern,
+                }
+            }
+        }
+
+        impl VisitTimelines for BackgroundGenerator {
+            fn visit_timelines<'a, V: TimelineVisitor<'a>>(&'a self, v: &mut V) {
+                match self {
+                    $(Self::$var(inner) => inner.visit_timelines(v),)+
+                    Self::TestPattern => {}
+                }
+            }
+            fn visit_timelines_mut<'a, V: TimelineVisitorMut<'a>>(&'a mut self, v: &mut V) {
+                match self {
+                    $(Self::$var(inner) => inner.visit_timelines_mut(v),)+
+                    Self::TestPattern => {}
+                }
+            }
+        }
+    };
+}
+
+dispatch_background!(
+    SolidColor,
+    ColorGradient,
+    Grid,
+    WhiteNoise,
+    PerlinNoise,
+    CenteredLines,
+    Rainbow,
+    Checkerboard,
+    Voronoi,
+);
+
 impl BackgroundGenerator {
-    pub fn kind(&self) -> BackgroundKind {
-        match self {
-            Self::SolidColor(_) => BackgroundKind::SolidColor,
-            Self::ColorGradient(_) => BackgroundKind::ColorGradient,
-            Self::Grid(_) => BackgroundKind::Grid,
-            Self::WhiteNoise(_) => BackgroundKind::WhiteNoise,
-            Self::PerlinNoise(_) => BackgroundKind::PerlinNoise,
-            Self::CenteredLines(_) => BackgroundKind::CenteredLines,
-            Self::Rainbow(_) => BackgroundKind::Rainbow,
-            Self::Checkerboard(_) => BackgroundKind::Checkerboard,
-            Self::Voronoi(_) => BackgroundKind::Voronoi,
-            Self::TestPattern => BackgroundKind::TestPattern,
-        }
-    }
-
     pub fn number(&self, id: uuid::Uuid) -> Option<&TimelineValue<f32>> {
-        let values: &[&TimelineValue<f32>] = match self {
-            Self::SolidColor(_) => &[],
-            Self::ColorGradient(v) => &[&v.angle_degrees, &v.scale, &v.cycle_position],
-            Self::Grid(v) => &[
-                &v.rotation_degrees,
-                &v.dash_length,
-                &v.dash_gap,
-                &v.dash_position,
-                &v.wobble_amount,
-                &v.wobble_scale,
-                &v.wobble_position,
-            ],
-            Self::WhiteNoise(v) => &[&v.brightness, &v.contrast, &v.refresh_interval],
-            Self::PerlinNoise(v) => &[
-                &v.scale,
-                &v.lacunarity,
-                &v.persistence,
-                &v.contrast,
-                &v.evolution,
-                &v.warp_amount,
-                &v.warp_scale,
-            ],
-            Self::CenteredLines(v) => &[
-                &v.rotation_degrees,
-                &v.line_width,
-                &v.line_width_randomness,
-                &v.line_length,
-                &v.line_length_randomness,
-                &v.line_offset,
-                &v.line_offset_randomness,
-                &v.angular_randomness,
-                &v.fade_length,
-            ],
-            Self::Rainbow(v) => &[
-                &v.angle_degrees,
-                &v.scale,
-                &v.saturation,
-                &v.brightness,
-                &v.alpha,
-                &v.hue_position,
-            ],
-            Self::Checkerboard(v) => &[&v.edge_softness, &v.rotation_degrees],
-            Self::Voronoi(v) => &[
-                &v.cell_size,
-                &v.jitter,
-                &v.edge_width,
-                &v.motion_amount,
-                &v.motion_position,
-            ],
-            Self::TestPattern => &[],
-        };
-        values.iter().copied().find(|value| value.id == id)
+        self.timeline(id)
     }
-
     pub fn number_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<f32>> {
-        match self {
-            Self::SolidColor(_) => None,
-            Self::ColorGradient(v) => find_timeline_mut(
-                [&mut v.angle_degrees, &mut v.scale, &mut v.cycle_position],
-                id,
-            ),
-            Self::Grid(v) => find_timeline_mut(
-                [
-                    &mut v.rotation_degrees,
-                    &mut v.dash_length,
-                    &mut v.dash_gap,
-                    &mut v.dash_position,
-                    &mut v.wobble_amount,
-                    &mut v.wobble_scale,
-                    &mut v.wobble_position,
-                ],
-                id,
-            ),
-            Self::WhiteNoise(v) => find_timeline_mut(
-                [&mut v.brightness, &mut v.contrast, &mut v.refresh_interval],
-                id,
-            ),
-            Self::PerlinNoise(v) => find_timeline_mut(
-                [
-                    &mut v.scale,
-                    &mut v.lacunarity,
-                    &mut v.persistence,
-                    &mut v.contrast,
-                    &mut v.evolution,
-                    &mut v.warp_amount,
-                    &mut v.warp_scale,
-                ],
-                id,
-            ),
-            Self::CenteredLines(v) => find_timeline_mut(
-                [
-                    &mut v.rotation_degrees,
-                    &mut v.line_width,
-                    &mut v.line_width_randomness,
-                    &mut v.line_length,
-                    &mut v.line_length_randomness,
-                    &mut v.line_offset,
-                    &mut v.line_offset_randomness,
-                    &mut v.angular_randomness,
-                    &mut v.fade_length,
-                ],
-                id,
-            ),
-            Self::Rainbow(v) => find_timeline_mut(
-                [
-                    &mut v.angle_degrees,
-                    &mut v.scale,
-                    &mut v.saturation,
-                    &mut v.brightness,
-                    &mut v.alpha,
-                    &mut v.hue_position,
-                ],
-                id,
-            ),
-            Self::Checkerboard(v) => {
-                find_timeline_mut([&mut v.edge_softness, &mut v.rotation_degrees], id)
-            }
-            Self::Voronoi(v) => find_timeline_mut(
-                [
-                    &mut v.cell_size,
-                    &mut v.jitter,
-                    &mut v.edge_width,
-                    &mut v.motion_amount,
-                    &mut v.motion_position,
-                ],
-                id,
-            ),
-            Self::TestPattern => None,
-        }
+        self.timeline_mut(id)
     }
-
     pub fn number2(&self, id: uuid::Uuid) -> Option<&TimelineValue<Vec2>> {
-        let values: &[&TimelineValue<Vec2>] = match self {
-            Self::SolidColor(_) => &[],
-            Self::ColorGradient(v) => &[&v.center, &v.position],
-            Self::Grid(v) => &[
-                &v.spacing,
-                &v.line_width,
-                &v.position,
-                &v.middle_padding,
-                &v.padding_randomness,
-            ],
-            Self::PerlinNoise(v) => &[&v.position],
-            Self::Rainbow(v) => &[&v.center, &v.position],
-            Self::Checkerboard(v) => &[&v.cell_size, &v.position],
-            Self::Voronoi(v) => &[&v.position],
-            Self::CenteredLines(v) => &[&v.center],
-            Self::WhiteNoise(_) | Self::TestPattern => &[],
-        };
-        values.iter().copied().find(|value| value.id == id)
+        self.timeline(id)
     }
-
     pub fn number2_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<Vec2>> {
-        match self {
-            Self::SolidColor(_) => None,
-            Self::ColorGradient(v) => find_timeline_mut([&mut v.center, &mut v.position], id),
-            Self::Grid(v) => find_timeline_mut(
-                [
-                    &mut v.spacing,
-                    &mut v.line_width,
-                    &mut v.position,
-                    &mut v.middle_padding,
-                    &mut v.padding_randomness,
-                ],
-                id,
-            ),
-            Self::PerlinNoise(v) => find_timeline_mut([&mut v.position], id),
-            Self::Rainbow(v) => find_timeline_mut([&mut v.center, &mut v.position], id),
-            Self::Checkerboard(v) => find_timeline_mut([&mut v.cell_size, &mut v.position], id),
-            Self::Voronoi(v) => find_timeline_mut([&mut v.position], id),
-            Self::CenteredLines(v) => find_timeline_mut([&mut v.center], id),
-            Self::WhiteNoise(_) | Self::TestPattern => None,
-        }
+        self.timeline_mut(id)
     }
-
     pub fn color(&self, id: uuid::Uuid) -> Option<&TimelineValue<Color<u8>>> {
-        let values: &[&TimelineValue<Color<u8>>] = match self {
-            Self::SolidColor(v) => &[&v.color],
-            Self::ColorGradient(v) => &[&v.color_a, &v.color_b],
-            Self::Grid(v) => &[&v.background_color, &v.horizontal_color, &v.vertical_color],
-            Self::WhiteNoise(v) => &[&v.color_a, &v.color_b],
-            Self::PerlinNoise(v) => &[&v.color_a, &v.color_b],
-            Self::Checkerboard(v) => &[&v.color_a, &v.color_b],
-            Self::Voronoi(v) => &[&v.color_a, &v.color_b, &v.edge_color],
-            Self::CenteredLines(v) => &[&v.background_color, &v.line_color],
-            Self::Rainbow(_) | Self::TestPattern => &[],
-        };
-        values.iter().copied().find(|value| value.id == id)
+        self.timeline(id)
     }
-
     pub fn color_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<Color<u8>>> {
-        match self {
-            Self::SolidColor(v) => find_timeline_mut([&mut v.color], id),
-            Self::ColorGradient(v) => find_timeline_mut([&mut v.color_a, &mut v.color_b], id),
-            Self::Grid(v) => find_timeline_mut(
-                [
-                    &mut v.background_color,
-                    &mut v.horizontal_color,
-                    &mut v.vertical_color,
-                ],
-                id,
-            ),
-            Self::WhiteNoise(v) => find_timeline_mut([&mut v.color_a, &mut v.color_b], id),
-            Self::PerlinNoise(v) => find_timeline_mut([&mut v.color_a, &mut v.color_b], id),
-            Self::Checkerboard(v) => find_timeline_mut([&mut v.color_a, &mut v.color_b], id),
-            Self::Voronoi(v) => {
-                find_timeline_mut([&mut v.color_a, &mut v.color_b, &mut v.edge_color], id)
-            }
-            Self::CenteredLines(v) => {
-                find_timeline_mut([&mut v.background_color, &mut v.line_color], id)
-            }
-            Self::Rainbow(_) | Self::TestPattern => None,
-        }
+        self.timeline_mut(id)
     }
-
     pub fn integer(&self, id: uuid::Uuid) -> Option<&TimelineValue<u32>> {
-        let values: &[&TimelineValue<u32>] = match self {
-            Self::Grid(v) => &[&v.seed],
-            Self::WhiteNoise(v) => &[&v.pixel_size, &v.seed],
-            Self::PerlinNoise(v) => &[&v.octaves, &v.seed],
-            Self::Rainbow(v) => &[&v.band_count],
-            Self::Voronoi(v) => &[&v.seed],
-            Self::CenteredLines(v) => &[&v.line_count, &v.seed],
-            Self::SolidColor(_)
-            | Self::ColorGradient(_)
-            | Self::Checkerboard(_)
-            | Self::TestPattern => &[],
-        };
-        values.iter().copied().find(|value| value.id == id)
+        self.timeline(id)
     }
-
     pub fn integer_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<u32>> {
-        match self {
-            Self::Grid(v) => find_timeline_mut([&mut v.seed], id),
-            Self::WhiteNoise(v) => find_timeline_mut([&mut v.pixel_size, &mut v.seed], id),
-            Self::PerlinNoise(v) => find_timeline_mut([&mut v.octaves, &mut v.seed], id),
-            Self::Rainbow(v) => find_timeline_mut([&mut v.band_count], id),
-            Self::Voronoi(v) => find_timeline_mut([&mut v.seed], id),
-            Self::CenteredLines(v) => find_timeline_mut([&mut v.line_count, &mut v.seed], id),
-            Self::SolidColor(_)
-            | Self::ColorGradient(_)
-            | Self::Checkerboard(_)
-            | Self::TestPattern => None,
-        }
+        self.timeline_mut(id)
     }
-
     pub fn boolean(&self, id: uuid::Uuid) -> Option<&TimelineValue<TimelineBool>> {
-        match self {
-            Self::WhiteNoise(v) if v.animated.id == id => Some(&v.animated),
-            _ => None,
-        }
+        self.timeline(id)
     }
-
     pub fn boolean_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<TimelineBool>> {
-        match self {
-            Self::WhiteNoise(v) if v.animated.id == id => Some(&mut v.animated),
-            _ => None,
-        }
+        self.timeline_mut(id)
     }
-
     pub fn ensure_ids(&mut self, seen: &mut HashSet<uuid::Uuid>) {
-        macro_rules! ensure {
-            ($($value:expr),* $(,)?) => {{
-                $(shrimply_property_model::modifier_model::ensure_timeline_value_ids($value, seen);)*
-            }};
-        }
-        match self {
-            Self::SolidColor(v) => ensure!(&mut v.color),
-            Self::ColorGradient(v) => ensure!(
-                &mut v.mode,
-                &mut v.curve,
-                &mut v.color_a,
-                &mut v.color_b,
-                &mut v.center,
-                &mut v.angle_degrees,
-                &mut v.scale,
-                &mut v.position,
-                &mut v.cycle_position
-            ),
-            Self::Grid(v) => ensure!(
-                &mut v.line_style,
-                &mut v.background_color,
-                &mut v.horizontal_color,
-                &mut v.vertical_color,
-                &mut v.spacing,
-                &mut v.line_width,
-                &mut v.position,
-                &mut v.rotation_degrees,
-                &mut v.dash_length,
-                &mut v.dash_gap,
-                &mut v.dash_position,
-                &mut v.wobble_amount,
-                &mut v.wobble_scale,
-                &mut v.wobble_position,
-                &mut v.middle_padding,
-                &mut v.padding_randomness,
-                &mut v.seed
-            ),
-            Self::WhiteNoise(v) => ensure!(
-                &mut v.distribution,
-                &mut v.color_mode,
-                &mut v.color_a,
-                &mut v.color_b,
-                &mut v.pixel_size,
-                &mut v.brightness,
-                &mut v.contrast,
-                &mut v.animated,
-                &mut v.refresh_interval,
-                &mut v.seed
-            ),
-            Self::PerlinNoise(v) => ensure!(
-                &mut v.mode,
-                &mut v.color_a,
-                &mut v.color_b,
-                &mut v.scale,
-                &mut v.octaves,
-                &mut v.lacunarity,
-                &mut v.persistence,
-                &mut v.contrast,
-                &mut v.position,
-                &mut v.evolution,
-                &mut v.warp_amount,
-                &mut v.warp_scale,
-                &mut v.seed
-            ),
-            Self::CenteredLines(v) => ensure!(
-                &mut v.background_color,
-                &mut v.line_color,
-                &mut v.center,
-                &mut v.rotation_degrees,
-                &mut v.line_count,
-                &mut v.line_width,
-                &mut v.line_width_randomness,
-                &mut v.line_length,
-                &mut v.line_length_randomness,
-                &mut v.line_offset,
-                &mut v.line_offset_randomness,
-                &mut v.angular_randomness,
-                &mut v.fade_length,
-                &mut v.seed
-            ),
-            Self::Rainbow(v) => ensure!(
-                &mut v.fill,
-                &mut v.bands,
-                &mut v.band_count,
-                &mut v.center,
-                &mut v.angle_degrees,
-                &mut v.scale,
-                &mut v.saturation,
-                &mut v.brightness,
-                &mut v.alpha,
-                &mut v.position,
-                &mut v.hue_position
-            ),
-            Self::Checkerboard(v) => ensure!(
-                &mut v.color_a,
-                &mut v.color_b,
-                &mut v.cell_size,
-                &mut v.edge_softness,
-                &mut v.position,
-                &mut v.rotation_degrees,
-            ),
-            Self::Voronoi(v) => ensure!(
-                &mut v.fill,
-                &mut v.metric,
-                &mut v.color_a,
-                &mut v.color_b,
-                &mut v.edge_color,
-                &mut v.cell_size,
-                &mut v.jitter,
-                &mut v.edge_width,
-                &mut v.position,
-                &mut v.motion_amount,
-                &mut v.motion_position,
-                &mut v.seed
-            ),
-            Self::TestPattern => {}
-        }
+        VisitTimelines::ensure_ids(self, seen);
     }
-
-    pub fn keyframe_span(
-        &self,
-    ) -> Option<(shrimply_property_model::Time, shrimply_property_model::Time)> {
-        macro_rules! span {
-            ($($value:expr),* $(,)?) => { shrimply_property_model::modifier_model::combine([$((shrimply_property_model::modifier_model::timeline_value_span($value))),*]) };
-        }
-        match self {
-            Self::SolidColor(v) => span!(&v.color),
-            Self::ColorGradient(v) => span!(
-                &v.mode,
-                &v.curve,
-                &v.color_a,
-                &v.color_b,
-                &v.center,
-                &v.angle_degrees,
-                &v.scale,
-                &v.position,
-                &v.cycle_position
-            ),
-            Self::Grid(v) => span!(
-                &v.line_style,
-                &v.background_color,
-                &v.horizontal_color,
-                &v.vertical_color,
-                &v.spacing,
-                &v.line_width,
-                &v.position,
-                &v.rotation_degrees,
-                &v.dash_length,
-                &v.dash_gap,
-                &v.dash_position,
-                &v.wobble_amount,
-                &v.wobble_scale,
-                &v.wobble_position,
-                &v.middle_padding,
-                &v.padding_randomness,
-                &v.seed
-            ),
-            Self::WhiteNoise(v) => span!(
-                &v.distribution,
-                &v.color_mode,
-                &v.color_a,
-                &v.color_b,
-                &v.pixel_size,
-                &v.brightness,
-                &v.contrast,
-                &v.animated,
-                &v.refresh_interval,
-                &v.seed
-            ),
-            Self::PerlinNoise(v) => span!(
-                &v.mode,
-                &v.color_a,
-                &v.color_b,
-                &v.scale,
-                &v.octaves,
-                &v.lacunarity,
-                &v.persistence,
-                &v.contrast,
-                &v.position,
-                &v.evolution,
-                &v.warp_amount,
-                &v.warp_scale,
-                &v.seed
-            ),
-            Self::CenteredLines(v) => span!(
-                &v.background_color,
-                &v.line_color,
-                &v.center,
-                &v.rotation_degrees,
-                &v.line_count,
-                &v.line_width,
-                &v.line_width_randomness,
-                &v.line_length,
-                &v.line_length_randomness,
-                &v.line_offset,
-                &v.line_offset_randomness,
-                &v.angular_randomness,
-                &v.fade_length,
-                &v.seed
-            ),
-            Self::Rainbow(v) => span!(
-                &v.fill,
-                &v.bands,
-                &v.band_count,
-                &v.center,
-                &v.angle_degrees,
-                &v.scale,
-                &v.saturation,
-                &v.brightness,
-                &v.alpha,
-                &v.position,
-                &v.hue_position
-            ),
-            Self::Checkerboard(v) => span!(
-                &v.color_a,
-                &v.color_b,
-                &v.cell_size,
-                &v.edge_softness,
-                &v.position,
-                &v.rotation_degrees,
-            ),
-            Self::Voronoi(v) => span!(
-                &v.fill,
-                &v.metric,
-                &v.color_a,
-                &v.color_b,
-                &v.edge_color,
-                &v.cell_size,
-                &v.jitter,
-                &v.edge_width,
-                &v.position,
-                &v.motion_amount,
-                &v.motion_position,
-                &v.seed
-            ),
-            Self::TestPattern => None,
-        }
+    pub fn keyframe_span(&self) -> KeyframeSpan {
+        VisitTimelines::keyframe_span(self)
     }
 }
 
@@ -626,87 +187,21 @@ impl Default for SolidColor {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GradientMode {
-    Solid,
-    #[default]
-    Linear,
-    Radial,
-    Conic,
-}
+impl_visit_timelines!(SolidColor, fields: [color]);
 
-shrimply_property_model::timeline_value::timeline_step_type!(
-    GradientMode,
-    GradientMode::Linear,
-    &[
-        TimelineStepVariant {
-            value: GradientMode::Solid,
-            key: "solid",
-            label: "Solid",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: GradientMode::Linear,
-            key: "linear",
-            label: "Linear",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: GradientMode::Radial,
-            key: "radial",
-            label: "Radial",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: GradientMode::Conic,
-            key: "conic",
-            label: "Conic",
-            icon: None
-        },
-    ]
-);
+step_enum!(pub enum GradientMode {
+    Solid("solid", "Solid"),
+    #[default] Linear("linear", "Linear"),
+    Radial("radial", "Radial"),
+    Conic("conic", "Conic"),
+} default = Linear);
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Curve {
-    Step,
-    Linear,
-    #[default]
-    Smooth,
-    Smoother,
-}
-
-shrimply_property_model::timeline_value::timeline_step_type!(
-    Curve,
-    Curve::Smooth,
-    &[
-        TimelineStepVariant {
-            value: Curve::Step,
-            key: "step",
-            label: "Step",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: Curve::Linear,
-            key: "linear",
-            label: "Linear",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: Curve::Smooth,
-            key: "smooth",
-            label: "Smooth",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: Curve::Smoother,
-            key: "smoother",
-            label: "Smoother",
-            icon: None
-        },
-    ]
-);
+step_enum!(pub enum Curve {
+    Step("step", "Step"),
+    Linear("linear", "Linear"),
+    #[default] Smooth("smooth", "Smooth"),
+    Smoother("smoother", "Smoother"),
+} default = Smooth);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ColorGradient {
@@ -741,39 +236,16 @@ impl Default for ColorGradient {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GridLineStyle {
-    #[default]
-    Solid,
-    Dashed,
-    Dotted,
-}
-
-shrimply_property_model::timeline_value::timeline_step_type!(
-    GridLineStyle,
-    GridLineStyle::Solid,
-    &[
-        TimelineStepVariant {
-            value: GridLineStyle::Solid,
-            key: "solid",
-            label: "Solid",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: GridLineStyle::Dashed,
-            key: "dashed",
-            label: "Dashed",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: GridLineStyle::Dotted,
-            key: "dotted",
-            label: "Dotted",
-            icon: None
-        },
-    ]
+impl_visit_timelines!(
+    ColorGradient,
+    fields: [mode, curve, color_a, color_b, center, angle_degrees, scale, position, cycle_position]
 );
+
+step_enum!(pub enum GridLineStyle {
+    #[default] Solid("solid", "Solid"),
+    Dashed("dashed", "Dashed"),
+    Dotted("dotted", "Dotted"),
+} default = Solid);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Grid {
@@ -826,6 +298,15 @@ impl Default for Grid {
     }
 }
 
+impl_visit_timelines!(
+    Grid,
+    fields: [
+        line_style, background_color, horizontal_color, vertical_color, spacing, line_width,
+        position, rotation_degrees, dash_length, dash_gap, dash_position, wobble_amount,
+        wobble_scale, wobble_position, middle_padding, padding_randomness, seed
+    ]
+);
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CenteredLines {
     pub background_color: TimelineValue<Color<u8>>,
@@ -870,72 +351,26 @@ impl Default for CenteredLines {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NoiseDistribution {
-    #[default]
-    Uniform,
-    Gaussian,
-    Binary,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NoiseColorMode {
-    #[default]
-    Monochrome,
-    Rgb,
-    Duotone,
-}
-
-shrimply_property_model::timeline_value::timeline_step_type!(
-    NoiseDistribution,
-    NoiseDistribution::Uniform,
-    &[
-        TimelineStepVariant {
-            value: NoiseDistribution::Uniform,
-            key: "uniform",
-            label: "Uniform",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: NoiseDistribution::Gaussian,
-            key: "gaussian",
-            label: "Gaussian",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: NoiseDistribution::Binary,
-            key: "binary",
-            label: "Binary",
-            icon: None
-        },
+impl_visit_timelines!(
+    CenteredLines,
+    fields: [
+        background_color, line_color, center, rotation_degrees, line_count, line_width,
+        line_width_randomness, line_length, line_length_randomness, line_offset,
+        line_offset_randomness, angular_randomness, fade_length, seed
     ]
 );
-shrimply_property_model::timeline_value::timeline_step_type!(
-    NoiseColorMode,
-    NoiseColorMode::Monochrome,
-    &[
-        TimelineStepVariant {
-            value: NoiseColorMode::Monochrome,
-            key: "monochrome",
-            label: "Monochrome",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: NoiseColorMode::Rgb,
-            key: "rgb",
-            label: "RGB",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: NoiseColorMode::Duotone,
-            key: "duotone",
-            label: "Duotone",
-            icon: None
-        },
-    ]
-);
+
+step_enum!(pub enum NoiseDistribution {
+    #[default] Uniform("uniform", "Uniform"),
+    Gaussian("gaussian", "Gaussian"),
+    Binary("binary", "Binary"),
+} default = Uniform);
+
+step_enum!(pub enum NoiseColorMode {
+    #[default] Monochrome("monochrome", "Monochrome"),
+    Rgb("rgb", "RGB"),
+    Duotone("duotone", "Duotone"),
+} default = Monochrome);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WhiteNoise {
@@ -970,39 +405,19 @@ impl Default for WhiteNoise {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PerlinMode {
-    #[default]
-    Fbm,
-    Turbulence,
-    Ridged,
-}
-
-shrimply_property_model::timeline_value::timeline_step_type!(
-    PerlinMode,
-    PerlinMode::Fbm,
-    &[
-        TimelineStepVariant {
-            value: PerlinMode::Fbm,
-            key: "fbm",
-            label: "fBm",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: PerlinMode::Turbulence,
-            key: "turbulence",
-            label: "Turbulence",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: PerlinMode::Ridged,
-            key: "ridged",
-            label: "Ridged",
-            icon: None
-        },
+impl_visit_timelines!(
+    WhiteNoise,
+    fields: [
+        distribution, color_mode, color_a, color_b, pixel_size, brightness, contrast, animated,
+        refresh_interval, seed
     ]
 );
+
+step_enum!(pub enum PerlinMode {
+    #[default] Fbm("fbm", "fBm"),
+    Turbulence("turbulence", "Turbulence"),
+    Ridged("ridged", "Ridged"),
+} default = Fbm);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PerlinNoise {
@@ -1044,65 +459,24 @@ impl Default for PerlinNoise {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RainbowFill {
-    #[default]
-    Linear,
-    Radial,
-    Conic,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RainbowBands {
-    #[default]
-    Smooth,
-    Stepped,
-}
-
-shrimply_property_model::timeline_value::timeline_step_type!(
-    RainbowFill,
-    RainbowFill::Linear,
-    &[
-        TimelineStepVariant {
-            value: RainbowFill::Linear,
-            key: "linear",
-            label: "Linear",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: RainbowFill::Radial,
-            key: "radial",
-            label: "Radial",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: RainbowFill::Conic,
-            key: "conic",
-            label: "Conic",
-            icon: None
-        },
+impl_visit_timelines!(
+    PerlinNoise,
+    fields: [
+        mode, color_a, color_b, scale, octaves, lacunarity, persistence, contrast, position,
+        evolution, warp_amount, warp_scale, seed
     ]
 );
-shrimply_property_model::timeline_value::timeline_step_type!(
-    RainbowBands,
-    RainbowBands::Smooth,
-    &[
-        TimelineStepVariant {
-            value: RainbowBands::Smooth,
-            key: "smooth",
-            label: "Smooth",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: RainbowBands::Stepped,
-            key: "stepped",
-            label: "Stepped",
-            icon: None
-        },
-    ]
-);
+
+step_enum!(pub enum RainbowFill {
+    #[default] Linear("linear", "Linear"),
+    Radial("radial", "Radial"),
+    Conic("conic", "Conic"),
+} default = Linear);
+
+step_enum!(pub enum RainbowBands {
+    #[default] Smooth("smooth", "Smooth"),
+    Stepped("stepped", "Stepped"),
+} default = Smooth);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Rainbow {
@@ -1141,6 +515,14 @@ impl Default for Rainbow {
     }
 }
 
+impl_visit_timelines!(
+    Rainbow,
+    fields: [
+        fill, bands, band_count, center, angle_degrees, scale, saturation, brightness, alpha,
+        position, hue_position
+    ]
+);
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Checkerboard {
     pub color_a: TimelineValue<Color<u8>>,
@@ -1165,72 +547,22 @@ impl Default for Checkerboard {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VoronoiFill {
-    Distance,
-    #[default]
-    Cells,
-    Edges,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VoronoiMetric {
-    #[default]
-    Euclidean,
-    Manhattan,
-    Chebyshev,
-}
-
-shrimply_property_model::timeline_value::timeline_step_type!(
-    VoronoiFill,
-    VoronoiFill::Cells,
-    &[
-        TimelineStepVariant {
-            value: VoronoiFill::Distance,
-            key: "distance",
-            label: "Distance",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: VoronoiFill::Cells,
-            key: "cells",
-            label: "Cells",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: VoronoiFill::Edges,
-            key: "edges",
-            label: "Edges",
-            icon: None
-        },
-    ]
+impl_visit_timelines!(
+    Checkerboard,
+    fields: [color_a, color_b, cell_size, edge_softness, position, rotation_degrees]
 );
-shrimply_property_model::timeline_value::timeline_step_type!(
-    VoronoiMetric,
-    VoronoiMetric::Euclidean,
-    &[
-        TimelineStepVariant {
-            value: VoronoiMetric::Euclidean,
-            key: "euclidean",
-            label: "Euclidean",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: VoronoiMetric::Manhattan,
-            key: "manhattan",
-            label: "Manhattan",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: VoronoiMetric::Chebyshev,
-            key: "chebyshev",
-            label: "Chebyshev",
-            icon: None
-        },
-    ]
-);
+
+step_enum!(pub enum VoronoiFill {
+    Distance("distance", "Distance"),
+    #[default] Cells("cells", "Cells"),
+    Edges("edges", "Edges"),
+} default = Cells);
+
+step_enum!(pub enum VoronoiMetric {
+    #[default] Euclidean("euclidean", "Euclidean"),
+    Manhattan("manhattan", "Manhattan"),
+    Chebyshev("chebyshev", "Chebyshev"),
+} default = Euclidean);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Voronoi {
@@ -1270,3 +602,11 @@ impl Default for Voronoi {
         }
     }
 }
+
+impl_visit_timelines!(
+    Voronoi,
+    fields: [
+        fill, metric, color_a, color_b, edge_color, cell_size, jitter, edge_width, position,
+        motion_amount, motion_position, seed
+    ]
+);

@@ -1,9 +1,8 @@
 # GitHub Copilot
 
-The desktop editors can show GitHub Copilot inline
-suggestions when editing [property expressions](../../ebi/expressions.md).
-In GTK, the clip inspector's **Code** tab also offers suggestions for
-`.ebi` files imported into or linked from the project.
+Shrimply can show GitHub Copilot inline suggestions when editing
+[property expressions](../../ebi/expressions.md) and `.ebi` files in the clip
+inspector's **Code** tab.
 
 ## Setup
 

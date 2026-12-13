@@ -66,11 +66,19 @@ fn palette_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
             .and_then(|t| t.image_path.file_name())
             .and_then(|n| n.to_str())
             .unwrap_or("None");
-        let choose = if entry.texture.is_some() { "Replace" } else { "Select" };
-        let mut select = action_button(
+        let choose = if entry.texture.is_some() {
+            "Replace"
+        } else {
+            "Select"
+        };
+        let select = action_button(
             format!("{base}/select"),
             "Texture",
-            if entry.texture.is_some() { filename } else { choose },
+            if entry.texture.is_some() {
+                filename
+            } else {
+                choose
+            },
             "folder-open-symbolic",
             InspectorControlAction::SelectPaintTexture {
                 color_id: entry.color.id,
@@ -83,14 +91,7 @@ fn palette_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
                 .as_ref()
                 .and_then(|t| t.image_path.to_str())
                 .unwrap_or_default(),
-        )
-        .secondary_action(InspectorControlAction::ClearPaintTexture {
-            color_id: entry.color.id,
-        });
-        select.action_tooltip = "Clear texture".to_string();
-        if entry.texture.is_some() {
-            select.action_icon = "window-close-symbolic".to_string();
-        }
+        );
         section.add(select);
 
         if let Some(tex) = &entry.texture {
@@ -103,18 +104,15 @@ fn palette_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
                 9,
                 "paint-texture-scale",
             ));
-            section.add(
-                layered_scalar(
-                    format!("{base}/rotation_degrees"),
-                    "Texture rotation",
-                    &tex.rotation_degrees,
-                    rt,
-                    num(-1_000_000.0, 1_000_000.0, 0.1, 1, "°"),
-                    9,
-                    "paint-texture-rotation",
-                )
-                .rotating_icon("go-up-symbolic", 0.0),
-            );
+            section.add(layered_scalar(
+                format!("{base}/rotation_degrees"),
+                "Texture rotation",
+                &tex.rotation_degrees,
+                rt,
+                num(-1_000_000.0, 1_000_000.0, 0.1, 1, "°"),
+                9,
+                "paint-texture-rotation",
+            ));
         }
     }
     section.add(action_button(
@@ -125,7 +123,11 @@ fn palette_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
         InspectorControlAction::AddPaintPaletteColor,
     ));
     VideoCard::new("paint-palette", "Textures", section)
-        .reset(PALETTE_PATH, json(&PaintItem::default().palette), "reset-paint-palette")
+        .reset(
+            PALETTE_PATH,
+            json(&PaintItem::default().palette),
+            "reset-paint-palette",
+        )
         .paint_palette_reset()
 }
 
@@ -156,26 +158,97 @@ fn stroke_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
     );
     for (field, label, tl, spec, commit) in [
         ("width", "Width", &v.width, PX_1, "paint-stroke-width"),
-        ("thinning", "Thinning", &v.thinning, UNIT, "paint-stroke-thinning"),
-        ("smoothing", "Smoothing", &v.smoothing, UNIT, "paint-stroke-smoothing"),
-        ("streamline", "Streamline", &v.streamline, UNIT, "paint-stroke-streamline"),
-        ("simplification_tolerance", "Simplify tolerance", &v.simplification_tolerance, PX_1, "paint-stroke-simplification"),
-        ("maximum_subdivision_spacing", "Subdivision spacing", &v.maximum_subdivision_spacing, PX_1, "paint-stroke-subdivision"),
+        (
+            "thinning",
+            "Thinning",
+            &v.thinning,
+            UNIT,
+            "paint-stroke-thinning",
+        ),
+        (
+            "smoothing",
+            "Smoothing",
+            &v.smoothing,
+            UNIT,
+            "paint-stroke-smoothing",
+        ),
+        (
+            "streamline",
+            "Streamline",
+            &v.streamline,
+            UNIT,
+            "paint-stroke-streamline",
+        ),
+        (
+            "simplification_tolerance",
+            "Simplify tolerance",
+            &v.simplification_tolerance,
+            PX_1,
+            "paint-stroke-simplification",
+        ),
+        (
+            "maximum_subdivision_spacing",
+            "Subdivision spacing",
+            &v.maximum_subdivision_spacing,
+            PX_1,
+            "paint-stroke-subdivision",
+        ),
     ] {
-        section.add(layered_scalar(format!("{STROKE_PATH}/{field}"), label, tl, rt, spec, 9, commit));
+        section.add(layered_scalar(
+            format!("{STROKE_PATH}/{field}"),
+            label,
+            tl,
+            rt,
+            spec,
+            9,
+            commit,
+        ));
     }
     for (field, label, end, cap_c, taper_c, dist_c) in [
-        ("start", "Start", &v.start, "paint-stroke-start-cap", "paint-stroke-start-taper", "paint-stroke-start-taper-distance"),
-        ("end", "End", &v.end, "paint-stroke-end-cap", "paint-stroke-end-taper", "paint-stroke-end-taper-distance"),
+        (
+            "start",
+            "Start",
+            &v.start,
+            "paint-stroke-start-cap",
+            "paint-stroke-start-taper",
+            "paint-stroke-start-taper-distance",
+        ),
+        (
+            "end",
+            "End",
+            &v.end,
+            "paint-stroke-end-cap",
+            "paint-stroke-end-taper",
+            "paint-stroke-end-taper-distance",
+        ),
     ] {
         let base = format!("{STROKE_PATH}/{field}");
-        section.add(layered_bool(format!("{base}/cap"), format!("{label} cap"), &end.cap, rt, cap_c));
+        section.add(layered_bool(
+            format!("{base}/cap"),
+            format!("{label} cap"),
+            &end.cap,
+            rt,
+            cap_c,
+        ));
         section.add(
-            crate::selector::layered_step_selector(format!("{base}/taper"), format!("{label} taper"), &end.taper, rt)
-                .live_commit(taper_c),
+            crate::selector::layered_step_selector(
+                format!("{base}/taper"),
+                format!("{label} taper"),
+                &end.taper,
+                rt,
+            )
+            .live_commit(taper_c),
         );
         if end.taper.value_at(rt.local_time.unwrap_or(Time::ZERO)) == PaintTaper::Distance {
-            section.add(layered_scalar(format!("{base}/taper_distance"), format!("{label} taper distance"), &end.taper_distance, rt, PX_1, 9, dist_c));
+            section.add(layered_scalar(
+                format!("{base}/taper_distance"),
+                format!("{label} taper distance"),
+                &end.taper_distance,
+                rt,
+                PX_1,
+                9,
+                dist_c,
+            ));
         }
     }
     VideoCard::new("paint-strokes", "Strokes", section).reset(
@@ -185,7 +258,11 @@ fn stroke_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
     )
 }
 
-fn stroke_transform_card(paint: &PaintItem, canvas_size: CanvasSize, rt: InspectorRuntime) -> VideoCard {
+fn stroke_transform_card(
+    paint: &PaintItem,
+    canvas_size: CanvasSize,
+    rt: InspectorRuntime,
+) -> VideoCard {
     let v = &paint.stroke_transform;
     let scale_spec = num(0.0, 1_000_000.0, 0.01, 2, "x");
     let mut section = InspectorSection::default();
@@ -194,20 +271,25 @@ fn stroke_transform_card(paint: &PaintItem, canvas_size: CanvasSize, rt: Inspect
         ("anchor", "Anchor", &v.anchor, PX_INT, false),
         ("scale", "Scale", &v.scale, scale_spec, true),
     ] {
-        section.add(layered_vec2(format!("{STROKE_TRANSFORM_PATH}/{field}"), label, tl, rt, spec, ["X", "Y"], lock, "paint-stroke-transform"));
-    }
-    section.add(
-        layered_scalar(
-            format!("{STROKE_TRANSFORM_PATH}/rotation_degrees"),
-            "Rotation",
-            &v.rotation_degrees,
+        section.add(layered_vec2(
+            format!("{STROKE_TRANSFORM_PATH}/{field}"),
+            label,
+            tl,
             rt,
-            num(-1_000_000.0, 1_000_000.0, 0.1, 1, "°"),
-            9,
+            spec,
+            (["X", "Y"], lock),
             "paint-stroke-transform",
-        )
-        .rotating_icon("go-up-symbolic", 0.0),
-    );
+        ));
+    }
+    section.add(layered_scalar(
+        format!("{STROKE_TRANSFORM_PATH}/rotation_degrees"),
+        "Rotation",
+        &v.rotation_degrees,
+        rt,
+        num(-1_000_000.0, 1_000_000.0, 0.1, 1, "°"),
+        9,
+        "paint-stroke-transform",
+    ));
     VideoCard::new("paint-stroke-transform", "Stroke Transform", section).reset(
         STROKE_TRANSFORM_PATH,
         json(&PaintTransform::fill(canvas_size)),
@@ -244,7 +326,10 @@ pub(crate) fn color_value<'a>(
 }
 
 pub(crate) fn paint_taper_path(path: &str) -> bool {
-    matches!(path, "/content/stroke/start/taper" | "/content/stroke/end/taper")
+    matches!(
+        path,
+        "/content/stroke/start/taper" | "/content/stroke/end/taper"
+    )
 }
 
 impl InspectorController {
@@ -253,8 +338,12 @@ impl InspectorController {
             paint.palette = PaintItem::default().palette;
             let last = paint.palette.len() - 1;
             visit_drawings_mut(&mut paint.drawing, |d| {
-                for s in &mut d.strokes { s.color_index = s.color_index.min(last); }
-                for f in &mut d.fills { f.color_index = f.color_index.min(last); }
+                for s in &mut d.strokes {
+                    s.color_index = s.color_index.min(last);
+                }
+                for f in &mut d.fills {
+                    f.color_index = f.color_index.min(last);
+                }
             });
             true
         })
@@ -270,7 +359,11 @@ impl InspectorController {
         })
     }
 
-    pub fn remove_paint_palette_color(&self, target: &InspectorTarget, color_id: uuid::Uuid) -> Result<(), String> {
+    pub fn remove_paint_palette_color(
+        &self,
+        target: &InspectorTarget,
+        color_id: uuid::Uuid,
+    ) -> Result<(), String> {
         self.update_paint(target, "remove-paint-palette-color", move |paint| {
             let Some(index) = paint
                 .palette
@@ -290,28 +383,52 @@ impl InspectorController {
                 };
             };
             visit_drawings_mut(&mut paint.drawing, |d| {
-                for s in &mut d.strokes { remap(&mut s.color_index); }
-                for f in &mut d.fills { remap(&mut f.color_index); }
+                for s in &mut d.strokes {
+                    remap(&mut s.color_index);
+                }
+                for f in &mut d.fills {
+                    remap(&mut f.color_index);
+                }
             });
             true
         })
     }
 
-    pub fn set_paint_texture(&self, target: &InspectorTarget, color_id: uuid::Uuid, path: &Path) -> Result<(), String> {
+    pub fn set_paint_texture(
+        &self,
+        target: &InspectorTarget,
+        color_id: uuid::Uuid,
+        path: &Path,
+    ) -> Result<(), String> {
         let path = path.to_owned();
         self.update_paint(target, "paint-texture-path", move |paint| {
-            let Some(tex) = paint.palette.iter_mut().find(|e| e.color.id == color_id).map(|e| &mut e.texture) else {
+            let Some(tex) = paint
+                .palette
+                .iter_mut()
+                .find(|e| e.color.id == color_id)
+                .map(|e| &mut e.texture)
+            else {
                 return false;
             };
             match tex {
                 Some(t) if t.image_path.path() == path => false,
-                Some(t) => { t.image_path = path.into(); true }
-                t @ None => { *t = Some(PaintTextureOptions::new(path)); true }
+                Some(t) => {
+                    t.image_path = path.into();
+                    true
+                }
+                t @ None => {
+                    *t = Some(PaintTextureOptions::new(path));
+                    true
+                }
             }
         })
     }
 
-    pub fn clear_paint_texture(&self, target: &InspectorTarget, color_id: uuid::Uuid) -> Result<(), String> {
+    pub fn clear_paint_texture(
+        &self,
+        target: &InspectorTarget,
+        color_id: uuid::Uuid,
+    ) -> Result<(), String> {
         self.update_paint(target, "paint-texture-clear", move |paint| {
             paint
                 .palette
@@ -341,7 +458,10 @@ impl InspectorController {
         if !update(paint) {
             return Ok(());
         }
-        paint.revision = paint.revision.checked_add(1).ok_or("paint revision overflow")?;
+        paint.revision = paint
+            .revision
+            .checked_add(1)
+            .ok_or("paint revision overflow")?;
         shrimply_project_document::project::commit_edit(&project, commit);
         drop(project);
         self.refresh_analysis_output();
@@ -350,8 +470,12 @@ impl InspectorController {
 }
 
 pub(crate) fn regenerate_drawing_edit_ids(drawing: &mut PaintDrawing) {
-    for s in &mut drawing.strokes { s.id = uuid::Uuid::new_v4(); }
-    for f in &mut drawing.fills { f.id = uuid::Uuid::new_v4(); }
+    for s in &mut drawing.strokes {
+        s.id = uuid::Uuid::new_v4();
+    }
+    for f in &mut drawing.fills {
+        f.id = uuid::Uuid::new_v4();
+    }
 }
 
 pub(crate) fn bump_serialized_revision(value: &mut serde_json::Value) -> Result<(), String> {
@@ -363,11 +487,16 @@ pub(crate) fn bump_serialized_revision(value: &mut serde_json::Value) -> Result<
     Ok(())
 }
 
-fn visit_drawings_mut(value: &mut TimelineValue<PaintDrawing>, mut visit: impl FnMut(&mut PaintDrawing)) {
+fn visit_drawings_mut(
+    value: &mut TimelineValue<PaintDrawing>,
+    mut visit: impl FnMut(&mut PaintDrawing),
+) {
     match &mut value.base {
         TimelineBase::Const(d) => visit(d),
         TimelineBase::Keyframes(ks) => {
-            for k in ks { visit(&mut k.value); }
+            for k in ks {
+                visit(&mut k.value);
+            }
         }
     }
 }

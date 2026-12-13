@@ -1,7 +1,7 @@
 use super::*;
-use shrimply_code_editor_ffi::nori::CodeField;
-use shrimply_code_editor_ffi::{Command, KeyInput, Modifiers, Pointer, utf16_at_byte};
-use shrimply_inspector_ffi::CategoryIcon;
+use crate::editor::code::CodeField;
+use ebi_editor::{Command, KeyInput, Modifiers, Pointer, utf16_at_byte};
+use shrimply_inspector_core::CategoryIcon;
 use winit::{
     event::Ime,
     keyboard::{Key, NamedKey},

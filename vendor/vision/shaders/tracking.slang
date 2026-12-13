@@ -25,12 +25,17 @@ int vision_reflect(int p, uint length) {
   return p;
 }
 
-int vision_pixel(uint *image, uint4 level, int2 p) {
+int vision_pixel(StructuredBuffer<uint> image, uint4 level, int2 p) {
   return int(image[level.z + uint(vision_reflect(p.y, level.y)) * level.x +
                    uint(vision_reflect(p.x, level.x))]);
 }
 
-int2 vision_derivative(int2 *derivatives, uint4 level, int2 p) {
+int vision_pixel_rw(RWStructuredBuffer<uint> image, uint4 level, int2 p) {
+  return int(image[level.z + uint(vision_reflect(p.y, level.y)) * level.x +
+                   uint(vision_reflect(p.x, level.x))]);
+}
+
+int2 vision_derivative(StructuredBuffer<int2> derivatives, uint4 level, int2 p) {
   if (any(p < 0) || p.x >= int(level.x) || p.y >= int(level.y)) return int2(0);
   return derivatives[level.z + uint(p.y) * level.x + uint(p.x)];
 }
@@ -53,7 +58,7 @@ int4 vision_weights(float2 point, out int2 position) {
   return int4(w0, w1, w2, (1 << VISION_WEIGHT_BITS) - w0 - w1 - w2);
 }
 
-int vision_interpolate(uint *image, uint4 level, int2 p, int4 weights) {
+int vision_interpolate(StructuredBuffer<uint> image, uint4 level, int2 p, int4 weights) {
   int value = vision_pixel(image, level, p) * weights.x +
               vision_pixel(image, level, p + int2(1, 0)) * weights.y +
               vision_pixel(image, level, p + int2(0, 1)) * weights.z +
@@ -70,8 +75,8 @@ bool vision_in_bounds(uint4 level, int2 point, uint window) {
 // FixPtCast<int,uchar,8>. Store only the final rounded eight-bit value.
 static const int VISION_GAUSSIAN[5] = { 1, 4, 6, 4, 1 };
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void vision_pyr_down(uint3 id : SV_DispatchThreadID, uniform uint *image,
-                     uniform uint4 *levels, uniform uint level) {
+void vision_pyr_down(uint3 id : SV_DispatchThreadID, RWStructuredBuffer<uint> image,
+                     StructuredBuffer<uint4> levels, uniform uint level) {
   uint4 source = levels[level - 1];
   uint4 target = levels[level];
   if (id.x >= target.x * target.y) return;
@@ -80,15 +85,15 @@ void vision_pyr_down(uint3 id : SV_DispatchThreadID, uniform uint *image,
   for (int y = 0; y < 5; ++y)
     for (int x = 0; x < 5; ++x)
       sum += VISION_GAUSSIAN[x] * VISION_GAUSSIAN[y] *
-             vision_pixel(image, source, position + int2(x - 2, y - 2));
+             vision_pixel_rw(image, source, position + int2(x - 2, y - 2));
   image[target.z + id.x] = uint((sum + 128) >> 8);
 }
 
 // ScharrDerivInvoker_SIMD, including reflected image borders; the sampler above
 // separately supplies the original zero-padded derivative border to LK.
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void vision_scharr(uint3 id : SV_DispatchThreadID, uniform uint *image,
-                    uniform int2 *derivatives, uniform uint4 *levels,
+void vision_scharr(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> image,
+                    RWStructuredBuffer<int2> derivatives, StructuredBuffer<uint4> levels,
                     uniform uint level) {
   uint4 size = levels[level];
   if (id.x >= size.x * size.y) return;
@@ -128,9 +133,9 @@ groupshared uint vision_stop;
 
 [shader("compute")][numthreads(VISION_GROUP_SIZE, 1, 1)]
 void vision_sparse_lk(uint3 group : SV_GroupID, uint lane : SV_GroupIndex,
-                      uniform uint *previous, uniform uint *current,
-                      uniform int2 *derivatives, uniform uint4 *levels,
-                      uniform float2 *points, uniform float4 *output,
+                      StructuredBuffer<uint> previous, StructuredBuffer<uint> current,
+                      StructuredBuffer<int2> derivatives, StructuredBuffer<uint4> levels,
+                      StructuredBuffer<float2> points, RWStructuredBuffer<float4> output,
                       uniform uint count, uniform uint level_count,
                       uniform uint window, uniform uint iterations,
                       uniform float epsilon_squared, uniform float minimum_eigenvalue) {

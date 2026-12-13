@@ -9,28 +9,24 @@ pub fn resize_drag_for_hit(
     collision_mode: DragCollisionMode,
 ) -> Option<ResizeDrag> {
     let (start, end) = item_times(project, key)?;
-    let resize_seed = if selected_items.contains(&key) {
+    let seed = if selected_items.contains(&key) {
         selected_items
     } else {
         std::slice::from_ref(&key)
     };
-    let mut members = expand_grouped_selection(project, resize_seed);
-    if members.iter().all(|member| *member != key) {
+    let mut members = expand_grouped_selection(project, seed);
+    if !members.contains(&key) {
         members.push(key);
     }
     members.sort_by_key(item_key_sort_key);
     members.dedup();
     let items: Vec<_> = members
         .into_iter()
-        .filter_map(|key| {
-            let (start, end) = item_times(project, key)?;
-            Some(ResizeDragItem { key, start, end })
-        })
+        .filter_map(|key| item_times(project, key).map(|(start, end)| ResizeDragItem { key, start, end }))
         .collect();
     if items.is_empty() {
         return None;
     }
-
     Some(ResizeDrag {
         key,
         edge,
@@ -54,47 +50,35 @@ pub fn update_resize_drag(
     x: f64,
     snap_repository: &SnapRepo,
 ) {
-    let minimum_duration = crate::geometry::frame_step(project);
+    let min_dur = project.frame_step();
     let target = Time::from_seconds_f64(x_to_time(x, view));
-    let target = crate::snapping::snap_to_frame(snap_repository, target, minimum_duration);
-
+    let target = crate::snapping::snap_to_frame(snap_repository, target, min_dur);
     match drag.edge {
         ItemEdge::Start => {
-            let target_delta = target.signed_sub(drag.start);
             let max_delta = drag
                 .items
                 .iter()
-                .map(|item| {
-                    item.end
-                        .saturating_sub(minimum_duration)
-                        .signed_sub(item.start)
-                })
+                .map(|i| i.end.saturating_sub(min_dur).signed_sub(i.start))
                 .min()
                 .expect("resize drag has no items");
-            let earliest_start = drag
+            let earliest = drag
                 .items
                 .iter()
-                .map(|item| item.start)
+                .map(|i| i.start)
                 .min()
                 .expect("resize drag has no items");
-            let min_delta = Time::ZERO.signed_sub(earliest_start);
-            let delta = target_delta.min(max_delta).max(min_delta);
+            let delta = target.signed_sub(drag.start).clamp(Time::ZERO.signed_sub(earliest), max_delta);
             drag.target_start = drag.start.saturating_add(delta);
             drag.target_end = drag.end;
         }
         ItemEdge::End => {
-            let target_delta = target.signed_sub(drag.end);
             let min_delta = drag
                 .items
                 .iter()
-                .map(|item| {
-                    item.start
-                        .saturating_add(minimum_duration)
-                        .signed_sub(item.end)
-                })
+                .map(|i| i.start.saturating_add(min_dur).signed_sub(i.end))
                 .max()
                 .expect("resize drag has no items");
-            let delta = target_delta.max(min_delta);
+            let delta = target.signed_sub(drag.end).max(min_delta);
             drag.target_start = drag.start;
             drag.target_end = drag.end.saturating_add(delta);
         }
@@ -104,99 +88,56 @@ pub fn update_resize_drag(
 
 pub fn resize_item_times(drag: &ResizeDrag, item: &ResizeDragItem) -> Option<(Time, Time)> {
     let (start, end) = match drag.edge {
-        ItemEdge::Start => {
-            let delta = drag.target_start.signed_sub(drag.start);
-            (item.start.saturating_add(delta), item.end)
-        }
-        ItemEdge::End => {
-            let delta = drag.target_end.signed_sub(drag.end);
-            (item.start, item.end.saturating_add(delta))
-        }
+        ItemEdge::Start => (item.start.saturating_add(drag.target_start.signed_sub(drag.start)), item.end),
+        ItemEdge::End => (item.start, item.end.saturating_add(drag.target_end.signed_sub(drag.end))),
     };
     (start < end).then_some((start, end))
 }
 
 pub fn apply_resize_drag(project: &mut Project, drag: ResizeDrag) -> Option<Vec<ItemKey>> {
     let placements = resize_placements(&drag)?;
-    if !drag.valid || placements_collide(&placements) {
-        return None;
-    }
     let overwrite = drag.collision_mode == DragCollisionMode::Overwrite;
-    if !overwrite && resize_collides_with_project(project, &drag, &placements) {
+    if !drag.valid
+        || placements_collide(&placements)
+        || (!overwrite
+            && collides_with_project_by(
+                project,
+                &placements,
+                |p| Some(p.target_track_index),
+                |k, t, i| is_resized_item(&drag, k, t, i),
+            ))
+    {
         return None;
     }
-
     let mut selection = Vec::with_capacity(placements.len());
-    for kind in [
-        TrackKind::Comment,
-        TrackKind::Caption,
-        TrackKind::Video,
-        TrackKind::Audio,
-    ] {
+    for kind in ALL_TRACK_KINDS {
         dispatch_track_kind!(kind, |T| {
-            resize_track_items::<T>(project, &placements, overwrite, &mut selection)?
+            commit_placements::<T>(
+                project,
+                &placements,
+                &[],
+                overwrite,
+                TimelineItem::resize_preserving_transitions,
+                &mut selection,
+            )?
         });
     }
     Some(selection)
 }
 
-fn resize_track_items<T: TimelineTrack>(
-    project: &mut Project,
-    placements: &[ItemPlacement],
-    overwrite: bool,
-    selection: &mut Vec<ItemKey>,
-) -> Option<()> {
-    let mut resized = Vec::new();
-    for placement in placements
-        .iter()
-        .copied()
-        .filter(|placement| placement.key.kind == T::KIND)
-    {
-        let item = T::tracks(project)
-            .get(placement.key.track_index)?
-            .items()
-            .get(placement.key.item_index)?
-            .clone();
-        resized.push((placement, item));
-    }
-
-    remove_track_items::<T>(project, placements)?;
-    if overwrite {
-        overwrite_track_items::<T>(project, placements, &[])?;
-    }
-    for (placement, mut item) in resized {
-        item.resize_preserving_transitions(placement.start, placement.end);
-        let target_items = T::tracks_mut(project)
-            .get_mut(placement.target_track_index)?
-            .items_mut();
-        let item_index = insert_sorted(target_items, item);
-        push_moved_selection(
-            selection,
-            ItemKey {
-                kind: T::KIND,
-                track_index: placement.target_track_index,
-                item_index,
-            },
-        );
-    }
-    Some(())
-}
-
 pub fn cut_time_for_address(
     project: &Project,
     view: TimelineViewState,
-    address: &crate::project::ItemAddress,
+    address: &ItemAddress,
     x: f64,
     snap_repository: &SnapRepo,
 ) -> Option<Time> {
-    use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
-
-    let context = SequenceTimeline::for_item(project, address)?;
+    let context = crate::timeline_operation::SequenceTimeline::for_item(project, address)?;
     let (start, end) = context.timeline_item_times(project, address)?;
-    let minimum_duration = crate::geometry::frame_step(project);
+    let min_dur = project.frame_step();
     let cut = Time::from_seconds_f64(x_to_time(x, view));
     let cut = snap_repository.snap(cut).unwrap_or(cut);
-    (start.saturating_add(minimum_duration)..=end.saturating_sub(minimum_duration))
+    (start.saturating_add(min_dur)..=end.saturating_sub(min_dur))
         .contains(&cut)
         .then_some(cut)
 }
@@ -216,7 +157,6 @@ pub fn item_times(project: &Project, key: ItemKey) -> Option<(Time, Time)> {
 pub fn resolve_resize_drag(project: &Project, drag: &mut ResizeDrag) {
     drag.blocked_indicators.clear();
     drag.overwrite_indicators.clear();
-
     let Some(placements) = resize_placements(drag) else {
         drag.valid = false;
         drag.preview_status = DragPreviewStatus::Blocked;
@@ -224,102 +164,54 @@ pub fn resolve_resize_drag(project: &Project, drag: &mut ResizeDrag) {
     };
     if placements_collide(&placements) {
         drag.valid = false;
-        drag.blocked_indicators = placement_indicators(&placements);
+        fill_placement_indicators(&placements, &mut drag.blocked_indicators);
         drag.preview_status = DragPreviewStatus::Blocked;
         return;
     }
-
-    match drag.collision_mode {
-        DragCollisionMode::Overwrite => {
-            drag.overwrite_indicators = resize_collision_indicators(project, drag, &placements);
-            drag.valid = true;
-            drag.preview_status = if drag.overwrite_indicators.is_empty() {
-                DragPreviewStatus::Clear
-            } else {
-                DragPreviewStatus::Overwrite
-            };
-        }
-        DragCollisionMode::Block | DragCollisionMode::NewTrack => {
-            drag.blocked_indicators = resize_collision_indicators(project, drag, &placements);
-            drag.valid = drag.blocked_indicators.is_empty();
-            drag.preview_status = if drag.valid {
-                DragPreviewStatus::Clear
-            } else {
-                DragPreviewStatus::Blocked
-            };
-        }
-    }
+    let is_overwrite = drag.collision_mode == DragCollisionMode::Overwrite;
+    let items = &drag.items;
+    let out = if is_overwrite {
+        &mut drag.overwrite_indicators
+    } else {
+        &mut drag.blocked_indicators
+    };
+    fill_collision_indicators_by(
+        project,
+        &placements,
+        |p| Some(p.target_track_index),
+        |k, t, i| items.iter().any(|item| item.key.kind == k && item.key.track_index == t && item.key.item_index == i),
+        out,
+    );
+    drag.valid = is_overwrite || out.is_empty();
+    drag.preview_status = if out.is_empty() {
+        DragPreviewStatus::Clear
+    } else if is_overwrite {
+        DragPreviewStatus::Overwrite
+    } else {
+        DragPreviewStatus::Blocked
+    };
 }
 
-pub fn resize_collides_with_project(
-    project: &Project,
-    drag: &ResizeDrag,
-    placements: &[ItemPlacement],
-) -> bool {
-    placements
-        .iter()
-        .copied()
-        .any(|placement| resize_collides_with_track(project, drag, placement))
-}
-
-pub fn resize_placements(drag: &ResizeDrag) -> Option<Vec<ItemPlacement>> {
+fn resize_placements(drag: &ResizeDrag) -> Option<Vec<ItemPlacement>> {
     if drag.items.iter().all(|item| item.key != drag.key) {
         return None;
     }
-    let mut placements = Vec::with_capacity(drag.items.len());
-    for item in &drag.items {
-        let (start, end) = resize_item_times(drag, item)?;
-        placements.push(ItemPlacement {
-            key: item.key,
-            target_track_index: item.key.track_index,
-            start,
-            end,
-        });
-    }
-    Some(placements)
-}
-
-fn is_resized_item(drag: &ResizeDrag, placement: ItemPlacement, item_index: usize) -> bool {
-    drag.items.iter().any(|item| {
-        item.key.kind == placement.key.kind
-            && item.key.track_index == placement.target_track_index
-            && item.key.item_index == item_index
-    })
-}
-
-fn resize_collides_with_track(
-    project: &Project,
-    drag: &ResizeDrag,
-    placement: ItemPlacement,
-) -> bool {
-    dispatch_track_kind!(placement.key.kind, |T| {
-        T::tracks(project)
-            .get(placement.target_track_index)
-            .is_none_or(|track| {
-                collides_ignoring(track.items(), placement.start, placement.end, |index| {
-                    is_resized_item(drag, placement, index)
-                })
+    drag.items
+        .iter()
+        .map(|item| {
+            let (start, end) = resize_item_times(drag, item)?;
+            Some(ItemPlacement {
+                key: item.key,
+                target_track_index: item.key.track_index,
+                start,
+                end,
             })
-    })
+        })
+        .collect()
 }
 
-fn resize_collision_indicators(
-    project: &Project,
-    drag: &ResizeDrag,
-    placements: &[ItemPlacement],
-) -> Vec<DragIndicator> {
-    let mut indicators = Vec::new();
-    for &placement in placements {
-        dispatch_track_kind!(placement.key.kind, |T| {
-            if let Some(track) = T::tracks(project).get(placement.target_track_index) {
-                collect_collision_indicators(
-                    track.items(),
-                    placement,
-                    |index| is_resized_item(drag, placement, index),
-                    &mut indicators,
-                );
-            }
-        });
-    }
-    indicators
+fn is_resized_item(drag: &ResizeDrag, kind: TrackKind, track_index: usize, item_index: usize) -> bool {
+    drag.items.iter().any(|item| {
+        item.key.kind == kind && item.key.track_index == track_index && item.key.item_index == item_index
+    })
 }

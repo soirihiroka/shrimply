@@ -9,6 +9,11 @@ const FORMAT_VERSION_KEY: &str = "format_version";
 const NANOS_PER_SECOND: f32 = 1_000_000_000.0;
 
 pub(super) fn from_messagepack(bytes: &[u8]) -> Result<Project, String> {
+    if let Ok(project) = rmp_serde::from_slice::<Project>(bytes)
+        && project.format_version == PROJECT_FORMAT_VERSION
+    {
+        return finish_decode(project);
+    }
     let value = rmp_serde::from_slice(bytes)
         .map_err(|error| format!("could not decode MessagePack project: {error}"))?;
     let value = to_latest(value)?;
@@ -47,13 +52,13 @@ fn to_latest(mut project: Value) -> Result<Value, String> {
             10 | 11 | 13 | 17 | 24 | 29 | 30 | 32 | 33 => {}
             12 => try_walk_maps(&mut project, &mut merge_font_families)?,
             14 => walk_maps(&mut project, &mut |map| {
-                if let Some(Value::Map(generator)) = map.get_mut(&key("generator")) {
-                    migrate_v14_generator(generator);
+                if let Some(Value::Map(g)) = map.get_mut(&key("generator")) {
+                    migrate_v14_generator(g);
                 }
             }),
             15 => walk_maps(&mut project, &mut |map| {
-                if let Some(Value::Map(generator)) = map.get_mut(&key("generator")) {
-                    migrate_v15_grid(generator);
+                if let Some(Value::Map(g)) = map.get_mut(&key("generator")) {
+                    migrate_v15_grid(g);
                 }
             }),
             16 => walk_kind(&mut project, "shape", &mut migrate_v16_shape),
@@ -99,6 +104,24 @@ fn key(value: &str) -> Value {
     Value::String(value.to_string())
 }
 
+fn value_map_from<const N: usize>(entries: [(&str, Value); N]) -> Value {
+    Value::Map(entries.into_iter().map(|(k, v)| (key(k), v)).collect())
+}
+
+fn value_as_u64(value: &Value) -> Option<u64> {
+    match *value {
+        Value::U8(v) => Some(v.into()),
+        Value::U16(v) => Some(v.into()),
+        Value::U32(v) => Some(v.into()),
+        Value::U64(v) => Some(v),
+        Value::I8(v) => u64::try_from(v).ok(),
+        Value::I16(v) => u64::try_from(v).ok(),
+        Value::I32(v) => u64::try_from(v).ok(),
+        Value::I64(v) => u64::try_from(v).ok(),
+        _ => None,
+    }
+}
+
 fn project_version(project: &Value) -> Result<u32, String> {
     let Value::Map(map) = project else {
         return Err("project root must be a map".to_string());
@@ -106,27 +129,9 @@ fn project_version(project: &Value) -> Result<u32, String> {
     let Some(value) = map.get(&key(FORMAT_VERSION_KEY)) else {
         return Ok(PROJECT_FORMAT_VERSION);
     };
-    match value {
-        Value::U8(v) => Ok((*v).into()),
-        Value::U16(v) => Ok((*v).into()),
-        Value::U32(v) => Ok(*v),
-        Value::U64(v) => {
-            u32::try_from(*v).map_err(|_| format!("project format version {v} is too large"))
-        }
-        Value::I8(v) => {
-            u32::try_from(*v).map_err(|_| format!("project format version {v} is invalid"))
-        }
-        Value::I16(v) => {
-            u32::try_from(*v).map_err(|_| format!("project format version {v} is invalid"))
-        }
-        Value::I32(v) => {
-            u32::try_from(*v).map_err(|_| format!("project format version {v} is invalid"))
-        }
-        Value::I64(v) => {
-            u32::try_from(*v).map_err(|_| format!("project format version {v} is invalid"))
-        }
-        _ => Err("project format_version must be an integer".to_string()),
-    }
+    value_as_u64(value)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| "project format_version must be a valid non-negative integer".to_string())
 }
 
 fn set_project_version(project: &mut Value, version: u32) -> Result<(), String> {
@@ -210,19 +215,30 @@ fn is_timeline_value(value: &Value) -> bool {
 }
 
 fn timeline_constant(value: Value) -> Value {
-    Value::Map(BTreeMap::from([(
-        key("base"),
-        Value::Map(BTreeMap::from([(key("const"), value)])),
-    )]))
+    value_map_from([("base", value_map_from([("const", value)]))])
+}
+
+fn ensure_timeline(value: Value) -> Value {
+    if is_timeline_value(&value) {
+        value
+    } else {
+        timeline_constant(value)
+    }
 }
 
 fn wrap_timeline_field(map: &mut BTreeMap<Value, Value>, field: &str) {
-    let Some(value) = map.get_mut(&key(field)) else {
-        return;
-    };
-    if !is_timeline_value(value) {
+    if let Some(value) = map.get_mut(&key(field))
+        && !is_timeline_value(value)
+    {
         let constant = std::mem::replace(value, Value::Unit);
         *value = timeline_constant(constant);
+    }
+}
+
+fn bool_to_str_value(value: Value) -> Value {
+    match value {
+        Value::Bool(b) => key(if b { "true" } else { "false" }),
+        other => other,
     }
 }
 
@@ -252,28 +268,29 @@ fn merge_font_families(map: &mut BTreeMap<Value, Value>) -> Result<(), String> {
             .collect()
     };
     let entry = |source: &str, family: &str| {
-        Value::Map(BTreeMap::from([(
-            key(source),
-            Value::Map(BTreeMap::from([(key("name"), key(family))])),
-        )]))
+        value_map_from([(source, value_map_from([("name", key(family))]))])
     };
     let families = string_seq(
-        map.remove(&font_key).unwrap_or_else(|| Value::Seq(Vec::new())),
+        map.remove(&font_key)
+            .unwrap_or_else(|| Value::Seq(Vec::new())),
         "font_families",
     )?;
     let google = string_seq(
-        map.remove(&google_key).unwrap_or_else(|| Value::Seq(Vec::new())),
+        map.remove(&google_key)
+            .unwrap_or_else(|| Value::Seq(Vec::new())),
         "google_font_families",
     )?;
     let mut merged: Vec<_> = families
         .iter()
         .map(|f| {
-            let source = if google.iter().any(|g| g.eq_ignore_ascii_case(f)) {
-                "google_fonts"
-            } else {
-                "local"
-            };
-            entry(source, f)
+            entry(
+                if google.iter().any(|g| g.eq_ignore_ascii_case(f)) {
+                    "google_fonts"
+                } else {
+                    "local"
+                },
+                f,
+            )
         })
         .collect();
     merged.extend(
@@ -294,7 +311,15 @@ fn migrate_v14_generator(generator: &mut BTreeMap<Value, Value>) {
     let (renames, fields): (&[(&str, &str)], &[&str]) = match kind.as_str() {
         "color_gradient" => (
             &[("drift", "position"), ("cycle_speed", "cycle_position")],
-            &["color_a", "color_b", "center", "angle_degrees", "scale", "position", "cycle_position"],
+            &[
+                "color_a",
+                "color_b",
+                "center",
+                "angle_degrees",
+                "scale",
+                "position",
+                "cycle_position",
+            ],
         ),
         "grid" => (
             &[
@@ -303,36 +328,94 @@ fn migrate_v14_generator(generator: &mut BTreeMap<Value, Value>) {
                 ("wobble_speed", "wobble_position"),
             ],
             &[
-                "background_color", "horizontal_color", "vertical_color", "spacing", "line_width",
-                "position", "rotation_degrees", "dash_length", "dash_gap", "dash_position",
-                "wobble_amount", "wobble_scale", "wobble_position", "middle_gap", "gap_min_size",
-                "gap_max_size", "gap_interval", "seed",
+                "background_color",
+                "horizontal_color",
+                "vertical_color",
+                "spacing",
+                "line_width",
+                "position",
+                "rotation_degrees",
+                "dash_length",
+                "dash_gap",
+                "dash_position",
+                "wobble_amount",
+                "wobble_scale",
+                "wobble_position",
+                "middle_gap",
+                "gap_min_size",
+                "gap_max_size",
+                "gap_interval",
+                "seed",
             ],
         ),
         "white_noise" => (
             &[],
-            &["color_a", "color_b", "pixel_size", "brightness", "contrast", "animated", "refresh_interval", "seed"],
+            &[
+                "color_a",
+                "color_b",
+                "pixel_size",
+                "brightness",
+                "contrast",
+                "animated",
+                "refresh_interval",
+                "seed",
+            ],
         ),
         "perlin_noise" => (
             &[("drift", "position"), ("evolution_speed", "evolution")],
             &[
-                "color_a", "color_b", "scale", "octaves", "lacunarity", "persistence", "contrast",
-                "position", "evolution", "warp_amount", "warp_scale", "seed",
+                "color_a",
+                "color_b",
+                "scale",
+                "octaves",
+                "lacunarity",
+                "persistence",
+                "contrast",
+                "position",
+                "evolution",
+                "warp_amount",
+                "warp_scale",
+                "seed",
             ],
         ),
         "rainbow" => (
             &[("drift", "position"), ("hue_speed", "hue_position")],
-            &["band_count", "center", "angle_degrees", "scale", "saturation", "brightness", "alpha", "position", "hue_position"],
+            &[
+                "band_count",
+                "center",
+                "angle_degrees",
+                "scale",
+                "saturation",
+                "brightness",
+                "alpha",
+                "position",
+                "hue_position",
+            ],
         ),
         "checkerboard" => (
             &[("speed", "position")],
-            &["color_a", "color_b", "cell_size", "edge_softness", "position", "rotation_degrees"],
+            &[
+                "color_a",
+                "color_b",
+                "cell_size",
+                "edge_softness",
+                "position",
+                "rotation_degrees",
+            ],
         ),
         "voronoi" => (
             &[("drift", "position"), ("motion_speed", "motion_position")],
             &[
-                "color_a", "color_b", "edge_color", "cell_size", "jitter", "edge_width",
-                "position", "motion_amount", "motion_position", "seed",
+                "color_a",
+                "color_b",
+                "edge_color",
+                "cell_size",
+                "jitter",
+                "edge_width",
+                "position",
+                "motion_amount",
+                "motion_position",
+                "seed",
             ],
         ),
         _ => return,
@@ -341,10 +424,9 @@ fn migrate_v14_generator(generator: &mut BTreeMap<Value, Value>) {
         rename_field(generator, old, new);
     }
     for field in ["middle_gap", "animated"] {
-        if let Some(value) = generator.get_mut(&key(field))
-            && let Value::Bool(b) = *value
-        {
-            *value = key(if b { "true" } else { "false" });
+        if let Some(value) = generator.get_mut(&key(field)) {
+            let current = std::mem::replace(value, Value::Unit);
+            *value = bool_to_str_value(current);
         }
     }
     for field in ["gap_interval", "refresh_interval"] {
@@ -353,7 +435,10 @@ fn migrate_v14_generator(generator: &mut BTreeMap<Value, Value>) {
             && !duration.contains_key(&key("base"))
             && let Some(secs) = duration.get(&key("secs")).and_then(number_as_f32)
         {
-            let nanos = duration.get(&key("nanos")).and_then(number_as_f32).unwrap_or(0.0);
+            let nanos = duration
+                .get(&key("nanos"))
+                .and_then(number_as_f32)
+                .unwrap_or(0.0);
             *value = Value::F32(secs + nanos / NANOS_PER_SECOND);
         }
     }
@@ -442,14 +527,7 @@ fn migrate_v18_paint(paint: &mut BTreeMap<Value, Value>) {
         for field in ["start", "end"] {
             if let Some(end) = map_field(stroke, field) {
                 if let Some(cap) = end.remove(&key("cap")) {
-                    let cap = match cap {
-                        Value::Bool(b) => key(if b { "true" } else { "false" }),
-                        other => other,
-                    };
-                    end.insert(
-                        key("cap"),
-                        if is_timeline_value(&cap) { cap } else { timeline_constant(cap) },
-                    );
+                    end.insert(key("cap"), ensure_timeline(bool_to_str_value(cap)));
                 }
                 let (taper, distance) = match end.remove(&key("taper")) {
                     Some(Value::Map(mut taper)) if !taper.contains_key(&key("base")) => {
@@ -461,10 +539,7 @@ fn migrate_v18_paint(paint: &mut BTreeMap<Value, Value>) {
                     Some(taper) => (taper, Value::F32(DEFAULT_STROKE_WIDTH)),
                     None => (key("none"), Value::F32(DEFAULT_STROKE_WIDTH)),
                 };
-                end.insert(
-                    key("taper"),
-                    if is_timeline_value(&taper) { taper } else { timeline_constant(taper) },
-                );
+                end.insert(key("taper"), ensure_timeline(taper));
                 end.entry(key("taper_distance"))
                     .or_insert_with(|| timeline_constant(distance));
             }
@@ -508,9 +583,7 @@ fn migrate_v20_paint(paint: &mut BTreeMap<Value, Value>) {
             .and_then(|o| o.remove(&key("texture")))
             .unwrap_or(Value::Option(None))
     };
-    let entry = |color: Value, texture: Value| {
-        Value::Map(BTreeMap::from([(key("color"), color), (key("texture"), texture)]))
-    };
+    let entry = |color: Value, texture: Value| value_map_from([("color", color), ("texture", texture)]);
     let stroke_texture = take_texture(paint, "stroke");
     let fill_texture = take_texture(paint, "fill");
     let Some(Value::Seq(colors)) = paint.remove(&key("palette")) else {
@@ -520,7 +593,7 @@ fn migrate_v20_paint(paint: &mut BTreeMap<Value, Value>) {
     let mut entries: Vec<_> = colors
         .iter()
         .cloned()
-        .map(|color| entry(color, stroke_texture.clone()))
+        .map(|c| entry(c, stroke_texture.clone()))
         .collect();
     if stroke_texture != fill_texture {
         entries.extend(colors.into_iter().map(|c| entry(c, fill_texture.clone())));
@@ -528,10 +601,9 @@ fn migrate_v20_paint(paint: &mut BTreeMap<Value, Value>) {
             for fill in fills.iter_mut().filter_map(value_map) {
                 if let Some(index) = fill.remove(&key("color_index")) {
                     let next = match index {
-                        Value::U8(v) => Value::U64(u64::from(v) + color_count),
-                        Value::U16(v) => Value::U64(u64::from(v) + color_count),
-                        Value::U32(v) => Value::U64(u64::from(v) + color_count),
-                        Value::U64(v) => Value::U64(v + color_count),
+                        Value::U8(_) | Value::U16(_) | Value::U32(_) | Value::U64(_) => {
+                            Value::U64(value_as_u64(&index).unwrap() + color_count)
+                        }
                         other => other,
                     };
                     fill.insert(key("color_index"), next);
@@ -543,10 +615,16 @@ fn migrate_v20_paint(paint: &mut BTreeMap<Value, Value>) {
 }
 
 fn migrate_v21_paint(paint: &mut BTreeMap<Value, Value>) {
-    let strokes = paint.remove(&key("strokes")).unwrap_or_else(|| Value::Seq(Vec::new()));
-    let fills = paint.remove(&key("fills")).unwrap_or_else(|| Value::Seq(Vec::new()));
-    let drawing = Value::Map(BTreeMap::from([(key("strokes"), strokes), (key("fills"), fills)]));
-    paint.insert(key("drawing"), timeline_constant(drawing));
+    let strokes = paint
+        .remove(&key("strokes"))
+        .unwrap_or_else(|| Value::Seq(Vec::new()));
+    let fills = paint
+        .remove(&key("fills"))
+        .unwrap_or_else(|| Value::Seq(Vec::new()));
+    paint.insert(
+        key("drawing"),
+        timeline_constant(value_map_from([("strokes", strokes), ("fills", fills)])),
+    );
 }
 
 fn migrate_v22_blur(effect: &mut BTreeMap<Value, Value>) {
@@ -556,10 +634,7 @@ fn migrate_v22_blur(effect: &mut BTreeMap<Value, Value>) {
             *value = Value::Seq(vec![s.clone(), s]);
         }
     };
-    let Some(Value::Map(config)) = effect.get_mut(&key("config")) else {
-        return;
-    };
-    let Some(radius) = config.get_mut(&key("radius")) else {
+    let Some(radius) = map_field(effect, "config").and_then(|c| c.get_mut(&key("radius"))) else {
         return;
     };
     let Value::Map(timeline) = radius else {
@@ -600,24 +675,32 @@ fn migrate_v23_clip_transition(map: &mut BTreeMap<Value, Value>) {
         *kind = "fade_through_color".to_string();
     }
     let is_morph = kind == "morph";
-    map.insert(key("interpolation"), key(if is_morph { "manim_smooth" } else { "linear" }));
-    map.insert(key("direction_degrees"), Value::F32(0.0));
-    map.insert(key("softness"), Value::F32(0.05));
-    map.insert(key("center"), Value::Seq(vec![Value::F32(0.5), Value::F32(0.5)]));
-    map.insert(key("iris_from_inside"), Value::Bool(true));
-    map.insert(key("clockwise"), Value::Bool(true));
-    map.insert(
-        key("fade_color"),
-        Value::Map(BTreeMap::from([
-            (key("r"), Value::U8(u8::MAX)),
-            (key("g"), Value::U8(u8::MAX)),
-            (key("b"), Value::U8(u8::MAX)),
-            (key("a"), Value::U8(u8::MAX)),
-        ])),
-    );
-    map.insert(key("dissolve_grain_size"), Value::U32(4));
-    map.insert(key("zoom_start_scale"), Value::F32(0.0));
-    map.insert(key("fade_opacity"), Value::Bool(false));
+    let defaults = [
+        (
+            "interpolation",
+            key(if is_morph { "manim_smooth" } else { "linear" }),
+        ),
+        ("direction_degrees", Value::F32(0.0)),
+        ("softness", Value::F32(0.05)),
+        ("center", Value::Seq(vec![Value::F32(0.5), Value::F32(0.5)])),
+        ("iris_from_inside", Value::Bool(true)),
+        ("clockwise", Value::Bool(true)),
+        (
+            "fade_color",
+            value_map_from([
+                ("r", Value::U8(u8::MAX)),
+                ("g", Value::U8(u8::MAX)),
+                ("b", Value::U8(u8::MAX)),
+                ("a", Value::U8(u8::MAX)),
+            ]),
+        ),
+        ("dissolve_grain_size", Value::U32(4)),
+        ("zoom_start_scale", Value::F32(0.0)),
+        ("fade_opacity", Value::Bool(false)),
+    ];
+    for (name, value) in defaults {
+        map.insert(key(name), value);
+    }
 }
 
 fn migrate_v25_tts(settings: &mut BTreeMap<Value, Value>) {
@@ -635,12 +718,6 @@ fn migrate_v25_tts(settings: &mut BTreeMap<Value, Value>) {
         return;
     }
     let mut inputs = BTreeMap::new();
-    let mut insert = |input_key: &str, kind: &str, value: Value| {
-        inputs.insert(
-            key(input_key),
-            Value::Map(BTreeMap::from([(key("kind"), key(kind)), (key("value"), value)])),
-        );
-    };
     for (field, kind, is_optional) in [
         ("text", "text", false),
         ("language", "select", true),
@@ -653,17 +730,17 @@ fn migrate_v25_tts(settings: &mut BTreeMap<Value, Value>) {
         let value = settings
             .remove(&key(field))
             .expect("detected legacy TTS settings must contain every legacy field");
-        if is_optional {
-            let unwrapped = match value {
+        let value = if is_optional {
+            match value {
                 Value::Option(Some(v)) | Value::Newtype(v) => Some(*v),
                 Value::Option(None) | Value::Unit => None,
                 v => Some(v),
-            };
-            if let Some(v) = unwrapped {
-                insert(field, kind, v);
             }
         } else {
-            insert(field, kind, value);
+            Some(value)
+        };
+        if let Some(v) = value {
+            inputs.insert(key(field), value_map_from([("kind", key(kind)), ("value", v)]));
         }
     }
     settings.insert(key("inputs"), Value::Map(inputs));
@@ -695,7 +772,10 @@ fn migrate_v31_reverse_tracks(project: &mut Value) -> Result<(), String> {
         let Value::Map(seq) = seq else {
             return Err("project folded_sequences entries must be maps".to_string());
         };
-        reverse(seq.get_mut(&key("video_tracks")), "folded sequence video_tracks")?;
+        reverse(
+            seq.get_mut(&key("video_tracks")),
+            "folded sequence video_tracks",
+        )?;
     }
     Ok(())
 }

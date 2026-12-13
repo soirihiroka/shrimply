@@ -106,7 +106,7 @@ impl Editor {
     }
 }
 
-pub(super) struct Scrub {
+pub(crate) struct Scrub {
     property: Property,
     axis: usize,
     index: usize,
@@ -267,7 +267,7 @@ pub(super) fn options(
     control: &InspectorControl,
     command: impl Fn(String) -> Command,
 ) -> Vec<Choice> {
-    shrimply_inspector_ffi::control::choices(control)
+    shrimply_inspector_core::control::choices(control)
         .map(|choice| Choice {
             selected: choice.value == control.value,
             ..Choice::new(choice.label, command(choice.value))
@@ -586,7 +586,7 @@ impl App {
                     action,
                     shrimply_i18n::text(&property.control.tooltip).into_owned(),
                     move |query| {
-                        shrimply_inspector_ffi::control::modifier_choices(&property.control, query)
+                        shrimply_inspector_core::control::modifier_choices(&property.control, query)
                             .map(|(value, label)| {
                                 Choice::new(
                                     shrimply_i18n::text(label),

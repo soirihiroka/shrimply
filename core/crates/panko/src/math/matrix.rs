@@ -6,26 +6,65 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Affine2, DQuat, DVec2, DVec3, DVec4, Quat, Vec2, Vec3, Vec4};
 
-macro_rules! mat2 {
-    ($(#[$attribute:meta])* $name:ident, $vector:ident, $scalar:ty, $serialized:literal) => {
-        $(#[$attribute])*
+macro_rules! matrix_core {
+    (
+        $(#[$attr:meta])* $name:ident, $vec:ident, $scalar:ty, $len:literal, $serialized:literal,
+        [$first_col:ident:$first_axis:ident:$first_comp:ident $(, $col:ident:$axis:ident:$comp:ident)+]
+    ) => {
+        $(#[$attr])*
         #[repr(C)]
         #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
         #[serde(from = $serialized, into = $serialized)]
         pub struct $name {
-            pub x_axis: $vector,
-            pub y_axis: $vector,
+            pub $first_col: $vec,
+            $(pub $col: $vec,)+
         }
 
         impl $name {
-            pub const IDENTITY: Self = Self::from_cols($vector::X, $vector::Y);
+            pub const IDENTITY: Self = Self::from_cols($vec::$first_axis, $($vec::$axis),+);
 
-            pub const fn from_cols(x_axis: $vector, y_axis: $vector) -> Self {
-                Self { x_axis, y_axis }
+            pub const fn from_cols($first_col: $vec, $($col: $vec),+) -> Self {
+                Self { $first_col, $($col),+ }
             }
 
-            pub const fn from_cols_array(values: &[$scalar; 4]) -> Self {
-                let [a, b, c, d] = *values;
+            pub fn is_finite(self) -> bool {
+                self.$first_col.is_finite() $(&& self.$col.is_finite())+
+            }
+        }
+
+        impl_identity_array!($name, $scalar, $len, |values| Self::from_cols_array(&values), to_cols_array);
+
+        impl Mul<$vec> for $name {
+            type Output = $vec;
+
+            #[inline]
+            fn mul(self, vector: $vec) -> $vec {
+                self.$first_col * vector.$first_comp $(+ self.$col * vector.$comp)+
+            }
+        }
+
+        impl Mul for $name {
+            type Output = Self;
+
+            fn mul(self, rhs: Self) -> Self {
+                Self::from_cols(self * rhs.$first_col, $(self * rhs.$col),+)
+            }
+        }
+
+        impl MulAssign for $name {
+            fn mul_assign(&mut self, rhs: Self) {
+                *self = *self * rhs;
+            }
+        }
+    };
+}
+
+macro_rules! mat2 {
+    ($(#[$attr:meta])* $name:ident, $vector:ident, $scalar:ty, $serialized:literal) => {
+        matrix_core!($(#[$attr])* $name, $vector, $scalar, 4, $serialized, [x_axis:X:x, y_axis:Y:y]);
+
+        impl $name {
+            pub const fn from_cols_array(&[a, b, c, d]: &[$scalar; 4]) -> Self {
                 Self::from_cols($vector::new(a, b), $vector::new(c, d))
             }
 
@@ -50,83 +89,20 @@ macro_rules! mat2 {
                     $vector::new(-c, a) * reciprocal,
                 )
             }
-
-            pub fn is_finite(self) -> bool {
-                self.x_axis.is_finite() && self.y_axis.is_finite()
-            }
-        }
-
-        impl Default for $name {
-            fn default() -> Self {
-                Self::IDENTITY
-            }
-        }
-
-        impl From<[$scalar; 4]> for $name {
-            fn from(values: [$scalar; 4]) -> Self {
-                Self::from_cols_array(&values)
-            }
-        }
-
-        impl From<$name> for [$scalar; 4] {
-            fn from(matrix: $name) -> Self {
-                matrix.to_cols_array()
-            }
-        }
-
-        impl Mul<$vector> for $name {
-            type Output = $vector;
-
-            #[inline]
-            fn mul(self, vector: $vector) -> $vector {
-                self.x_axis * vector.x + self.y_axis * vector.y
-            }
-        }
-
-        impl Mul for $name {
-            type Output = Self;
-
-            fn mul(self, rhs: Self) -> Self {
-                Self::from_cols(self * rhs.x_axis, self * rhs.y_axis)
-            }
         }
     };
 }
 
-mat2!(
-    #[repr(align(16))]
-    Mat2,
-    Vec2,
-    f32,
-    "[f32; 4]"
-);
+mat2!(#[repr(align(16))] Mat2, Vec2, f32, "[f32; 4]");
 mat2!(DMat2, DVec2, f64, "[f64; 4]");
 
 // GPU motion buffers read these three packed columns directly.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(from = "[f32; 9]", into = "[f32; 9]")]
-pub struct Mat3 {
-    pub x_axis: Vec3,
-    pub y_axis: Vec3,
-    pub z_axis: Vec3,
-}
+matrix_core!(Mat3, Vec3, f32, 9, "[f32; 9]", [x_axis:X:x, y_axis:Y:y, z_axis:Z:z]);
 
 const _: () = assert!(std::mem::size_of::<Mat3>() == 9 * std::mem::size_of::<f32>());
 
 impl Mat3 {
-    pub const IDENTITY: Self = Self::from_cols(Vec3::X, Vec3::Y, Vec3::Z);
-
-    pub const fn from_cols(x_axis: Vec3, y_axis: Vec3, z_axis: Vec3) -> Self {
-        Self {
-            x_axis,
-            y_axis,
-            z_axis,
-        }
-    }
-
-    pub const fn from_cols_array(values: &[f32; 9]) -> Self {
-        let [a, b, c, d, e, f, g, h, i] = *values;
+    pub const fn from_cols_array(&[a, b, c, d, e, f, g, h, i]: &[f32; 9]) -> Self {
         Self::from_cols(Vec3::new(a, b, c), Vec3::new(d, e, f), Vec3::new(g, h, i))
     }
 
@@ -146,11 +122,7 @@ impl Mat3 {
     }
 
     pub fn from_translation(translation: Vec2) -> Self {
-        Self::from_cols(
-            Vec3::X,
-            Vec3::Y,
-            Vec3::new(translation.x, translation.y, 1.0),
-        )
+        Self::from_cols(Vec3::X, Vec3::Y, translation.extend(1.0))
     }
 
     pub fn from_scale(scale: Vec2) -> Self {
@@ -200,90 +172,27 @@ impl Mat3 {
         let reciprocal = self.x_axis.dot(x).recip();
         Self::from_cols(x * reciprocal, y * reciprocal, z * reciprocal).transpose()
     }
-
-    pub fn is_finite(self) -> bool {
-        self.x_axis.is_finite() && self.y_axis.is_finite() && self.z_axis.is_finite()
-    }
-}
-
-impl Default for Mat3 {
-    fn default() -> Self {
-        Self::IDENTITY
-    }
-}
-
-impl From<[f32; 9]> for Mat3 {
-    fn from(values: [f32; 9]) -> Self {
-        Self::from_cols_array(&values)
-    }
-}
-
-impl From<Mat3> for [f32; 9] {
-    fn from(matrix: Mat3) -> Self {
-        matrix.to_cols_array()
-    }
-}
-
-impl Mul<Vec3> for Mat3 {
-    type Output = Vec3;
-
-    #[inline]
-    fn mul(self, vector: Vec3) -> Vec3 {
-        self.x_axis * vector.x + self.y_axis * vector.y + self.z_axis * vector.z
-    }
-}
-
-impl Mul for Mat3 {
-    type Output = Self;
-
-    fn mul(self, rhs: Self) -> Self {
-        Self::from_cols(self * rhs.x_axis, self * rhs.y_axis, self * rhs.z_axis)
-    }
-}
-
-impl MulAssign for Mat3 {
-    fn mul_assign(&mut self, rhs: Self) {
-        *self = *self * rhs;
-    }
 }
 
 macro_rules! mat4 {
     ($name:ident, $vector3:ident, $vector4:ident, $quat:ident, $scalar:ty, $serialized:literal) => {
-        #[repr(C)]
-        #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-        #[serde(from = $serialized, into = $serialized)]
-        pub struct $name {
-            pub x_axis: $vector4,
-            pub y_axis: $vector4,
-            pub z_axis: $vector4,
-            pub w_axis: $vector4,
-        }
+        matrix_core!(
+            $name,
+            $vector4,
+            $scalar,
+            16,
+            $serialized,
+            [x_axis:X:x, y_axis:Y:y, z_axis:Z:z, w_axis:W:w]
+        );
 
         impl $name {
-            pub const IDENTITY: Self =
-                Self::from_cols($vector4::X, $vector4::Y, $vector4::Z, $vector4::W);
-
-            pub const fn from_cols(
-                x_axis: $vector4,
-                y_axis: $vector4,
-                z_axis: $vector4,
-                w_axis: $vector4,
+            pub const fn from_cols_array(
+                &[a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]: &[$scalar; 16],
             ) -> Self {
-                Self {
-                    x_axis,
-                    y_axis,
-                    z_axis,
-                    w_axis,
-                }
-            }
-
-            pub const fn from_cols_array(values: &[$scalar; 16]) -> Self {
-                let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = *values;
                 Self::from_cols_array_2d(&[[a, b, c, d], [e, f, g, h], [i, j, k, l], [m, n, o, p]])
             }
 
-            pub const fn from_cols_array_2d(values: &[[$scalar; 4]; 4]) -> Self {
-                let [x, y, z, w] = *values;
+            pub const fn from_cols_array_2d(&[x, y, z, w]: &[[$scalar; 4]; 4]) -> Self {
                 Self::from_cols(
                     $vector4::from_array(x),
                     $vector4::from_array(y),
@@ -350,9 +259,11 @@ macro_rules! mat4 {
             }
 
             pub fn to_scale_rotation_translation(self) -> ($vector3, $quat, $vector3) {
-                let x = self.x_axis.truncate();
-                let y = self.y_axis.truncate();
-                let z = self.z_axis.truncate();
+                let (x, y, z) = (
+                    self.x_axis.truncate(),
+                    self.y_axis.truncate(),
+                    self.z_axis.truncate(),
+                );
                 let handedness = x.dot(y.cross(z)).signum();
                 let scale = $vector3::new(x.length() * handedness, y.length(), z.length());
                 let rotation = $quat::from_rotation_axes(x / scale.x, y / scale.y, z / scale.z);
@@ -377,12 +288,9 @@ macro_rules! mat4 {
                 let mut matrix = self.to_cols_array_2d();
                 let mut inverse = Self::IDENTITY.to_cols_array_2d();
                 for column in 0..4 {
-                    let mut pivot = column;
-                    for row in column + 1..4 {
-                        if matrix[row][column].abs() > matrix[pivot][column].abs() {
-                            pivot = row;
-                        }
-                    }
+                    let pivot = (column..4)
+                        .max_by(|&a, &b| matrix[a][column].abs().total_cmp(&matrix[b][column].abs()))
+                        .unwrap();
                     let divisor = matrix[pivot][column];
                     if divisor == 0.0 || !divisor.is_finite() {
                         return Self::from_cols_array_2d(&[[<$scalar>::NAN; 4]; 4]);
@@ -396,72 +304,16 @@ macro_rules! mat4 {
                     for row in 0..4 {
                         if row != column {
                             let factor = matrix[row][column];
-                            for component in column..4 {
-                                matrix[row][component] -= factor * pivot_row[component];
+                            for c in column..4 {
+                                matrix[row][c] -= factor * pivot_row[c];
                             }
-                            for component in 0..4 {
-                                inverse[row][component] -= factor * inverse_row[component];
+                            for c in 0..4 {
+                                inverse[row][c] -= factor * inverse_row[c];
                             }
                         }
                     }
                 }
                 Self::from_cols_array_2d(&inverse)
-            }
-
-            pub fn is_finite(self) -> bool {
-                self.x_axis.is_finite()
-                    && self.y_axis.is_finite()
-                    && self.z_axis.is_finite()
-                    && self.w_axis.is_finite()
-            }
-        }
-
-        impl Default for $name {
-            fn default() -> Self {
-                Self::IDENTITY
-            }
-        }
-
-        impl From<[$scalar; 16]> for $name {
-            fn from(values: [$scalar; 16]) -> Self {
-                Self::from_cols_array(&values)
-            }
-        }
-
-        impl From<$name> for [$scalar; 16] {
-            fn from(matrix: $name) -> Self {
-                matrix.to_cols_array()
-            }
-        }
-
-        impl Mul<$vector4> for $name {
-            type Output = $vector4;
-
-            #[inline]
-            fn mul(self, vector: $vector4) -> $vector4 {
-                self.x_axis * vector.x
-                    + self.y_axis * vector.y
-                    + self.z_axis * vector.z
-                    + self.w_axis * vector.w
-            }
-        }
-
-        impl Mul for $name {
-            type Output = Self;
-
-            fn mul(self, rhs: Self) -> Self {
-                Self::from_cols(
-                    self * rhs.x_axis,
-                    self * rhs.y_axis,
-                    self * rhs.z_axis,
-                    self * rhs.w_axis,
-                )
-            }
-        }
-
-        impl MulAssign for $name {
-            fn mul_assign(&mut self, rhs: Self) {
-                *self = *self * rhs;
             }
         }
     };

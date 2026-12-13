@@ -17,10 +17,14 @@ pub use shrimply_property_model::{
 use uuid::Uuid;
 
 use shrimply_audio_modifiers::{AudioModifier, GainModifier};
+use shrimply_property_model::modifier_model::{
+    ModifierModel, TimelineVisitor, TimelineVisitorMut, VisitTimelines, ensure_unique_id,
+    impl_visit_timelines,
+};
 use shrimply_property_model::timeline_value::*;
-use shrimply_scene_3d::ObjScene;
-use shrimply_visual_modifiers::{ModifierEffect, ModifierModel};
+use shrimply_visual_modifiers::ModifierEffect;
 
+mod asset_files;
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic_file;
 mod audio_generator;
@@ -30,19 +34,9 @@ mod comment;
 mod conversion;
 #[cfg(feature = "editor")]
 pub mod creation;
-pub use changes::{ChangeError, ProjectChanges};
-pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_extension};
-pub use comment::{CommentColor, CommentItem, CommentTrack};
-mod asset_files;
-pub use asset_files::AssetOrigin;
 mod generated;
 #[cfg(feature = "editor")]
 mod gesture;
-#[cfg(feature = "editor")]
-pub use gesture::{
-    ProvisionalGesture, begin_provisional_gesture, provisional_gesture_active,
-    with_provisional_edit,
-};
 #[cfg(feature = "editor")]
 mod history;
 mod item_address;
@@ -54,25 +48,34 @@ mod paint;
 #[cfg(feature = "preview")]
 mod preview;
 mod session;
-mod tags;
 mod text_files;
 mod timing;
+
 pub use crate::caption::{
     CaptionEdgeStyle, CaptionFont, CaptionItem, CaptionWritingDirection, HorizontalAlign,
     VerticalAlign,
 };
+pub use asset_files::AssetOrigin;
 pub use audio_generator::{
     AudioGenerator, AudioWaveform, DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ,
     DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH,
 };
+pub use changes::{ChangeError, ProjectChanges};
+pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_extension};
+pub use comment::{CommentColor, CommentItem, CommentTrack};
 pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
-    BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY, EbiItem,
-    FontFamily, FontVariation, LayerVisibility, LayeredImageItem, ManimItem, ManimParameter,
-    ManimParameterControl, ManimParameterValue, PdfItem, ShapeItem, ShapeKind,
-    ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
+    BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY,
+    DynamicControl, EbiItem, FontFamily, FontVariation, LayerVisibility, LayeredImageItem,
+    MANIM_ANTI_ALIASING_KEY, ManimItem, ManimParameter, ManimParameterValue, PdfItem, ShapeItem,
+    ShapeKind, ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
     VisualSource,
+};
+#[cfg(feature = "editor")]
+pub use gesture::{
+    ProvisionalGesture, begin_provisional_gesture, provisional_gesture_active,
+    with_provisional_edit,
 };
 #[cfg(feature = "editor")]
 pub use history::*;
@@ -120,7 +123,8 @@ pub use shrimply_project_types::{
     PROJECT_PRESETS, ProjectPreset, TrackGap, TrackKey, TrackKind, TransitionSide,
     clamp_item_end_to_next_start, frame_rate_choices,
 };
-pub use tags::{TagEdit, edit_tags, normalize_tags};
+pub use shrimply_project_types::tags::{TagEdit, edit_tags, normalize_tags};
+use shrimply_project_types::tags::{deserialize_tags, serialize_tags};
 pub use text_files::{MAX_TEXT_FILE_BYTES, TextFiles, text_digest, validate_text_path};
 pub use timing::*;
 
@@ -138,73 +142,59 @@ pub const MAX_VISUAL_CLIP_TRANSITION_SOFTNESS: f32 = 0.5;
 pub const MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS: f32 = 0.25;
 pub const MAX_VISUAL_CLIP_TRANSITION_DISSOLVE_GRAIN_SIZE: u32 = 64;
 pub const MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE: f32 = 2.0;
+pub const AUDIO_TRACK_GAIN_MIN_DB: f32 = -60.0;
+pub const AUDIO_TRACK_GAIN_MAX_DB: f32 = 36.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Project {
-    #[serde(default = "current_project_format_version")]
     pub format_version: u32,
-    #[serde(default = "default_project_name")]
     pub name: String,
     #[serde(
-        default,
-        deserialize_with = "tags::deserialize_tags",
-        serialize_with = "tags::serialize_tags"
+        deserialize_with = "deserialize_tags",
+        serialize_with = "serialize_tags"
     )]
     pub tags: Vec<String>,
     #[serde(
-        default = "default_project_fps",
         deserialize_with = "deserialize_fraction",
         serialize_with = "serialize_fraction"
     )]
     pub fps: Fraction,
-    #[serde(default = "default_canvas_size")]
     pub canvas_size: CanvasSize,
-    #[serde(default, alias = "subtitle_tracks")]
+    #[serde(alias = "subtitle_tracks")]
     pub caption_tracks: Vec<CaptionTrack>,
-    #[serde(default)]
     pub comment_tracks: Vec<CommentTrack>,
-    #[serde(default, rename = "visual_tracks", alias = "video_tracks")]
+    #[serde(rename = "visual_tracks", alias = "video_tracks")]
     pub video_tracks: Vec<VisualTrack>,
-    #[serde(default)]
     pub audio_tracks: Vec<AudioTrack>,
-    #[serde(default)]
     pub folded_sequences: Vec<FoldedSequence>,
-    #[serde(default)]
     pub text_files: TextFiles,
-    #[serde(default)]
     pub asset_files: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
-    #[serde(default)]
     pub asset_origins: std::sync::Arc<std::collections::BTreeMap<String, AssetOrigin>>,
-    #[serde(default)]
     pub asset_ids: std::sync::Arc<std::collections::BTreeMap<String, uuid::Uuid>>,
-    #[serde(default)]
     pub asset_originals: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
     #[serde(skip)]
     pub asset_import_sources: std::collections::BTreeMap<uuid::Uuid, std::path::PathBuf>,
     #[serde(skip)]
     pub asset_source_revision: u64,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub captured_http_assets: std::collections::BTreeMap<String, Asset>,
     #[serde(skip)]
     pub project_http_assets: Option<shrimply_asset::ProjectHttpAssets>,
-    #[serde(default)]
     pub expanded_sequence_paths: Vec<Vec<Uuid>>,
-    #[serde(default)]
     pub cursor_position: Option<Time>,
-    #[serde(default)]
     pub timeline_zoom: Option<Time>,
-    #[serde(default)]
     pub preview_guides: Box<PreviewGuides>,
 }
 
 impl Default for Project {
     fn default() -> Self {
         Self {
-            format_version: current_project_format_version(),
-            name: default_project_name(),
+            format_version: PROJECT_FORMAT_VERSION,
+            name: "Untitled Project".to_string(),
             tags: Vec::new(),
-            fps: default_project_fps(),
-            canvas_size: default_canvas_size(),
+            fps: DEFAULT_PROJECT_FPS,
+            canvas_size: DEFAULT_CANVAS_SIZE,
             caption_tracks: Vec::new(),
             comment_tracks: Vec::new(),
             video_tracks: Vec::new(),
@@ -228,21 +218,40 @@ impl Default for Project {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PreviewGuides {
-    #[serde(default)]
     pub vertical: Vec<f32>,
-    #[serde(default)]
     pub horizontal: Vec<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FoldedSequence {
-    #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
-    #[serde(default)]
     pub video_tracks: Vec<VisualTrack>,
-    #[serde(default)]
     pub audio_tracks: Vec<AudioTrack>,
+}
+
+impl Default for FoldedSequence {
+    fn default() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            video_tracks: Vec::new(),
+            audio_tracks: Vec::new(),
+        }
+    }
+}
+
+impl FoldedSequence {
+    pub fn duration(&self) -> Time {
+        self.video_tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .map(|i| i.end)
+            .chain(self.audio_tracks.iter().flat_map(|t| &t.items).map(|i| i.end))
+            .max()
+            .unwrap_or(Time::ZERO)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -253,12 +262,10 @@ pub struct SequenceReference {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CaptionTrack {
-    #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
-    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
     pub language: Option<String>,
     pub items: Vec<CaptionItem>,
 }
@@ -266,45 +273,34 @@ pub struct CaptionTrack {
 pub fn caption_languages() -> &'static BTreeSet<String> {
     static LANGUAGES: OnceLock<BTreeSet<String>> = OnceLock::new();
     LANGUAGES.get_or_init(|| {
-        let languages =
+        let langs =
             icu_locale::fallback::provider::Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_LANGUAGE_V1;
         let subtags = icu_locale::provider::Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_SCRIPT_REGION_V1;
-        let extended = icu_locale::provider::Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_EXTENDED_V1;
-        let mut options = BTreeSet::new();
-
-        for (language, (_, region)) in languages
-            .language
-            .iter_copied()
-            .chain(extended.language.iter_copied())
-        {
-            let Ok(language) = language.try_into_tinystr() else {
-                continue;
-            };
-            options.insert(format!("{}_{}", language.as_str(), region.as_str()));
+        let ext = icu_locale::provider::Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_EXTENDED_V1;
+        let mut out = BTreeSet::new();
+        let mut push = |lang: &str, reg: &str| {
+            out.insert(format!("{lang}_{reg}"));
+        };
+        for (l, (_, r)) in langs.language.iter_copied().chain(ext.language.iter_copied()) {
+            if let Ok(l) = l.try_into_tinystr() {
+                push(l.as_str(), r.as_str());
+            }
         }
-        for (region, (language, _)) in subtags
-            .region
-            .iter_copied()
-            .chain(extended.region.iter_copied())
-        {
-            let Ok(region) = region.try_into_tinystr() else {
-                continue;
-            };
-            options.insert(format!("{}_{}", language.as_str(), region.as_str()));
+        for (r, (l, _)) in subtags.region.iter_copied().chain(ext.region.iter_copied()) {
+            if let Ok(r) = r.try_into_tinystr() {
+                push(l.as_str(), r.as_str());
+            }
         }
-        for ((language, region), _) in languages
+        for ((l, r), _) in langs
             .language_region
             .iter_copied()
-            .chain(extended.language_region.iter_copied())
+            .chain(ext.language_region.iter_copied())
         {
-            let (Ok(language), Ok(region)) =
-                (language.try_into_tinystr(), region.try_into_tinystr())
-            else {
-                continue;
-            };
-            options.insert(format!("{}_{}", language.as_str(), region.as_str()));
+            if let (Ok(l), Ok(r)) = (l.try_into_tinystr(), r.try_into_tinystr()) {
+                push(l.as_str(), r.as_str());
+            }
         }
-        options
+        out
     })
 }
 
@@ -316,30 +312,20 @@ pub fn supported_caption_language(language: &Option<String>) -> Option<String> {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VisualTrack {
-    #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
-    #[serde(default = "default_true")]
     pub enabled: bool,
     pub items: Vec<VisualItem>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AudioTrack {
-    #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
-    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
     pub gain_db: f32,
     pub items: Vec<AudioItem>,
-}
-
-pub const AUDIO_TRACK_GAIN_MIN_DB: f32 = -60.0;
-pub const AUDIO_TRACK_GAIN_MAX_DB: f32 = 36.0;
-
-fn default_audio_track_gain_db() -> f32 {
-    0.0
 }
 
 impl Default for CaptionTrack {
@@ -368,24 +354,9 @@ impl Default for AudioTrack {
         Self {
             id: Uuid::new_v4(),
             enabled: true,
-            gain_db: default_audio_track_gain_db(),
+            gain_db: 0.0,
             items: Vec::new(),
         }
-    }
-}
-
-impl FoldedSequence {
-    pub fn duration(&self) -> Time {
-        self.video_tracks
-            .iter()
-            .flat_map(|track| track.items.iter().map(|item| item.end))
-            .chain(
-                self.audio_tracks
-                    .iter()
-                    .flat_map(|track| track.items.iter().map(|item| item.end)),
-            )
-            .max()
-            .unwrap_or(Time::ZERO)
     }
 }
 
@@ -446,8 +417,8 @@ pub enum MeshFlowAdaptiveWeights {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VisualItem {
-    #[serde(default = "uuid::Uuid::new_v4")]
     pub id: Uuid,
     pub start: Time,
     pub end: Time,
@@ -459,71 +430,92 @@ pub struct VisualItem {
     )]
     pub playback_speed: Fraction,
     #[serde(
-        default = "native_playback_fps",
         deserialize_with = "deserialize_fraction",
         serialize_with = "serialize_fraction"
     )]
     pub playback_fps: Fraction,
-    #[serde(default)]
     pub frame_rate_limit: Option<ClipFrameRate>,
     pub repeat_strategy: RepeatStrategy,
-    #[serde(default)]
     pub stabilize_video: bool,
-    #[serde(default)]
     pub stabilization_method: VideoStabilizationMethod,
-    #[serde(default = "default_video_stabilization_crop_ratio")]
     pub stabilization_crop_ratio: f32,
-    #[serde(default = "default_video_stabilization_first_derivative_weight")]
     pub stabilization_first_derivative_weight: f32,
-    #[serde(default = "default_video_stabilization_second_derivative_weight")]
     pub stabilization_second_derivative_weight: f32,
-    #[serde(default = "default_video_stabilization_third_derivative_weight")]
     pub stabilization_third_derivative_weight: f32,
-    #[serde(default = "default_mesh_flow_rows")]
     pub mesh_flow_rows: u32,
-    #[serde(default = "default_mesh_flow_columns")]
     pub mesh_flow_columns: u32,
-    #[serde(default = "default_mesh_flow_smoothing_radius")]
     pub mesh_flow_smoothing_radius: u32,
-    #[serde(default = "default_mesh_flow_iterations")]
     pub mesh_flow_iterations: u32,
-    #[serde(default)]
     pub mesh_flow_adaptive_weights: MeshFlowAdaptiveWeights,
-    #[serde(default)]
     pub animation_time_offset: Time,
-    #[serde(default)]
     pub motion_blur: VisualMotionBlur,
     pub transform: Transform,
-    #[serde(default)]
     pub modifiers: Vec<VisualModifier>,
-    #[serde(default)]
     pub sample_method: TimelineValue<VideoSampleMethod>,
-    #[serde(default)]
     pub compositing: VisualCompositing,
-    #[serde(default)]
     pub visibility: TimelineValue<TimelineBool>,
-    #[serde(default)]
     pub alpha_mask_video: Option<u32>,
-    #[serde(default)]
     pub transitions: VisualTransitions,
-    #[serde(default)]
     pub svg_color_overrides: Vec<SvgColorOverride>,
-    #[serde(default)]
     pub source_width: u32,
-    #[serde(default)]
     pub source_height: u32,
-    #[serde(default)]
     pub default_transform: Option<Transform>,
-    #[serde(default)]
     pub group_id: Option<u64>,
-    #[serde(default)]
     pub render_canvas_size: Option<CanvasSize>,
-    #[serde(default)]
     pub content: VisualSource,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub video_generation: Option<Box<shrimply_video_generation::VideoGenerationSettings>>,
     pub track_id: u32,
     pub file: Asset,
+}
+
+impl Default for VisualItem {
+    fn default() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            start: Time::ZERO,
+            end: Time::ZERO,
+            time_offset: Time::ZERO,
+            source_duration: Time::ZERO,
+            playback_speed: default_playback_speed(),
+            playback_fps: native_playback_fps(),
+            frame_rate_limit: None,
+            repeat_strategy: RepeatStrategy::default(),
+            stabilize_video: false,
+            stabilization_method: VideoStabilizationMethod::default(),
+            stabilization_crop_ratio: default_video_stabilization_crop_ratio(),
+            stabilization_first_derivative_weight:
+                default_video_stabilization_first_derivative_weight(),
+            stabilization_second_derivative_weight:
+                default_video_stabilization_second_derivative_weight(),
+            stabilization_third_derivative_weight:
+                default_video_stabilization_third_derivative_weight(),
+            mesh_flow_rows: default_mesh_flow_rows(),
+            mesh_flow_columns: default_mesh_flow_columns(),
+            mesh_flow_smoothing_radius: default_mesh_flow_smoothing_radius(),
+            mesh_flow_iterations: default_mesh_flow_iterations(),
+            mesh_flow_adaptive_weights: MeshFlowAdaptiveWeights::default(),
+            animation_time_offset: Time::ZERO,
+            motion_blur: VisualMotionBlur::default(),
+            transform: Transform::from_resolved(ResolvedTransform::IDENTITY),
+            modifiers: Vec::new(),
+            sample_method: Default::default(),
+            compositing: VisualCompositing::default(),
+            visibility: TimelineValue::default(),
+            alpha_mask_video: None,
+            transitions: Default::default(),
+            svg_color_overrides: Vec::new(),
+            source_width: 0,
+            source_height: 0,
+            default_transform: None,
+            group_id: None,
+            render_canvas_size: None,
+            content: VisualSource::default(),
+            video_generation: None,
+            track_id: 0,
+            file: Asset::default(),
+        }
+    }
 }
 
 pub type VideoTrack = VisualTrack;
@@ -540,6 +532,7 @@ pub struct ClipFrameRate(
 );
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(default)]
 pub struct VisualMotionBlur {
     pub enabled: bool,
     pub shutter_angle_degrees: u32,
@@ -561,43 +554,26 @@ impl Default for VisualMotionBlur {
 pub fn default_video_stabilization_crop_ratio() -> f32 {
     0.7
 }
-
 pub fn default_video_stabilization_first_derivative_weight() -> f32 {
     10.0
 }
-
 pub fn default_video_stabilization_second_derivative_weight() -> f32 {
     1.0
 }
-
 pub fn default_video_stabilization_third_derivative_weight() -> f32 {
     100.0
 }
-
 pub fn default_mesh_flow_rows() -> u32 {
     16
 }
-
 pub fn default_mesh_flow_columns() -> u32 {
     16
 }
-
 pub fn default_mesh_flow_smoothing_radius() -> u32 {
     10
 }
-
 pub fn default_mesh_flow_iterations() -> u32 {
     100
-}
-
-impl VisualItem {
-    pub fn stabilization_method(&self) -> VideoStabilizationMethod {
-        if self.stabilize_video {
-            self.stabilization_method
-        } else {
-            VideoStabilizationMethod::Off
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -612,11 +588,11 @@ pub struct VisualModifier {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VisualCompositing {
     pub opacity: TimelineValue<f32>,
     #[serde(deserialize_with = "deserialize_timeline_value")]
     pub blend_mode: TimelineValue<LayerBlendMode>,
-    #[serde(default)]
     pub alpha_mask: Option<VisualAlphaMask>,
 }
 
@@ -636,78 +612,101 @@ pub enum VisualAlphaMaskTarget {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VisualAlphaMask {
-    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
     pub shape: AlphaMaskShape,
     pub center: TimelineValue<panko::Vec2>,
     pub size: TimelineValue<panko::Vec2>,
     pub rotation_degrees: TimelineValue<f32>,
     pub feather: TimelineValue<f32>,
-    #[serde(default = "default_alpha_mask_rounding")]
     pub rounding: TimelineValue<f32>,
-    #[serde(default = "default_alpha_mask_vertices")]
     pub vertices: Vec<panko::Vec2>,
-    #[serde(default)]
     pub invert: bool,
-}
-
-fn default_alpha_mask_rounding() -> TimelineValue<f32> {
-    TimelineValue::new_const(0.0)
-}
-
-fn default_alpha_mask_vertices() -> Vec<panko::Vec2> {
-    vec![
-        panko::Vec2::new(-0.5, -0.5),
-        panko::Vec2::new(0.5, -0.5),
-        panko::Vec2::new(0.5, 0.5),
-        panko::Vec2::new(-0.5, 0.5),
-    ]
 }
 
 impl Default for VisualAlphaMask {
     fn default() -> Self {
-        Self::new(
-            AlphaMaskShape::Rectangle,
-            panko::Vec2::splat(0.5),
-            panko::Vec2::ONE,
-        )
+        Self::new(AlphaMaskShape::Rectangle, Vec2::splat(0.5), Vec2::ONE)
     }
 }
 
 impl VisualAlphaMask {
-    pub fn new(shape: AlphaMaskShape, center: panko::Vec2, size: panko::Vec2) -> Self {
+    pub fn new(shape: AlphaMaskShape, center: Vec2, size: Vec2) -> Self {
         Self {
             enabled: true,
             shape,
             center: TimelineValue::new_const(center),
-            size: TimelineValue::new_const(size.max(panko::Vec2::ZERO)),
+            size: TimelineValue::new_const(size.max(Vec2::ZERO)),
             rotation_degrees: TimelineValue::new_const(0.0),
             feather: TimelineValue::new_const(0.0),
-            rounding: default_alpha_mask_rounding(),
-            vertices: default_alpha_mask_vertices(),
+            rounding: TimelineValue::new_const(0.0),
+            vertices: vec![
+                Vec2::new(-0.5, -0.5),
+                Vec2::new(0.5, -0.5),
+                Vec2::new(0.5, 0.5),
+                Vec2::new(-0.5, 0.5),
+            ],
             invert: false,
         }
     }
 
     pub fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        [&self.rotation_degrees, &self.feather, &self.rounding]
-            .into_iter()
-            .find(|value| value.id == id)
+        self.timeline(id)
     }
 
-    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
-        [&self.center, &self.size]
-            .into_iter()
-            .find(|value| value.id == id)
+    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<Vec2>> {
+        self.timeline(id)
+    }
+}
+
+impl_visit_timelines!(VisualAlphaMask, fields: [center, size, rotation_degrees, feather, rounding]);
+impl_visit_timelines!(VisualCompositing, fields: [opacity, blend_mode, alpha_mask]);
+impl_visit_timelines!(VisualModifier, ids: [id], fields: [alpha_mask, effect]);
+impl_visit_timelines!(
+    VisualItem,
+    fields: [transform, compositing, visibility, sample_method, modifiers, default_transform, content]
+);
+
+impl VisitTimelines for AudioSource {
+    fn visit_timelines<'a, V: TimelineVisitor<'a>>(&'a self, v: &mut V) {
+        match self {
+            Self::Live(x) => x.visit_timelines(v),
+            Self::Generator(x) => x.visit_timelines(v),
+            _ => {}
+        }
+    }
+    fn visit_timelines_mut<'a, V: TimelineVisitorMut<'a>>(&'a mut self, v: &mut V) {
+        match self {
+            Self::Live(x) => x.visit_timelines_mut(v),
+            Self::Generator(x) => x.visit_timelines_mut(v),
+            _ => {}
+        }
+    }
+}
+
+impl VisitTimelines for AudioItem {
+    fn visit_timelines<'a, V: TimelineVisitor<'a>>(&'a self, v: &mut V) {
+        self.source.visit_timelines(v);
+        self.gain.visit_timelines(v);
+        for modifier in &self.modifiers {
+            modifier.effect.visit_timelines(v);
+        }
+    }
+    fn visit_timelines_mut<'a, V: TimelineVisitorMut<'a>>(&'a mut self, v: &mut V) {
+        self.source.visit_timelines_mut(v);
+        self.gain.visit_timelines_mut(v);
+        for modifier in &mut self.modifiers {
+            v.visit_id(&mut modifier.id);
+            modifier.effect.visit_timelines_mut(v);
+        }
     }
 }
 
 impl Default for VisualCompositing {
     fn default() -> Self {
         Self {
-            opacity: TimelineValue::<f32>::new_const(1.0),
+            opacity: TimelineValue::new_const(1.0),
             blend_mode: TimelineValue::new_const(LayerBlendMode::Normal),
             alpha_mask: None,
         }
@@ -725,28 +724,42 @@ impl VisualModifier {
     }
 
     pub fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        self.alpha_mask
-            .as_ref()
-            .and_then(|mask| mask.number(id))
-            .or_else(|| self.effect.number(id))
+        self.timeline(id)
     }
 
-    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
-        self.alpha_mask
-            .as_ref()
-            .and_then(|mask| mask.number2(id))
-            .or_else(|| self.effect.number2(id))
+    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<Vec2>> {
+        self.timeline(id)
     }
 }
 
 impl VisualItem {
+    pub fn stabilization_method(&self) -> VideoStabilizationMethod {
+        if self.stabilize_video {
+            self.stabilization_method
+        } else {
+            VideoStabilizationMethod::Off
+        }
+    }
+
+    fn alpha_mask_slot_mut(
+        &mut self,
+        target: VisualAlphaMaskTarget,
+    ) -> Option<&mut Option<VisualAlphaMask>> {
+        match target {
+            VisualAlphaMaskTarget::Compositing => Some(&mut self.compositing.alpha_mask),
+            VisualAlphaMaskTarget::Modifier(id) => {
+                Some(&mut self.modifiers.iter_mut().find(|m| m.id == id)?.alpha_mask)
+            }
+        }
+    }
+
     pub fn alpha_mask(&self, target: VisualAlphaMaskTarget) -> Option<&VisualAlphaMask> {
         match target {
             VisualAlphaMaskTarget::Compositing => self.compositing.alpha_mask.as_ref(),
             VisualAlphaMaskTarget::Modifier(id) => self
                 .modifiers
                 .iter()
-                .find(|modifier| modifier.id == id)?
+                .find(|m| m.id == id)?
                 .alpha_mask
                 .as_ref(),
         }
@@ -756,15 +769,7 @@ impl VisualItem {
         &mut self,
         target: VisualAlphaMaskTarget,
     ) -> Option<&mut VisualAlphaMask> {
-        match target {
-            VisualAlphaMaskTarget::Compositing => self.compositing.alpha_mask.as_mut(),
-            VisualAlphaMaskTarget::Modifier(id) => self
-                .modifiers
-                .iter_mut()
-                .find(|modifier| modifier.id == id)?
-                .alpha_mask
-                .as_mut(),
-        }
+        self.alpha_mask_slot_mut(target)?.as_mut()
     }
 
     pub fn set_alpha_mask(
@@ -772,15 +777,8 @@ impl VisualItem {
         target: VisualAlphaMaskTarget,
         mask: Option<VisualAlphaMask>,
     ) -> bool {
-        let slot = match target {
-            VisualAlphaMaskTarget::Compositing => &mut self.compositing.alpha_mask,
-            VisualAlphaMaskTarget::Modifier(id) => {
-                let Some(modifier) = self.modifiers.iter_mut().find(|modifier| modifier.id == id)
-                else {
-                    return false;
-                };
-                &mut modifier.alpha_mask
-            }
+        let Some(slot) = self.alpha_mask_slot_mut(target) else {
+            return false;
         };
         *slot = mask;
         true
@@ -807,8 +805,8 @@ pub enum AudioSource {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AudioItem {
-    #[serde(default = "uuid::Uuid::new_v4")]
     pub id: Uuid,
     pub start: Time,
     pub end: Time,
@@ -821,22 +819,39 @@ pub struct AudioItem {
     pub playback_speed: Fraction,
     pub repeat_strategy: RepeatStrategy,
     pub speed_method: AudioSpeedMethod,
-    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
     pub gain: Box<GainModifier>,
-    #[serde(default)]
     pub beat_detection: bool,
-    #[serde(default)]
     pub group_id: Option<u64>,
-    #[serde(default)]
     pub source: AudioSource,
     pub track_id: u32,
-    #[serde(default)]
     pub modifiers: Vec<AudioModifier>,
-    #[serde(default)]
     pub transitions: AudioTransitions,
     pub file: Asset,
+}
+
+impl Default for AudioItem {
+    fn default() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            start: Time::ZERO,
+            end: Time::ZERO,
+            time_offset: Time::ZERO,
+            source_duration: Time::ZERO,
+            playback_speed: default_playback_speed(),
+            repeat_strategy: RepeatStrategy::default(),
+            speed_method: AudioSpeedMethod::default(),
+            enabled: true,
+            gain: Default::default(),
+            beat_detection: false,
+            group_id: None,
+            source: AudioSource::default(),
+            track_id: 0,
+            modifiers: Vec::new(),
+            transitions: Default::default(),
+            file: Default::default(),
+        }
+    }
 }
 
 impl AudioItem {
@@ -848,23 +863,9 @@ impl AudioItem {
     pub fn builder(start: Time, end: Time) -> AudioItemBuilder {
         AudioItemBuilder {
             item: Self {
-                id: Uuid::new_v4(),
                 start,
                 end,
-                time_offset: Time::ZERO,
-                source_duration: Time::ZERO,
-                playback_speed: default_playback_speed(),
-                repeat_strategy: RepeatStrategy::default(),
-                speed_method: AudioSpeedMethod::default(),
-                enabled: true,
-                gain: Default::default(),
-                beat_detection: false,
-                group_id: None,
-                source: AudioSource::default(),
-                track_id: 0,
-                modifiers: Vec::new(),
-                transitions: Default::default(),
-                file: Default::default(),
+                ..Self::default()
             },
         }
     }
@@ -882,20 +883,14 @@ impl AudioItem {
 
     pub fn transition_gain(&self, position: Time) -> f32 {
         let transitions = [
-            self.transitions.intro.as_ref().map(|transition| {
-                (
-                    TransitionSide::Intro,
-                    transition.duration,
-                    transition.interpolation,
-                )
-            }),
-            self.transitions.outro.as_ref().map(|transition| {
-                (
-                    TransitionSide::Outro,
-                    transition.duration,
-                    transition.interpolation,
-                )
-            }),
+            self.transitions
+                .intro
+                .as_ref()
+                .map(|t| (TransitionSide::Intro, t.duration, t.interpolation)),
+            self.transitions
+                .outro
+                .as_ref()
+                .map(|t| (TransitionSide::Outro, t.duration, t.interpolation)),
         ]
         .into_iter()
         .flatten();
@@ -918,15 +913,9 @@ macro_rules! audio_builder_setters {
 
 impl AudioItemBuilder {
     audio_builder_setters!(
-        id: Uuid,
-        time_offset: Time,
-        source_duration: Time,
-        playback_speed: Fraction,
-        repeat_strategy: RepeatStrategy,
-        speed_method: AudioSpeedMethod,
-        group_id: Option<u64>,
-        source: AudioSource,
-        track_id: u32,
+        id: Uuid, time_offset: Time, source_duration: Time, playback_speed: Fraction,
+        repeat_strategy: RepeatStrategy, speed_method: AudioSpeedMethod,
+        group_id: Option<u64>, source: AudioSource, track_id: u32,
     );
 
     pub fn file(mut self, file: impl Into<Asset>) -> Self {
@@ -940,46 +929,57 @@ impl AudioItemBuilder {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VisualTransitions {
     pub intro: Option<VisualTransition>,
     pub outro: Option<VisualTransition>,
-    #[serde(default)]
     pub to_next: Option<VisualClipTransition>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AudioTransitions {
     pub intro: Option<AudioTransition>,
     pub outro: Option<AudioTransition>,
-    #[serde(default)]
     pub to_next: Option<Box<AudioClipTransition>>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VisualClipTransition {
     pub target_item_id: Uuid,
     pub duration: Time,
     pub kind: VisualClipTransitionKind,
-    #[serde(default = "default_visual_clip_transition_interpolation")]
     pub interpolation: Interpolation,
-    #[serde(default)]
     pub direction_degrees: f32,
-    #[serde(default = "default_visual_clip_transition_softness")]
     pub softness: f32,
-    #[serde(default = "default_transition_iris_center")]
     pub center: panko::Vec2,
-    #[serde(default = "default_true")]
     pub iris_from_inside: bool,
-    #[serde(default = "default_true")]
     pub clockwise: bool,
-    #[serde(default)]
     pub fade_color: Color<u8>,
-    #[serde(default = "default_visual_clip_transition_dissolve_grain_size")]
     pub dissolve_grain_size: u32,
-    #[serde(default)]
     pub zoom_start_scale: f32,
-    #[serde(default)]
     pub fade_opacity: bool,
+}
+
+impl Default for VisualClipTransition {
+    fn default() -> Self {
+        Self {
+            target_item_id: Uuid::nil(),
+            duration: Time::ZERO,
+            kind: VisualClipTransitionKind::CrossFade,
+            interpolation: Interpolation::Linear,
+            direction_degrees: 0.0,
+            softness: 0.05,
+            center: Vec2::splat(0.5),
+            iris_from_inside: true,
+            clockwise: true,
+            fade_color: Color::default(),
+            dissolve_grain_size: 4,
+            zoom_start_scale: 0.0,
+            fade_opacity: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1007,6 +1007,7 @@ pub enum VisualClipTransitionKind {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VisualTransition {
     pub duration: Time,
     pub kind: VisualTransitionKind,
@@ -1014,34 +1015,47 @@ pub struct VisualTransition {
     pub slide_rotation_degrees: f32,
     pub slide_distance: f32,
     pub write_ordering: WriteOrdering,
-    #[serde(default)]
     pub drawing_stroke_overlap: f32,
-    #[serde(default)]
     pub drawing_stroke_length_weight: f32,
-    #[serde(default)]
     pub drawing_fill_mode: DrawingFillMode,
-    #[serde(default)]
     pub morph_unit: MorphUnit,
-    #[serde(default = "default_transition_effect_amount")]
     pub effect_amount: f32,
-    #[serde(default = "default_transition_effect_detail")]
     pub effect_detail: f32,
-    #[serde(default)]
     pub effect_angle_degrees: f32,
-    #[serde(default)]
     pub effect_softness: f32,
-    #[serde(default)]
     pub circle_direction_strength: f32,
-    #[serde(default)]
     pub circle_growth_feather: f32,
-    #[serde(default = "default_transition_iris_center")]
     pub iris_center: panko::Vec2,
-    #[serde(default = "default_true")]
     pub effect_fade: bool,
-    #[serde(default)]
     pub effect_evolve_seed: bool,
-    #[serde(default = "default_transition_seed_frequency")]
     pub effect_seed_frequency: u32,
+}
+
+impl Default for VisualTransition {
+    fn default() -> Self {
+        Self {
+            duration: Time::ZERO,
+            kind: VisualTransitionKind::Fade,
+            interpolation: Interpolation::Linear,
+            slide_rotation_degrees: 0.0,
+            slide_distance: 0.0,
+            write_ordering: WriteOrdering::Sequential,
+            drawing_stroke_overlap: 0.0,
+            drawing_stroke_length_weight: 0.0,
+            drawing_fill_mode: DrawingFillMode::FadeTogether,
+            morph_unit: MorphUnit::Letter,
+            effect_amount: 1.0,
+            effect_detail: 1.0,
+            effect_angle_degrees: 0.0,
+            effect_softness: 0.0,
+            circle_direction_strength: 0.0,
+            circle_growth_feather: 0.0,
+            iris_center: Vec2::splat(0.5),
+            effect_fade: true,
+            effect_evolve_seed: false,
+            effect_seed_frequency: 12,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1122,32 +1136,18 @@ impl VisualTransition {
     pub fn new(side: TransitionSide, duration: Time, canvas_size: CanvasSize) -> Self {
         Self {
             duration,
-            kind: VisualTransitionKind::Fade,
             interpolation: visual_transition_default_interpolation(
                 side,
                 VisualTransitionKind::Fade,
             ),
             slide_rotation_degrees: 90.0,
             slide_distance: canvas_size.height.max(1) as f32,
-            write_ordering: WriteOrdering::Sequential,
-            drawing_stroke_overlap: 0.0,
-            drawing_stroke_length_weight: 0.0,
-            drawing_fill_mode: DrawingFillMode::FadeTogether,
-            morph_unit: MorphUnit::Letter,
-            effect_amount: default_transition_effect_amount(),
-            effect_detail: default_transition_effect_detail(),
-            effect_angle_degrees: 0.0,
-            effect_softness: 0.0,
-            circle_direction_strength: 0.0,
-            circle_growth_feather: 0.0,
-            iris_center: default_transition_iris_center(),
-            effect_fade: true,
-            effect_evolve_seed: false,
-            effect_seed_frequency: default_transition_seed_frequency(),
+            ..Self::default()
         }
     }
 
     pub fn set_kind(&mut self, side: TransitionSide, kind: VisualTransitionKind) {
+        let defaults = Self::default();
         self.kind = kind;
         self.interpolation = visual_transition_default_interpolation(side, kind);
         (
@@ -1156,125 +1156,76 @@ impl VisualTransition {
             self.effect_angle_degrees,
             self.effect_softness,
         ) = visual_transition_effect_defaults(kind);
-        self.circle_direction_strength = 0.0;
-        self.circle_growth_feather = 0.0;
-        self.effect_fade = true;
-        self.effect_evolve_seed = false;
-        self.effect_seed_frequency = default_transition_seed_frequency();
+        self.circle_direction_strength = defaults.circle_direction_strength;
+        self.circle_growth_feather = defaults.circle_growth_feather;
+        self.effect_fade = defaults.effect_fade;
+        self.effect_evolve_seed = defaults.effect_evolve_seed;
+        self.effect_seed_frequency = defaults.effect_seed_frequency;
     }
 }
 
 impl VisualClipTransition {
     pub fn new(target_item_id: Uuid, duration: Time) -> Self {
-        Self {
+        let mut t = Self {
             target_item_id,
             duration,
-            kind: VisualClipTransitionKind::CrossFade,
-            interpolation: visual_clip_transition_default_interpolation(
-                VisualClipTransitionKind::CrossFade,
-            ),
-            direction_degrees: 0.0,
-            softness: default_visual_clip_transition_softness(),
-            center: default_transition_iris_center(),
-            iris_from_inside: true,
-            clockwise: true,
-            fade_color: Color::<u8>::WHITE,
-            dissolve_grain_size: default_visual_clip_transition_dissolve_grain_size(),
-            zoom_start_scale: 0.0,
-            fade_opacity: false,
-        }
+            ..Self::default()
+        };
+        t.set_kind(VisualClipTransitionKind::CrossFade);
+        t
     }
 
     pub fn set_kind(&mut self, kind: VisualClipTransitionKind) {
-        self.kind = kind;
-        self.interpolation = visual_clip_transition_default_interpolation(kind);
-        self.direction_degrees = if kind == VisualClipTransitionKind::ClockWipe {
-            -90.0
-        } else {
-            0.0
+        let is_clock = kind == VisualClipTransitionKind::ClockWipe;
+        *self = Self {
+            target_item_id: self.target_item_id,
+            duration: self.duration,
+            kind,
+            interpolation: visual_clip_transition_default_interpolation(kind),
+            direction_degrees: if is_clock { -90.0 } else { 0.0 },
+            softness: if is_clock {
+                0.02
+            } else {
+                Self::default().softness
+            },
+            fade_color: Color::<u8>::WHITE,
+            fade_opacity: kind == VisualClipTransitionKind::Zoom,
+            ..Self::default()
         };
-        self.softness = if kind == VisualClipTransitionKind::ClockWipe {
-            0.02
-        } else {
-            default_visual_clip_transition_softness()
-        };
-        self.center = default_transition_iris_center();
-        self.iris_from_inside = true;
-        self.clockwise = true;
-        self.fade_color = Color::<u8>::WHITE;
-        self.dissolve_grain_size = default_visual_clip_transition_dissolve_grain_size();
-        self.zoom_start_scale = 0.0;
-        self.fade_opacity = kind == VisualClipTransitionKind::Zoom;
     }
 }
 
 pub fn visual_clip_transition_default_interpolation(
     kind: VisualClipTransitionKind,
 ) -> Interpolation {
+    use VisualClipTransitionKind as K;
     match kind {
-        VisualClipTransitionKind::Morph => Interpolation::ManimSmooth,
-        VisualClipTransitionKind::Iris
-        | VisualClipTransitionKind::Slide
-        | VisualClipTransitionKind::Push
-        | VisualClipTransitionKind::Zoom => Interpolation::SineInOut,
-        VisualClipTransitionKind::CrossFade
-        | VisualClipTransitionKind::FadeThroughColor
-        | VisualClipTransitionKind::Wipe
-        | VisualClipTransitionKind::ClockWipe
-        | VisualClipTransitionKind::Dissolve => Interpolation::Linear,
+        K::Morph => Interpolation::ManimSmooth,
+        K::Iris | K::Slide | K::Push | K::Zoom => Interpolation::SineInOut,
+        K::CrossFade | K::FadeThroughColor | K::Wipe | K::ClockWipe | K::Dissolve => {
+            Interpolation::Linear
+        }
     }
 }
 
-fn default_visual_clip_transition_interpolation() -> Interpolation {
-    Interpolation::Linear
-}
-
-fn default_visual_clip_transition_softness() -> f32 {
-    0.05
-}
-
-fn default_visual_clip_transition_dissolve_grain_size() -> u32 {
-    4
-}
-
-fn default_transition_effect_amount() -> f32 {
-    1.0
-}
-
-fn default_transition_effect_detail() -> f32 {
-    1.0
-}
-
-fn default_transition_iris_center() -> panko::Vec2 {
-    panko::Vec2::splat(0.5)
-}
-
-fn default_transition_seed_frequency() -> u32 {
-    12
-}
-
 pub fn visual_transition_effect_defaults(kind: VisualTransitionKind) -> (f32, f32, f32, f32) {
+    use VisualTransitionKind as K;
     match kind {
-        VisualTransitionKind::Coalesce => (1.0, 3.0, 0.0, 0.0),
-        VisualTransitionKind::ContourCurrent => (1.0, 0.24, 0.0, 0.0),
-        VisualTransitionKind::SoftRefraction => (1.0, 1.0, 0.0, 0.0),
-        VisualTransitionKind::MorphologicalResolve => (1.0, 0.5, 0.0, 0.0),
-        VisualTransitionKind::LivingFill => (0.16, 0.5, 12.0, 0.0),
-        VisualTransitionKind::Diffusion | VisualTransitionKind::ReverseDiffusion => {
-            (1.0, 1.0, 0.0, 0.0)
-        }
-        VisualTransitionKind::Wipe => (1.0, 0.05, 0.0, 0.0),
-        VisualTransitionKind::Iris => (1.0, 0.05, 0.0, 0.0),
-        VisualTransitionKind::ClockWipe => (1.0, 0.02, -90.0, 0.0),
-        VisualTransitionKind::Zoom => (0.0, 1.0, 0.0, 0.0),
-        VisualTransitionKind::Spin => (0.0, 1.0, 360.0, 0.0),
-        VisualTransitionKind::Blur => (24.0, 1.0, 0.0, 0.0),
-        VisualTransitionKind::Pixelate => (48.0, 1.0, 0.0, 0.0),
-        VisualTransitionKind::Dissolve => (1.0, 4.0, 0.0, 0.0),
-        VisualTransitionKind::TriangularFold => (0.85, 144.0, 25.0, 0.0),
-        VisualTransitionKind::Origami => (0.95, 4.0, 25.0, 0.0),
-        VisualTransitionKind::StreakWipe => (0.65, 12.0, 0.0, 2.0),
-        VisualTransitionKind::Circles => (0.0, 96.0, 0.0, 0.0),
+        K::Coalesce => (1.0, 3.0, 0.0, 0.0),
+        K::ContourCurrent => (1.0, 0.24, 0.0, 0.0),
+        K::MorphologicalResolve => (1.0, 0.5, 0.0, 0.0),
+        K::LivingFill => (0.16, 0.5, 12.0, 0.0),
+        K::Wipe | K::Iris => (1.0, 0.05, 0.0, 0.0),
+        K::ClockWipe => (1.0, 0.02, -90.0, 0.0),
+        K::Zoom => (0.0, 1.0, 0.0, 0.0),
+        K::Spin => (0.0, 1.0, 360.0, 0.0),
+        K::Blur => (24.0, 1.0, 0.0, 0.0),
+        K::Pixelate => (48.0, 1.0, 0.0, 0.0),
+        K::Dissolve => (1.0, 4.0, 0.0, 0.0),
+        K::TriangularFold => (0.85, 144.0, 25.0, 0.0),
+        K::Origami => (0.95, 4.0, 25.0, 0.0),
+        K::StreakWipe => (0.65, 12.0, 0.0, 2.0),
+        K::Circles => (0.0, 96.0, 0.0, 0.0),
         _ => (1.0, 1.0, 0.0, 0.0),
     }
 }
@@ -1293,27 +1244,22 @@ pub fn visual_transition_default_interpolation(
     side: TransitionSide,
     kind: VisualTransitionKind,
 ) -> Interpolation {
+    use VisualTransitionKind as K;
     match kind {
-        VisualTransitionKind::Fade
-        | VisualTransitionKind::Write
-        | VisualTransitionKind::Drawing => Interpolation::Linear,
-        VisualTransitionKind::Morph => Interpolation::ManimSmooth,
-        VisualTransitionKind::Create => Interpolation::ManimSmooth,
-        VisualTransitionKind::FacetAssembly => Interpolation::CubicOut,
-        VisualTransitionKind::Coalesce => Interpolation::SineInOut,
-        VisualTransitionKind::ContourCurrent => Interpolation::SineInOut,
-        VisualTransitionKind::SoftRefraction => Interpolation::SineInOut,
-        VisualTransitionKind::MorphologicalResolve => Interpolation::CubicOut,
-        VisualTransitionKind::LivingFill => Interpolation::SineInOut,
-        VisualTransitionKind::Blur
-        | VisualTransitionKind::Pixelate
-        | VisualTransitionKind::TriangularFold
-        | VisualTransitionKind::Origami
-        | VisualTransitionKind::Circles => Interpolation::SineInOut,
-        VisualTransitionKind::Dissolve | VisualTransitionKind::ClockWipe => Interpolation::Linear,
-        VisualTransitionKind::Diffusion | VisualTransitionKind::ReverseDiffusion => {
-            Interpolation::SineInOut
-        }
+        K::Fade | K::Write | K::Drawing | K::Dissolve | K::ClockWipe => Interpolation::Linear,
+        K::Morph | K::Create => Interpolation::ManimSmooth,
+        K::FacetAssembly | K::MorphologicalResolve => Interpolation::CubicOut,
+        K::Coalesce
+        | K::ContourCurrent
+        | K::SoftRefraction
+        | K::LivingFill
+        | K::Blur
+        | K::Pixelate
+        | K::TriangularFold
+        | K::Origami
+        | K::Circles
+        | K::Diffusion
+        | K::ReverseDiffusion => Interpolation::SineInOut,
         _ => match side {
             TransitionSide::Intro => Interpolation::ExpoOut,
             TransitionSide::Outro => Interpolation::ExpoIn,
@@ -1325,26 +1271,17 @@ pub type Transform = Transform2D<TimelineValue<panko::Vec2>, TimelineValue<f32>>
 
 impl VideoItem {
     pub fn source_visual_kind(&self) -> shrimply_visual_modifiers::VisualKind {
+        use shrimply_visual_modifiers::VisualKind as VK;
         match self.content {
             VideoItemContent::Svg
             | VideoItemContent::Ebi(_)
             | VideoItemContent::Text(_)
             | VideoItemContent::Shape(_)
-            | VideoItemContent::Paint(_) => shrimply_visual_modifiers::VisualKind::Vector,
-            VideoItemContent::Manim(_) => shrimply_visual_modifiers::VisualKind::Manim,
-            VideoItemContent::Background(_) => shrimply_visual_modifiers::VisualKind::Background,
-            VideoItemContent::Media
-            | VideoItemContent::Image
-            | VideoItemContent::Gif
-            | VideoItemContent::AnimatedImage
-            | VideoItemContent::Pdf(_)
-            | VideoItemContent::Blender(_)
-            | VideoItemContent::LayeredImage(_)
-            | VideoItemContent::FoldedSequence(_)
-            | VideoItemContent::Live(_) => shrimply_visual_modifiers::VisualKind::Raster,
-            VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_) => {
-                shrimply_visual_modifiers::VisualKind::Scene3d
-            }
+            | VideoItemContent::Paint(_) => VK::Vector,
+            VideoItemContent::Manim(_) => VK::Manim,
+            VideoItemContent::Background(_) => VK::Background,
+            VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_) => VK::Scene3d,
+            _ => VK::Raster,
         }
     }
 
@@ -1363,23 +1300,24 @@ impl VideoItem {
         modifiers: &[VisualModifier],
     ) -> Result<shrimply_visual_modifiers::ModifierState, String> {
         if matches!(self.content, VideoItemContent::Ebi(_))
-            && modifiers.iter().any(|modifier| {
-                modifier.enabled
+            && modifiers.iter().any(|m| {
+                m.enabled
                     && matches!(
-                        &modifier.effect,
-                        shrimply_visual_modifiers::ModifierEffect::Vector(effect)
+                        &m.effect,
+                        ModifierEffect::Vector(effect)
                             if matches!(**effect, shrimply_visual_modifiers::VectorModifierEffect::ShakyPath(_))
                     )
             })
         {
             return Err("Shaky Path cannot deform recorded Ebi drawing commands; remove this modifier".into());
         }
+        use shrimply_visual_modifiers::ModifierSource as MS;
         let source = match self.content {
-            VideoItemContent::Image => shrimply_visual_modifiers::ModifierSource::Image,
-            VideoItemContent::Paint(_) => shrimply_visual_modifiers::ModifierSource::Paint,
-            VideoItemContent::Text(_) => shrimply_visual_modifiers::ModifierSource::Text,
-            VideoItemContent::Obj(_) => shrimply_visual_modifiers::ModifierSource::Obj,
-            _ => shrimply_visual_modifiers::ModifierSource::Other,
+            VideoItemContent::Image => MS::Image,
+            VideoItemContent::Paint(_) => MS::Paint,
+            VideoItemContent::Text(_) => MS::Text,
+            VideoItemContent::Obj(_) => MS::Obj,
+            _ => MS::Other,
         };
         shrimply_visual_modifiers::chain_output(
             shrimply_visual_modifiers::ModifierState {
@@ -1387,9 +1325,7 @@ impl VideoItem {
                 kind: self.source_visual_kind(),
                 pristine: true,
             },
-            modifiers
-                .iter()
-                .map(|modifier| (modifier.enabled, &modifier.effect)),
+            modifiers.iter().map(|m| (m.enabled, &m.effect)),
         )
     }
 
@@ -1398,21 +1334,16 @@ impl VideoItem {
             .modifier_output_kind()
             .unwrap_or_else(|_| self.source_visual_kind())
         {
-            shrimply_visual_modifiers::VisualKind::Vector
-            | shrimply_visual_modifiers::VisualKind::Manim
-            | shrimply_visual_modifiers::VisualKind::Background
-            | shrimply_visual_modifiers::VisualKind::Scene3d => {
-                self.render_canvas_size.unwrap_or(native)
-            }
             shrimply_visual_modifiers::VisualKind::Raster => native,
+            _ => self.render_canvas_size.unwrap_or(native),
         }
     }
 
     pub fn natural_transform(&self, canvas_size: CanvasSize) -> Transform {
-        if matches!(self.content, VideoItemContent::Background(_)) {
-            return Transform::fill(canvas_size);
-        }
-        if matches!(self.content, VideoItemContent::FoldedSequence(_)) {
+        if matches!(
+            self.content,
+            VideoItemContent::Background(_) | VideoItemContent::FoldedSequence(_)
+        ) {
             return Transform::fill(canvas_size);
         }
         if !self.is_video_media() {
@@ -1431,215 +1362,12 @@ impl VideoItem {
     }
 }
 
-fn default_true() -> bool {
+pub(crate) fn default_true() -> bool {
     true
 }
 
-fn default_project_name() -> String {
-    "Untitled Project".to_string()
-}
-
-fn current_project_format_version() -> u32 {
-    PROJECT_FORMAT_VERSION
-}
-
-fn default_project_fps() -> Fraction {
-    DEFAULT_PROJECT_FPS
-}
-
-fn default_canvas_size() -> CanvasSize {
-    DEFAULT_CANVAS_SIZE
-}
-
-fn ensure_unique_id(id: &mut Uuid, seen: &mut HashSet<Uuid>) {
-    if id.is_nil() || !seen.insert(*id) {
-        loop {
-            *id = Uuid::new_v4();
-            if seen.insert(*id) {
-                break;
-            }
-        }
-    }
-}
-
-macro_rules! ensure_tv_ids {
-    ($seen:expr; $($value:expr),+ $(,)?) => {
-        $(ensure_timeline_value_ids(&mut $value, $seen);)+
-    };
-}
-
-fn ensure_video_property_ids(item: &mut VideoItem, seen: &mut HashSet<Uuid>) {
-    if let Some(live) = item.live_item_mut() {
-        live.ensure_recorded_control_ids(seen);
-    }
-    ensure_transform_ids(&mut item.transform, seen);
-    ensure_tv_ids!(seen; item.compositing.opacity, item.compositing.blend_mode, item.visibility, item.sample_method);
-    if let Some(mask) = &mut item.compositing.alpha_mask {
-        ensure_alpha_mask_ids(mask, seen);
-    }
-    for modifier in &mut item.modifiers {
-        ensure_unique_id(&mut modifier.id, seen);
-        modifier.effect.ensure_ids(seen);
-        if let Some(mask) = &mut modifier.alpha_mask {
-            ensure_alpha_mask_ids(mask, seen);
-        }
-    }
-    if let Some(transform) = &mut item.default_transform {
-        ensure_transform_ids(transform, seen);
-    }
-    match &mut item.content {
-        VideoItemContent::LayeredImage(image) => {
-            for layer in &mut image.layers {
-                ensure_unique_id(&mut layer.id, seen);
-                if let Some(visibility) = &mut layer.visibility {
-                    ensure_timeline_value_ids(visibility, seen);
-                }
-            }
-        }
-        VideoItemContent::Text(text) => ensure_tv_ids!(seen;
-            text.font_style, text.h_align, text.v_align, text.direction, text.text,
-            text.background_padding, text.font_size, text.font_weight, text.tracking,
-            text.line_height, text.background_roundness, text.outline_width, text.shadow_distance,
-            text.shadow_direction_degrees, text.shadow_width, text.shadow_blur, text.color,
-            text.background_color, text.outline_color, text.shadow_color,
-        ),
-        VideoItemContent::Shape(shape) => ensure_tv_ids!(seen;
-            shape.shape, shape.rounding_strategy, shape.size, shape.star_points,
-            shape.star_inner_radius_percent, shape.arrow_shaft_width_percent,
-            shape.arrow_head_length_percent, shape.cross_arm_thickness_percent,
-            shape.ellipse_inner_radius_percent, shape.ellipse_completion_degrees,
-            shape.outline_width, shape.corner_radius, shape.shadow_distance,
-            shape.shadow_direction_degrees, shape.shadow_width, shape.shadow_blur,
-            shape.fill, shape.outline_color, shape.shadow_color,
-        ),
-        VideoItemContent::Paint(paint) => {
-            ensure_timeline_value_ids(&mut paint.drawing, seen);
-            match &mut paint.drawing.base {
-                TimelineBase::Const(drawing) => paint::ensure_drawing_ids(drawing, seen),
-                TimelineBase::Keyframes(keyframes) => {
-                    for keyframe in keyframes {
-                        paint::ensure_drawing_ids(&mut keyframe.value, seen);
-                    }
-                }
-            }
-            for entry in &mut paint.palette {
-                ensure_timeline_value_ids(&mut entry.color, seen);
-                if let Some(texture) = &mut entry.texture {
-                    ensure_tv_ids!(seen; texture.repeat_scale, texture.rotation_degrees);
-                }
-            }
-            ensure_tv_ids!(seen;
-                paint.stroke.width, paint.stroke.thinning, paint.stroke.smoothing,
-                paint.stroke.streamline, paint.stroke.simplification_tolerance,
-                paint.stroke.maximum_subdivision_spacing, paint.stroke.start.taper_distance,
-                paint.stroke.end.taper_distance, paint.stroke.start.cap, paint.stroke.start.taper,
-                paint.stroke.end.cap, paint.stroke.end.taper, paint.fill.closure_tolerance,
-            );
-            ensure_transform_ids(&mut paint.stroke_transform, seen);
-        }
-        VideoItemContent::Obj(scene) => ensure_obj_scene_ids(scene, seen),
-        VideoItemContent::Gaussian(scene) => ensure_gaussian_scene_ids(scene, seen),
-        VideoItemContent::Background(background) => background.generator.ensure_ids(seen),
-        VideoItemContent::Media
-        | VideoItemContent::Image
-        | VideoItemContent::Gif
-        | VideoItemContent::AnimatedImage
-        | VideoItemContent::Svg
-        | VideoItemContent::Pdf(_)
-        | VideoItemContent::Manim(_)
-        | VideoItemContent::Ebi(_)
-        | VideoItemContent::Blender(_)
-        | VideoItemContent::FoldedSequence(_)
-        | VideoItemContent::Live(_) => {}
-    }
-}
-
 pub fn ensure_alpha_mask_ids(mask: &mut VisualAlphaMask, seen: &mut HashSet<Uuid>) {
-    ensure_tv_ids!(seen; mask.center, mask.size, mask.rotation_degrees, mask.feather, mask.rounding);
-}
-
-fn ensure_audio_property_ids(item: &mut AudioItem, seen: &mut HashSet<Uuid>) {
-    if let Some(live) = item.live_item_mut() {
-        live.ensure_recorded_control_ids(seen);
-    }
-    item.gain.ensure_ids(seen);
-    if let AudioSource::Generator(generator) = &mut item.source {
-        generator.ensure_ids(seen);
-    }
-    for modifier in &mut item.modifiers {
-        ensure_unique_id(&mut modifier.id, seen);
-        modifier.effect.ensure_ids(seen);
-    }
-}
-
-fn ensure_transform_ids(transform: &mut Transform, seen: &mut HashSet<Uuid>) {
-    ensure_unique_id(&mut transform.id, seen);
-    ensure_tv_ids!(seen;
-        transform.position, transform.anchor, transform.scale,
-        transform.shear, transform.rotation_degrees,
-    );
-}
-
-fn ensure_obj_scene_ids(scene: &mut ObjScene, seen: &mut HashSet<Uuid>) {
-    let (m, c, mat, sr, env) = (
-        &mut scene.model,
-        &mut scene.camera,
-        &mut scene.material,
-        &mut scene.shadow_receiver,
-        &mut scene.environment,
-    );
-    let toon = &mut mat.toon;
-    ensure_tv_ids!(seen;
-        m.position, m.anchor, m.rotation_degrees, m.rotation_order, m.scale,
-        c.position, c.rotation_degrees, c.vertical_fov_degrees, c.orthographic_height,
-        c.focus_distance, c.background_distance, c.background_intensity, c.f_stop, c.exposure_ev,
-        mat.base_color, mat.metallic, mat.roughness, mat.subsurface, mat.clearcoat,
-        mat.sheen, mat.transmission, mat.ior,
-        toon.bands, toon.color_levels, toon.kuwahara_radius, toon.kuwahara_strength,
-        toon.shadow_color, toon.shadow_strength, toon.shadow_darkest_tone,
-        toon.shadow_dot_size, toon.shadow_dot_density, toon.shadow_dot_distribution_randomness,
-        toon.shadow_dot_size_randomness, toon.shadow_line_direction_degrees, toon.shadow_line_width,
-        toon.shadow_line_density, toon.shadow_line_distribution_randomness,
-        toon.shadow_line_width_randomness, toon.shadow_pattern_softness,
-        toon.shadow_crosshatch_angle_degrees, toon.shadow_crosshatch_max_directions,
-        toon.rim_color, toon.rim_strength, toon.rim_power, toon.specular_size, toon.specular_strength,
-        toon.outline.color, toon.outline.width, toon.outline.opacity, toon.outline.depth_threshold,
-        toon.outline.normal_angle_degrees, toon.outline.dog_inner_radius, toon.outline.dog_radius_ratio,
-        toon.outline.dog_threshold, toon.outline.dog_sharpness, toon.outline.offset_variation,
-        toon.outline.width_variation, toon.outline.offset_frequency, toon.outline.width_frequency,
-        toon.outline.aggressiveness, toon.outline.noise_seed, toon.outline.noise_evolution,
-        sr.enabled, sr.intensity, sr.position, sr.rotation_degrees, sr.opacity,
-        sr.shadow_strength, sr.reflection, sr.roughness,
-        env.solid_color, env.rotation_degrees, env.intensity,
-    );
-}
-
-fn ensure_gaussian_scene_ids(
-    scene: &mut shrimply_3dgs_core::GaussianScene,
-    seen: &mut HashSet<Uuid>,
-) {
-    let (m, c) = (&mut scene.model, &mut scene.camera);
-    ensure_tv_ids!(seen;
-        m.position, m.anchor, m.rotation_degrees, m.rotation_order, m.scale,
-        c.position, c.rotation_degrees, c.vertical_fov_degrees, c.orthographic_height,
-        c.focus_distance, c.f_stop, c.exposure_ev,
-    );
-}
-
-fn ensure_timeline_value_ids<T: TimelineValueType>(
-    value: &mut TimelineValue<T>,
-    seen: &mut HashSet<Uuid>,
-) {
-    ensure_unique_id(&mut value.id, seen);
-    if let Some(expression) = &mut value.expression {
-        ensure_unique_id(&mut expression.id, seen);
-    }
-    let TimelineBase::Keyframes(keyframes) = &mut value.base else {
-        return;
-    };
-    for keyframe in keyframes {
-        ensure_unique_id(keyframe.id_mut(), seen);
-    }
+    mask.ensure_ids(seen);
 }
 
 #[derive(Clone, Copy)]
@@ -1656,15 +1384,14 @@ fn media_transform_normalization(
     if !vec2_nearly_eq(transform.anchor.fallback(), canvas * 0.5) {
         return None;
     }
-
     let scale = transform.scale.fallback();
     if vec2_nearly_eq(scale, media / canvas) {
-        return Some(MediaTransformNormalization::LegacyCanvasTransform);
+        Some(MediaTransformNormalization::LegacyCanvasTransform)
+    } else if vec2_nearly_eq(scale, Vec2::ONE) {
+        Some(MediaTransformNormalization::CanvasAnchor)
+    } else {
+        None
     }
-    if vec2_nearly_eq(scale, Vec2::ONE) {
-        return Some(MediaTransformNormalization::CanvasAnchor);
-    }
-    None
 }
 
 fn video_item_media_size(item: &VideoItem, canvas: Vec2) -> Option<Vec2> {
@@ -1674,31 +1401,23 @@ fn video_item_media_size(item: &VideoItem, canvas: Vec2) -> Option<Vec2> {
             item.source_height as f32,
         ));
     }
-
+    let infer = |t: &Transform| {
+        if !vec2_nearly_eq(t.anchor.fallback(), canvas * 0.5) {
+            return None;
+        }
+        let scale = t.scale.fallback();
+        let media = canvas * scale;
+        (scale.x > 0.0 && scale.y > 0.0 && media.is_finite()).then_some(media.max(Vec2::ONE))
+    };
     item.default_transform
         .as_ref()
-        .and_then(|transform| infer_legacy_media_size(transform, canvas))
-        .or_else(|| infer_legacy_media_size(&item.transform, canvas))
-}
-
-fn infer_legacy_media_size(transform: &Transform, canvas: Vec2) -> Option<Vec2> {
-    if !vec2_nearly_eq(transform.anchor.fallback(), canvas * 0.5) {
-        return None;
-    }
-    let scale = transform.scale.fallback();
-    if scale.x <= 0.0 || scale.y <= 0.0 {
-        return None;
-    }
-    let media = canvas * scale;
-    (media.x.is_finite() && media.y.is_finite()).then_some(media.max(Vec2::ONE))
+        .and_then(infer)
+        .or_else(|| infer(&item.transform))
 }
 
 fn media_size_components(media: Vec2) -> UVec2 {
-    UVec2::new(media_size_component(media.x), media_size_component(media.y))
-}
-
-fn media_size_component(value: f32) -> u32 {
-    value.round().clamp(1.0, u32::MAX as f32) as u32
+    let clamp = |v: f32| v.round().clamp(1.0, u32::MAX as f32) as u32;
+    UVec2::new(clamp(media.x), clamp(media.y))
 }
 
 fn normalize_transform_to_media(
@@ -1713,14 +1432,10 @@ fn normalize_transform_to_media(
     }
 }
 
-fn scale_timeline_vector(value: &mut TimelineValue<panko::Vec2>, factor: Vec2) {
+fn scale_timeline_vector(value: &mut TimelineValue<Vec2>, factor: Vec2) {
     match &mut value.base {
-        TimelineBase::Const(value) => *value *= factor,
-        TimelineBase::Keyframes(keyframes) => {
-            for keyframe in keyframes {
-                keyframe.value *= factor;
-            }
-        }
+        TimelineBase::Const(v) => *v *= factor,
+        TimelineBase::Keyframes(kfs) => kfs.iter_mut().for_each(|kf| kf.value *= factor),
     }
 }
 

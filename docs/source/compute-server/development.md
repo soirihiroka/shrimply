@@ -1,12 +1,11 @@
 # Compute Server Development
 
-Use Python 3.14 and uv. From the repository root, run the server from your checkout.
+Requires Python 3.14 and `uv`. From the repository root:
 
 ```console
 $ make dev-compute-server
+$ make compute-server-check
 ```
-
-Run `make compute-server-check` for type checking.
 
 ## Build the Docker image
 
@@ -14,6 +13,4 @@ Run `make compute-server-check` for type checking.
 $ docker build -t shrimply-compute:local compute-server
 ```
 
-Add `--build-arg CUDA_VERSION=13.0` to build the CUDA 13.0 variant.
-
-See the [compute server protocol](https://github.com/soirihiroka/shrimply/blob/main/compute-server/PROTOCOL.md) for the API.
+Pass `--build-arg CUDA_VERSION=13.0` for the CUDA 13.0 variant. See [How It Works](index.md) for the HTTP/MessagePack API.

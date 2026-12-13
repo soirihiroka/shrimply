@@ -7,8 +7,15 @@ use imbl::OrdMap;
 use std::sync::OnceLock;
 pub fn value_type() -> Type {
     let number = Type::union_of(
-        [Unit::Number, Unit::Length, Unit::Percent, Unit::Angle, Unit::Duration, Unit::Rate]
-            .map(Type::num),
+        [
+            Unit::Number,
+            Unit::Length,
+            Unit::Percent,
+            Unit::Angle,
+            Unit::Duration,
+            Unit::Rate,
+        ]
+        .map(Type::num),
     );
     Type::union_of([number.clone(), Type::list(number)])
 }
@@ -22,8 +29,16 @@ pub fn parameters(value: Type) -> Vec<(&'static str, Type, bool)> {
         ("value", value.clone(), true),
         ("handle_in", handle_type(value.clone()), false),
         ("handle_out", handle_type(value), false),
-        ("interpolation", Type::string_choices(["bezier", "linear", "hold"]), false),
-        ("tangents", Type::string_choices(["auto", "auto_clamped", "manual"]), false),
+        (
+            "interpolation",
+            Type::string_choices(["bezier", "linear", "hold"]),
+            false,
+        ),
+        (
+            "tangents",
+            Type::string_choices(["auto", "auto_clamped", "manual"]),
+            false,
+        ),
     ]
 }
 pub fn keyframe_type(value: Type) -> Type {
@@ -54,7 +69,9 @@ pub fn keyframe(args: &OrdMap<String, Value>) -> Result<Value, String> {
     let value = args["value"].clone();
     checked_value(&value.ty())?;
     let str_or = |key, default: &str| {
-        args.get(key).cloned().unwrap_or_else(|| Value::String(default.into()))
+        args.get(key)
+            .cloned()
+            .unwrap_or_else(|| Value::String(default.into()))
     };
     let record = Value::record([
         ("time", args["time"].clone()),

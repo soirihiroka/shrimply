@@ -3,7 +3,7 @@ pub mod modifier_model;
 pub mod param;
 pub mod timeline_value;
 
-pub use param::{NumberRange, Param};
+pub use param::{DynamicControl, DynamicValue, NumberRange, Param};
 
 pub use panko::{Color, LayerBlendMode};
 use serde::{Deserialize, Serialize};
@@ -229,3 +229,5 @@ impl Default for VisualEdges {
         }
     }
 }
+
+shrimply_timeline_value::impl_visit_timelines!(VisualEdges, fields: [top, right, bottom, left]);

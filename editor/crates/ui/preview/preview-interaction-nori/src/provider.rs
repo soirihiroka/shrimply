@@ -8,9 +8,7 @@ use shrimply_preview_provider_nori::{
 use shrimply_project_document::project::{
     ItemAddress, PreviewGuides, Project, Time, TrackedCameraPreview, VideoItem, VideoItemContent,
 };
-use shrimply_project_evaluation::{
-    FrameAudioAnalysis, TransformExpressionCache, VisualEvaluation,
-};
+use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, VisualEvaluation};
 use shrimply_property_model::timeline_value::{TimelineExpressionValue, TimelineValue};
 
 #[derive(Clone, Copy)]

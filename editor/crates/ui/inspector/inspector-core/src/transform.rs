@@ -6,8 +6,7 @@ use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue, Timel
 
 use crate::{
     ControlKind, InspectorCommit, InspectorControl, InspectorController, InspectorRuntime,
-    InspectorSection, InspectorTarget, KeyframeCommits, LayeredState, NumberSpec, ScalarGraph,
-    VideoCard,
+    InspectorSection, InspectorTarget, KeyframeCommits, LayeredState, NumberSpec, VideoCard,
 };
 
 pub const TRANSFORM_CARD_KEY: &str = "transform";
@@ -192,7 +191,6 @@ pub(crate) fn card(
             TRANSFORM_CARD_TITLE,
             section(&item.transform, display, runtime),
         )
-        .common()
         .reset(
             "/transform",
             crate::present::json(&item.natural_transform(project.canvas_size)),
@@ -217,10 +215,17 @@ pub fn section(
             .width_characters(7)
             .prefixes(["X", "Y"])
             .layered(path, LayeredState::from(timeline))
-            .timeline(timeline.id, vector_speed_graph(timeline, runtime))
+            .timeline(
+                timeline.id,
+                crate::keyframe_graph::speed_graph(timeline, runtime, <Vec2 as TimelineVector>::distance),
+            )
             .live_commit(TRANSFORM_LIVE_COMMIT)
             .keyframe_commits(TRANSFORM_KEYFRAME_COMMITS);
-        section.add(if field.lock() { control.lock() } else { control });
+        section.add(if field.lock() {
+            control.lock()
+        } else {
+            control
+        });
     }
     let rot_tl = &transform.rotation_degrees;
     let rot_path = ScalarField::RotationDegrees.path();
@@ -234,28 +239,15 @@ pub fn section(
                 ..NumberSpec::default()
             })
             .width_characters(9)
-            .rotating_icon("go-up-symbolic", 0.0)
             .layered(rot_path, LayeredState::from(rot_tl))
-            .timeline(rot_tl.id, scalar_graph(rot_tl, display.rotation_degrees, runtime))
+            .timeline(
+                rot_tl.id,
+                crate::keyframe_graph::scalar_graph(rot_tl, runtime, f64::from),
+            )
             .live_commit(TRANSFORM_LIVE_COMMIT)
             .keyframe_commits(TRANSFORM_KEYFRAME_COMMITS),
     );
     section
-}
-
-pub(crate) fn vector_speed_graph(
-    timeline: &TimelineValue<Vec2>,
-    runtime: InspectorRuntime,
-) -> Option<ScalarGraph> {
-    crate::keyframe_graph::speed_graph(timeline, runtime, <Vec2 as TimelineVector>::distance)
-}
-
-pub(crate) fn scalar_graph(
-    timeline: &TimelineValue<f32>,
-    _display: f32,
-    runtime: InspectorRuntime,
-) -> Option<ScalarGraph> {
-    crate::keyframe_graph::scalar_graph(timeline, runtime, f64::from)
 }
 
 pub(crate) fn normalize_vector_timeline(timeline: &mut TimelineValue<Vec2>, field: Vec2Field) {
@@ -323,10 +315,15 @@ impl InspectorController {
         let next = Vec2::new(first as f32, second as f32);
         if let Some(field) = Vec2Field::from_path(path) {
             return self.edit_transform(target, commit, |transform, runtime| {
-                set_vector(field.timeline_mut(transform), runtime, field.normalize(next))
+                set_vector(
+                    field.timeline_mut(transform),
+                    runtime,
+                    field.normalize(next),
+                )
             });
         }
-        let (mut timeline, runtime) = self.snapshot_json_timeline::<Vec2>(target, path, "vector")?;
+        let (mut timeline, runtime) =
+            self.snapshot_json_timeline::<Vec2>(target, path, "vector")?;
         if !set_vector(&mut timeline, runtime, next)? {
             return Ok(());
         }
@@ -355,7 +352,11 @@ impl InspectorController {
                 return Err("transform scalar is no longer available".into());
             }
             let time = edit_time(matches!(timeline.base, TimelineBase::Keyframes(_)), runtime)?;
-            Ok(crate::keyframe_model::set_scalar_value(timeline, time, value as f32))
+            Ok(crate::keyframe_model::set_scalar_value(
+                timeline,
+                time,
+                value as f32,
+            ))
         })
     }
 
@@ -371,7 +372,8 @@ impl InspectorController {
         if !first.is_finite() || !second.is_finite() || !third.is_finite() {
             return Err("modifier vector must be finite".to_string());
         }
-        let (mut timeline, runtime) = self.snapshot_json_timeline::<Vec3>(target, path, "vector")?;
+        let (mut timeline, runtime) =
+            self.snapshot_json_timeline::<Vec3>(target, path, "vector")?;
         let time = edit_time(matches!(timeline.base, TimelineBase::Keyframes(_)), runtime)?;
         if !crate::timeline_value::set_vec3_value(
             &mut timeline,
@@ -457,14 +459,19 @@ mod tests {
 
         let inspector = InspectorController::new(Rc::new(RefCell::new(project)), player, selection);
         let target = InspectorTarget::Item(address);
-        let control = InspectorControl::new(ControlKind::LayeredVector2, field.path(), field.label())
-            .timeline(timeline_id, None)
-            .live_commit(TRANSFORM_LIVE_COMMIT);
-        inspector.set_control_expression(&target, &control, true).unwrap();
+        let control =
+            InspectorControl::new(ControlKind::LayeredVector2, field.path(), field.label())
+                .timeline(timeline_id, None)
+                .live_commit(TRANSFORM_LIVE_COMMIT);
+        inspector
+            .set_control_expression(&target, &control, true)
+            .unwrap();
         inspector
             .set_control_expression_source(&target, &control, "[x + 1, y]")
             .unwrap();
-        inspector.set_control_expression(&target, &control, false).unwrap();
+        inspector
+            .set_control_expression(&target, &control, false)
+            .unwrap();
         let changes = changes.borrow();
         assert_eq!(
             changes.iter().map(|c| c.inspector).collect::<Vec<_>>(),

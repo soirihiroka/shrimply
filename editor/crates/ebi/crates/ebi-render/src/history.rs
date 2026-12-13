@@ -1,16 +1,20 @@
 //! Reuse held element snapshots and drawing commands independently of moving siblings.
-use crate::{FrameState, Options, RecordKey, Recording, Renderer, Scene, StateKey, draw, state_bytes};
+use crate::{
+    FrameState, Options, RecordKey, Recording, Renderer, Scene, StateKey, draw, state_bytes,
+};
 use ebi_core::{Element, Reveal, Value, math::to_f64};
 use std::sync::Arc;
 use web_time::Instant;
 
 impl Renderer {
     fn layer_key(scene: &Scene, key: &StateKey, root: usize) -> Result<Option<StateKey>, String> {
-        Ok(scene.layer_times[root].constant_time(key.time)?.map(|time| StateKey {
-            root: Some(root),
-            time,
-            ..key.clone()
-        }))
+        Ok(scene.layer_times[root]
+            .constant_time(key.time)?
+            .map(|time| StateKey {
+                root: Some(root),
+                time,
+                ..key.clone()
+            }))
     }
 
     pub(super) fn layout_history(
@@ -22,14 +26,22 @@ impl Renderer {
         let len = scene.animation.layers.len();
         let (mut keys, mut cached) = (Vec::with_capacity(len), Vec::with_capacity(len));
         for (root, layer) in scene.animation.layers.iter().enumerate() {
-            let layer_key = if layer.visible_at(key.time)? { Self::layer_key(scene, key, root)? } else { None };
+            let layer_key = if layer.visible_at(key.time)? {
+                Self::layer_key(scene, key, root)?
+            } else {
+                None
+            };
             let snapshot = layer_key.as_ref().and_then(|k| self.states.get(k));
             self.layer_state_hits += u64::from(snapshot.is_some());
             keys.push(layer_key);
             cached.push(snapshot);
         }
         let limits = ebi_data::Limits::default();
-        let (mut bytes, mut items, mut fonts) = (limits.max_bytes, limits.max_values, ebi_core::value_budget::Budget::default());
+        let (mut bytes, mut items, mut fonts) = (
+            limits.max_bytes,
+            limits.max_values,
+            ebi_core::value_budget::Budget::default(),
+        );
         let mut roots = Vec::new();
         let elements = scene.animation.layout_for_render(
             key.time,
@@ -46,7 +58,9 @@ impl Renderer {
                         limits.max_depth,
                         &mut fonts,
                     )
-                    .map_err(|error| format!("native frame geometry for '{}': {error}", element.id))?;
+                    .map_err(|error| {
+                        format!("native frame geometry for '{}': {error}", element.id)
+                    })?;
                 }
                 Ok(())
             },
@@ -63,7 +77,15 @@ impl Renderer {
             if let Some(key) = keys[root].take() {
                 let elements = vec![element.clone()];
                 let bytes = state_bytes(&elements, limits.max_depth)?;
-                self.states.insert(key, Arc::new(FrameState { elements, roots: vec![root], compute_micros: 0 }), bytes);
+                self.states.insert(
+                    key,
+                    Arc::new(FrameState {
+                        elements,
+                        roots: vec![root],
+                        compute_micros: 0,
+                    }),
+                    bytes,
+                );
             }
         }
         Ok((elements, roots))
@@ -91,7 +113,8 @@ impl Renderer {
             drawing.commands,
             false,
         ));
-        self.recordings.insert(key, recording.clone(), recording.bytes());
+        self.recordings
+            .insert(key, recording.clone(), recording.bytes());
         self.layers_recorded += 1;
         Ok(recording)
     }
@@ -105,10 +128,19 @@ impl Renderer {
         time: ebi_core::Fraction,
         mode: crate::VideoMode,
     ) -> Result<(usize, Vec<draw::Command>), String> {
-        let context = draw::Context::new(options.width, options.height, options.logical_width, options.logical_height)?;
+        let context = draw::Context::new(options)?;
         let mut drawing = draw::Drawing::new(self, options.max_work);
-        let bounds = crate::geometry::rect([0., 0., to_f64(options.logical_width)? as f32, to_f64(options.logical_height)? as f32]);
-        drawing.background(&context, bounds, &scene.animation.sample_background(key.state.time)?)?;
+        let bounds = crate::geometry::rect([
+            0.,
+            0.,
+            to_f64(options.logical_width)? as f32,
+            to_f64(options.logical_height)? as f32,
+        ]);
+        drawing.background(
+            &context,
+            bounds,
+            &scene.animation.sample_background(key.state.time)?,
+        )?;
         #[cfg(target_arch = "wasm32")]
         let next_time = (scene.has_video && mode == crate::VideoMode::Playback)
             .then(|| ebi_core::math::arithmetic("+", time, scene.animation.frame_time(1)?))
@@ -130,9 +162,17 @@ impl Renderer {
                 drawing.element(&context, element, Reveal::default())?;
                 drawing.video = None;
             } else if let Some(layer_key) = Self::layer_key(scene, &key.state, root)? {
-                let record_key = RecordKey { state: layer_key, ..key.clone() };
-                let recording = drawing.renderer.record_element(element, record_key, options, &context)?;
-                drawing.work = drawing.work.checked_sub(recording.work).ok_or("render work budget exceeded")?;
+                let record_key = RecordKey {
+                    state: layer_key,
+                    ..key.clone()
+                };
+                let recording = drawing
+                    .renderer
+                    .record_element(element, record_key, options, &context)?;
+                drawing.work = drawing
+                    .work
+                    .checked_sub(recording.work)
+                    .ok_or("render work budget exceeded")?;
                 drawing.commands.push(draw::Command::Replay(recording));
             } else {
                 drawing.element(&context, element, Reveal::default())?;

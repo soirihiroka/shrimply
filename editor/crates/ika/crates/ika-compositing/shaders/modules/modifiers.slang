@@ -4,88 +4,94 @@ import common;
 import math;
 import pixel_effects;
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void invert(uniform uint *input, uniform uint *out,
-                         uniform BufferIndex out_len, uniform float amount,
-                         uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void invert(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
+            uniform BufferIndex out_len, uniform float amount,
+            uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
   out[i] = color_to_rgba(invert_color(color_from_rgba(input[i]), amount));
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void posterize(uniform uint *input, uniform uint *out,
-                                uniform BufferIndex out_len, uniform float levels,
-                                uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void posterize(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
+               uniform BufferIndex out_len, uniform float levels,
+               uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
   out[i] = color_to_rgba(posterize_color(color_from_rgba(input[i]), levels));
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void channel_mixer(uniform uint *input, uniform uint *out,
-                                uniform BufferIndex out_len,
-                                uniform ChannelMixerParams params,
-                                uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void channel_mixer(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
+                   uniform BufferIndex out_len,
+                   uniform ChannelMixerParams params,
+                   uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
   out[i] = color_to_rgba(mix_channels(color_from_rgba(input[i]), params.matrix));
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void color_correction(uniform uint *input, uniform uint *out,
-                                       uniform BufferIndex out_len,
-                                       uniform ColorCorrectionParams params,
-                                       uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void color_correction(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
+                      uniform BufferIndex out_len,
+                      uniform ColorCorrectionParams params,
+                      uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
   out[i] = color_to_rgba(color_corrected(color_from_rgba(input[i]), params));
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void colorize_duotone(uniform uint *input, uniform uint *out,
-                                   uniform BufferIndex out_len,
-                                   uniform ColorizeDuotoneParams params,
-                                   uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void colorize_duotone(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
+                      uniform BufferIndex out_len,
+                      uniform ColorizeDuotoneParams params,
+                      uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
   out[i] = color_to_rgba(duotone_color(color_from_rgba(input[i]), params.shadow, params.highlight));
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void chromatic_aberration(
-        uniform uint *input, uniform uint width, uniform uint height,
-        uniform uint *out, uniform BufferIndex out_len,
-        uniform ChromaticAberrationParams params,
-        uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void chromatic_aberration(StructuredBuffer<uint> input, uniform uint width, uniform uint height,
+                          RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
+                          uniform ChromaticAberrationParams params,
+                          uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
   uint x = i % width;
   uint y = i / width;
   uint r_pixel =
-      input[clamp_index(int(y) + int(rust_round(params.offsets[1])), height) *
+      input[clamp_index(int(y) + int(rust_round(params.offsets.y)), height) *
                 width +
-            clamp_index(int(x) + int(rust_round(params.offsets[0])), width)];
+            clamp_index(int(x) + int(rust_round(params.offsets.x)), width)];
   uint b_pixel =
-      input[clamp_index(int(y) + int(rust_round(params.offsets[3])), height) *
+      input[clamp_index(int(y) + int(rust_round(params.offsets.w)), height) *
                 width +
-            clamp_index(int(x) + int(rust_round(params.offsets[2])), width)];
+            clamp_index(int(x) + int(rust_round(params.offsets.z)), width)];
   Color r = color_from_rgba(r_pixel);
   Color center = color_from_rgba(input[i]);
   Color b = color_from_rgba(b_pixel);
   out[i] = color_to_rgba(color(r.r, center.g, b.b, center.a));
 }
 
-float input_luminance(uint *input, uint width, uint height, int x, int y) {
+float input_luminance(StructuredBuffer<uint> input, uint width, uint height, int x, int y) {
   return rec709_luma(color_from_rgba(
       input[clamp_index(y, height) * width + clamp_index(x, width)]));
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void edge_detection(uniform uint *input, uniform uint width,
-                                 uniform uint height, uniform uint *out,
-                                 uniform BufferIndex out_len,
-                                 uniform EdgeDetectionParams params,
-                                 uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void edge_detection(StructuredBuffer<uint> input, uniform uint width,
+                    uniform uint height, RWStructuredBuffer<uint> out,
+                    uniform BufferIndex out_len,
+                    uniform EdgeDetectionParams params,
+                    uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -109,11 +115,12 @@ float input_luminance(uint *input, uint width, uint height, int x, int y) {
                        color_from_rgba(input[i]).a));
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void emboss(uniform uint *input, uniform uint width,
-                             uniform uint height, uniform uint *out,
-                             uniform BufferIndex out_len, uniform float direction,
-                             uniform float depth, uniform float amount,
-                             uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void emboss(StructuredBuffer<uint> input, uniform uint width,
+            uniform uint height, RWStructuredBuffer<uint> out,
+            uniform BufferIndex out_len, uniform float direction,
+            uniform float depth, uniform float amount,
+            uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -145,11 +152,12 @@ float grain_hash(uint x) {
   return float(x) / float(0xffffffffu);
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void film_grain(uniform uint *input, uniform uint width,
-                             uniform uint *out, uniform BufferIndex out_len,
-                             uniform float amount, uniform float size,
-                             uniform float colored, uniform float seed,
-                             uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void film_grain(StructuredBuffer<uint> input, uniform uint width,
+                RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
+                uniform float amount, uniform float size,
+                uniform float colored, uniform float seed,
+                uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -167,11 +175,12 @@ float grain_hash(uint x) {
             c.b + mono * (1.0f - mix_amount) + nb * mix_amount, c.a));
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void scanlines_crt(uniform uint *input, uniform uint width,
-                                    uniform uint height, uniform uint *out,
-                                    uniform BufferIndex out_len,
-                                    uniform ScanlinesCrtParams params,
-                                    uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void scanlines_crt(StructuredBuffer<uint> input, uniform uint width,
+                   uniform uint height, RWStructuredBuffer<uint> out,
+                   uniform BufferIndex out_len,
+                   uniform ScanlinesCrtParams params,
+                   uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -198,20 +207,21 @@ float grain_hash(uint x) {
       color(c.r * line * mr, c.g * line * mg, c.b * line * mb, c.a));
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void
-threshold(uniform uint *input, uniform uint *out, uniform BufferIndex out_len,
-          uniform ThresholdParams params, uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void threshold(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
+               uniform ThresholdParams params, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
   out[i] = color_to_rgba(threshold_color(color_from_rgba(input[i]), params.threshold, params.low, params.high));
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void vignette(uniform uint *input, uniform uint width,
-                               uniform uint height, uniform uint *out,
-                               uniform BufferIndex out_len, uniform float amount,
-                               uniform float midpoint, uniform float softness,
-                               uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void vignette(StructuredBuffer<uint> input, uniform uint width,
+              uniform uint height, RWStructuredBuffer<uint> out,
+              uniform BufferIndex out_len, uniform float amount,
+              uniform float midpoint, uniform float softness,
+              uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -226,10 +236,10 @@ threshold(uniform uint *input, uniform uint *out, uniform BufferIndex out_len,
   out[i] = color_to_rgba(color(c.r * shade, c.g * shade, c.b * shade, c.a));
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void
-alpha_outline_horizontal(uniform uint *input, uniform uint width,
-                         uniform float *out, uniform BufferIndex out_len,
-                         uniform uint radius, uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void alpha_outline_horizontal(StructuredBuffer<uint> input, uniform uint width,
+                              RWStructuredBuffer<float> out, uniform BufferIndex out_len,
+                              uniform uint radius, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -243,11 +253,11 @@ alpha_outline_horizontal(uniform uint *input, uniform uint width,
   out[i] = alpha;
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void alpha_outline_vertical(
-        uniform uint *input, uniform float *horizontal, uniform uint width,
-        uniform uint height, uniform uint *out, uniform BufferIndex out_len,
-        uniform uint radius, uniform uint outline_value,
-        uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void alpha_outline_vertical(StructuredBuffer<uint> input, StructuredBuffer<float> horizontal,
+                            uniform uint width, uniform uint height, RWStructuredBuffer<uint> out,
+                            uniform BufferIndex out_len, uniform uint radius,
+                            uniform uint outline_value, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -286,7 +296,7 @@ float bayer(DitheringPattern pattern, uint x, uint y) {
   return (float(bayer_8[(y & 7u) * 8u + (x & 7u)]) + 0.5f) / 64.0f;
 }
 
-void nearest_palette_colors(float r, float g, float b, uint *palette,
+void nearest_palette_colors(float r, float g, float b, StructuredBuffer<uint> palette,
                             uint palette_len, out uint best, out uint second,
                             out float mix_amount) {
   best = palette[0];
@@ -325,10 +335,10 @@ void nearest_palette_colors(float r, float g, float b, uint *palette,
           : 0.0f;
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void dithering(uniform uint *input, uniform uint width,
-                            uniform uint *out, uniform BufferIndex out_len,
-                            uniform DitheringParams params,
-                            uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void dithering(StructuredBuffer<uint> input, StructuredBuffer<uint> palette,
+               uniform uint width, RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
+               uniform DitheringParams params, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -363,7 +373,7 @@ void nearest_palette_colors(float r, float g, float b, uint *palette,
   } else if (params.palette_len > 0u) {
     uint first, second;
     float palette_mix;
-    nearest_palette_colors(c.r, c.g, c.b, params.palette, params.palette_len,
+    nearest_palette_colors(c.r, c.g, c.b, palette, params.palette_len,
                            first, second, palette_mix);
     Color target =
         color_from_rgba(pattern_value < palette_mix ? second : first);
@@ -374,16 +384,18 @@ void nearest_palette_colors(float r, float g, float b, uint *palette,
     out[i] = input[i];
 }
 
-void grade_pixel(uint *input, uint *out, uint width, uint height,
-                 float4 *lut_data, ColorGradingSettings settings, uint3 id) {
+[shader("compute")][numthreads(16, 16, 1)]
+void color_grading(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
+                   uniform uint width, uniform uint height,
+                   StructuredBuffer<float4> lut_data, uniform ColorGradingSettings settings,
+                   uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height)
     return;
   uint i = id.y * width + id.x;
   Color src = color_from_rgba(input[i]);
   float3 rgb = color_grade_lut_input(src, settings);
 
-  if (settings.lut_size >= 2u && settings.lut_intensity > 0.0001f &&
-      !buffer_is_null(lut_data)) {
+  if (settings.lut_size >= 2u && settings.lut_intensity > 0.0001f) {
     float3 u = normalize_lut_domain(rgb, settings);
     float3 lut_rgb;
     if (settings.lut_is_3d != 0u) {
@@ -406,17 +418,10 @@ void grade_pixel(uint *input, uint *out, uint width, uint height,
   out[i] = color_to_rgba(color_grade_lut_finish(src, rgb, settings));
 }
 
-[shader("compute")][numthreads(16, 16, 1)] void color_grading(
-    uniform uint *input, uniform uint *out, uniform uint width, uniform uint height,
-    uniform float4 *lut_data, uniform ColorGradingSettings settings,
-    uint3 id : SV_DispatchThreadID) {
-  grade_pixel(input, out, width, height, lut_data, settings, id);
-}
-
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void drop_shadow_horizontal(
-        uniform uint *input, uniform uint width, uniform uint height,
-        uniform float *out, uniform BufferIndex out_len,
-        uniform DropShadowParams params, uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void drop_shadow_horizontal(StructuredBuffer<uint> input, uniform uint width, uniform uint height,
+                            RWStructuredBuffer<float> out, uniform BufferIndex out_len,
+                            uniform DropShadowParams params, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -432,11 +437,11 @@ void grade_pixel(uint *input, uint *out, uint width, uint height,
   out[i] = alpha / float(2 * radius + 1);
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void
-drop_shadow_vertical(uniform uint *input, uniform float *horizontal,
-                     uniform uint width, uniform uint height, uniform uint *out,
-                     uniform BufferIndex out_len, uniform DropShadowParams params,
-                     uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void drop_shadow_vertical(StructuredBuffer<uint> input, StructuredBuffer<float> horizontal,
+                          uniform uint width, uniform uint height, RWStructuredBuffer<uint> out,
+                          uniform BufferIndex out_len, uniform DropShadowParams params,
+                          uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;
@@ -475,10 +480,11 @@ float halftone_dot(float x, float y, float cell, float angle, float offset_x,
   return distance < sqrt(value) ? 1.0f : 0.0f;
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void halftone(uniform uint *input, uniform uint width,
-                           uniform uint *out, uniform BufferIndex out_len,
-                           uniform HalftoneParams params,
-                           uint3 id : SV_DispatchThreadID) {
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void halftone(StructuredBuffer<uint> input, uniform uint width,
+              RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
+              uniform HalftoneParams params,
+              uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len)
     return;

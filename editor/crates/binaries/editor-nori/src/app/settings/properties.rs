@@ -4,14 +4,12 @@ use super::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_cross_ui_core::history;
-use shrimply_inspector_core::{ControlKind, InspectorTarget, info::metadata::Thumbnail};
-use shrimply_inspector_ffi::{
-    InspectorCategory, InspectorHost, properties, property_navigation, property_section,
+use shrimply_inspector_core::{
+    ControlKind, InspectorCategory, InspectorTarget, info::metadata::Thumbnail,
+    property_navigation, property_section,
 };
 
-use shrimply_editor_state::preferences::remote::{
-    SettingsDocument, SettingsGroup, SettingsPage, SettingsRow,
-};
+use shrimply_editor_state::preferences::remote::SettingsDocument;
 use shrimply_inspector_core::project as project_model;
 use shrimply_project_types::tags::TagEdit;
 #[derive(Clone)]
@@ -54,7 +52,7 @@ impl Properties {
                 .last()
                 .expect("project location")
                 .label;
-            shrimply_settings_ffi::project_navigation("", location, history)
+            preferences::settings::project_navigation("", location, history)
         } else {
             property_navigation(categories, target)
         }
@@ -69,14 +67,12 @@ impl Properties {
 
     fn snapshot(editor: &Editor, target: &InspectorTarget) -> (Vec<InspectorCategory>, bool) {
         if target == &InspectorTarget::Project {
-            return shrimply_inspector_ffi::project_properties(&editor.inspector);
+            return editor.inspector.project_properties();
         }
         (
-            properties(
-                &editor.inspector,
-                target.clone(),
-                crate::editor::NoriInspector::format_date,
-            ),
+            editor
+                .inspector
+                .properties(target.clone(), crate::editor::format_date),
             false,
         )
     }
@@ -260,7 +256,7 @@ impl Dialog {
         }
         if !self.search_query.is_empty() {
             let query = self.search_query.clone();
-            let document = shrimply_settings_ffi::category_search(
+            let document = preferences::settings::category_search(
                 self.properties().unwrap().navigation.clone(),
                 &query,
             );
@@ -356,11 +352,8 @@ impl Dialog {
                 ControlKind::InfoHeading => continue,
                 ControlKind::InfoLoading => Row::Loading(title),
                 ControlKind::InfoArtwork => {
-                    let Thumbnail::Rgba { size, pixels } =
-                        control.artwork.as_deref().expect("artwork thumbnail")
-                    else {
-                        unreachable!("expected in-memory artwork")
-                    };
+                    let Thumbnail { size, pixels } =
+                        control.artwork.as_deref().expect("artwork thumbnail");
                     Row::Artwork(
                         ika::gpu::canvas::Bitmap::new(*size, pixels.clone())
                             .expect("validated thumbnail"),
@@ -626,7 +619,7 @@ mod revisions {
                     history::page(
                         &workspace,
                         before,
-                        crate::editor::NoriInspector::format_date,
+                        crate::editor::format_date,
                     )
                 },
             ));

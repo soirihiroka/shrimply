@@ -4,14 +4,15 @@ use std::sync::{Mutex, OnceLock, mpsc};
 
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{
-    Asset, AssetSnapshot, Color, ManimItem, ManimParameter, ManimParameterControl,
+    Asset, AssetSnapshot, Color, MANIM_ANTI_ALIASING_KEY, ManimItem, ManimParameter,
     ManimParameterValue, VideoItem, VideoItemContent,
 };
 
 use crate::{
     ControlKind, InspectorControl, InspectorController, InspectorSection, InspectorTarget,
-    NumberSpec, VideoCard,
+    VideoCard,
     item::HeaderAction,
+    present,
     video::{ReloadKind, VideoCardAction},
 };
 
@@ -22,13 +23,6 @@ const RELOAD_TOOLTIP: &str = "Reload Python source and rebuild Manim scene state
 
 const LOADING_SCENES: &str = "Loading scenes...";
 const SCENE_ERROR: &str = "Could not parse scenes";
-const ANTI_ALIASING_VALUES: [(i64, &str); 5] = [
-    (0, "Off"),
-    (2, "2× MSAA"),
-    (4, "4× MSAA"),
-    (8, "8× MSAA"),
-    (16, "16× MSAA"),
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ManimPresentation {
@@ -118,10 +112,10 @@ pub fn presentation(item: &VideoItem) -> Option<ManimPresentation> {
     .unwrap_or_default();
     let anti_aliasing = reflected
         .iter()
-        .find(|parameter| matches!(parameter.control, ManimParameterControl::AntiAliasing));
+        .find(|parameter| parameter.key == MANIM_ANTI_ALIASING_KEY);
     let mut section = InspectorSection::default();
     section.add(scene_control(&item.file, manim));
-    if let Some(control) = anti_aliasing.and_then(anti_aliasing_control) {
+    if let Some(control) = anti_aliasing.and_then(parameter_control) {
         section.add(control);
     }
     if let Some(error) = shrimply_editor_state::manim_status::error(
@@ -135,12 +129,12 @@ pub fn presentation(item: &VideoItem) -> Option<ManimPresentation> {
 
     let parameters = reflected
         .iter()
-        .filter(|parameter| !matches!(parameter.control, ManimParameterControl::AntiAliasing))
+        .filter(|parameter| parameter.key != MANIM_ANTI_ALIASING_KEY)
         .filter_map(parameter_control)
         .collect::<Vec<_>>();
     let parameter_keys = reflected
         .iter()
-        .filter(|parameter| !matches!(parameter.control, ManimParameterControl::AntiAliasing))
+        .filter(|parameter| parameter.key != MANIM_ANTI_ALIASING_KEY)
         .map(|parameter| parameter.key.clone())
         .collect::<Vec<_>>();
     let parameter_card = (!parameter_keys.is_empty()).then(|| {
@@ -303,8 +297,9 @@ impl InspectorController {
         commit_name: &str,
     ) -> Result<(), String> {
         let parameter = self.manim_parameter(target, key)?;
-        let value = text_value(&parameter.control, text)?;
-        let value = validated_value(&parameter, value)?;
+        let expect_int = matches!(parameter.default, ManimParameterValue::Integer(_));
+        let value = parameter.control.parse_text(text, expect_int)?;
+        let value = parameter.validate(value)?;
         self.store_manim_parameter(target, key, value, commit_name)
     }
 
@@ -366,7 +361,7 @@ impl InspectorController {
         commit_name: &str,
     ) -> Result<(), String> {
         let definition = self.manim_parameter(target, key)?;
-        let value = validated_value(&definition, value)?;
+        let value = definition.validate(value)?;
         self.store_manim_parameter(target, key, value, commit_name)
     }
 
@@ -488,215 +483,25 @@ fn scene_control(source: &Asset, manim: &ManimItem) -> InspectorControl {
     }
 }
 
-fn anti_aliasing_control(parameter: &ManimParameter) -> Option<InspectorControl> {
-    let ManimParameterValue::Integer(value) = parameter.value else {
-        return None;
-    };
-    Some(
-        crate::selector::selector(
-            parameter_path(&parameter.key),
-            "Anti-aliasing",
-            value.to_string(),
-            ANTI_ALIASING_VALUES.map(|(value, label)| (value.to_string(), label.to_string())),
-        )
-        .immediate_commit("manim-parameter"),
-    )
-}
-
 fn parameter_control(parameter: &ManimParameter) -> Option<InspectorControl> {
-    let path = parameter_path(&parameter.key);
-    let control = match (&parameter.control, &parameter.value) {
-        (ManimParameterControl::AntiAliasing, _) => return None,
-        (
-            ManimParameterControl::Integer {
-                minimum,
-                maximum,
-                step,
-            },
-            ManimParameterValue::Integer(value),
-        ) => InspectorControl::new(ControlKind::Number, path, &parameter.label)
-            .value(value.to_string())
-            .number(NumberSpec {
-                minimum: minimum.map_or(NumberSpec::default().minimum, |value| value as f64),
-                maximum: maximum.map_or(NumberSpec::default().maximum, |value| value as f64),
-                drag_step: *step as f64,
-                digits: 0,
-                ..NumberSpec::default()
-            })
-            .integer()
-            .immediate_commit("manim-parameter"),
-        (
-            ManimParameterControl::Float {
-                minimum,
-                maximum,
-                step,
-            },
-            ManimParameterValue::Float(value),
-        ) => InspectorControl::new(ControlKind::Number, path, &parameter.label)
-            .value(value.to_string())
-            .number(NumberSpec {
-                minimum: minimum.unwrap_or(NumberSpec::default().minimum),
-                maximum: maximum.unwrap_or(NumberSpec::default().maximum),
-                drag_step: *step,
-                digits: decimal_digits(*step),
-                ..NumberSpec::default()
-            })
-            .immediate_commit("manim-parameter"),
-        (
-            ManimParameterControl::Fraction,
-            ManimParameterValue::Fraction {
-                numerator,
-                denominator,
-            },
-        ) => InspectorControl::new(ControlKind::Fraction, path, &parameter.label)
-            .components(vec![numerator.to_string(), denominator.to_string()])
-            .number(NumberSpec {
-                drag_step: 0.05,
-                digits: 2,
-                ..NumberSpec::default()
-            })
-            .immediate_commit("manim-parameter"),
-        (ManimParameterControl::Color, ManimParameterValue::Color(value)) => {
-            InspectorControl::new(ControlKind::Color, path, &parameter.label)
-                .components(
-                    [value.r, value.g, value.b, u8::MAX]
-                        .map(|value| value.to_string())
-                        .to_vec(),
-                )
-                .without_alpha()
-                .immediate_commit("manim-parameter")
-        }
-        (ManimParameterControl::Option { options }, ManimParameterValue::Option(value)) => {
-            crate::selector::selector(
-                path,
-                &parameter.label,
-                value,
-                options.iter().cloned().map(|value| (value.clone(), value)),
-            )
-            .immediate_commit("manim-parameter")
-        }
-        (ManimParameterControl::Boolean, ManimParameterValue::Boolean(value)) => {
-            InspectorControl::new(ControlKind::Boolean, path, &parameter.label)
-                .value(value.to_string())
-                .immediate_commit("manim-parameter")
-        }
-        (ManimParameterControl::String, ManimParameterValue::String(value)) => {
-            InspectorControl::new(ControlKind::Text, path, &parameter.label)
-                .value(value)
-                .immediate_commit("manim-parameter")
-        }
-        _ => {
-            tracing::warn!(
-                key = %parameter.key,
-                "Ignoring mismatched reflected Manim parameter metadata"
-            );
-            return None;
-        }
-    };
-    Some(control)
+    let control = present::dynamic_control(
+        parameter_path(&parameter.key),
+        &parameter.label,
+        &parameter.control,
+        &parameter.value,
+        "manim-parameter",
+    );
+    if control.is_none() {
+        tracing::warn!(
+            key = %parameter.key,
+            "Ignoring mismatched reflected Manim parameter metadata"
+        );
+    }
+    control
 }
 
 fn parameter_path(key: &str) -> String {
     format!("{PARAMETER_PATH_PREFIX}{key}")
-}
-
-fn decimal_digits(step: f64) -> i32 {
-    format!("{step:.8}")
-        .trim_end_matches('0')
-        .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len() as i32)
-}
-
-fn text_value(control: &ManimParameterControl, text: &str) -> Result<ManimParameterValue, String> {
-    match control {
-        ManimParameterControl::AntiAliasing | ManimParameterControl::Integer { .. } => text
-            .parse()
-            .map(ManimParameterValue::Integer)
-            .map_err(|_| format!("invalid Manim integer: {text}")),
-        ManimParameterControl::Float { .. } => text
-            .parse()
-            .map(ManimParameterValue::Float)
-            .map_err(|_| format!("invalid Manim number: {text}")),
-        ManimParameterControl::Option { .. } => Ok(ManimParameterValue::Option(text.to_string())),
-        ManimParameterControl::Boolean => text
-            .parse()
-            .map(ManimParameterValue::Boolean)
-            .map_err(|_| "Manim boolean must be true or false".to_string()),
-        ManimParameterControl::String => Ok(ManimParameterValue::String(text.to_string())),
-        ManimParameterControl::Fraction => {
-            Err("Manim fraction must be edited as a fraction".to_string())
-        }
-        ManimParameterControl::Color => {
-            Err("Manim color must be edited with a color picker".to_string())
-        }
-    }
-}
-
-fn validated_value(
-    parameter: &ManimParameter,
-    value: ManimParameterValue,
-) -> Result<ManimParameterValue, String> {
-    let valid = match (&parameter.control, &value) {
-        (ManimParameterControl::AntiAliasing, ManimParameterValue::Integer(value)) => {
-            ANTI_ALIASING_VALUES
-                .iter()
-                .any(|(allowed, _)| allowed == value)
-        }
-        (
-            ManimParameterControl::Integer {
-                minimum, maximum, ..
-            },
-            ManimParameterValue::Integer(value),
-        ) => {
-            minimum.is_none_or(|minimum| *value >= minimum)
-                && maximum.is_none_or(|maximum| *value <= maximum)
-        }
-        (
-            ManimParameterControl::Float {
-                minimum, maximum, ..
-            },
-            ManimParameterValue::Float(value),
-        ) => {
-            value.is_finite()
-                && minimum.is_none_or(|minimum| *value >= minimum)
-                && maximum.is_none_or(|maximum| *value <= maximum)
-        }
-        (ManimParameterControl::Fraction, ManimParameterValue::Fraction { denominator, .. }) => {
-            *denominator != 0
-        }
-        (ManimParameterControl::Color, ManimParameterValue::Color(_))
-        | (ManimParameterControl::Boolean, ManimParameterValue::Boolean(_))
-        | (ManimParameterControl::String, ManimParameterValue::String(_)) => true,
-        (ManimParameterControl::Option { options }, ManimParameterValue::Option(value)) => {
-            options.contains(value)
-        }
-        _ => false,
-    };
-    if !valid {
-        return Err(format!(
-            "value for Manim parameter {:?} does not match its reflected control",
-            parameter.key
-        ));
-    }
-    match value {
-        ManimParameterValue::Fraction {
-            numerator,
-            denominator,
-        } => {
-            let value = panko_core::fraction_new(numerator, denominator);
-            Ok(ManimParameterValue::Fraction {
-                numerator: panko_core::fraction_numerator(value),
-                denominator: panko_core::fraction_denominator(value),
-            })
-        }
-        ManimParameterValue::Color(value) => Ok(ManimParameterValue::Color(Color::new(
-            value.r,
-            value.g,
-            value.b,
-            u8::MAX,
-        ))),
-        value => Ok(value),
-    }
 }
 
 fn validate_target(target: &InspectorTarget, commit_name: &str) -> Result<(), String> {

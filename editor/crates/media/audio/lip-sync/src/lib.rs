@@ -3,63 +3,15 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use hashbrown::{HashMap, HashSet};
+use hashbrown::HashMap;
 use panko_core::Time;
+
+pub use panko_media::VolumeSelectionError as MouthSelectionError;
+pub use shrimply_rhubarb_lip_sync::MouthShape;
 
 static ANALYZER: OnceLock<shrimply_rhubarb_lip_sync::Analyzer> = OnceLock::new();
 
 pub const SAMPLE_RATE: u32 = shrimply_rhubarb_lip_sync::SAMPLE_RATE_HZ;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum MouthShape {
-    A,
-    B,
-    C,
-    D,
-    E,
-    F,
-    G,
-    H,
-    #[default]
-    X,
-}
-
-impl MouthShape {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::A => "A",
-            Self::B => "B",
-            Self::C => "C",
-            Self::D => "D",
-            Self::E => "E",
-            Self::F => "F",
-            Self::G => "G",
-            Self::H => "H",
-            Self::X => "X",
-        }
-    }
-}
-
-impl TryFrom<u8> for MouthShape {
-    type Error = String;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            b'A' => Ok(Self::A),
-            b'B' => Ok(Self::B),
-            b'C' => Ok(Self::C),
-            b'D' => Ok(Self::D),
-            b'E' => Ok(Self::E),
-            b'F' => Ok(Self::F),
-            b'G' => Ok(Self::G),
-            b'H' => Ok(Self::H),
-            b'X' => Ok(Self::X),
-            _ => Err(format!(
-                "lip-sync analyzer returned unknown mouth shape byte {value}"
-            )),
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MouthCue {
@@ -76,23 +28,13 @@ pub fn analyze(samples: &[i16]) -> Result<Vec<MouthCue>, String> {
         let _ = ANALYZER.set(analyzer);
         ANALYZER.get().expect("analyzer was initialized")
     };
-    let cues = analyzer.analyze(samples)?;
-    Ok(cues
+    Ok(analyzer
+        .analyze(samples)?
         .into_iter()
         .map(|cue| MouthCue {
             start: Time::from_fraction(cue.start_centiseconds, 100),
             end: Time::from_fraction(cue.end_centiseconds, 100),
-            shape: match cue.shape {
-                shrimply_rhubarb_lip_sync::MouthShape::A => MouthShape::A,
-                shrimply_rhubarb_lip_sync::MouthShape::B => MouthShape::B,
-                shrimply_rhubarb_lip_sync::MouthShape::C => MouthShape::C,
-                shrimply_rhubarb_lip_sync::MouthShape::D => MouthShape::D,
-                shrimply_rhubarb_lip_sync::MouthShape::E => MouthShape::E,
-                shrimply_rhubarb_lip_sync::MouthShape::F => MouthShape::F,
-                shrimply_rhubarb_lip_sync::MouthShape::G => MouthShape::G,
-                shrimply_rhubarb_lip_sync::MouthShape::H => MouthShape::H,
-                shrimply_rhubarb_lip_sync::MouthShape::X => MouthShape::X,
-            },
+            shape: cue.shape,
         })
         .collect())
 }
@@ -105,14 +47,7 @@ pub enum MouthValue {
 }
 
 type MouthResolver = dyn Fn(&[usize], u128, Time, Time) -> MouthValue + Send + Sync;
-
-#[derive(Clone, Eq, Hash, PartialEq)]
-struct MouthRequest {
-    indices: Vec<usize>,
-    item_id: u128,
-    start_nanos: i128,
-    end_nanos: i128,
-}
+type MouthRequest = (Vec<usize>, u128, i128, i128);
 
 #[derive(Clone)]
 pub struct FrameMouthMixer {
@@ -159,30 +94,22 @@ impl FrameMouthMixer {
         start: Time,
         end: Time,
     ) -> Result<MouthValue, MouthSelectionError> {
-        let mut selected = HashSet::with_capacity(indices.len());
-        for &index in indices {
-            if index >= self.track_count {
-                return Err(MouthSelectionError::OutOfRange {
-                    index,
-                    track_count: self.track_count,
-                });
-            }
-            if !selected.insert(index) {
-                return Err(MouthSelectionError::Duplicate(index));
-            }
-        }
         let mut indices = indices.to_vec();
         indices.sort_unstable();
+        if let Some(&index) = indices.last().filter(|&&index| index >= self.track_count) {
+            return Err(MouthSelectionError::OutOfRange {
+                index,
+                track_count: self.track_count,
+            });
+        }
+        if let Some(pair) = indices.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(MouthSelectionError::Duplicate(pair[0]));
+        }
         Ok(self.resolve(indices, item_id, start, end))
     }
 
     fn resolve(&self, indices: Vec<usize>, item_id: u128, start: Time, end: Time) -> MouthValue {
-        let request = MouthRequest {
-            indices,
-            item_id,
-            start_nanos: start.as_nanos_i128(),
-            end_nanos: end.as_nanos_i128(),
-        };
+        let request = (indices, item_id, start.as_nanos_i128(), end.as_nanos_i128());
         if let Some(value) = self
             .resolved
             .lock()
@@ -192,7 +119,7 @@ impl FrameMouthMixer {
         {
             return value;
         }
-        let value = (self.resolver)(&request.indices, item_id, start, end);
+        let value = (self.resolver)(&request.0, item_id, start, end);
         if matches!(value, MouthValue::Pending) {
             self.pending.store(true, Ordering::Relaxed);
         } else {
@@ -270,26 +197,6 @@ impl FrameAudioAnalysis {
 impl Default for FrameAudioAnalysis {
     fn default() -> Self {
         Self::silent(0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MouthSelectionError {
-    Duplicate(usize),
-    OutOfRange { index: usize, track_count: usize },
-}
-
-impl std::fmt::Display for MouthSelectionError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Duplicate(index) => {
-                write!(formatter, "audio track {index} was selected more than once")
-            }
-            Self::OutOfRange { index, track_count } => write!(
-                formatter,
-                "audio track {index} is out of range for {track_count} tracks"
-            ),
-        }
     }
 }
 

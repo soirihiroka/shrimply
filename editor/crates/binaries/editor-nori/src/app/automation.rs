@@ -121,7 +121,7 @@ impl App {
                         let editor = &draft.editor;
                         let text = editor.input_text();
                         let selection = editor.selection_utf16();
-                        let bytes = [selection.start, selection.end].map(|index|shrimply_code_editor_ffi::byte_at_utf16(text,index));
+                        let bytes = [selection.start, selection.end].map(|index|ebi_editor::byte_at_utf16(text,index));
                         json!({"text":text,"composing":editor.composition_utf16().is_some(),"caret":rect(draft.caret),"selection_bytes":bytes})
                     }));
                 let preview_focus = if let Screen::Editor(editor) = &self.screen {
@@ -388,7 +388,7 @@ impl App {
             Action::InspectNode(i) => format!("inspector.tree.{i}"),
             Action::ExpandSection(i) => format!("inspector.section.{i}"),
             Action::Section(i, command) => {
-                use shrimply_inspector_ffi::HeaderCommand::*;
+                use shrimply_inspector_core::HeaderCommand::*;
                 match command {
                     Reset => format!("inspector.reset.{i}"),
                     Toggle => format!("inspector.toggle.{i}"),

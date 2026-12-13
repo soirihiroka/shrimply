@@ -102,12 +102,10 @@ pub fn speed_graph(value: &TextTimeline, runtime: InspectorRuntime) -> Option<Sc
             .filter_map(|p| {
                 let seconds = p[1].time.signed_sub(p[0].time).as_secs_f64();
                 (seconds > f64::EPSILON).then(|| {
-                    let speed = text_edit_count(
-                        &p[0].value,
-                        &p[1].value,
-                        p[0].text_interpolation_to_next,
-                    ) as f64
-                        / seconds;
+                    let speed =
+                        text_edit_count(&p[0].value, &p[1].value, p[0].text_interpolation_to_next)
+                            as f64
+                            / seconds;
                     GraphSegment {
                         owner_id: p[0].id,
                         start: p[0].time,

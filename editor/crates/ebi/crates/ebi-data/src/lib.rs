@@ -205,7 +205,8 @@ fn convert(
                 .map(|value| Value::String(value.into()))
                 .ok_or_else(bad)?;
             if matches!(ty, Type::StringLiteral(_)) {
-                ebi_core::validate_value(ty, &decoded).map_err(|error| format!("{path}: {error}"))?;
+                ebi_core::validate_value(ty, &decoded)
+                    .map_err(|error| format!("{path}: {error}"))?;
             }
             Ok(decoded)
         }
@@ -347,7 +348,14 @@ fn convert(
                         .ok_or_else(|| format!("{path}: missing field '{name}'"))?;
                     Ok((
                         name.clone(),
-                        convert(value, ty, &format!("{path}.{name}"), depth + 1, max_depth, budget)?,
+                        convert(
+                            value,
+                            ty,
+                            &format!("{path}.{name}"),
+                            depth + 1,
+                            max_depth,
+                            budget,
+                        )?,
                     ))
                 })
                 .collect::<Result<Vec<_>, String>>()?;

@@ -55,7 +55,11 @@ pub(super) fn evaluate(
     let ink = paint_or(a, "fill", default_ink)?;
     let width = a.positive_f64("stroke_width", 2.)?;
     if matches!(name, "NumberLine" | "UnitInterval") {
-        let ends = if name == "UnitInterval" { [0., 1.] } else { [-5., 5.] };
+        let ends = if name == "UnitInterval" {
+            [0., 1.]
+        } else {
+            [-5., 5.]
+        };
         let half = a.positive_f64("length", 320.)? / 2.;
         let x = Axis::new(domain(args, "x_range", ends)?, [-half, half], None)?;
         AxisStyle::read(a, &ink, width, 12., false)?
@@ -90,19 +94,31 @@ pub(super) fn evaluate(
     match op {
         Op::AxisLabels | Op::XLabel | Op::YLabel => plot.labels(op)?,
         Op::Derivative | Op::Integral | Op::Polar | Op::Parametric => {
-            let breaks = a.opt("discontinuities").map(f64_list).transpose()?.unwrap_or_default();
+            let breaks = a
+                .opt("discontinuities")
+                .map(f64_list)
+                .transpose()?
+                .unwrap_or_default();
             plot.path(&sampled, &breaks)?;
         }
         Op::Implicit => {
             for (i, line) in sampled.iter().enumerate() {
-                plot.guide(&format!("segment/{i}"), [line[0], line[1]], [line[2], line[3]])?;
+                plot.guide(
+                    &format!("segment/{i}"),
+                    [line[0], line[1]],
+                    [line[2], line[3]],
+                )?;
             }
         }
         Op::Plot | Op::Line | Op::Scatter => {
             use ebi_core::math::projection::{Plane, Plot as ProjectionPlot, read_points};
             let (points, breaks) = if op == Op::Plot {
                 let points = sampled.iter().map(|row| [row[0], row[1]]).collect();
-                let breaks = a.opt("discontinuities").map(f64_list).transpose()?.unwrap_or_default();
+                let breaks = a
+                    .opt("discontinuities")
+                    .map(f64_list)
+                    .transpose()?
+                    .unwrap_or_default();
                 (points, breaks)
             } else {
                 let points = read_points(a.req("points")?, Unit::Number)?;
@@ -144,9 +160,19 @@ pub(super) fn evaluate(
                 )?;
                 plot.axes = axes;
                 let axis_ink = Value::Color(Color::parse("light3")?);
-                AxisStyle::read(a, &axis_ink, 1., 12., false)?
-                    .draw_graph(plot.chart, "y", axes.y(), axes.x().span()[0], true, false)?;
-                values.into_iter().enumerate().map(|(i, y)| [i as f64, y]).collect()
+                AxisStyle::read(a, &axis_ink, 1., 12., false)?.draw_graph(
+                    plot.chart,
+                    "y",
+                    axes.y(),
+                    axes.x().span()[0],
+                    true,
+                    false,
+                )?;
+                values
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, y)| [i as f64, y])
+                    .collect()
             } else {
                 let values = a.req("points")?.list()?;
                 context.charge_work(values.len())?;
@@ -206,7 +232,10 @@ pub(super) fn evaluate(
             )?;
         }
         Op::Secant | Op::Tangent | Op::Angle | Op::TangentLine => {
-            let (p, q) = ([sampled[0][0], sampled[0][1]], [sampled[1][0], sampled[1][1]]);
+            let (p, q) = (
+                [sampled[0][0], sampled[0][1]],
+                [sampled[1][0], sampled[1][1]],
+            );
             if op == Op::Tangent {
                 return Value::approx(
                     math::float_arithmetic("/", q[1] - p[1], q[0] - p[0])?,
@@ -229,7 +258,8 @@ pub(super) fn evaluate(
                 let endpoints = [-1., 1.].map(|sign| {
                     std::array::from_fn(|i| at[i] + sign * half * slope[i] / magnitude)
                 });
-                plot.chart.line("tangent", endpoints[0], endpoints[1], &ink, width, 1.)?;
+                plot.chart
+                    .line("tangent", endpoints[0], endpoints[1], &ink, width, 1.)?;
                 return chart.finish();
             }
             let corner = [q[0], p[1]];
@@ -267,14 +297,19 @@ pub(super) fn evaluate(
                     .iter()
                     .map(|row| axes.point([row[1], row[2]]))
                     .collect::<Result<Vec<_>, String>>()?;
-                plot.chart.path(&format!("streamline/{i}"), &points, &ink, Some(width), 1.)?;
+                plot.chart
+                    .path(&format!("streamline/{i}"), &points, &ink, Some(width), 1.)?;
             }
         }
         Op::Field => {
             let scale = a.positive_f64("vector_scale", 0.3)?;
             for (i, row) in sampled.iter().enumerate() {
                 let [x, y, u, v] = [row[0], row[1], row[2], row[3]];
-                plot.arrow(&format!("vector/{i}"), [x, y], [x + u * scale, y + v * scale])?;
+                plot.arrow(
+                    &format!("vector/{i}"),
+                    [x, y],
+                    [x + u * scale, y + v * scale],
+                )?;
             }
         }
         Op::Frame | Op::XAxis | Op::YAxis | Op::Transform | Op::Origin => unreachable!(),
@@ -320,8 +355,14 @@ impl Plot<'_, '_> {
     }
 
     fn guide(&mut self, key: &str, a: [f64; 2], b: [f64; 2]) -> Result<(), String> {
-        self.chart
-            .line(key, self.axes.point(a)?, self.axes.point(b)?, self.ink, self.width, 1.)
+        self.chart.line(
+            key,
+            self.axes.point(a)?,
+            self.axes.point(b)?,
+            self.ink,
+            self.width,
+            1.,
+        )
     }
 
     fn arrow(&mut self, key: &str, a: [f64; 2], b: [f64; 2]) -> Result<(), String> {
@@ -341,8 +382,13 @@ impl Plot<'_, '_> {
     ) -> Result<(), String> {
         let ([x0, y0], [x1, y1]) = (self.axes.point(a)?, self.axes.point(b)?);
         if x0 != x1 && y0 != y1 {
-            self.chart
-                .path(key, &[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], ink, None, opacity)?;
+            self.chart.path(
+                key,
+                &[[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                ink,
+                None,
+                opacity,
+            )?;
         }
         Ok(())
     }
@@ -362,10 +408,21 @@ impl Plot<'_, '_> {
         let style = AxisStyle::read(a, self.ink, self.width, 12., false)?;
         for (index, &[x, y]) in values.iter().enumerate() {
             let ink = colors.map_or(self.ink, |c| &c[index % c.len()]);
-            self.rectangle(&format!("bar/{index}"), [x - half, baseline], [x + half, y], ink, 1.)?;
+            self.rectangle(
+                &format!("bar/{index}"),
+                [x - half, baseline],
+                [x + half, y],
+                ink,
+                1.,
+            )?;
             if let Some(labels) = labels {
                 let [px, py] = self.axes.point([x, baseline])?;
-                style.label(self.chart, &format!("name/{index}"), [px, py + style.size], labels[index].string()?)?;
+                style.label(
+                    self.chart,
+                    &format!("name/{index}"),
+                    [px, py + style.size],
+                    labels[index].string()?,
+                )?;
             }
         }
         Ok(())
@@ -381,10 +438,20 @@ impl Plot<'_, '_> {
                 let radial = Domain::new(&[0., radius, 1.])?;
                 for (index, r) in radial.samples(4)?.into_iter().enumerate().skip(1) {
                     let points = (0..=64)
-                        .map(|s| axes.point(coordinates::polar(r, std::f64::consts::TAU * s as f64 / 64.)))
+                        .map(|s| {
+                            axes.point(coordinates::polar(
+                                r,
+                                std::f64::consts::TAU * s as f64 / 64.,
+                            ))
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
-                    self.chart
-                        .path(&format!("circle/{index}"), &points, ink, Some(self.width / 2.), 0.2)?;
+                    self.chart.path(
+                        &format!("circle/{index}"),
+                        &points,
+                        ink,
+                        Some(self.width / 2.),
+                        0.2,
+                    )?;
                 }
                 for step in 0..12 {
                     let angle = std::f64::consts::TAU * step as f64 / 12.;
@@ -422,7 +489,11 @@ impl Plot<'_, '_> {
         }
         let edge_axes = a.bool_or("edge_axes", false)?;
         let baseline = |axis: Axis| {
-            if edge_axes { Ok(axis.span()[0]) } else { axis.coordinate(axis.baseline()) }
+            if edge_axes {
+                Ok(axis.span()[0])
+            } else {
+                axis.coordinate(axis.baseline())
+            }
         };
         let mut style = AxisStyle::read(a, ink, self.width, 12., false)?;
         style.tips &= !edge_axes;
@@ -492,11 +563,27 @@ pub(super) fn layout(args: &ArgMap, context: Context<'_>) -> Result<Value, Strin
             }
         }
         if edge_axes && axes_plane(a)? != "cartesian" {
-            settings.insert("id".into(), Value::String(format!("{}/grid", chart.id).into()));
-            children.push(frame("Axes.frame", &settings, &context, Op::Frame, FrameLayer::Grid)?);
+            settings.insert(
+                "id".into(),
+                Value::String(format!("{}/grid", chart.id).into()),
+            );
+            children.push(frame(
+                "Axes.frame",
+                &settings,
+                &context,
+                Op::Frame,
+                FrameLayer::Grid,
+            )?);
         }
-        settings.insert("id".into(), Value::String(format!("{}/axes", chart.id).into()));
-        let layer = if edge_axes { FrameLayer::Axes } else { FrameLayer::Complete };
+        settings.insert(
+            "id".into(),
+            Value::String(format!("{}/axes", chart.id).into()),
+        );
+        let layer = if edge_axes {
+            FrameLayer::Axes
+        } else {
+            FrameLayer::Complete
+        };
         let axes = frame("Axes.frame", &settings, &context, Op::Frame, layer)?;
         if edge_axes {
             Some(axes)

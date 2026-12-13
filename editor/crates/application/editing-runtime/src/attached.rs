@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use super::{
     SharedPlayerState, SharedSelectionState, content_revision, player_state, replace_live_project,
+    text,
 };
 
 mod version;
@@ -40,10 +41,10 @@ pub enum OpenError {
 }
 
 impl std::fmt::Display for OpenError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Version(prompt) => write!(formatter, "{prompt}"),
-            Self::Failed(error) => formatter.write_str(error),
+            Self::Version(prompt) => write!(f, "{prompt}"),
+            Self::Failed(error) => f.write_str(error),
         }
     }
 }
@@ -111,16 +112,13 @@ fn check_remote(path: &Path, forced: &[VersionMismatch]) -> Result<(), OpenError
 }
 
 pub fn load(path: &Path) -> Result<Project, String> {
-    load_snapshot(
-        path,
-        Bridge::connect_or_launch(path).map_err(|error| error.to_string())?,
-    )
+    load_snapshot(path, Bridge::connect_or_launch(path).map_err(text)?)
 }
 
 #[cfg(not(target_os = "android"))]
 pub fn stop_local_service(path: &Path) -> Result<(), String> {
     if let Some(owner) = project::project_lock_owner(path)? {
-        Bridge::close_owned(path, &owner).map_err(|error| error.to_string())?;
+        Bridge::close_owned(path, &owner).map_err(text)?;
     }
     Ok(())
 }
@@ -131,16 +129,16 @@ pub fn restart_local_service(path: &Path) -> Result<(), String> {
     Bridge::connect_or_launch(path)
         .and_then(Bridge::version)
         .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(text)
 }
 
 pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
     let mut snapshot: LiveSnapshot = serde_json::from_value(
         bridge
             .request_with_timeout(BridgeCommand::Snapshot, OPEN_TIMEOUT)
-            .map_err(|error| error.to_string())?,
+            .map_err(text)?,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(text)?;
     if let Some(media) = Media::open(path)? {
         media.bind(&mut snapshot.project)?;
     }
@@ -153,34 +151,17 @@ pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
     let Some(media) = Media::open(path)? else {
         return project::load_project_snapshot(path);
     };
-    let version = media.workspace.get(&media.client)?;
-    let mut project = Arc::unwrap_or_clone(version.project);
+    let mut project = Arc::unwrap_or_clone(media.workspace.get(&media.client)?.project);
     media.bind(&mut project)?;
-    Ok(project)
-}
-
-pub fn flush_checkpoint(path: &Path) -> Result<(), String> {
-    request(path, BridgeCommand::FlushCheckpoint).map(|_| ())
-}
-
-pub fn reload_checkpoint(path: &Path) -> Result<Option<Project>, String> {
-    let mut response = request(path, BridgeCommand::ReloadCheckpoint)?;
-    let mut project: Option<Project> =
-        serde_json::from_value(response["project"].take()).map_err(|error| error.to_string())?;
-    if let Some(project) = &mut project {
-        project.bind_project_files();
-    }
     Ok(project)
 }
 
 pub fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
     let mut project = project.clone();
     if let Some(media) = Media::open(&project::active_project_path())? {
-        project.captured_http_assets.extend(
-            media
-                .workspace
-                .captured_assets(&media.client, &media.cache)?,
-        );
+        project
+            .captured_http_assets
+            .extend(media.workspace.captured_assets(&media.client, &media.cache)?);
     }
     save_managed_copy(path, project)
 }
@@ -198,19 +179,17 @@ fn save_managed_copy(path: &Path, mut project: Project) -> Result<(), String> {
     }
 
     let media = path.with_extension("media");
-    if media.try_exists().map_err(|error| error.to_string())? {
+    if media.try_exists().map_err(text)? {
         return Err(format!(
             "Choose a destination without an existing media folder at {}",
             media.display()
         ));
     }
-    let parent = path
-        .parent()
-        .ok_or("The project copy needs a parent directory")?;
+    let parent = path.parent().ok_or("The project copy needs a parent directory")?;
     let stage = tempfile::Builder::new()
         .prefix(".shrimply-media-")
         .tempdir_in(parent)
-        .map_err(|error| error.to_string())?;
+        .map_err(text)?;
     let mut sources = BTreeMap::<PathBuf, PathBuf>::new();
     let mut blobs = BTreeMap::<String, std::ffi::OsString>::new();
     let mut result = Ok(());
@@ -220,33 +199,26 @@ fn save_managed_copy(path: &Path, mut project: Project) -> Result<(), String> {
         }
         result = (|| {
             let source = asset.path().to_owned();
-            if let Some(path) = sources.get(&source) {
-                *asset = shrimply_asset::Asset::new(path);
+            if let Some(dest) = sources.get(&source) {
+                *asset = shrimply_asset::Asset::new(dest);
                 return Ok(());
             }
             let snapshot = asset.snapshot()?;
-            let mut file =
-                tempfile::NamedTempFile::new_in(stage.path()).map_err(|error| error.to_string())?;
+            let mut file = tempfile::NamedTempFile::new_in(stage.path()).map_err(text)?;
             let (length, digest) = snapshot.copy_verified(&mut file)?;
             if blob_digest(&source).is_some_and(|expected| expected != digest) {
-                return Err(format!(
-                    "Media verification failed for {}",
-                    source.display()
-                ));
+                return Err(format!("Media verification failed for {}", source.display()));
             }
             let filename = match blobs.entry(digest.clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let reference = MediaBlob { digest, length }.reference_path(&source);
-                    let filename = reference
+                    let filename = MediaBlob { digest, length }
+                        .reference_path(&source)
                         .file_name()
                         .expect("blob reference has a filename")
                         .to_owned();
-                    file.as_file()
-                        .sync_all()
-                        .map_err(|error| error.to_string())?;
-                    file.persist_noclobber(stage.path().join(&filename))
-                        .map_err(|error| error.to_string())?;
+                    file.as_file().sync_all().map_err(text)?;
+                    file.persist_noclobber(stage.path().join(&filename)).map_err(text)?;
                     entry.insert(filename.clone());
                     filename
                 }
@@ -260,7 +232,7 @@ fn save_managed_copy(path: &Path, mut project: Project) -> Result<(), String> {
     result?;
     project.bind_project_files();
     project.project_http_assets = None;
-    fs::rename(stage.path(), &media).map_err(|error| error.to_string())?;
+    fs::rename(stage.path(), &media).map_err(text)?;
     if let Err(error) = project::save_project_copy(&path, &project) {
         if let Err(cleanup) = fs::remove_dir_all(&media) {
             tracing::warn!(path = %media.display(), %cleanup, "Could not clean up the failed managed copy");
@@ -292,13 +264,12 @@ pub fn activate(path: &Path, project: &Project) {
         let before = acknowledged.as_deref().unwrap_or(before);
         if !canonical_media.is_empty() {
             let paths = before.assets();
-            canonical_media.retain(|source, _| paths.iter().any(|asset| asset.path() == source));
+            canonical_media.retain(|source, _| paths.iter().any(|a| a.path() == source));
         }
         let changes = if canonical_media.is_empty() {
             ProjectChanges::between(before, after)
         } else {
-            let mut canonical_before = before.clone();
-            let mut canonical_after = after.clone();
+            let (mut canonical_before, mut canonical_after) = (before.clone(), after.clone());
             for project in [&mut canonical_before, &mut canonical_after] {
                 project.visit_assets_mut(|asset| {
                     if let Some(reference) = canonical_media.get(asset.path()) {
@@ -308,7 +279,7 @@ pub fn activate(path: &Path, project: &Project) {
             }
             ProjectChanges::between(&canonical_before, &canonical_after)
         }
-        .map_err(|error| PublishError::Retry(error.to_string()))?;
+        .map_err(|e| PublishError::Retry(e.to_string()))?;
         if !changes.is_empty() {
             let mut operation = ApplyChanges {
                 id: Uuid::new_v4(),
@@ -372,8 +343,7 @@ impl Media {
     }
 
     fn bind(&self, project: &mut Project) -> Result<(), String> {
-        self.workspace
-            .bind_media(project, &self.client, &self.cache)
+        self.workspace.bind_media(project, &self.client, &self.cache)
     }
 }
 
@@ -406,7 +376,7 @@ impl Editor {
     ) -> Result<Self, String> {
         let media = Media::open(target)?;
         let accepted_server_version = media.as_ref().and_then(|media| {
-            forced.iter().rev().find_map(|mismatch| match mismatch {
+            forced.iter().rev().find_map(|m| match m {
                 VersionMismatch::Remote { server, service }
                     if *server == media.workspace.link().server =>
                 {
@@ -416,25 +386,29 @@ impl Editor {
             })
         });
         let target = target.to_path_buf();
-        let name = super::peers::local_name();
         let (send, requests) = async_channel::bounded::<SessionUpdates>(1);
         let (responses, receive) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let mut next_performance = Instant::now();
             while let Ok(mut update) = requests.recv_blocking() {
                 let started = Instant::now();
-                let send_performance = started >= next_performance;
-                if send_performance {
+                let send_perf = started >= next_performance;
+                if send_perf {
                     update.performance = Some(
                         serde_json::to_value(shrimply_profiling::report())
                             .expect("performance report is serializable"),
                     );
                 }
-                let result = request(&target, BridgeCommand::SessionUpdates(Box::new(update)))
-                    .and_then(|value| {
-                        serde_json::from_value(value).map_err(|error| error.to_string())
-                    });
-                if send_performance && result.is_ok() {
+                let result = reconnect(&target)
+                    .and_then(|b| {
+                        b.request_with_timeout(
+                            BridgeCommand::SessionUpdates(Box::new(update)),
+                            REQUEST_TIMEOUT,
+                        )
+                        .map_err(text)
+                    })
+                    .and_then(|v| serde_json::from_value(v).map_err(text));
+                if send_perf && result.is_ok() {
                     next_performance = started + PERFORMANCE_INTERVAL;
                 }
                 if responses.send_blocking((started, result)).is_err() {
@@ -453,7 +427,7 @@ impl Editor {
             player,
             selection,
             presence_id: Uuid::new_v4(),
-            name,
+            name: super::peers::local_name(),
             version: Cell::new(None),
             media,
             next_update: Cell::new(Instant::now()),
@@ -470,9 +444,9 @@ impl Editor {
 
     pub fn poll(&self) -> Option<String> {
         if let Some(media) = &self.media {
-            let revision =
+            let rev =
                 shrimply_project_service::file_sync::Store::new(media.workspace.link()).modified();
-            if self.file_sync_revision.replace(revision) != revision {
+            if self.file_sync_revision.replace(rev) != rev {
                 player_state::refresh_project(
                     &self.player,
                     player_state::ProjectChange {
@@ -515,28 +489,24 @@ impl Editor {
                         && self
                             .server_version
                             .replace(Some(version.clone()))
-                            .is_some_and(|previous| !previous.same_build(&version))
+                            .is_some_and(|prev| !prev.same_build(&version))
                         && !self
                             .accepted_server_version
                             .as_ref()
-                            .is_some_and(|accepted| accepted.same_build(&version))
+                            .is_some_and(|acc| acc.same_build(&version))
                         && let Some(media) = &self.media
                     {
                         let server = &media.workspace.link().server;
-                        version_notice = Some(
-                            match VersionPrompt::for_remote(server, version.clone()) {
-                                Some(prompt) => format!(
-                                    "The project server version changed. Reopen the project to check it.\n\n{prompt}"
-                                ),
-                                None => {
-                                    format!("The project server at {server} updated to {version}.")
-                                }
-                            },
-                        );
+                        version_notice = Some(match VersionPrompt::for_remote(server, version.clone()) {
+                            Some(prompt) => format!(
+                                "The project server version changed. Reopen the project to check it.\n\n{prompt}"
+                            ),
+                            None => format!("The project server at {server} updated to {version}."),
+                        });
                     }
                     let recovered = self.server_connected.replace(state.server_connected)
                         == Some(false)
-                        && state.server_connected == Some(true);
+                        && connected;
                     match self.sync_snapshot(started, state) {
                         Ok(()) if self.media.is_some() => {
                             shrimply_project_service::live::update_sync(
@@ -571,7 +541,8 @@ impl Editor {
                 }
             }
         }
-        if Instant::now() < self.next_update.get() {
+        let now = Instant::now();
+        if now < self.next_update.get() {
             return version_notice;
         }
         let presence = super::peers::capture(
@@ -581,19 +552,17 @@ impl Editor {
             &self.selection,
             &self.project.borrow(),
         );
-        let now = Instant::now();
         self.next_update.set(now + UPDATE_INTERVAL);
-        let device_inventory =
-            (self.media.is_some() && now >= self.next_inventory.get()).then(|| {
-                let mesh = shrimply_project_service::live::snapshot();
-                shrimply_project_protocol::MeshHostDevices {
-                    host_id: mesh.local_host_id,
-                    host_name: mesh.local_host_name,
-                    supports_recording_finalization: true,
-                    supports_manual_recording: true,
-                    devices: mesh.local_devices.to_vec(),
-                }
-            });
+        let device_inventory = (self.media.is_some() && now >= self.next_inventory.get()).then(|| {
+            let mesh = shrimply_project_service::live::snapshot();
+            shrimply_project_protocol::MeshHostDevices {
+                host_id: mesh.local_host_id,
+                host_name: mesh.local_host_name,
+                supports_recording_finalization: true,
+                supports_manual_recording: true,
+                devices: mesh.local_devices.to_vec(),
+            }
+        });
         let sends_inventory = device_inventory.is_some();
         let recording_requests = self.media.as_ref().map_or_else(Vec::new, |_| {
             shrimply_project_service::live::take_recording_requests(
@@ -613,8 +582,8 @@ impl Editor {
             Ok(()) if sends_inventory => self.next_inventory.set(now + INVENTORY_INTERVAL),
             Ok(()) => {}
             Err(error) => {
-                for request in error.into_inner().recording_requests {
-                    shrimply_project_service::live::queue_recording_request(request);
+                for req in error.into_inner().recording_requests {
+                    shrimply_project_service::live::queue_recording_request(req);
                 }
             }
         }
@@ -650,8 +619,7 @@ impl Editor {
             candidate.copy_view_state_from(&project);
             drop(project);
             let candidate_revision = content_revision(&candidate)?;
-            if candidate_revision != revision || project::attached_publication_conflict().is_some()
-            {
+            if candidate_revision != revision || project::attached_publication_conflict().is_some() {
                 if let Some(media) = &self.media {
                     media.bind(&mut candidate)?;
                 }
@@ -674,16 +642,10 @@ impl Drop for Editor {
     }
 }
 
-fn request(target: &Path, command: BridgeCommand) -> Result<serde_json::Value, String> {
-    reconnect(target)?
-        .request_with_timeout(command, REQUEST_TIMEOUT)
-        .map_err(|error| error.to_string())
-}
-
 fn reconnect(target: &Path) -> Result<Bridge, String> {
     #[cfg(not(target_os = "android"))]
-    let bridge = version::reconnect(target).map_err(|error| error.to_string());
+    let bridge = version::reconnect(target).map_err(text);
     #[cfg(target_os = "android")]
-    let bridge = Bridge::connect_or_launch(target).map_err(|error| error.to_string());
+    let bridge = Bridge::connect_or_launch(target).map_err(text);
     bridge
 }

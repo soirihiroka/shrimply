@@ -134,8 +134,13 @@ impl Backend for Compositor {
         extent: CanvasExtent,
         submissions: &mut Vec<Submission>,
     ) -> Result<GeneratedOutput, String> {
-        let (buffer, region, sampling) =
-            ebi::render_generated(&mut self.renderer, &mut self.ebi_gpu, frame, extent, submissions)?;
+        let (buffer, region, sampling) = ebi::render_generated(
+            &mut self.renderer,
+            &mut self.ebi_gpu,
+            frame,
+            extent,
+            submissions,
+        )?;
         Ok(GeneratedOutput {
             buffer,
             pitch: None,
@@ -178,7 +183,11 @@ impl Backend for Compositor {
             unreachable!("render_live_native called for non-native frame");
         };
         self.used_live_native = true;
-        if self.live_native.as_ref().is_none_or(|(serial, _, _)| *serial != frame.serial) {
+        if self
+            .live_native
+            .as_ref()
+            .is_none_or(|(serial, _, _)| *serial != frame.serial)
+        {
             let image = native
                 .clone()
                 .downcast::<shrimply_visual_frame::android::AndroidImage>()
@@ -189,7 +198,10 @@ impl Backend for Compositor {
             submissions.push(submission);
             self.live_native = Some((frame.serial, buffer, image.has_alpha()));
         }
-        let (_, buffer, has_alpha) = self.live_native.as_ref().expect("imported live preview frame");
+        let (_, buffer, has_alpha) = self
+            .live_native
+            .as_ref()
+            .expect("imported live preview frame");
         Ok((buffer.clone(), !has_alpha))
     }
 
@@ -275,8 +287,11 @@ impl Compositor {
     pub fn set_decoder_limit(&mut self, maximum: usize) {
         self.scene.set_decoder_limit(maximum);
         #[cfg(any(target_os = "linux", windows))]
-        self.renderer
-            .set_video_context_limit(maximum.checked_add(1).expect("video context limit overflow"));
+        self.renderer.set_video_context_limit(
+            maximum
+                .checked_add(1)
+                .expect("video context limit overflow"),
+        );
     }
 
     pub fn set_capture_target(&mut self, target: Option<CaptureTarget>) {

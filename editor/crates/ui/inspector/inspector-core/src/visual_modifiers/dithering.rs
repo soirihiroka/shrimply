@@ -8,7 +8,8 @@ use shrimply_project_document::project::Time;
 
 use crate::{
     ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
-    InspectorSection, InspectorTarget, NumberSpec,
+    InspectorSection, InspectorTarget,
+    present::{SectionBuilder, UNIT, int_range},
 };
 
 pub(super) fn presentation(
@@ -17,68 +18,35 @@ pub(super) fn presentation(
     modifier_id: uuid::Uuid,
     runtime: InspectorRuntime,
 ) -> InspectorSection {
-    let base = format!("/modifiers/{index}/effect/effect/config");
-    let mut section = InspectorSection::default();
-    section.add(
-        crate::selector::layered_step_selector(
-            format!("{base}/pattern"),
-            "Pattern",
-            &value.pattern,
-            runtime,
-        )
-        .live_commit("edit-dithering-pattern"),
-    );
-    section.add(
-        crate::selector::layered_step_selector(
-            format!("{base}/color_mode"),
-            "Color mode",
-            &value.color_mode,
-            runtime,
-        )
-        .live_commit("edit-dithering-color-mode"),
-    );
-    section.add(
-        super::modifier_scalar_control(
-            format!("{base}/levels"),
-            "Levels",
-            &value.levels,
-            runtime,
-            NumberSpec {
-                minimum: 2.0,
-                maximum: 256.0,
-                drag_step: 1.0,
-                digits: 0,
-                unit: "",
-            },
-            false,
-        )
-        .integer(),
-    );
-    section.add(super::modifier_scalar_control(
-        format!("{base}/amount"),
-        "Amount",
-        &value.amount,
-        runtime,
-        NumberSpec {
-            minimum: 0.0,
-            maximum: 1.0,
-            drag_step: 0.01,
-            digits: 2,
-            unit: "",
-        },
+    let mut b = SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
+    b.step(
+        "pattern",
+        "Pattern",
+        &value.pattern,
+        "edit-dithering-pattern",
         false,
-    ));
+    )
+    .step(
+        "color_mode",
+        "Color mode",
+        &value.color_mode,
+        "edit-dithering-color-mode",
+        false,
+    )
+    .int("levels", "Levels", &value.levels, int_range(2.0, 256.0, ""))
+    .f32("amount", "Amount", &value.amount, UNIT);
     if value
         .color_mode
         .value_at(runtime.local_time.unwrap_or(Time::ZERO))
         == DitheringColorMode::Palette
     {
         for (palette_index, color) in value.palette.iter().enumerate() {
-            let mut control = super::modifier_color_control(
-                format!("{base}/palette/{palette_index}"),
+            let mut control = crate::present::layered_color(
+                b.path(&format!("palette/{palette_index}")),
                 "Color",
                 color,
                 runtime,
+                "visual-modifier-color",
             );
             control.prefix_icon = "user-trash-symbolic".to_string();
             control.tooltip = "Remove color".to_string();
@@ -86,16 +54,15 @@ pub(super) fn presentation(
                 modifier_id,
                 color_id: color.id,
             });
-            section.add(control);
+            b.add(control);
         }
-        let mut add = InspectorControl::new(ControlKind::Action, format!("{base}/palette/add"), "")
+        let mut add = InspectorControl::new(ControlKind::Action, b.path("palette/add"), "")
             .value("Add color")
             .action(InspectorControlAction::AddDitheringPaletteColor { modifier_id });
         add.prefix_icon = "list-add-symbolic".to_string();
-        section.add(add);
+        b.add(add);
     }
-    section.set_target(modifier_id);
-    section
+    b.finish(Some(modifier_id))
 }
 
 impl InspectorController {

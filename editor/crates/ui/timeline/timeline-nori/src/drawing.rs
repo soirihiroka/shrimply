@@ -1,26 +1,21 @@
 use super::*;
+use crate::rows::TrackLayout;
 use ika::draw::Corners;
 use nori::surface::Background;
 
-#[path = "drawing/items.rs"]
-mod clip_items;
+pub(crate) mod decoration;
 mod folded;
-mod source_events;
-use crate::paint::icons;
+mod items;
 mod previews;
-use crate::paint::track_controls;
+pub mod ruler;
 mod tracks;
 
-pub use crate::paint::math::item_rect;
-use clip_items::*;
-pub use clip_items::{row_screen_y, row_y};
-use folded::{draw_expanded_audio_tracks, draw_expanded_video_tracks};
-use icons::*;
-pub(crate) use previews::MovePreview;
-pub use previews::active_virtual_tracks;
+pub use crate::math::{item_rect, row_screen_y, row_y};
+pub(crate) use decoration::{draw_label, draw_playhead};
+pub(crate) use previews::{MovePreview, active_virtual_tracks};
+use decoration::{Icon, draw_collaborator_selection, draw_icon};
 use previews::*;
-use track_controls::{draw_track_label_pane, track_kind_label_color};
-use tracks::draw_tracks;
+use tracks::{TrackDrawInput, draw_tracks};
 
 pub struct TimelineInput<'a, 'b> {
     pub scratch: nori_ui::frame::FrameScratch<'a>,
@@ -102,13 +97,15 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         animation_seconds,
         waveform_chunks_per_second,
     } = input;
+
     let timeline_x = timeline_x(view);
     let content_height = height.max(0.0);
     let theme = crate::theme::current();
-    use crate::scene::RulerBackdrop;
-    let scrolled = view.scroll_y > 0.0;
-    let blur_ruler = matches!(ruler_backdrop, RulerBackdrop::GaussianBlur) && scrolled;
+    let blur_ruler =
+        matches!(ruler_backdrop, crate::scene::RulerBackdrop::GaussianBlur) && view.scroll_y > 0.0;
     let track_top = if blur_ruler { 0.0 } else { RULER_HEIGHT };
+    let layout = TrackLayout::build(project, virtual_tracks);
+
     Background::Fill(theme.view_bg).draw(
         painter.canvas(),
         rect(0.0, 0.0, width, height),
@@ -116,18 +113,9 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     );
     painter.rect_filled(rect(0.0, RULER_HEIGHT, width, 1.0), 0, theme.sidebar_border);
 
-    let timeline_empty = project
-        .caption_tracks
-        .iter()
-        .all(|track| track.items.is_empty())
-        && project
-            .video_tracks
-            .iter()
-            .all(|track| track.items.is_empty())
-        && project
-            .audio_tracks
-            .iter()
-            .all(|track| track.items.is_empty());
+    let timeline_empty = project.caption_tracks.iter().all(|t| t.items.is_empty())
+        && project.video_tracks.iter().all(|t| t.items.is_empty())
+        && project.audio_tracks.iter().all(|t| t.items.is_empty());
     let ruler = ruler::Ruler::new(ruler::RulerDraw {
         scale: ruler_scale(view),
         timeline_x,
@@ -144,9 +132,10 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         },
     });
     ruler.draw_grid(painter);
-    draw_track_label_pane(
+    track_controls::draw_track_label_pane(
         painter,
         project,
+        &layout,
         virtual_tracks,
         selected_tracks,
         track_control_draw,
@@ -175,102 +164,78 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             view,
             animation_seconds,
         };
-
         draw_tracks(
             &draw,
-            project,
-            selected_items,
-            selected_nested_items,
-            folded_drag,
-            move_preview,
-            selected_tracks,
-            dragged_group,
-            resize_drag,
-            transition_drag,
-            clip_transition_drag,
-            focused_transition.as_ref(),
-            live_recording,
-            live_video_recording,
-            virtual_tracks,
+            TrackDrawInput {
+                scratch: draw.scratch,
+                painter: &track_painter,
+                project,
+                layout: &layout,
+                selected_items,
+                selected_nested_items,
+                move_preview,
+                folded_drag,
+                selected_tracks,
+                dragged_group,
+                resize_drag,
+                transition_drag,
+                clip_transition_drag,
+                focused_transition: focused_transition.as_ref(),
+                live_recording,
+                live_video_recording,
+                view,
+                timeline_x,
+                timeline_width,
+                visible_times: crate::math::visible_item_times(view, timeline_width),
+            },
             rows,
         );
         if let Some(gap) = selected_gap {
-            draw_selected_gap(
-                &track_painter,
-                project,
-                gap,
-                timeline_x,
-                timeline_width,
-                view,
-            );
+            draw_selected_gap(&track_painter, &layout, gap, timeline_x, timeline_width, view);
         }
-
         #[cfg(not(target_arch = "wasm32"))]
         if beat_grid_enabled {
             beat_grid::draw(
                 &track_painter,
                 project,
-                #[cfg(not(target_arch = "wasm32"))]
+                &layout,
                 beats,
                 view,
                 timeline_width,
                 content_height,
             );
         }
-
         if let Some(selection) = view.selection {
-            draw_selection(
-                &track_painter,
-                selection,
-                timeline_x,
-                timeline_width,
-                content_height,
-                view,
-            );
+            draw_selection(&track_painter, selection, timeline_x, timeline_width, content_height, view);
         }
         if let Some(preview) = import_preview {
-            draw_import_preview(&draw, project, preview, virtual_tracks);
+            draw_import_preview(&draw, &layout, preview, virtual_tracks);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(preview) = text_drop_preview {
-            draw_text_drop_preview(&draw, project, preview);
+            draw_text_drop_preview(&draw, &layout, preview);
         }
         if !virtual_tracks.is_empty() {
-            draw_virtual_track_ghosts(
-                &track_painter,
-                project,
-                virtual_tracks,
-                timeline_x,
-                timeline_width,
-                content_height,
-                view,
-            );
+            draw_virtual_track_ghosts(&track_painter, &layout, timeline_x, timeline_width, content_height, view);
         }
         if dragged_group.is_some()
-            || folded_drag.is_some_and(|drag| drag.kind == folded_sequence::FoldedDragKind::Move)
+            || folded_drag.is_some_and(|d| d.kind == folded_sequence::FoldedDragKind::Move)
         {
             move_preview.update_pointer(drag_pointer);
         }
         if let Some(group) = dragged_group {
-            draw_dragged_group(
-                &draw,
-                project,
-                group,
-                virtual_tracks,
-                move_preview,
-                snap_moves,
-            );
+            draw_dragged_group(&draw, project, &layout, group, virtual_tracks, move_preview, snap_moves);
         }
         if let Some(drag) =
-            folded_drag.filter(|drag| drag.kind == folded_sequence::FoldedDragKind::Move)
+            folded_drag.filter(|d| d.kind == folded_sequence::FoldedDragKind::Move)
         {
-            draw_dragged_folded_items(&draw, project, drag, move_preview, snap_moves);
+            draw_dragged_folded_items(&draw, project, &layout, drag, move_preview, snap_moves);
         }
         if let Some(resize) = resize_drag {
-            draw_resize_drag(&draw, project, virtual_tracks, resize);
+            draw_resize_drag(&draw, project, &layout, virtual_tracks, resize);
         }
         if let Some(cut) = cut_preview {
-            draw_cut_preview(draw.painter, project, view, cut, timeline_x, timeline_width);
+            draw_cut_preview(&track_painter, &layout, view, cut, timeline_x, timeline_width);
         }
         batch.borrow().animating
     };
@@ -280,9 +245,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         const TINT_ALPHA: f32 = 0.82;
         let scrolled = (view.scroll_y / f64::from(BLUR_SIGMA)).min(1.0) as f32;
         Background::Gaussian {
-            tint: theme
-                .view_bg
-                .alpha_multiply(1.0 - (1.0 - TINT_ALPHA) * scrolled),
+            tint: theme.view_bg.alpha_multiply(1.0 - (1.0 - TINT_ALPHA) * scrolled),
             sigma: BLUR_SIGMA,
         }
         .draw(
@@ -292,16 +255,8 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         );
     }
     if timeline_x > 0.0 {
-        painter.rect_filled(
-            rect(timeline_x - 1.0, 0.0, 1.0, content_height),
-            0,
-            theme.sidebar_border,
-        );
-        painter.rect_filled(
-            rect(0.0, RULER_HEIGHT, timeline_x, 1.0),
-            0,
-            theme.sidebar_border,
-        );
+        painter.rect_filled(rect(timeline_x - 1.0, 0.0, 1.0, content_height), 0, theme.sidebar_border);
+        painter.rect_filled(rect(0.0, RULER_HEIGHT, timeline_x, 1.0), 0, theme.sidebar_border);
     }
     ruler.draw_labels(&painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, RULER_HEIGHT)));
     waveform_animating
@@ -321,32 +276,20 @@ pub(crate) fn draw_performance_ranges(
         let left = time_to_x(start.as_secs_f64(), timeline_x, view);
         let right = time_to_x(end.as_secs_f64(), timeline_x, view);
         if right > left {
-            painter.rect_filled(
-                rect(left, y, (right - left).max(1.0), PERFORMANCE_MARKER_HEIGHT),
-                0,
-                color,
-            );
+            painter.rect_filled(rect(left, y, (right - left).max(1.0), PERFORMANCE_MARKER_HEIGHT), 0, color);
         }
     };
-    let visual = crate::theme::current()
-        .view_fg
-        .alpha_multiply(PERFORMANCE_VISUAL_ALPHA);
-    for range in crate::math::visible_markers(&snapshot.visual_ranges, view, timeline_width, |r| {
-        (r.start, r.end)
-    }) {
+    let visual = crate::theme::current().view_fg.alpha_multiply(PERFORMANCE_VISUAL_ALPHA);
+    for range in crate::math::visible_markers(&snapshot.visual_ranges, view, timeline_width, |r| (r.start, r.end)) {
         draw(range.start, range.end, visual);
     }
-    let ranges =
-        crate::math::visible_markers(&snapshot.performance_ranges, view, timeline_width, |r| {
-            (r.start, r.end)
-        });
-    // Slower frames take precedence when subpixel ranges share a pixel.
+    let ranges = crate::math::visible_markers(&snapshot.performance_ranges, view, timeline_width, |r| (r.start, r.end));
     for (level, color) in [
         (playback_performance::PerformanceLevel::Fast, Color::GREEN3),
         (playback_performance::PerformanceLevel::Low, Color::YELLOW3),
         (playback_performance::PerformanceLevel::Slow, Color::RED3),
     ] {
-        for range in ranges.iter().filter(|range| range.level == level) {
+        for range in ranges.iter().filter(|r| r.level == level) {
             draw(range.start, range.end, color);
         }
     }
@@ -354,13 +297,13 @@ pub(crate) fn draw_performance_ranges(
 
 fn draw_selected_gap(
     painter: &TimelinePainter,
-    project: &Project,
+    layout: &TrackLayout,
     gap: TrackGap,
     timeline_x: f64,
     timeline_width: f64,
     view: TimelineViewState,
 ) {
-    let Some(row) = row_for_track(project, gap.track.kind, gap.track.track_index) else {
+    let Some(row) = layout.row_for_track(gap.track.kind, gap.track.track_index) else {
         return;
     };
     let left = time_to_x(gap.start.as_secs_f64(), timeline_x, view).max(timeline_x);
@@ -368,20 +311,10 @@ fn draw_selected_gap(
     if right <= left {
         return;
     }
-    let selected = rect(
-        left,
-        row_screen_y(row, view),
-        right - left,
-        (TRACK_HEIGHT - 1.0).max(1.0),
-    );
-    let color = crate::items::track_color(gap.track.kind);
+    let selected = rect(left, row_screen_y(row, view), right - left, (TRACK_HEIGHT - 1.0).max(1.0));
+    let color = crate::rows::color(gap.track.kind);
     painter.rect_filled(selected, 0, color.alpha_multiply(0.18));
-    painter.rect_stroke(
-        selected,
-        0,
-        Stroke::new(2.0, color.alpha_multiply(0.9)),
-        StrokeKind::Inside,
-    );
+    painter.rect_stroke(selected, 0, Stroke::new(2.0, color.alpha_multiply(0.9)), StrokeKind::Inside);
 }
 
 pub(crate) fn draw_timeline_overscroll(
@@ -395,15 +328,9 @@ pub(crate) fn draw_timeline_overscroll(
     if timeline_width <= 0.0 || content_height <= RULER_HEIGHT {
         return;
     }
-
     shrimply_components_nori::draw_overshoot(
         painter.canvas(),
-        shrimply_components_nori::Rect::from_xywh(
-            timeline_x as f32,
-            RULER_HEIGHT as f32,
-            timeline_width as f32,
-            (content_height - RULER_HEIGHT) as f32,
-        ),
+        rect(timeline_x, RULER_HEIGHT, timeline_width, content_height - RULER_HEIGHT),
         edge,
         distance,
         crate::theme::current().view_fg,
@@ -423,20 +350,13 @@ fn draw_selection(
     let left = x1.min(x2).max(timeline_x);
     let right = x1.max(x2).min(timeline_x + timeline_width);
     let top = (selection.start_y.min(selection.end_y) - view.scroll_y).clamp(RULER_HEIGHT, height);
-    let bottom =
-        (selection.start_y.max(selection.end_y) - view.scroll_y).clamp(RULER_HEIGHT, height);
+    let bottom = (selection.start_y.max(selection.end_y) - view.scroll_y).clamp(RULER_HEIGHT, height);
     if right <= left || bottom <= top {
         return;
     }
-
-    let rect = rect(left, top, right - left, bottom - top);
-    painter.rect_filled(rect, 0, Color::new(0.38, 0.62, 0.98, 0.18));
-    painter.rect_stroke(
-        rect,
-        0,
-        Stroke::new(1.0, Color::new(0.50, 0.72, 1.0, 0.78)),
-        StrokeKind::Inside,
-    );
+    let bounds = rect(left, top, right - left, bottom - top);
+    painter.rect_filled(bounds, 0, Color::new(0.38, 0.62, 0.98, 0.18));
+    painter.rect_stroke(bounds, 0, Stroke::new(1.0, Color::new(0.50, 0.72, 1.0, 0.78)), StrokeKind::Inside);
 }
 
 pub(crate) fn draw_collaborators(
@@ -448,8 +368,6 @@ pub(crate) fn draw_collaborators(
     view: TimelineViewState,
     track_clip: Rect,
 ) {
-    use crate::paint::decoration::draw_collaborator_selection;
-
     const TRACK_SELECTION_ALPHA: f32 = 0.14;
     const CLIP_SELECTION_ALPHA: f32 = 0.32;
     const COLORS: [Color; 6] = [
@@ -462,7 +380,7 @@ pub(crate) fn draw_collaborators(
     ];
     let origin = timeline_x(view);
     let right = f64::from(track_clip.max.x);
-    let track_rows = items::track_rows(project);
+    let track_rows = crate::rows::rows(project);
     let row_for = |address: &crate::project::TrackAddress| {
         track_rows.iter().position(|row| &row.address == address)
     };
@@ -471,37 +389,18 @@ pub(crate) fn draw_collaborators(
         let tracks = painter.with_clip_rect(track_clip);
         for selected in &peer.selected_tracks {
             if let Some(row) = row_for(selected) {
-                let track = rect(
-                    origin,
-                    row_screen_y(row, view),
-                    right - origin,
-                    TRACK_HEIGHT - 1.0,
-                );
-                draw_collaborator_selection(
-                    &tracks,
-                    track,
-                    color,
-                    TRACK_SELECTION_ALPHA,
-                    local_tracks.contains(selected),
-                );
+                let bounds = rect(origin, row_screen_y(row, view), right - origin, TRACK_HEIGHT - 1.0);
+                draw_collaborator_selection(&tracks, bounds, color, TRACK_SELECTION_ALPHA, local_tracks.contains(selected));
             }
         }
         for selected in &peer.selected {
-            let Some(row) = row_for(&selected.track()) else {
-                continue;
-            };
-            let Some((start, end)) = project.timeline_item_times(selected) else {
-                continue;
-            };
-            let (left, width) = item_rect(start, end, origin, view);
-            let clip = rect(left, row_screen_y(row, view), width, TRACK_HEIGHT - 1.0);
-            draw_collaborator_selection(
-                &tracks,
-                clip,
-                color,
-                CLIP_SELECTION_ALPHA,
-                local_items.contains(selected),
-            );
+            if let Some(row) = row_for(&selected.track())
+                && let Some((start, end)) = project.timeline_item_times(selected)
+            {
+                let (left, width) = item_rect(start, end, origin, view);
+                let bounds = rect(left, row_screen_y(row, view), width, TRACK_HEIGHT - 1.0);
+                draw_collaborator_selection(&tracks, bounds, color, CLIP_SELECTION_ALPHA, local_items.contains(selected));
+            }
         }
         drop(tracks);
         let x = time_to_x(peer.position.as_secs_f64(), origin, view);
@@ -509,10 +408,7 @@ pub(crate) fn draw_collaborators(
             continue;
         }
         painter.rect_filled(rect(x, 0.0, 1.0, f64::from(track_clip.max.y)), 0, color);
-        let in_sequence = project
-            .sequence_id_for_scope(&peer.scope)
-            .flatten()
-            .is_some();
+        let in_sequence = project.sequence_id_for_scope(&peer.scope).flatten().is_some();
         let label_width = if in_sequence { 180.0_f64 } else { 110.0 }.min(right - origin);
         let label = rect(x.min(right - label_width), 2.0, label_width, 17.0);
         painter.rect_filled(label, 2, color);
@@ -521,18 +417,10 @@ pub(crate) fn draw_collaborators(
         const PLAY_ICON_PADDING: f32 = 4.0;
         if peer.playing && label.width() >= PLAY_ICON_SIZE + 2.0 * PLAY_ICON_PADDING {
             let icon = Rect::from_min_size(
-                vec2(
-                    label.min.x + PLAY_ICON_PADDING,
-                    label.center().y - PLAY_ICON_SIZE * 0.5,
-                ),
+                vec2(label.min.x + PLAY_ICON_PADDING, label.center().y - PLAY_ICON_SIZE * 0.5),
                 vec2(PLAY_ICON_SIZE, PLAY_ICON_SIZE),
             );
-            draw_icon(
-                painter,
-                icon,
-                Icon("media-playback-start-symbolic"),
-                Color::BLACK,
-            );
+            draw_icon(painter, icon, Icon("media-playback-start-symbolic"), Color::BLACK);
             name_bounds.min.x = icon.max.x;
         }
         let name = if in_sequence {
@@ -540,6 +428,6 @@ pub(crate) fn draw_collaborators(
         } else {
             std::borrow::Cow::Borrowed(peer.name.as_str())
         };
-        crate::paint::draw_label(painter, name_bounds, &name, Color::BLACK);
+        draw_label(painter, name_bounds, &name, Color::BLACK);
     }
 }

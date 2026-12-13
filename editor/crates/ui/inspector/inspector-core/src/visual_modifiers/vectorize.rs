@@ -9,7 +9,10 @@ use shrimply_visual_modifiers::{
     },
 };
 
-use crate::{ControlKind, InspectorControl, InspectorRuntime, InspectorSection, NumberSpec};
+use crate::{
+    ControlKind, InspectorControl, InspectorRuntime, InspectorSection,
+    present::{choice, enum_text, int_range, num},
+};
 
 pub(super) fn presentation(
     value: &VectorizeModifier,
@@ -21,122 +24,112 @@ pub(super) fn presentation(
     let color = value.color_mode == VectorizeColorMode::Color;
     let spline = value.path_mode == VectorizePathMode::Spline;
     let mut section = InspectorSection::default();
-    section.add(selector(
-        format!("{base}/preset"),
-        "Preset",
-        enum_text(value.preset),
-        &[
-            ("custom", "Custom"),
-            ("poster", "Poster"),
-            ("photo", "Photo"),
-            ("black_and_white", "Black & White"),
-        ],
-        true,
-        "edit-vectorize-preset",
-    ));
-    section.add(selector(
-        format!("{base}/color_mode"),
-        "Color mode",
-        enum_text(value.color_mode),
-        &[("color", "Color"), ("black_and_white", "Black & White")],
-        true,
-        "edit-vectorize-option",
-    ));
-    section.add(selector(
-        format!("{base}/hierarchy"),
-        "Hierarchy",
-        enum_text(value.hierarchy),
-        &[("stacked", "Stacked"), ("cutout", "Cutout")],
-        color,
-        "edit-vectorize-option",
-    ));
-    section.add(selector(
-        format!("{base}/path_mode"),
-        "Path mode",
-        enum_text(value.path_mode),
-        &[
-            ("pixel", "Pixel"),
-            ("polygon", "Polygon"),
-            ("spline", "Spline"),
-        ],
-        true,
-        "edit-vectorize-option",
-    ));
-    section.add(integer(
-        format!("{base}/speckle_size"),
-        "Speckle size",
-        value.speckle_size,
-        0,
-        MAX_SPECKLE_SIZE,
-        true,
-    ));
-    section.add(integer(
-        format!("{base}/color_precision"),
-        "Color precision",
-        value.color_precision,
-        MIN_COLOR_PRECISION,
-        MAX_COLOR_PRECISION,
-        color,
-    ));
-    section.add(integer(
-        format!("{base}/gradient_step"),
-        "Gradient step",
-        value.gradient_step,
-        0,
-        MAX_GRADIENT_STEP,
-        color,
-    ));
-    section.add(integer(
-        format!("{base}/binary_threshold"),
-        "B&W threshold",
-        value.binary_threshold,
-        0,
-        MAX_BINARY_THRESHOLD,
-        !color,
-    ));
-    section.add(integer(
-        format!("{base}/corner_threshold_degrees"),
-        "Corner threshold",
-        value.corner_threshold_degrees,
-        0,
-        MAX_ANGLE_DEGREES,
-        spline,
-    ));
-    section.add(decimal(
-        format!("{base}/segment_length"),
-        "Segment length",
-        value.segment_length,
-        MIN_SEGMENT_LENGTH,
-        MAX_SEGMENT_LENGTH,
-        spline,
-    ));
-    section.add(integer(
-        format!("{base}/max_iterations"),
-        "Max iterations",
-        value.max_iterations,
-        0,
-        MAX_ITERATIONS,
-        spline,
-    ));
-    section.add(integer(
-        format!("{base}/splice_threshold_degrees"),
-        "Splice threshold",
-        value.splice_threshold_degrees,
-        0,
-        MAX_ANGLE_DEGREES,
-        spline,
-    ));
-    section.add(integer(
-        format!("{base}/path_precision"),
-        "Path precision",
-        value.path_precision,
-        0,
-        MAX_PATH_PRECISION,
-        true,
-    ));
-    for control in &mut section.controls {
-        control.target_id = Some(modifier_id);
+    for (field, label, selected, opts, sensitive, commit) in [
+        (
+            "preset",
+            "Preset",
+            enum_text(value.preset),
+            &[
+                ("custom", "Custom"),
+                ("poster", "Poster"),
+                ("photo", "Photo"),
+                ("black_and_white", "Black & White"),
+            ][..],
+            true,
+            "edit-vectorize-preset",
+        ),
+        (
+            "color_mode",
+            "Color mode",
+            enum_text(value.color_mode),
+            &[("color", "Color"), ("black_and_white", "Black & White")],
+            true,
+            "edit-vectorize-option",
+        ),
+        (
+            "hierarchy",
+            "Hierarchy",
+            enum_text(value.hierarchy),
+            &[("stacked", "Stacked"), ("cutout", "Cutout")],
+            color,
+            "edit-vectorize-option",
+        ),
+        (
+            "path_mode",
+            "Path mode",
+            enum_text(value.path_mode),
+            &[
+                ("pixel", "Pixel"),
+                ("polygon", "Polygon"),
+                ("spline", "Spline"),
+            ],
+            true,
+            "edit-vectorize-option",
+        ),
+    ] {
+        section.add(choice(format!("{base}/{field}"), label, selected, opts, commit).sensitive(sensitive));
     }
+    let add_int = |section: &mut InspectorSection, field, label, val: u32, min, max, sensitive| {
+        section.add(
+            InspectorControl::new(ControlKind::Number, format!("{base}/{field}"), label)
+                .value(val.to_string())
+                .number(int_range(f64::from(min), f64::from(max), ""))
+                .sensitive(sensitive)
+                .live_commit("edit-vectorize-value"),
+        );
+    };
+    for (field, label, val, min, max, sensitive) in [
+        ("speckle_size", "Speckle size", value.speckle_size, 0, MAX_SPECKLE_SIZE, true),
+        (
+            "color_precision",
+            "Color precision",
+            value.color_precision,
+            MIN_COLOR_PRECISION,
+            MAX_COLOR_PRECISION,
+            color,
+        ),
+        ("gradient_step", "Gradient step", value.gradient_step, 0, MAX_GRADIENT_STEP, color),
+        (
+            "binary_threshold",
+            "B&W threshold",
+            value.binary_threshold,
+            0,
+            MAX_BINARY_THRESHOLD,
+            !color,
+        ),
+        (
+            "corner_threshold_degrees",
+            "Corner threshold",
+            value.corner_threshold_degrees,
+            0,
+            MAX_ANGLE_DEGREES,
+            spline,
+        ),
+    ] {
+        add_int(&mut section, field, label, val, min, max, sensitive);
+    }
+    section.add(
+        InspectorControl::new(ControlKind::Number, format!("{base}/segment_length"), "Segment length")
+            .value(value.segment_length.to_string())
+            .number(num(f64::from(MIN_SEGMENT_LENGTH), f64::from(MAX_SEGMENT_LENGTH), 0.1, 1, ""))
+            .sensitive(spline)
+            .live_commit("edit-vectorize-value"),
+    );
+    for (field, label, val, min, max, sensitive) in [
+        ("max_iterations", "Max iterations", value.max_iterations, 0, MAX_ITERATIONS, spline),
+        (
+            "splice_threshold_degrees",
+            "Splice threshold",
+            value.splice_threshold_degrees,
+            0,
+            MAX_ANGLE_DEGREES,
+            spline,
+        ),
+        ("path_precision", "Path precision", value.path_precision, 0, MAX_PATH_PRECISION, true),
+    ] {
+        add_int(&mut section, field, label, val, min, max, sensitive);
+    }
+    section.set_target(modifier_id);
     section
 }
 
@@ -146,21 +139,22 @@ pub(super) fn set_field(
     text: &str,
 ) -> Option<Result<bool, String>> {
     let (index, field) = path.strip_prefix("/modifiers/")?.split_once('/')?;
+    let field = field.strip_prefix("effect/effect/")?;
     if !matches!(
         field,
-        "effect/effect/preset"
-            | "effect/effect/color_mode"
-            | "effect/effect/hierarchy"
-            | "effect/effect/path_mode"
-            | "effect/effect/speckle_size"
-            | "effect/effect/color_precision"
-            | "effect/effect/gradient_step"
-            | "effect/effect/binary_threshold"
-            | "effect/effect/corner_threshold_degrees"
-            | "effect/effect/segment_length"
-            | "effect/effect/max_iterations"
-            | "effect/effect/splice_threshold_degrees"
-            | "effect/effect/path_precision"
+        "preset"
+            | "color_mode"
+            | "hierarchy"
+            | "path_mode"
+            | "speckle_size"
+            | "color_precision"
+            | "gradient_step"
+            | "binary_threshold"
+            | "corner_threshold_degrees"
+            | "segment_length"
+            | "max_iterations"
+            | "splice_threshold_degrees"
+            | "path_precision"
     ) {
         return None;
     }
@@ -174,13 +168,12 @@ pub(super) fn set_field(
     let ModifierEffect::Vectorize(value) = &mut modifier.effect else {
         return Some(Err("modifier is no longer Vectorize".to_string()));
     };
-    Some(edit_field(value, field, text))
-}
-
-fn edit_field(value: &mut VectorizeModifier, field: &str, text: &str) -> Result<bool, String> {
     macro_rules! set_custom {
-        ($field:ident, $value:expr) => {{
-            let next = $value?;
+        ($field:ident, $next:expr) => {{
+            let next = match $next {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
             let changed = value.$field != next || value.preset != VectorizePreset::Custom;
             value.$field = next;
             value.preset = VectorizePreset::Custom;
@@ -188,61 +181,39 @@ fn edit_field(value: &mut VectorizeModifier, field: &str, text: &str) -> Result<
         }};
     }
     let changed = match field {
-        "effect/effect/preset" => {
-            let preset = enum_value(text)?;
-            if value.preset == preset {
-                false
-            } else {
-                if preset == VectorizePreset::Custom {
-                    value.preset = preset;
-                } else {
-                    *value = VectorizeModifier::from_preset(preset);
-                }
+        "preset" => match enum_value(text) {
+            Err(e) => return Some(Err(e)),
+            Ok(preset) if value.preset == preset => false,
+            Ok(VectorizePreset::Custom) => {
+                value.preset = VectorizePreset::Custom;
                 true
             }
-        }
-        "effect/effect/color_mode" => set_custom!(color_mode, enum_value(text)),
-        "effect/effect/hierarchy" => set_custom!(hierarchy, enum_value(text)),
-        "effect/effect/path_mode" => set_custom!(path_mode, enum_value(text)),
-        "effect/effect/speckle_size" => {
-            set_custom!(speckle_size, integer_value(text, 0, MAX_SPECKLE_SIZE))
-        }
-        "effect/effect/color_precision" => set_custom!(
-            color_precision,
-            integer_value(text, MIN_COLOR_PRECISION, MAX_COLOR_PRECISION)
-        ),
-        "effect/effect/gradient_step" => {
-            set_custom!(gradient_step, integer_value(text, 0, MAX_GRADIENT_STEP))
-        }
-        "effect/effect/binary_threshold" => set_custom!(
-            binary_threshold,
-            integer_value(text, 0, MAX_BINARY_THRESHOLD)
-        ),
-        "effect/effect/corner_threshold_degrees" => {
-            set_custom!(
-                corner_threshold_degrees,
-                integer_value(text, 0, MAX_ANGLE_DEGREES)
-            )
-        }
-        "effect/effect/segment_length" => set_custom!(
+            Ok(preset) => {
+                *value = VectorizeModifier::from_preset(preset);
+                true
+            }
+        },
+        "color_mode" => set_custom!(color_mode, enum_value(text)),
+        "hierarchy" => set_custom!(hierarchy, enum_value(text)),
+        "path_mode" => set_custom!(path_mode, enum_value(text)),
+        "speckle_size" => set_custom!(speckle_size, int_value(text, 0, MAX_SPECKLE_SIZE)),
+        "color_precision" => set_custom!(color_precision, int_value(text, MIN_COLOR_PRECISION, MAX_COLOR_PRECISION)),
+        "gradient_step" => set_custom!(gradient_step, int_value(text, 0, MAX_GRADIENT_STEP)),
+        "binary_threshold" => set_custom!(binary_threshold, int_value(text, 0, MAX_BINARY_THRESHOLD)),
+        "corner_threshold_degrees" => set_custom!(corner_threshold_degrees, int_value(text, 0, MAX_ANGLE_DEGREES)),
+        "segment_length" => set_custom!(
             segment_length,
-            decimal_value(text, MIN_SEGMENT_LENGTH, MAX_SEGMENT_LENGTH)
+            text.parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && (MIN_SEGMENT_LENGTH..=MAX_SEGMENT_LENGTH).contains(v))
+                .ok_or_else(|| format!("invalid Vectorize value: {text}"))
         ),
-        "effect/effect/max_iterations" => {
-            set_custom!(max_iterations, integer_value(text, 0, MAX_ITERATIONS))
-        }
-        "effect/effect/splice_threshold_degrees" => {
-            set_custom!(
-                splice_threshold_degrees,
-                integer_value(text, 0, MAX_ANGLE_DEGREES)
-            )
-        }
-        "effect/effect/path_precision" => {
-            set_custom!(path_precision, integer_value(text, 0, MAX_PATH_PRECISION))
-        }
-        _ => unreachable!("only Vectorize fields are routed here"),
+        "max_iterations" => set_custom!(max_iterations, int_value(text, 0, MAX_ITERATIONS)),
+        "splice_threshold_degrees" => set_custom!(splice_threshold_degrees, int_value(text, 0, MAX_ANGLE_DEGREES)),
+        "path_precision" => set_custom!(path_precision, int_value(text, 0, MAX_PATH_PRECISION)),
+        _ => unreachable!(),
     };
-    Ok(changed)
+    Some(Ok(changed))
 }
 
 fn enum_value<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
@@ -250,81 +221,9 @@ fn enum_value<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
         .map_err(|_| format!("invalid Vectorize option: {text}"))
 }
 
-fn integer_value(text: &str, minimum: u32, maximum: u32) -> Result<u32, String> {
+fn int_value(text: &str, min: u32, max: u32) -> Result<u32, String> {
     text.parse::<u32>()
         .ok()
-        .filter(|value| (minimum..=maximum).contains(value))
+        .filter(|v| (min..=max).contains(v))
         .ok_or_else(|| format!("invalid Vectorize value: {text}"))
-}
-
-fn decimal_value(text: &str, minimum: f32, maximum: f32) -> Result<f32, String> {
-    text.parse::<f32>()
-        .ok()
-        .filter(|value| value.is_finite() && (minimum..=maximum).contains(value))
-        .ok_or_else(|| format!("invalid Vectorize value: {text}"))
-}
-
-fn selector(
-    path: String,
-    label: &'static str,
-    value: String,
-    choices: &[(&str, &str)],
-    sensitive: bool,
-    commit: &'static str,
-) -> InspectorControl {
-    InspectorControl::new(ControlKind::Selector, path, label)
-        .value(value)
-        .choices(
-            choices.iter().map(|v| v.0.to_string()).collect(),
-            choices.iter().map(|v| v.1.to_string()).collect(),
-        )
-        .sensitive(sensitive)
-        .immediate_commit(commit)
-}
-fn integer(
-    path: String,
-    label: &'static str,
-    value: u32,
-    minimum: u32,
-    maximum: u32,
-    sensitive: bool,
-) -> InspectorControl {
-    InspectorControl::new(ControlKind::Number, path, label)
-        .value(value.to_string())
-        .number(NumberSpec {
-            minimum: f64::from(minimum),
-            maximum: f64::from(maximum),
-            drag_step: 1.0,
-            digits: 0,
-            unit: "",
-        })
-        .sensitive(sensitive)
-        .live_commit("edit-vectorize-value")
-}
-fn decimal(
-    path: String,
-    label: &'static str,
-    value: f32,
-    minimum: f32,
-    maximum: f32,
-    sensitive: bool,
-) -> InspectorControl {
-    InspectorControl::new(ControlKind::Number, path, label)
-        .value(value.to_string())
-        .number(NumberSpec {
-            minimum: f64::from(minimum),
-            maximum: f64::from(maximum),
-            drag_step: 0.1,
-            digits: 1,
-            unit: "",
-        })
-        .sensitive(sensitive)
-        .live_commit("edit-vectorize-value")
-}
-fn enum_text(value: impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .expect("vectorize enum must serialize")
-        .as_str()
-        .expect("vectorize enum must be text")
-        .to_string()
 }

@@ -187,11 +187,16 @@ async fn open_portal_stream_with_cursor(
         .last()
         .ok_or_else(|| PortalFailure::err("The portal returned an empty PipeWire stream list"))?;
     if streams.len() != 1 {
-        tracing::warn!(streams = streams.len(), "portal returned multiple streams; using the last");
+        tracing::warn!(
+            streams = streams.len(),
+            "portal returned multiple streams; using the last"
+        );
     }
     let target = PipeWireTarget {
         node_id: *node_id,
-        serial: properties.get("pipewire-serial").and_then(|v| v.get::<u64>()),
+        serial: properties
+            .get("pipewire-serial")
+            .and_then(|v| v.get::<u64>()),
     };
 
     let (result, fd_list) = until_cancelled(
@@ -210,14 +215,16 @@ async fn open_portal_stream_with_cursor(
     .await
     .ok_or_else(PortalFailure::cancelled)?
     .map_err(portal_error)?;
-    let (handle,) = result
-        .get::<(Handle,)>()
-        .ok_or_else(|| PortalFailure::err("The portal returned an invalid PipeWire file descriptor"))?;
+    let (handle,) = result.get::<(Handle,)>().ok_or_else(|| {
+        PortalFailure::err("The portal returned an invalid PipeWire file descriptor")
+    })?;
     let fd = fd_list
         .ok_or_else(|| PortalFailure::err("The portal returned no PipeWire file descriptor list"))?
         .get(handle.0)
         .map_err(portal_error)?;
-    let restore_token = start_results.get("restore_token").and_then(|v| v.get::<String>());
+    let restore_token = start_results
+        .get("restore_token")
+        .and_then(|v| v.get::<String>());
     Ok((fd, target, restore_token))
 }
 
@@ -275,7 +282,9 @@ async fn portal_request(
     {
         0 => Ok(response),
         1 => Err(PortalFailure::cancelled()),
-        _ => Err(PortalFailure::err(format!("The screen-cast portal rejected {method}"))),
+        _ => Err(PortalFailure::err(format!(
+            "The screen-cast portal rejected {method}"
+        ))),
     }
 }
 
@@ -308,7 +317,12 @@ fn variant_map(variant: &glib::Variant) -> Option<HashMap<String, glib::Variant>
     variant.is_type(glib::VariantTy::VARDICT).then(|| {
         variant
             .iter()
-            .map(|e| Some((e.child_value(0).get::<String>()?, e.child_value(1).get::<glib::Variant>()?)))
+            .map(|e| {
+                Some((
+                    e.child_value(0).get::<String>()?,
+                    e.child_value(1).get::<glib::Variant>()?,
+                ))
+            })
             .collect()
     })?
 }
@@ -319,13 +333,21 @@ fn streams_from_variant(
     variant.is_container().then(|| {
         variant
             .iter()
-            .map(|s| Some((s.child_value(0).get::<u32>()?, variant_map(&s.child_value(1))?)))
+            .map(|s| {
+                Some((
+                    s.child_value(0).get::<u32>()?,
+                    variant_map(&s.child_value(1))?,
+                ))
+            })
             .collect()
     })?
 }
 
 fn token(prefix: &str) -> String {
-    format!("shrimply_{prefix}_{}", PORTAL_TOKEN.fetch_add(1, Ordering::Relaxed))
+    format!(
+        "shrimply_{prefix}_{}",
+        PORTAL_TOKEN.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 fn portal_error(error: glib::Error) -> PortalFailure {
@@ -496,7 +518,10 @@ async fn run_live_portal(
     mut restore: Option<ScreenRestore>,
 ) {
     let restore_token = if let Some(previous) = &mut restore {
-        if until_cancelled(previous.closed.recv(), &cancelled).await.is_none() {
+        if until_cancelled(previous.closed.recv(), &cancelled)
+            .await
+            .is_none()
+        {
             return;
         }
         previous.token.take()
@@ -504,9 +529,13 @@ async fn run_live_portal(
         None
     };
     let state = Rc::new(RefCell::new(PortalState::default()));
-    let result =
-        open_portal_stream_with_cursor(state.clone(), &cancelled, config.show_cursor, restore_token)
-            .await;
+    let result = open_portal_stream_with_cursor(
+        state.clone(),
+        &cancelled,
+        config.show_cursor,
+        restore_token,
+    )
+    .await;
     drop(restore);
     match result {
         Ok((fd, target, restore_token)) => {
@@ -640,14 +669,15 @@ fn run_live_pipewire(
             err_loop.quit();
         })
         .param_changed(move |_, state, id, parameter| {
-            let Some(parameter) = parameter.filter(|_| id == spa::param::ParamType::Format.as_raw())
+            let Some(parameter) =
+                parameter.filter(|_| id == spa::param::ParamType::Format.as_raw())
             else {
                 return;
             };
             let mut st = state.borrow_mut();
             let result = (|| -> Result<(), String> {
-                let (mt, ms) = spa::param::format_utils::parse_format(parameter)
-                    .map_err(|e| e.to_string())?;
+                let (mt, ms) =
+                    spa::param::format_utils::parse_format(parameter).map_err(|e| e.to_string())?;
                 if mt != MediaType::Video || ms != MediaSubtype::Raw {
                     return Err("PipeWire negotiated a non-video stream".into());
                 }
@@ -687,8 +717,16 @@ fn run_live_pipewire(
     let format = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,
-        spa::pod::property!(spa::param::format::FormatProperties::MediaType, Id, MediaType::Video),
-        spa::pod::property!(spa::param::format::FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
+        spa::pod::property!(
+            spa::param::format::FormatProperties::MediaType,
+            Id,
+            MediaType::Video
+        ),
+        spa::pod::property!(
+            spa::param::format::FormatProperties::MediaSubtype,
+            Id,
+            MediaSubtype::Raw
+        ),
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoFormat,
             Choice,
@@ -749,7 +787,11 @@ fn process_live_frame(
         .datas_mut()
         .first_mut()
         .ok_or("PipeWire returned a video buffer without data")?;
-    if data.chunk().flags().contains(spa::buffer::ChunkFlags::CORRUPTED) || data.chunk().size() == 0
+    if data
+        .chunk()
+        .flags()
+        .contains(spa::buffer::ChunkFlags::CORRUPTED)
+        || data.chunk().size() == 0
     {
         return Ok(());
     }
@@ -766,8 +808,11 @@ fn process_live_frame(
         .checked_add(size)
         .filter(|&end| end <= bytes.len())
         .ok_or("PipeWire returned video data outside its mapped buffer")?;
-    state
-        .recorder
-        .push_frame(format, stride, Cow::Borrowed(&bytes[offset..end]), timestamp);
+    state.recorder.push_frame(
+        format,
+        stride,
+        Cow::Borrowed(&bytes[offset..end]),
+        timestamp,
+    );
     Ok(())
 }

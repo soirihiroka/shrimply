@@ -1,5 +1,6 @@
 use super::*;
 use crate::import_queue::timeline_drop_row;
+
 impl Scene {
     pub(crate) fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
         match point {
@@ -20,7 +21,7 @@ impl Scene {
     }
 
     pub(crate) fn external_drop_y(&self, point: Vec2) -> f64 {
-        f64::from(point.y).max(crate::metrics::RULER_HEIGHT) + self.view().scroll_y
+        pointer::content_y(self.view, f64::from(point.y))
     }
 
     pub fn take_error(&mut self) -> Option<String> {
@@ -31,7 +32,7 @@ impl Scene {
         if !self.drop_surface_target(point) {
             return false;
         }
-        let rows = items::track_rows(&self.project.borrow());
+        let rows = crate::rows::rows(&self.project.borrow());
         timeline_drop_row(&rows, self.external_drop_y(point)).is_ok()
     }
 
@@ -63,9 +64,9 @@ impl Scene {
         let project = self.project.borrow();
         let placement = self.external_placement(Some(point));
         let y = self.external_drop_y(point);
-        let rows = items::track_rows(&project);
+        let rows = crate::rows::rows(&project);
         let target = match timeline_drop_row(&rows, y) {
-            Ok(Some(row)) => items::NewItemTarget::AtY(crate::drawing::row_y(row)),
+            Ok(Some(row)) => items::NewItemTarget::AtY(crate::math::row_y(row)),
             Ok(None) => items::NewItemTarget::Automatic,
             Err(_) => {
                 self.import_preview = None;
@@ -89,18 +90,14 @@ impl Scene {
         });
         true
     }
-    #[cfg(target_arch = "wasm32")]
 
+    #[cfg(target_arch = "wasm32")]
     fn bin_info(&self, path: &str) -> Option<Arc<import::MediaInfo>> {
         let project = self.project.borrow();
-        let mut info = self
-            .media_info
-            .get(project.asset_files.get(path)?.path())?
-            .clone();
+        let mut info = self.media_info.get(project.asset_files.get(path)?.path())?.clone();
         if info.source.project_path() != Some(path) {
-            Arc::make_mut(&mut info).source = project.asset_files[path]
-                .clone()
-                .with_project_path(path.to_owned());
+            Arc::make_mut(&mut info).source =
+                project.asset_files[path].clone().with_project_path(path.to_owned());
         }
         Some(info)
     }
@@ -115,7 +112,6 @@ impl Scene {
             return false;
         };
         if self.project.borrow().text_files.get(&paths[0]).is_some() {
-            // Do not compile the script at pointer-move frequency.
             return self.set_import_preview(
                 point,
                 project::Asset::default(),
@@ -137,8 +133,8 @@ impl Scene {
             info.audio_streams,
         )
     }
-    #[cfg(target_arch = "wasm32")]
 
+    #[cfg(target_arch = "wasm32")]
     pub fn drop_bin_files(&mut self, payload: String, point: Vec2) -> Result<(), String> {
         self.clear_drop_preview();
         let (_, paths) = shrimply_editing_api::bin_drag::dragged_bin_files(&payload)
@@ -148,15 +144,10 @@ impl Scene {
             .iter()
             .map(|path| {
                 if project.text_files.get(path).is_some() {
-                    return import::inspect_project_ebi(
-                        &project,
-                        path,
-                        self.default_visual_duration,
-                    )
-                    .map(Arc::new);
+                    return import::inspect_project_ebi(&project, path, self.default_visual_duration)
+                        .map(Arc::new);
                 }
-                self.bin_info(path)
-                    .ok_or_else(|| format!("Missing project file {path}"))
+                self.bin_info(path).ok_or_else(|| format!("Missing project file {path}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.import_media(project, files, Some(point), None)

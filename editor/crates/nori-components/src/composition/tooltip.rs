@@ -61,8 +61,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         }
         let body = FontId::body();
         let width = available.x.min(50. * body.resolved_size() * 0.5);
-        let layout =
-            crate::canvas::cached_layout_font(text, body, Some(width), crate::canvas::TextFlow::Wrap);
+        let layout = crate::canvas::cached_layout_font(
+            text,
+            body,
+            Some(width),
+            crate::canvas::TextFlow::Wrap,
+        );
         let size = layout.size.min(available) + padding * 2.;
         let bounds = crate::math::tooltip_bounds(viewport, anchor, size);
         let (background, foreground, border) = self.theme.tooltip_colors();

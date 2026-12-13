@@ -28,7 +28,9 @@ thread_local! {
 
 impl TextureBake {
     pub fn capture<T>(attempt: impl FnOnce() -> T) -> (T, Option<Self>) {
-        PENDING.with_borrow_mut(|p| assert!(p.replace(None).is_none(), "nested Ebi texture bake capture"));
+        PENDING.with_borrow_mut(|p| {
+            assert!(p.replace(None).is_none(), "nested Ebi texture bake capture")
+        });
         let result = attempt();
         (result, PENDING.with_borrow_mut(Option::take).flatten())
     }
@@ -43,11 +45,18 @@ impl TextureBake {
         let pixels = match self.job {
             Job::Draw { content, work } => {
                 let gpu = draw_renderer.get_or_insert_with(|| {
-                    GpuRenderer::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm)
+                    GpuRenderer::new(
+                        device.clone(),
+                        queue.clone(),
+                        wgpu::TextureFormat::Rgba8Unorm,
+                    )
                 });
-                gpu.read_rgba(&record(&content, self.key.size, work)?).await?
+                gpu.read_rgba(&record(&content, self.key.size, work)?)
+                    .await?
             }
-            Job::Shader { wgsl, inputs } => renderer.shader_rgba(&wgsl, self.key.size, &inputs).await?,
+            Job::Shader { wgsl, inputs } => {
+                renderer.shader_rgba(&wgsl, self.key.size, &inputs).await?
+            }
         };
         let bytes = pixels.len();
         PIXELS.with_borrow_mut(|cache| cache.insert(self.key, Arc::new(pixels), bytes));
@@ -55,17 +64,41 @@ impl TextureBake {
     }
 }
 
-pub(super) fn rasterize(content: &Arc<Element>, size: [u32; 2], work: usize, proof: &str) -> Result<Vec<u8>, String> {
+pub(super) fn rasterize(
+    content: &Arc<Element>,
+    size: [u32; 2],
+    work: usize,
+    proof: &str,
+) -> Result<Vec<u8>, String> {
     request(
-        Key { proof: proof.to_owned(), size, epoch: ebi_data::font::system_font_epoch() },
-        || Job::Draw { content: content.clone(), work },
+        Key {
+            proof: proof.to_owned(),
+            size,
+            epoch: ebi_data::font::system_font_epoch(),
+        },
+        || Job::Draw {
+            content: content.clone(),
+            work,
+        },
     )
 }
 
-pub(super) fn bake_shader(wgsl: &str, size: [u32; 2], inputs: &[f32], proof: &str) -> Result<Vec<u8>, String> {
+pub(super) fn bake_shader(
+    wgsl: &str,
+    size: [u32; 2],
+    inputs: &[f32],
+    proof: &str,
+) -> Result<Vec<u8>, String> {
     request(
-        Key { proof: proof.to_owned(), size, epoch: None },
-        || Job::Shader { wgsl: wgsl.to_owned(), inputs: inputs.to_vec() },
+        Key {
+            proof: proof.to_owned(),
+            size,
+            epoch: None,
+        },
+        || Job::Shader {
+            wgsl: wgsl.to_owned(),
+            inputs: inputs.to_vec(),
+        },
     )
 }
 

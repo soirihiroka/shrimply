@@ -1,3 +1,5 @@
+import { clamp, el } from "../dom";
+
 const DEFAULT_DRAG_PIXELS = 3;
 const DRAG_THRESHOLD_PIXELS = 2;
 const MAX_DRAG_STEPS = 1_000_000;
@@ -20,10 +22,6 @@ export type NumberPickerControl = {
   setValue(text: string): void;
   isEditing(): boolean;
 };
-
-function clamp(value: number, min: number, max: number) {
-  return min <= max ? Math.min(max, Math.max(min, value)) : Math.min(min, Math.max(max, value));
-}
 
 export function decimalText(text: string) {
   text = text.replace(/^(-?)\./, (_, sign) => sign + "0.");
@@ -85,36 +83,31 @@ export function createNumberPicker(options: {
   let editStartNumeric: number | null = null;
   let lastPreviewSent: string | undefined;
 
-  const root = document.createElement("div");
-  root.className = "ebi-number-picker";
-
-  // Display mode (GTK Button with ew-resize cursor, right-aligned numeric value + dim suffix)
-  const display = document.createElement("button");
-  display.type = "button";
-  display.id = options.id;
-  display.className = "ebi-number-display";
-  display.title = "Click to type, drag horizontally to adjust";
-  display.setAttribute("role", "spinbutton");
-  display.setAttribute("aria-label", options.label);
-
-  const valueSpan = document.createElement("span");
-  valueSpan.className = "ebi-number-value";
-  const suffixSpan = document.createElement("span");
-  suffixSpan.className = "ebi-number-suffix";
-  display.append(valueSpan, suffixSpan);
-
-  // Entry mode (GTK Entry, shown on click-without-drag)
-  const entry = document.createElement("input");
-  entry.type = "text";
-  entry.inputMode = "decimal";
-  entry.className = "ebi-number-entry";
-  entry.spellcheck = false;
-  entry.autocomplete = "off";
-  entry.hidden = true;
-  entry.setAttribute("aria-label", options.label);
-  if (options.title) entry.title = options.title;
-
-  root.append(display, entry);
+  const valueSpan = el("span", "ebi-number-value");
+  const suffixSpan = el("span", "ebi-number-suffix");
+  const display = el(
+    "button",
+    "ebi-number-display",
+    {
+      type: "button",
+      id: options.id,
+      title: "Click to type, drag horizontally to adjust",
+      role: "spinbutton",
+      "aria-label": options.label,
+    },
+    valueSpan,
+    suffixSpan,
+  );
+  const entry = el("input", "ebi-number-entry", {
+    type: "text",
+    inputMode: "decimal",
+    spellcheck: false,
+    autocomplete: "off",
+    hidden: true,
+    "aria-label": options.label,
+    title: options.title,
+  });
+  const root = el("div", "ebi-number-picker", undefined, display, entry);
 
   function acceptNumeric(value: number): number {
     const clamped = clamp(Number.isFinite(value) ? value : 0, config.min, config.max);

@@ -1,4 +1,4 @@
-//! Typed settings documents and commands shared across preferences-core, settings-ffi, and Nori.
+//! Typed settings documents and commands shared across preferences-core and Nori.
 
 use std::{collections::HashMap, sync::mpsc};
 
@@ -28,28 +28,72 @@ pub enum TrustKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SettingsCommand {
-    SetBool { id: Id, value: bool },
-    SetChoice { id: Id, value: i64 },
-    SetNumber { id: Id, value: String },
-    SetText { id: Id, value: String },
-    SetColor { id: Id, color: Color<u8> },
-    ServerAdd { url: String },
-    ServerEdit { previous: String, url: String },
-    ServerRemove { url: String },
-    ServerSelect { url: String },
-    ServerCheck { url: String },
-    ServerDevice { url: String, device: String },
-    CategorySearch { query: String },
+    SetBool {
+        id: Id,
+        value: bool,
+    },
+    SetChoice {
+        id: Id,
+        value: i64,
+    },
+    SetNumber {
+        id: Id,
+        value: String,
+    },
+    SetText {
+        id: Id,
+        value: String,
+    },
+    SetColor {
+        id: Id,
+        color: Color<u8>,
+    },
+    ServerAdd {
+        url: String,
+    },
+    ServerEdit {
+        previous: String,
+        url: String,
+    },
+    ServerRemove {
+        url: String,
+    },
+    ServerSelect {
+        url: String,
+    },
+    ServerCheck {
+        url: String,
+    },
+    ServerDevice {
+        url: String,
+        device: String,
+    },
+    CategorySearch {
+        query: String,
+    },
     PreferencesClose,
     HttpCacheClear,
-    ServerConfig { kind: ServerKind, url: String },
+    ServerConfig {
+        kind: ServerKind,
+        url: String,
+    },
     ServerConfigClose,
-    ProjectServerCheck { url: String },
+    ProjectServerCheck {
+        url: String,
+    },
     ProjectServerDiscover,
-    ProjectServerRemove { url: String },
-    ProjectServerSignIn { previous: Option<String>, address: String, username: String, password: String },
-    FontSelectNative { family: FontFamily },
-    DesktopAccelerationDevice { device: String },
+    ProjectServerRemove {
+        url: String,
+    },
+    ProjectServerSignIn {
+        previous: Option<String>,
+        address: String,
+        username: String,
+        password: String,
+    },
+    FontSelectNative {
+        family: FontFamily,
+    },
     DesktopBlenderPick,
     DesktopBlenderCancel,
     DesktopBlenderClear,
@@ -58,27 +102,72 @@ pub enum SettingsCommand {
     DesktopCopilotInstall,
     DesktopCopilotLogin,
     DesktopCopilotLogout,
-    DesktopCopilotCancel { login: u64 },
-    DesktopCopilotBrowserOpened { login: u64, success: bool },
-    DesktopCopilotMessage { login: u64, id: Value, choice: Option<usize> },
-    DesktopCopilotSetInline { value: bool },
-    DesktopCodecInstall { codec: String },
+    DesktopCopilotCancel {
+        login: u64,
+    },
+    DesktopCopilotBrowserOpened {
+        login: u64,
+        success: bool,
+    },
+    DesktopCopilotMessage {
+        login: u64,
+        id: Value,
+        choice: Option<usize>,
+    },
+    DesktopCopilotSetInline {
+        value: bool,
+    },
+    DesktopCodecInstall {
+        codec: String,
+    },
     DesktopCodecCancel,
     DesktopCodecAccept,
-    DesktopCodecEnable { codec: String, value: bool },
-    TrustPick { kind: Option<TrustKind> },
-    TrustCancel { picker: String },
-    TrustAdd { picker: String, #[serde(default)] retry_on_error: bool },
-    TrustRemove { kind: TrustKind, path_bytes: Vec<u8> },
-    TrustInfo { kind: TrustKind, path_bytes: Vec<u8> },
-    TrustShow { kind: TrustKind, path_bytes: Vec<u8> },
+    DesktopCodecEnable {
+        codec: String,
+        value: bool,
+    },
+    TrustPick {
+        kind: Option<TrustKind>,
+    },
+    TrustCancel {
+        picker: String,
+    },
+    TrustAdd {
+        picker: String,
+        #[serde(default)]
+        retry_on_error: bool,
+    },
+    TrustRemove {
+        kind: TrustKind,
+        path_bytes: Vec<u8>,
+    },
+    TrustInfo {
+        kind: TrustKind,
+        path_bytes: Vec<u8>,
+    },
+    TrustShow {
+        kind: TrustKind,
+        path_bytes: Vec<u8>,
+    },
     DialogClose,
-    ShortcutSet { key: String, #[serde(default)] chord: Option<String> },
-    ShortcutClear { key: String },
-    ShortcutReset { key: String },
+    ShortcutSet {
+        key: String,
+        #[serde(default)]
+        chord: Option<String>,
+    },
+    ShortcutClear {
+        key: String,
+    },
+    ShortcutReset {
+        key: String,
+    },
     ShortcutResetAll,
-    CopyCode { code: String },
-    OpenBrowserLink { url: String },
+    CopyCode {
+        code: String,
+    },
+    OpenBrowserLink {
+        url: String,
+    },
 }
 
 impl SettingsCommand {
@@ -103,7 +192,10 @@ pub struct SettingsDocument {
 
 impl SettingsDocument {
     pub fn new(pages: impl IntoIterator<Item = SettingsPage>) -> Self {
-        Self { pages: pages.into_iter().collect(), ..Default::default() }
+        Self {
+            pages: pages.into_iter().collect(),
+            ..Default::default()
+        }
     }
 
     pub fn page_mut(&mut self, id: &str) -> Option<&mut SettingsPage> {
@@ -174,7 +266,11 @@ impl SettingsGroup {
     pub fn new(label: &str, rows: Vec<SettingsRow>) -> Self {
         Self {
             id: "",
-            label: if label.is_empty() { String::new() } else { text(label).into_owned() },
+            label: if label.is_empty() {
+                String::new()
+            } else {
+                text(label).into_owned()
+            },
             header_action: None,
             rows,
         }
@@ -255,7 +351,7 @@ pub struct ConfirmPrompt {
 #[derive(Clone, Debug)]
 pub enum FormTarget {
     Editor(FormSpec),
-    Shortcut(ShortcutPrompt),
+    Shortcut(Box<ShortcutPrompt>),
     Confirm(ConfirmPrompt),
 }
 
@@ -275,7 +371,12 @@ pub struct SettingsAction {
 
 impl SettingsAction {
     pub fn new(label: impl Into<String>, target: ActionTarget) -> Self {
-        Self { label: label.into(), icon: String::new(), enabled: true, target }
+        Self {
+            label: label.into(),
+            icon: String::new(),
+            enabled: true,
+            target,
+        }
     }
 
     pub fn command(label: impl Into<String>, command: SettingsCommand) -> Self {
@@ -301,13 +402,33 @@ impl SettingsAction {
 pub enum ControlKind {
     Text(String),
     Loading,
-    Toggle { selected: bool, command: SettingsCommand },
-    Choice { display: String, selected: Option<usize>, choices: Vec<SettingsAction> },
-    Number { id: Id, value: i64, range: IntegerRange },
-    Color { id: Id, color: Color<u8> },
-    Font { display: String, google: bool },
+    Toggle {
+        selected: bool,
+        command: SettingsCommand,
+    },
+    Choice {
+        display: String,
+        selected: Option<usize>,
+        choices: Vec<SettingsAction>,
+    },
+    Number {
+        id: Id,
+        value: i64,
+        range: IntegerRange,
+    },
+    Color {
+        id: Id,
+        color: Color<u8>,
+    },
+    Font {
+        display: String,
+        google: bool,
+    },
     Actions(Vec<SettingsAction>),
-    Shortcut { display: String, prompt: ShortcutPrompt },
+    Shortcut {
+        display: String,
+        prompt: Box<ShortcutPrompt>,
+    },
     List {
         kind: &'static str,
         radio: bool,
@@ -347,7 +468,11 @@ impl SettingsRow {
         Self::new(text(label), ControlKind::Loading)
     }
 
-    pub fn actions(label: impl Into<String>, subtitle: impl Into<String>, actions: Vec<SettingsAction>) -> Self {
+    pub fn actions(
+        label: impl Into<String>,
+        subtitle: impl Into<String>,
+        actions: Vec<SettingsAction>,
+    ) -> Self {
         Self::new(label, ControlKind::Actions(actions)).subtitle(subtitle)
     }
 
@@ -514,7 +639,12 @@ fn compute_server_editor(label: &str, endpoint: Option<&str>) -> SettingsAction 
             value: endpoint.unwrap_or_default().to_owned(),
             password: false,
         }],
-        confirm_label: text(if endpoint.is_some() { "Save" } else { "Add Server" }).into_owned(),
+        confirm_label: text(if endpoint.is_some() {
+            "Save"
+        } else {
+            "Add Server"
+        })
+        .into_owned(),
         cancel_label: text("Cancel").into_owned(),
         pending_label: None,
         probe_server: true,
@@ -557,7 +687,10 @@ fn preference(store: &SharedPreferences, id: Id) -> SettingsRow {
     let kind = match value(store, id) {
         StoredValue::Boolean(selected) => ControlKind::Toggle {
             selected,
-            command: SettingsCommand::SetBool { id, value: !selected },
+            command: SettingsCommand::SetBool {
+                id,
+                value: !selected,
+            },
         },
         StoredValue::Integer(current) if !presentation.choices.is_empty() => {
             let selected = usize::try_from(current).ok();
@@ -568,9 +701,21 @@ fn preference(store: &SharedPreferences, id: Id) -> SettingsRow {
                 .choices
                 .iter()
                 .enumerate()
-                .map(|(i, c)| SettingsAction::command(text(c), SettingsCommand::SetChoice { id, value: i as i64 }))
+                .map(|(i, c)| {
+                    SettingsAction::command(
+                        text(c),
+                        SettingsCommand::SetChoice {
+                            id,
+                            value: i as i64,
+                        },
+                    )
+                })
                 .collect();
-            ControlKind::Choice { display, selected, choices }
+            ControlKind::Choice {
+                display,
+                selected,
+                choices,
+            }
         }
         StoredValue::Integer(value) => ControlKind::Number {
             id,
@@ -581,7 +726,11 @@ fn preference(store: &SharedPreferences, id: Id) -> SettingsRow {
             label.clone(),
             FormTarget::Editor(FormSpec {
                 title: label.clone(),
-                fields: vec![FormField { label: String::new(), value: current, password: false }],
+                fields: vec![FormField {
+                    label: String::new(),
+                    value: current,
+                    password: false,
+                }],
                 confirm_label: text("Apply").into_owned(),
                 cancel_label: text("Cancel").into_owned(),
                 pending_label: None,
@@ -635,9 +784,11 @@ impl PreferencesUi {
                 self.request_server(endpoint, None);
             }
         }
-        SettingsDocument::new(
-            preference_pages(store, PreferencePage::ALL, Some(self.compute_servers(store))),
-        )
+        SettingsDocument::new(preference_pages(
+            store,
+            PreferencePage::ALL,
+            Some(self.compute_servers(store)),
+        ))
     }
 
     fn compute_servers(&self, store: &SharedPreferences) -> SettingsGroup {
@@ -651,7 +802,9 @@ impl PreferencesUi {
                 } else {
                     match self.servers.get(endpoint) {
                         Some(Ok(status)) => status.summary.clone(),
-                        Some(Err(_)) => text("Could not reach a Shrimply server at this URL").into_owned(),
+                        Some(Err(_)) => {
+                            text("Could not reach a Shrimply server at this URL").into_owned()
+                        }
                         None => String::new(),
                     }
                 };
@@ -660,11 +813,16 @@ impl PreferencesUi {
                     subtitle,
                     enabled: true,
                     selected: endpoint == &settings.compute_server_url,
-                    select: Some(SettingsCommand::ServerSelect { url: endpoint.clone() }),
+                    select: Some(SettingsCommand::ServerSelect {
+                        url: endpoint.clone(),
+                    }),
                     actions: vec![
                         SettingsAction::command(
                             text("Config"),
-                            SettingsCommand::ServerConfig { kind: ServerKind::Inference, url: endpoint.clone() },
+                            SettingsCommand::ServerConfig {
+                                kind: ServerKind::Inference,
+                                url: endpoint.clone(),
+                            },
                         ),
                         SettingsAction::command(
                             text("Delete Server"),
@@ -701,7 +859,10 @@ impl PreferencesUi {
     pub fn server_config(&self, url: &str) -> Vec<SettingsGroup> {
         let status = self.servers.get(url);
         let checking = self.requests.contains_key(url);
-        let mut connection = vec![server_url_row(url, compute_server_editor("Edit URL", Some(url)))];
+        let mut connection = vec![server_url_row(
+            url,
+            compute_server_editor("Edit URL", Some(url)),
+        )];
         if checking {
             connection.push(SettingsRow::loading("Connecting…"));
         } else if let Some(Err(error)) = status {
@@ -721,10 +882,15 @@ impl PreferencesUi {
                 let choices = server
                     .devices
                     .iter()
-                    .map(|d| SettingsAction::command(
-                        &d.label,
-                        SettingsCommand::ServerDevice { url: url.to_owned(), device: d.id.clone() },
-                    ))
+                    .map(|d| {
+                        SettingsAction::command(
+                            &d.label,
+                            SettingsCommand::ServerDevice {
+                                url: url.to_owned(),
+                                device: d.id.clone(),
+                            },
+                        )
+                    })
                     .collect();
                 let display = server
                     .selected_device
@@ -734,7 +900,11 @@ impl PreferencesUi {
                 compute.push(
                     SettingsRow::new(
                         text("Device"),
-                        ControlKind::Choice { display, selected: server.selected_device, choices },
+                        ControlKind::Choice {
+                            display,
+                            selected: server.selected_device,
+                            choices,
+                        },
                     )
                     .enabled(!checking),
                 );
@@ -748,16 +918,32 @@ impl PreferencesUi {
                 server_info_row("Workers", &server.workers),
             ]);
             sections.push(SettingsGroup::new("Compute", compute));
-            sections.push(SettingsGroup::new("Features", vec![server_info_row("Available", &server.features)]));
+            sections.push(SettingsGroup::new(
+                "Features",
+                vec![server_info_row("Available", &server.features)],
+            ));
         }
-        sections.insert(0, server_connection(connection, !checking, SettingsCommand::ServerCheck { url: url.to_owned() }));
+        sections.insert(
+            0,
+            server_connection(
+                connection,
+                !checking,
+                SettingsCommand::ServerCheck {
+                    url: url.to_owned(),
+                },
+            ),
+        );
         sections
     }
 
     fn request_server(&mut self, url: String, device: Option<String>) {
-        self.next_request = self.next_request.checked_add(1).expect("Preference server request overflow");
+        self.next_request = self
+            .next_request
+            .checked_add(1)
+            .expect("Preference server request overflow");
         let request = self.next_request;
-        self.requests.insert(url.clone(), (request, device.is_some()));
+        self.requests
+            .insert(url.clone(), (request, device.is_some()));
         self.device_errors.remove(&url);
         let sender = self.sender.clone();
         let done = move |url, status: Result<ServerStatus, String>| {
@@ -820,7 +1006,9 @@ impl PreferencesUi {
                 require_available(*id)?;
                 set_value(store, *id, StoredValue::Color(*color)).map_err(str::to_owned)?;
             }
-            SettingsCommand::ServerAdd { url } => add_compute_server(store, url).map_err(str::to_owned)?,
+            SettingsCommand::ServerAdd { url } => {
+                add_compute_server(store, url).map_err(str::to_owned)?
+            }
             SettingsCommand::ServerEdit { previous, url } => {
                 let updated = edit_compute_server(store, previous, url).map_err(str::to_owned)?;
                 self.servers.remove(previous);
@@ -853,9 +1041,11 @@ impl PreferencesUi {
                 if self.requests.contains_key(url) {
                     return Err("Server request is already running".into());
                 }
-                let available = self.servers.get(url).and_then(|r| r.as_ref().ok()).is_some_and(|s| {
-                    s.devices.iter().any(|item| item.id == *device)
-                });
+                let available = self
+                    .servers
+                    .get(url)
+                    .and_then(|r| r.as_ref().ok())
+                    .is_some_and(|s| s.devices.iter().any(|item| item.id == *device));
                 if !available {
                     return Err("Compute device is no longer available".into());
                 }
@@ -868,11 +1058,19 @@ impl PreferencesUi {
 }
 
 fn require_available(id: Id) -> Result<(), String> {
-    if id.presentation().available { Ok(()) } else { Err("Preference is unavailable".into()) }
+    if id.presentation().available {
+        Ok(())
+    } else {
+        Err("Preference is unavailable".into())
+    }
 }
 
 fn require_server(store: &SharedPreferences, url: &str) -> Result<(), String> {
-    if snapshot(store).compute_server_urls.iter().any(|item| item == url) {
+    if snapshot(store)
+        .compute_server_urls
+        .iter()
+        .any(|item| item == url)
+    {
         Ok(())
     } else {
         Err("Server selection is no longer available".into())
@@ -894,24 +1092,39 @@ fn preference_pages<const N: usize>(
     for id in Id::ALL {
         let p = id.presentation();
         if p.in_settings && pages.iter().any(|page| page.id() == p.category.id()) {
-            groups.entry((p.category.id(), p.group)).or_default().push(preference(store, id));
+            groups
+                .entry((p.category.id(), p.group))
+                .or_default()
+                .push(preference(store, id));
         }
     }
     #[cfg(target_os = "android")]
     groups.extend([
-        ((PreferencePage::Integrations.id(), "Command Line"), vec![unavailable("CLI", Vec::new())]),
-        ((PreferencePage::Performance.id(), "Acceleration Device"), vec![server_info_row("Acceleration Device", "Vulkan")]),
+        (
+            (PreferencePage::Integrations.id(), "Command Line"),
+            vec![unavailable("CLI", Vec::new())],
+        ),
+        (
+            (PreferencePage::Performance.id(), "Acceleration Device"),
+            vec![server_info_row("Acceleration Device", "Vulkan")],
+        ),
     ]);
     let mut groups: HashMap<_, _> = groups
         .into_iter()
         .map(|((cat, label), rows)| ((cat, label), SettingsGroup::new(label, rows)))
         .collect();
     if let Some(server_group) = servers {
-        groups.insert((PreferencePage::Servers.id(), "Inference Servers"), server_group);
+        groups.insert(
+            (PreferencePage::Servers.id(), "Inference Servers"),
+            server_group,
+        );
     }
     pages.map(|page| {
-        let page_groups = page.groups().iter().filter_map(|label| groups.remove(&(page.id(), *label))).collect();
+        let page_groups = page
+            .groups()
+            .iter()
+            .filter_map(|label| groups.remove(&(page.id(), *label)))
+            .collect();
         SettingsPage::for_preference(page, page_groups)
     })
 }
-

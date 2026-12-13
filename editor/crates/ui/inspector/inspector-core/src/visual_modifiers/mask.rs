@@ -1,9 +1,5 @@
 use shrimply_project_document::project::{ItemAddress, Project};
-use shrimply_property_model::timeline_value::TimelineValue;
-use shrimply_visual_modifiers::{
-    ModifierEffect, RasterModifierEffect,
-    mask::{MaskMode, MaskModifier},
-};
+use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect, mask::MaskModifier};
 
 use crate::{
     ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
@@ -26,8 +22,7 @@ pub(super) fn presentation(
         InspectorControl::new(ControlKind::Action, format!("{base}/item_id"), "Source")
             .value(source_label(project, Some(address), value.item_id))
             .tooltip("Drag onto a visual clip in the timeline")
-            .drag_payload(modifier_id.to_string())
-            .action_icon("edit-clear-symbolic", "Clear mask source");
+            .drag_payload(modifier_id.to_string());
     if value.item_id.is_some() {
         source = source.action(InspectorControlAction::ClearMaskSource { modifier_id });
     }
@@ -41,7 +36,7 @@ pub(super) fn presentation(
         )
         .live_commit(MODE_COMMIT),
     );
-    section.add(super::modifier_boolean_control(
+    section.add(crate::present::toggle(
         format!("{base}/invert"),
         "Invert",
         value.invert,

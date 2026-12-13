@@ -1,41 +1,11 @@
 import logging
 from collections.abc import Callable
-from multiprocessing.connection import Connection
 
-from api import gpu, resource
+from api import resource
 from api.sam2 import resources as sam2_resources
-from api.sam2.protocol import (
-    ErrorEvent,
-    MaskEvent,
-    ModelId,
-    ProgressEvent,
-    ResultEvent,
-    WorkerEvent,
-    decode_event,
-)
+from api.sam2.protocol import ModelId, ProgressEvent, WorkerEvent, decode_event
 
 logger = logging.getLogger("shrimply.sam2")
-
-
-def run_worker(connection: Connection, model_id: ModelId, device: str) -> None:
-    from api.sam2.worker import run
-
-    run(connection, model_id, device)
-
-
-def start_worker(
-    key: resource.WorkerKey, profile: resource.ResourceProfile, model_id: ModelId
-) -> resource.ManagedProcessWorker:
-    worker = resource.ManagedProcessWorker.spawn(
-        key,
-        profile,
-        run_worker,
-        (model_id, gpu.device),
-        name=f"sam2:{model_id}",
-        label="SAM2",
-    )
-    logger.info("Started SAM2 worker pid=%s model=%s", worker.pid, model_id)
-    return worker
 
 
 def analyze(
@@ -44,65 +14,19 @@ def analyze(
     path: str,
     send_event: Callable[[WorkerEvent | resource.QueuedEvent], None],
 ) -> None:
-    key = resource.WorkerKey("sam2", model_id)
-    profile = sam2_resources.profile(model_id)
-
-    def attempt(
-        lease: resource.WorkerLease,
-        worker: resource.ManagedProcessWorker,
-        can_retry_oom: bool,
-    ) -> bool:
-        loading = worker.state == "loading"
-        lease.set_state("loading" if loading else "running")
-        send_event(
-            ProgressEvent(
-                message=(
-                    f"Loading {model_id}..."
-                    if loading
-                    else "Analyzing with loaded SAM2 model..."
-                ),
-                completed_frames=0,
-                total_frames=1,
-            )
-        )
-        worker.send_bytes(path.encode())
-        while True:
-            event = worker.receive(
-                job,
-                decode_event,
-                exit_error=lambda: EOFError("SAM2 worker exited without a result"),
-            )
-            match event:
-                case ProgressEvent():
-                    lease.set_state(
-                        "loading"
-                        if event.message.startswith("Loading ")
-                        else "running"
-                    )
-                    send_event(event)
-                case MaskEvent():
-                    lease.set_state("running")
-                    send_event(event)
-                case ResultEvent():
-                    lease.complete()
-                    send_event(event)
-                    return False
-                case ErrorEvent():
-                    if can_retry_oom and gpu.is_out_of_memory(event.message):
-                        return True
-                    send_event(event)
-                    return False
-
-    resource.run_managed_job(
+    resource.run_archive_worker_job(
         job,
-        key,
-        profile,
-        lambda: start_worker(key, profile, model_id),
-        send_event,
-        attempt,
-        retry_progress=lambda: ProgressEvent(
-            message="Retrying after freeing GPU memory...",
-            completed_frames=0,
-            total_frames=1,
+        resource.WorkerKey("sam2", model_id),
+        sam2_resources.profile(model_id),
+        "api.sam2.worker",
+        model_id,
+        path,
+        name=f"sam2:{model_id}",
+        label="SAM2",
+        decode=decode_event,
+        make_progress=lambda msg: ProgressEvent(
+            message=msg, completed_frames=0, total_frames=1
         ),
+        send_event=send_event,
+        job_logger=logger,
     )

@@ -144,38 +144,38 @@ impl FontId {
         style
     }
 
-    fn resolved_from(self, base: &TextStyle) -> (f32, FontWeight, FontStyle) {
-        (
-            self.size.unwrap_or_else(|| sp(base.size)).max(1.),
-            self.weight.unwrap_or(base.weight),
-            self.style.unwrap_or(base.style),
-        )
+    fn with_resolved<R>(
+        self,
+        f: impl FnOnce(&TextStyle, f32, FontWeight, FontStyle) -> R,
+    ) -> R {
+        TYPOGRAPHY.with_borrow(|typography| {
+            let base = typography.resolve(self.role);
+            let size = self.size.unwrap_or_else(|| sp(base.size)).max(1.);
+            f(
+                base,
+                size,
+                self.weight.unwrap_or(base.weight),
+                self.style.unwrap_or(base.style),
+            )
+        })
     }
 
     pub(crate) fn resolved_size(self) -> f32 {
-        TYPOGRAPHY
-            .with_borrow(|t| self.size.unwrap_or_else(|| sp(t.resolve(self.role).size)))
-            .max(1.)
+        self.with_resolved(|_, size, _, _| size)
     }
 
     pub(crate) fn resolve(self) -> TextStyle {
-        TYPOGRAPHY.with_borrow(|typography| {
-            let base = typography.resolve(self.role);
-            let (size, weight, style) = self.resolved_from(base);
-            TextStyle {
-                families: base.families.clone(),
-                size,
-                weight,
-                style,
-                tracking: base.tracking,
-            }
+        self.with_resolved(|base, size, weight, style| TextStyle {
+            families: base.families.clone(),
+            size,
+            weight,
+            style,
+            tracking: base.tracking,
         })
     }
 
     pub(crate) fn sync_style(self, target: &mut TextStyle) {
-        TYPOGRAPHY.with_borrow(|typography| {
-            let base = typography.resolve(self.role);
-            let (size, weight, style) = self.resolved_from(base);
+        self.with_resolved(|base, size, weight, style| {
             if target.size != size
                 || target.weight != weight
                 || target.style != style
@@ -257,10 +257,11 @@ type TextKey = (
 );
 type TextCache = LruCache<TextKey, Rc<CachedText>>;
 thread_local! {
-    static TEXT: RefCell<(Option<ika_fonts::FontEpoch>, TextCache, String)> = RefCell::new((
+    static TEXT: RefCell<(Option<ika_fonts::FontEpoch>, TextCache, String, Option<Arc<str>>)> = RefCell::new((
         None,
         LruCache::builder().max_size(512).build().expect("valid Nori text cache"),
         String::new(),
+        None,
     ));
 }
 
@@ -274,7 +275,7 @@ pub struct PreparedText {
 impl PreparedText {
     pub(crate) fn collect(draw: impl FnOnce()) -> Self {
         draw();
-        TEXT.with_borrow_mut(|(epoch, cache, _)| {
+        TEXT.with_borrow_mut(|(epoch, cache, _, _)| {
             let entries = cache
                 .key_order()
                 .into_iter()
@@ -294,7 +295,7 @@ impl PreparedText {
         if self.epoch != Some(portable::epoch()) {
             return;
         }
-        TEXT.with_borrow_mut(|(epoch, cache, _)| {
+        TEXT.with_borrow_mut(|(epoch, cache, _, _)| {
             if *epoch != self.epoch {
                 cache.cache_clear();
                 *epoch = self.epoch;
@@ -436,16 +437,13 @@ pub(crate) fn cached_layout_font(
     width: Option<f32>,
     flow: TextFlow,
 ) -> Rc<CachedText> {
-    TYPOGRAPHY.with_borrow(|typography| {
-        let base = typography.resolve(font.role);
-        let (size, weight, style) = font.resolved_from(base);
-        let tracking = base.tracking;
+    font.with_resolved(|base, size, weight, style| {
         cached_layout_parts(
             text,
             size,
             weight,
             style,
-            tracking,
+            base.tracking,
             base.families.native_names(),
             width,
             flow,
@@ -454,19 +452,26 @@ pub(crate) fn cached_layout_font(
                 size,
                 weight,
                 style,
-                tracking,
+                tracking: base.tracking,
             },
         )
     })
 }
 
-pub(crate) fn ellipsized_layout_font(text: &str, font: FontId, width: f32) -> Rc<CachedText> {
-    let natural = text_layout(text, font, None);
+fn ellipsize_with(
+    width: f32,
+    mut shape: impl FnMut(Option<f32>) -> Rc<CachedText>,
+) -> Rc<CachedText> {
+    let natural = shape(None);
     if natural.size.x <= width + 1. / 64. {
         natural
     } else {
-        text_layout(text, font, Some(width))
+        shape(Some(width))
     }
+}
+
+pub(crate) fn ellipsized_layout_font(text: &str, font: FontId, width: f32) -> Rc<CachedText> {
+    ellipsize_with(width, |w| text_layout(text, font, w))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -483,15 +488,21 @@ fn cached_layout_parts(
 ) -> Rc<CachedText> {
     let epoch = Some(portable::epoch());
     let width = width.map(f32::floor);
-    TEXT.with_borrow_mut(|(cached_epoch, cache, scratch)| {
+    TEXT.with_borrow_mut(|(cached_epoch, cache, scratch, scratch_names)| {
         if *cached_epoch != epoch {
             cache.cache_clear();
             *cached_epoch = epoch;
         }
-        // The LRU owns keys on misses. On hits reuse one per-thread buffer
-        // across measurement, painting, selection and cursor movement.
         scratch.clear();
         scratch.push_str(text);
+        let names = if scratch_names
+            .as_ref()
+            .is_some_and(|cached| Arc::ptr_eq(cached, native_names))
+        {
+            scratch_names.take().unwrap()
+        } else {
+            Arc::clone(native_names)
+        };
         let key = (
             std::mem::take(scratch),
             size.to_bits(),
@@ -500,10 +511,11 @@ fn cached_layout_parts(
             tracking.to_bits(),
             width.map(f32::to_bits),
             flow,
-            Arc::clone(native_names),
+            names,
         );
         if let Some(layout) = cache.cache_get(&key) {
             *scratch = key.0;
+            *scratch_names = Some(key.7);
             return layout.clone();
         }
         let resolved = make_style();
@@ -622,11 +634,7 @@ impl<'a> TimelinePainter<'a> {
 
     /// Fully rounded controls keep circular ends regardless of the theme.
     pub fn corners(&self, rect: Rect, radius: f32) -> Corners {
-        if self.continuous {
-            Corners::smooth(radius, rect.size().min_element())
-        } else {
-            Corners::Round(radius)
-        }
+        corners(radius, rect.size().min_element(), self.continuous)
     }
 
     pub fn on_text_background(&self, background: Color) -> Self {
@@ -740,20 +748,36 @@ impl<'a> TimelinePainter<'a> {
         );
     }
 
-    pub fn centered_text_ellipsized(&self, bounds: Rect, text: &str, font: FontId, color: Color) {
+    fn draw_ellipsized_core(
+        &self,
+        bounds: Rect,
+        text: &str,
+        color: Color,
+        centered: bool,
+        clip: Option<Rect>,
+        shape: impl FnMut(Option<f32>) -> Rc<CachedText>,
+    ) -> f32 {
         if text.is_empty() || bounds.width() <= 0.0 || color.is_transparent() {
-            return;
+            return 0.0;
         }
-        let layout = ellipsized_layout_font(text, font, bounds.width());
-        let width = layout.size.x.ceil().min(bounds.width());
-        self.draw_text(
-            vec2(
-                bounds.center().x - width * 0.5,
-                bounds.center().y - layout.size.y * 0.5,
-            ),
-            &layout,
-            color,
-        );
+        let layout = ellipsize_with(bounds.width(), shape);
+        let x = if centered {
+            bounds.center().x - layout.size.x.ceil().min(bounds.width()) * 0.5
+        } else {
+            bounds.min.x
+        };
+        let origin = vec2(x, bounds.center().y - layout.size.y * 0.5);
+        match clip {
+            Some(clip) => self.draw_text_in(clip, origin, &layout, color),
+            None => self.draw_text(origin, &layout, color),
+        }
+        layout.size.x
+    }
+
+    pub fn centered_text_ellipsized(&self, bounds: Rect, text: &str, font: FontId, color: Color) {
+        self.draw_ellipsized_core(bounds, text, color, true, None, |w| {
+            text_layout(text, font, w)
+        });
     }
 
     pub(crate) fn draw_ellipsized(
@@ -763,16 +787,9 @@ impl<'a> TimelinePainter<'a> {
         font: FontId,
         color: Color,
     ) -> f32 {
-        if text.is_empty() || bounds.width() <= 0.0 || color.is_transparent() {
-            return 0.0;
-        }
-        let layout = ellipsized_layout_font(text, font, bounds.width());
-        self.draw_text(
-            vec2(bounds.min.x, bounds.center().y - layout.size.y * 0.5),
-            &layout,
-            color,
-        );
-        layout.size.x
+        self.draw_ellipsized_core(bounds, text, color, false, None, |w| {
+            text_layout(text, font, w)
+        })
     }
 
     pub(crate) fn draw_centered_ellipsized_clipped(
@@ -783,20 +800,9 @@ impl<'a> TimelinePainter<'a> {
         font: FontId,
         color: Color,
     ) {
-        if text.is_empty() || bounds.width() <= 0.0 || color.is_transparent() {
-            return;
-        }
-        let layout = ellipsized_layout_font(text, font, bounds.width());
-        let width = layout.size.x.ceil().min(bounds.width());
-        let origin = vec2(
-            bounds.center().x - width * 0.5,
-            bounds.center().y - layout.size.y * 0.5,
-        );
-        if layout.size.y > clip.height() {
-            self.with_clip_rect(clip).draw_text(origin, &layout, color);
-        } else {
-            self.draw_text(origin, &layout, color);
-        }
+        self.draw_ellipsized_core(bounds, text, color, true, Some(clip), |w| {
+            text_layout(text, font, w)
+        });
     }
 
     pub fn text(
@@ -830,20 +836,18 @@ impl<'a> TimelinePainter<'a> {
         color: Color,
     ) {
         let text = text.as_ref();
-        if text.is_empty() || bounds.width() <= 0.0 || color.is_transparent() {
-            return;
-        }
         let style = font.into();
-        let natural = text_layout_with_style(text, &style, None, false);
-        // Compare logical advances before quantizing the cache key. Subtracting a
-        // measured run from a right edge can lose a fraction of a pixel.
-        let layout = if natural.size.x <= bounds.width() + 1. / 64. {
-            natural
+        self.draw_ellipsized_core(bounds, text, color, false, None, |w| {
+            text_layout_with_style(text, &style, w, false)
+        });
+    }
+
+    pub(crate) fn draw_text_in(&self, clip: Rect, origin: Vec2, layout: &CachedText, color: Color) {
+        if layout.size.x > clip.width() || layout.size.y > clip.height() {
+            self.with_clip_rect(clip).draw_text(origin, layout, color);
         } else {
-            text_layout_with_style(text, &style, Some(bounds.width()), false)
-        };
-        let origin = vec2(bounds.min.x, bounds.center().y - layout.size.y * 0.5);
-        self.draw_text(origin, &layout, color);
+            self.draw_text(origin, layout, color);
+        }
     }
 
     pub(crate) fn draw_text(&self, origin: Vec2, layout: &CachedText, color: Color) {
@@ -990,16 +994,6 @@ impl<'a> TimelinePainter<'a> {
         }
     }
 
-    pub fn layout_no_wrap(&self, text: &str, font: FontId, _color: Color) -> TimelineTextLayout {
-        TimelineTextLayout {
-            size: if text.is_empty() {
-                Vec2::ZERO
-            } else {
-                text_layout(text, font, None).size
-            },
-        }
-    }
-
     pub fn path_filled(&self, path: &Path, fill: Color) {
         if !fill.is_transparent() {
             self.canvas.fill(path, fill, FillRule::NonZero);
@@ -1035,13 +1029,11 @@ impl Drop for TimelinePainter<'_> {
     }
 }
 
-pub struct TimelineTextLayout {
-    size: Vec2,
-}
-
-impl TimelineTextLayout {
-    pub fn size(&self) -> Vec2 {
-        self.size
+pub(crate) fn corners(radius: f32, short: f32, continuous: bool) -> Corners {
+    if continuous {
+        Corners::smooth(radius, short)
+    } else {
+        Corners::Round(radius)
     }
 }
 

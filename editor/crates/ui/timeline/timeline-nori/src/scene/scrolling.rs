@@ -9,15 +9,10 @@ impl Scene {
     pub(super) fn scrollbars_for(&self, viewport: TrackViewport) -> (Scrollbar, Option<Scrollbar>) {
         viewport.scrollbars(
             self.view,
-            self.theme
-                .as_ref()
-                .map(Theme::scrollbar_layout)
-                .unwrap_or_default(),
+            self.theme.as_ref().map(Theme::scrollbar_layout).unwrap_or_default(),
         )
     }
 
-    /// Local ranges from the current track layout. Horizontal values are
-    /// measured in seconds, vertical values in logical pixels.
     pub fn scrollbars(&self) -> impl Iterator<Item = Scrollbar> + use<> {
         let viewport = self.viewport_for(
             player_state::snapshot(&self.player),
@@ -36,10 +31,7 @@ impl Scene {
             return;
         };
         let (slider, offset) = match axis {
-            Axis::Horizontal => (
-                &mut self.horizontal_scrollbar,
-                &mut self.view.scroll_seconds,
-            ),
+            Axis::Horizontal => (&mut self.horizontal_scrollbar, &mut self.view.scroll_seconds),
             Axis::Vertical => (&mut self.vertical_scrollbar, &mut self.view.scroll_y),
         };
         slider.cancel_scroll();
@@ -64,10 +56,8 @@ impl Scene {
     }
 
     pub(super) fn track_viewport(&self) -> TrackViewport {
-        let virtual_tracks = drawing::active_virtual_tracks(
-            self.dragged_group.as_ref(),
-            self.import_preview.as_ref(),
-        );
+        let virtual_tracks =
+            drawing::active_virtual_tracks(self.dragged_group.as_ref(), self.import_preview.as_ref());
         self.viewport_for(
             player_state::snapshot(&self.player),
             timeline_track_content_height(&self.project.borrow(), &virtual_tracks),
@@ -90,30 +80,6 @@ impl Scene {
                 .max(Time::from_seconds(1))
                 .as_secs_f64(),
         }
-    }
-
-    pub fn begin_pan(&mut self, point: Vec2) -> bool {
-        if !self.can_pan_at(point) {
-            return false;
-        }
-        self.pointer_cancelled();
-        self.event(Event::Press {
-            point,
-            button: PointerButton::Middle,
-            double: false,
-            modifiers: self.modifiers,
-        });
-        self.update_input();
-        self.pointer_state().capture_requested
-    }
-
-    pub fn end_pan(&mut self, point: Vec2) {
-        self.event(Event::Release {
-            point,
-            button: PointerButton::Middle,
-            modifiers: self.modifiers,
-        });
-        self.update_input();
     }
 
     pub(super) fn save_zoom(&self) {

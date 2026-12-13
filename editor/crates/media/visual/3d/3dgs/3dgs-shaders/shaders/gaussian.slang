@@ -69,7 +69,7 @@ static const float SH_C3[7] = {
 [[vk::binding(8, 0)]] RWStructuredBuffer<uint> scratch_indices;
 [[vk::binding(9, 0)]] RWStructuredBuffer<uint> sort_group_offsets;
 [[vk::binding(10, 0)]] RWStructuredBuffer<uint> draw_indirect;
-[[vk::push_constant]] ConstantBuffer<SortConstants> sort_constants;
+[[vk::binding(11, 0)]] ConstantBuffer<SortConstants> sort_constants;
 
 uint read_sort_key(uint index)
 {

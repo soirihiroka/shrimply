@@ -21,13 +21,16 @@ pub fn document(items: &[&CaptionItem], webvtt: bool) -> Result<String, String> 
     let mut output = String::new();
     if webvtt {
         output.push_str("WEBVTT\n\nSTYLE\n::cue(.timed:future) { visibility: hidden; }\n");
-        for (index, item) in items.iter().enumerate().filter(|(_, item)| item.styling_enabled) {
-            let (c, b) = (item.text_color, item.background_color);
+        for (index, item) in items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.styling_enabled)
+        {
             writeln!(
                 output,
-                "::cue(.cue{index}) {{ color: rgba({}, {}, {}, {}); background-color: rgba({}, {}, {}, {}); font-family: \"{}\"; font-size: {}%;{}{} }}",
-                c.r, c.g, c.b, math::opacity(c.a),
-                b.r, b.g, b.b, math::opacity(b.a),
+                "::cue(.cue{index}) {{ color: {}; background-color: {}; font-family: \"{}\"; font-size: {}%;{}{} }}",
+                css_rgba(item.text_color),
+                css_rgba(item.background_color),
                 font_name(item.font),
                 item.font_scale.max(1),
                 if item.font == CaptionFont::SmallCapitals { " font-variant: small-caps;" } else { "" },
@@ -46,7 +49,11 @@ pub fn document(items: &[&CaptionItem], webvtt: bool) -> Result<String, String> 
             index + 1,
             math::timestamp(start, MILLIS_PER_SECOND, separator),
             math::timestamp(end, MILLIS_PER_SECOND, separator),
-            if webvtt { settings(item) } else { String::new() },
+            if webvtt {
+                settings(item)
+            } else {
+                String::new()
+            },
         )
         .unwrap();
         let mut payload = String::new();
@@ -99,7 +106,16 @@ pub fn document(items: &[&CaptionItem], webvtt: bool) -> Result<String, String> 
         // Empty physical lines terminate cues in both formats. A zero-width space
         // preserves an intentional blank display line without ending the cue.
         for line in payload.split('\n') {
-            writeln!(output, "{}", if line.trim().is_empty() { "\u{200b}" } else { line }).unwrap();
+            writeln!(
+                output,
+                "{}",
+                if line.trim().is_empty() {
+                    "\u{200b}"
+                } else {
+                    line
+                }
+            )
+            .unwrap();
         }
         output.push('\n');
     }
@@ -107,11 +123,11 @@ pub fn document(items: &[&CaptionItem], webvtt: bool) -> Result<String, String> 
 }
 
 pub fn escape(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    quick_xml::escape::partial_escape(crate::normalize_newlines(text)).into_owned()
+}
+
+fn css_rgba(c: shrimply_project_document::project::Color<u8>) -> String {
+    format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, math::opacity(c.a))
 }
 
 fn settings(item: &CaptionItem) -> String {
@@ -150,8 +166,12 @@ fn settings(item: &CaptionItem) -> String {
         (a, anc, la)
     };
     let (direction, line, position) = match item.writing_direction {
-        CaptionWritingDirection::VerticalRightToLeft => (" vertical:rl", item.position_x, item.position_y),
-        CaptionWritingDirection::VerticalLeftToRight => (" vertical:lr", item.position_x, item.position_y),
+        CaptionWritingDirection::VerticalRightToLeft => {
+            (" vertical:rl", item.position_x, item.position_y)
+        }
+        CaptionWritingDirection::VerticalLeftToRight => {
+            (" vertical:lr", item.position_x, item.position_y)
+        }
         _ => ("", item.position_y, item.position_x),
     };
     format!(
@@ -169,6 +189,5 @@ fn edge_css(item: &CaptionItem) -> String {
         CaptionEdgeStyle::Glow => "0 0 2px",
         CaptionEdgeStyle::SoftShadow => "1px 1px 2px",
     };
-    let c = item.edge_color;
-    format!(" text-shadow: {offset} rgba({}, {}, {}, {});", c.r, c.g, c.b, math::opacity(c.a))
+    format!(" text-shadow: {offset} {};", css_rgba(item.edge_color))
 }

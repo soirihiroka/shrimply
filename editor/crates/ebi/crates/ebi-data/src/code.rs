@@ -129,28 +129,77 @@ pub fn grammar(language: Language) -> Result<Option<GrammarRef>, String> {
 fn build_grammar(language: Language) -> Result<Option<Grammar>, String> {
     macro_rules! spec {
         ($crate_name:ident, $query:ident, $folds:expr) => {
-            ($crate_name::LANGUAGE.into(), String::from($crate_name::$query), $folds)
+            (
+                $crate_name::LANGUAGE.into(),
+                String::from($crate_name::$query),
+                $folds,
+            )
         };
     }
     let (grammar, highlights, folds): (tree_sitter::Language, String, &str) = match language {
-        Language::Python => spec!(tree_sitter_python, HIGHLIGHTS_QUERY, "[(function_definition) (class_definition) (if_statement) (for_statement) (while_statement) (try_statement) (with_statement) (match_statement)] @fold"),
-        Language::Rust => spec!(tree_sitter_rust, HIGHLIGHTS_QUERY, "[(function_item) (impl_item) (trait_item) (mod_item) (struct_item) (enum_item) (if_expression) (for_expression) (while_expression) (loop_expression) (match_expression)] @fold"),
-        Language::JavaScript => spec!(tree_sitter_javascript, HIGHLIGHT_QUERY, "[(function_declaration) (function_expression) (arrow_function) (method_definition) (class_declaration) (if_statement) (for_statement) (for_in_statement) (while_statement) (switch_statement) (try_statement) (object) (array)] @fold"),
+        Language::Python => spec!(
+            tree_sitter_python,
+            HIGHLIGHTS_QUERY,
+            "[(function_definition) (class_definition) (if_statement) (for_statement) (while_statement) (try_statement) (with_statement) (match_statement)] @fold"
+        ),
+        Language::Rust => spec!(
+            tree_sitter_rust,
+            HIGHLIGHTS_QUERY,
+            "[(function_item) (impl_item) (trait_item) (mod_item) (struct_item) (enum_item) (if_expression) (for_expression) (while_expression) (loop_expression) (match_expression)] @fold"
+        ),
+        Language::JavaScript => spec!(
+            tree_sitter_javascript,
+            HIGHLIGHT_QUERY,
+            "[(function_declaration) (function_expression) (arrow_function) (method_definition) (class_declaration) (if_statement) (for_statement) (for_in_statement) (while_statement) (switch_statement) (try_statement) (object) (array)] @fold"
+        ),
         Language::TypeScript | Language::Tsx => (
-            (if language == Language::Tsx { tree_sitter_typescript::LANGUAGE_TSX } else { tree_sitter_typescript::LANGUAGE_TYPESCRIPT }).into(),
-            format!("{}\n{}", tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY),
+            (if language == Language::Tsx {
+                tree_sitter_typescript::LANGUAGE_TSX
+            } else {
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT
+            })
+            .into(),
+            format!(
+                "{}\n{}",
+                tree_sitter_javascript::HIGHLIGHT_QUERY,
+                tree_sitter_typescript::HIGHLIGHTS_QUERY
+            ),
             "[(function_declaration) (function_expression) (arrow_function) (method_definition) (class_declaration) (interface_declaration) (if_statement) (for_statement) (for_in_statement) (while_statement) (switch_statement) (try_statement) (object) (array)] @fold",
         ),
-        Language::C => spec!(tree_sitter_c, HIGHLIGHT_QUERY, "[(function_definition) (struct_specifier) (enum_specifier) (if_statement) (for_statement) (while_statement) (switch_statement)] @fold"),
+        Language::C => spec!(
+            tree_sitter_c,
+            HIGHLIGHT_QUERY,
+            "[(function_definition) (struct_specifier) (enum_specifier) (if_statement) (for_statement) (while_statement) (switch_statement)] @fold"
+        ),
         Language::Cpp => (
             tree_sitter_cpp::LANGUAGE.into(),
-            format!("{}\n{}", tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY),
+            format!(
+                "{}\n{}",
+                tree_sitter_c::HIGHLIGHT_QUERY,
+                tree_sitter_cpp::HIGHLIGHT_QUERY
+            ),
             "[(function_definition) (class_specifier) (struct_specifier) (enum_specifier) (namespace_definition) (if_statement) (for_statement) (while_statement) (switch_statement)] @fold",
         ),
-        Language::Json => spec!(tree_sitter_json, HIGHLIGHTS_QUERY, "[(object) (array)] @fold"),
-        Language::Bash => spec!(tree_sitter_bash, HIGHLIGHT_QUERY, "[(function_definition) (if_statement) (for_statement) (while_statement) (case_statement) (subshell)] @fold"),
-        Language::Toml => spec!(tree_sitter_toml_ng, HIGHLIGHTS_QUERY, "[(table) (table_array_element) (array) (inline_table)] @fold"),
-        Language::Yaml => spec!(tree_sitter_yaml, HIGHLIGHTS_QUERY, "[(block_mapping_pair) (block_sequence_item) (flow_mapping) (flow_sequence)] @fold"),
+        Language::Json => spec!(
+            tree_sitter_json,
+            HIGHLIGHTS_QUERY,
+            "[(object) (array)] @fold"
+        ),
+        Language::Bash => spec!(
+            tree_sitter_bash,
+            HIGHLIGHT_QUERY,
+            "[(function_definition) (if_statement) (for_statement) (while_statement) (case_statement) (subshell)] @fold"
+        ),
+        Language::Toml => spec!(
+            tree_sitter_toml_ng,
+            HIGHLIGHTS_QUERY,
+            "[(table) (table_array_element) (array) (inline_table)] @fold"
+        ),
+        Language::Yaml => spec!(
+            tree_sitter_yaml,
+            HIGHLIGHTS_QUERY,
+            "[(block_mapping_pair) (block_sequence_item) (flow_mapping) (flow_sequence)] @fold"
+        ),
         Language::Sql => spec!(tree_sitter_sequel, HIGHLIGHTS_QUERY, "(statement) @fold"),
         Language::Auto | Language::Plain | Language::Ebi => return Ok(None),
     };

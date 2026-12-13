@@ -12,8 +12,8 @@ float closest_segment_distance(float2 point, float2 start, float2 end) {
   return length(point - nearest);
 }
 
-float polygon_signed_distance(float2 point, Vec2 *vertices, uint count) {
-  if (buffer_is_null(vertices) || count < 3u) return 3.402823466e38f;
+float polygon_signed_distance(float2 point, StructuredBuffer<Vec2> vertices, uint count) {
+  if (count < 3u) return 3.402823466e38f;
   bool inside = false;
   float dist = 3.402823466e38f;
   float2 prev = vec2_value(vertices[count - 1u]);
@@ -28,7 +28,7 @@ float polygon_signed_distance(float2 point, Vec2 *vertices, uint count) {
   return inside ? -dist : dist;
 }
 
-float shape_alpha_mask_amount(float2 point, ShapeAlphaMaskParams params) {
+float shape_alpha_mask_amount(float2 point, ShapeAlphaMaskParams params, StructuredBuffer<Vec2> vertices) {
   float2 center = vec2_value(params.center), size = vec2_value(params.size);
   float2 half_size = max(size, float2(0.0f)) * 0.5f;
   float amount = 0.0f;
@@ -42,7 +42,7 @@ float shape_alpha_mask_amount(float2 point, ShapeAlphaMaskParams params) {
     } else if (params.shape == ShapeAlphaMaskKind::Ellipse) {
       dist = (length(point / half_size) - 1.0f) * min(half_size.x, half_size.y);
     } else {
-      dist = polygon_signed_distance(point, (Vec2 *)params.vertices, params.vertex_count);
+      dist = polygon_signed_distance(point, vertices, params.vertex_count);
     }
     float softness = min(max(size.x, 0.0f), max(size.y, 0.0f)) * clamp(params.feather, 0.0f, 1.0f) * 0.5f;
     if (softness <= F32_EPSILON) {
@@ -60,14 +60,14 @@ float2 scaled_pixel_coord(uint x, uint y, float2 src_size, float2 dst_size) {
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void alpha_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                uniform AlphaMaskParams params, uniform uint *output,
+void alpha_mask(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                StructuredBuffer<uint> mask_pixels,
+                uniform AlphaMaskParams params, RWStructuredBuffer<uint> output,
                 uniform BufferIndex output_count) {
   uint i = id.x;
   if (i >= output_count) return;
   Color source = color_from_rgba(input[i]);
-  uint *mask_pixels = (uint *)params.mask;
-  if (buffer_is_null(mask_pixels)) {
+  if (params.has_mask == 0u) {
     output[i] = color_to_rgba(color_with_alpha(source, 0.0f));
     return;
   }
@@ -79,8 +79,9 @@ void alpha_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void shape_alpha_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                      uniform ShapeAlphaMaskParams params, uniform uint *output,
+void shape_alpha_mask(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                      StructuredBuffer<uint> base, StructuredBuffer<Vec2> vertices,
+                      uniform ShapeAlphaMaskParams params, RWStructuredBuffer<uint> output,
                       uniform BufferIndex output_count) {
   uint i = id.x;
   if (i >= output_count) return;
@@ -88,10 +89,9 @@ void shape_alpha_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
       params.canvas_to_local,
       float2(float(i % params.input_width) + 0.5f, float(i / params.input_width) + 0.5f));
   float amount = shape_alpha_mask_amount(
-      local / float2(max(params.local_width, 1.0f), max(params.local_height, 1.0f)), params);
+      local / float2(max(params.local_width, 1.0f), max(params.local_height, 1.0f)), params, vertices);
   Color source = color_from_rgba(input[i]);
-  uint *base = (uint *)params.base;
-  if (buffer_is_null(base)) {
+  if (params.has_base == 0u) {
     output[i] = color_to_rgba(color_with_alpha(source, source.a * amount));
     return;
   }
@@ -108,8 +108,8 @@ void shape_alpha_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void chroma_key(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                uniform uint *output, uniform BufferIndex output_count,
+void chroma_key(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                RWStructuredBuffer<uint> output, uniform BufferIndex output_count,
                 uniform ChromaKeyParams params) {
   uint i = id.x;
   if (i >= output_count) return;
@@ -129,8 +129,8 @@ void chroma_key(uint3 id : SV_DispatchThreadID, uniform uint *input,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void luma_key(uint3 id : SV_DispatchThreadID, uniform uint *input,
-              uniform uint *output, uniform BufferIndex output_count,
+void luma_key(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+              RWStructuredBuffer<uint> output, uniform BufferIndex output_count,
               uniform float threshold, uniform float softness, uniform bool invert) {
   uint i = id.x;
   if (i >= output_count) return;
@@ -142,33 +142,33 @@ void luma_key(uint3 id : SV_DispatchThreadID, uniform uint *input,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
-          uniform MaskParams params, uniform uint *output,
+void mask(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+          StructuredBuffer<uint> pixels,
+          uniform MaskParams params, RWStructuredBuffer<uint> output,
           uniform BufferIndex output_count) {
   uint i = id.x;
   if (i >= output_count) return;
   Color source = color_from_rgba(input[i]);
-  uint *pixels = (uint *)params.mask;
   float amount = 0.0f;
-  if (!buffer_is_null(pixels)) {
+  if (params.has_mask != 0u) {
     float2 canvas = transform_point2(
         params.transform,
         float2(float(i % params.input_width) + 0.5f, float(i / params.input_width) + 0.5f));
     if (canvas.x < 0.0f || canvas.y < 0.0f ||
         canvas.x >= float(params.mask_width) || canvas.y >= float(params.mask_height)) {
-      output[i] = color_to_rgba(color_with_alpha(source, params.invert ? source.a : 0.0f));
+      output[i] = color_to_rgba(color_with_alpha(source, params.invert != 0u ? source.a : 0.0f));
       return;
     }
     Color m = color_from_rgba(pixels[uint(canvas.y) * params.mask_width + uint(canvas.x)]);
-    amount = params.luminance ? rec709_luma(m) * m.a : m.a;
+    amount = params.luminance != 0u ? rec709_luma(m) * m.a : m.a;
   }
-  if (params.invert) amount = 1.0f - amount;
+  if (params.invert != 0u) amount = 1.0f - amount;
   output[i] = color_to_rgba(color_with_alpha(source, source.a * amount));
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void sam2_proxy(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                uniform uint *output, uniform Sam2ProxyParams params) {
+void sam2_proxy(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                RWStructuredBuffer<uint> output, uniform Sam2ProxyParams params) {
   uint i = id.x;
   if (i >= params.model_size * params.model_size || params.input_width == 0u || params.input_height == 0u)
     return;
@@ -181,8 +181,8 @@ void sam2_proxy(uint3 id : SV_DispatchThreadID, uniform uint *input,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void sam2_apply_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                     uniform SignedByteStorage *masks, uniform uint *output,
+void sam2_apply_mask(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                     StructuredBuffer<uint> masks, RWStructuredBuffer<uint> output,
                      uniform BufferIndex output_count, uniform Sam2MaskParams params) {
   uint i = id.x;
   if (i >= output_count) return;
@@ -201,14 +201,14 @@ void sam2_apply_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
   float selected = half_soft > 0.0f
       ? smoothstep_exact(params.threshold - half_soft, params.threshold + half_soft, logit)
       : (logit > params.threshold ? 1.0f : 0.0f);
-  float keep = params.invert ? 1.0f - selected : selected;
+  float keep = params.invert != 0u ? 1.0f - selected : selected;
   Color value = color_from_rgba(input[i]);
   output[i] = color_to_rgba(color_with_alpha(value, value.a * keep));
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void transparent_fill_apply_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
-                                 uniform ByteStorage *mask_bits, uniform uint *output,
+void transparent_fill_apply_mask(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                                 StructuredBuffer<uint> mask_bits, RWStructuredBuffer<uint> output,
                                  uniform BufferIndex output_count,
                                  uniform TransparentFillMaskParams params) {
   uint i = id.x;
@@ -303,7 +303,7 @@ float circles_alpha(float2 point, float2 size, float visibility, VisualTransitio
   return 0.0f;
 }
 
-uint triangular_fold_pixel(uint *input, float x, float y, uint width, uint height,
+uint triangular_fold_pixel(StructuredBuffer<uint> input, float x, float y, uint width, uint height,
                            float visibility, float angle_degrees, float depth, uint fold_size) {
   float2 size = float2(max(width, 1u), max(height, 1u));
   if (visibility >= 0.9999f) return input[uint(y) * width + uint(x)];
@@ -335,9 +335,9 @@ uint triangular_fold_pixel(uint *input, float x, float y, uint width, uint heigh
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void visual_transition_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
+void visual_transition_mask(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
                             uniform uint width, uniform uint height,
-                            uniform uint *output, uniform BufferIndex output_count,
+                            RWStructuredBuffer<uint> output, uniform BufferIndex output_count,
                             uniform VisualTransitionMaskParams params) {
   uint i = id.x;
   if (i >= output_count) return;
@@ -367,7 +367,7 @@ void visual_transition_mask(uint3 id : SV_DispatchThreadID, uniform uint *input,
   output[i] = color_to_rgba(color_with_alpha(value, value.a * alpha));
 }
 
-float4 vertex(float *vertices, uint index) {
+float4 vertex(StructuredBuffer<float> vertices, uint index) {
   uint o = index * 3u;
   return float4(vertices[o], vertices[o + 1u], vertices[o + 2u], 0.0f);
 }
@@ -393,10 +393,10 @@ float4 triangle_hit(float2 point, float4 a, float4 b, float4 c,
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void origami_transition(uint3 id : SV_DispatchThreadID, uniform uint *input,
+void origami_transition(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
                         uniform uint width, uniform uint height,
-                        uniform uint *output, uniform BufferIndex output_count,
-                        uniform float *vertices, uniform uint grid, uniform float visibility) {
+                        RWStructuredBuffer<uint> output, uniform BufferIndex output_count,
+                        StructuredBuffer<float> vertices, uniform uint grid, uniform float visibility) {
   uint i = id.x;
   if (i >= output_count) return;
   if (visibility >= 0.9999f) { output[i] = input[i]; return; }

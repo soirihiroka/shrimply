@@ -95,6 +95,18 @@ static bool reflect_enum(
 {
     if (!reflected_enums.insert(type->getName()).second)
         return true;
+    if (auto attribute = type->findUserAttributeByName("RustType"))
+    {
+        size_t size = 0;
+        auto value = attribute->getArgumentValueString(0, &size);
+        if (!value)
+        {
+            std::cerr << "RustType requires one string argument: " << type->getName() << '\n';
+            return false;
+        }
+        output << "rust-type\t" << type->getName() << '\t'
+               << std::string(value, size) << '\n';
+    }
     auto scalar = scalar_name(type->getElementType()->getScalarType());
     if (!scalar || std::string(scalar) == "float32")
     {
@@ -138,7 +150,10 @@ static bool reflect_type(
     if (!type)
         return true;
     if (type->getKind() == slang::TypeReflection::Kind::ConstantBuffer
-        || type->getKind() == slang::TypeReflection::Kind::ParameterBlock)
+        || type->getKind() == slang::TypeReflection::Kind::ParameterBlock
+        || (type->getKind() == slang::TypeReflection::Kind::Resource
+            && (type->getResourceShape() & SLANG_RESOURCE_BASE_SHAPE_MASK)
+                == SLANG_STRUCTURED_BUFFER))
         return reflect_type(
             layout->getElementTypeLayout(), output, reflected_structs, reflected_enums);
     if (type->getKind() == slang::TypeReflection::Kind::Struct)

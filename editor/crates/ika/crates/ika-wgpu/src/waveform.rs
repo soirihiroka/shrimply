@@ -1,12 +1,9 @@
 //! GPU RGB scopes for Ika color textures.
 
 use crate::gpu;
+use crate::shaders::waveform::{self as bindings, WaveformParameters};
 use wgpu::{BufferUsages, ShaderStages, TextureUsages};
 
-#[allow(dead_code)]
-mod bindings {
-    include!(concat!(env!("OUT_DIR"), "/waveform_bindings.rs"));
-}
 const _: () = assert!(
     bindings::IMAGE_GROUP == 0 && bindings::PLOT_GROUP == 0 && bindings::PARAMETERS_GROUP == 0
 );
@@ -56,14 +53,15 @@ impl Waveform {
 
     fn pipeline(device: &wgpu::Device, source: &'static str, input: wgpu::BindingType) -> Pipeline {
         let shader = gpu::wgsl_module(device, "Ika RGB waveform", source);
+        let c = ShaderStages::COMPUTE;
         let layout = gpu::bind_group_layout(
             device,
             "Ika waveform bindings",
             &[
-                gpu::bgl_entry(bindings::IMAGE_BINDING, ShaderStages::COMPUTE, input),
+                gpu::bgl_entry(bindings::IMAGE_BINDING, c, input),
                 gpu::bgl_entry(
                     bindings::PLOT_BINDING,
-                    ShaderStages::COMPUTE,
+                    c,
                     wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
                         format: wgpu::TextureFormat::Rgba8Unorm,
@@ -72,7 +70,7 @@ impl Waveform {
                 ),
                 gpu::bgl_buffer(
                     bindings::PARAMETERS_BINDING,
-                    ShaderStages::COMPUTE,
+                    c,
                     wgpu::BufferBindingType::Uniform,
                     false,
                     None,
@@ -94,7 +92,7 @@ impl Waveform {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let pipeline = Self::pipeline(
             device,
-            include_str!(concat!(env!("OUT_DIR"), "/waveform.wgsl")),
+            bindings::WGSL,
             wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 view_dimension: wgpu::TextureViewDimension::D2,
@@ -108,7 +106,7 @@ impl Waveform {
             options: gpu::buffer(
                 device,
                 "Ika waveform options",
-                bindings::PARAMETERS_SIZE as u64,
+                std::mem::size_of::<WaveformParameters>() as u64,
                 BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             ),
             empty: crate::texture_2d(
@@ -194,18 +192,9 @@ impl Waveform {
             "Ika waveform input and output",
             &pipeline.layout,
             &[
-                wgpu::BindGroupEntry {
-                    binding: bindings::IMAGE_BINDING,
-                    resource,
-                },
-                wgpu::BindGroupEntry {
-                    binding: bindings::PLOT_BINDING,
-                    resource: wgpu::BindingResource::TextureView(&self.output),
-                },
-                wgpu::BindGroupEntry {
-                    binding: bindings::PARAMETERS_BINDING,
-                    resource: self.options.as_entire_binding(),
-                },
+                gpu::bg_entry(bindings::IMAGE_BINDING, resource),
+                gpu::bg_tex(bindings::PLOT_BINDING, &self.output),
+                gpu::bg_buf(bindings::PARAMETERS_BINDING, &self.options),
             ],
         );
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -216,11 +205,7 @@ impl Waveform {
             &bindings,
             [Self::COLUMNS, 1, 1],
         );
-        queue.write_buffer(
-            &self.options,
-            bindings::PARAMETERS_FLAGS_OFFSET as u64,
-            &flags.to_le_bytes(),
-        );
+        queue.write_buffer(&self.options, 0, WaveformParameters::new(flags).as_bytes());
         crate::submit(queue, encoder)?;
         Ok(())
     }

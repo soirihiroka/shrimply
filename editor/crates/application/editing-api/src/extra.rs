@@ -106,30 +106,21 @@ pub fn duplicate(
         .timeline_time_to_sequence(&destination, start)
         .ok_or("destination scope was not found")?;
     let original = project.clone();
-    let before = query::all_clips(&crate::preview::saved_snapshot(
-        original.clone(),
-        String::new(),
-    ))?
-    .clips;
+    let before = query::all_clips_in_project(&original);
     let inserted = project
         .insert_item(&address.track(), item)
         .ok_or("could not insert duplicate")?;
-    let result = edit::move_item(
+    if let Err(error) = edit::move_item(
         project,
         &inserted,
         Some(&destination),
         start,
         request.collision,
-    );
-    if let Err(error) = result {
+    ) {
         *project = original;
         return Err(error);
     }
-    let after = query::all_clips(&crate::preview::saved_snapshot(
-        project.clone(),
-        String::new(),
-    ))?
-    .clips;
+    let after = query::all_clips_in_project(project);
     let remaining: std::collections::HashSet<_> = after.iter().map(|clip| &clip.address).collect();
     let deleted_presentations: Vec<_> = before
         .into_iter()

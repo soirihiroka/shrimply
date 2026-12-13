@@ -34,4 +34,3 @@ pub fn tag_editor(tags: &[String]) -> Value {
     json!({"label":text("Tags"),"add_label":text("Add tag"),"remove_icon":"window-close-symbolic",
         "tags":tags.iter().map(|tag|json!({"value":tag,"remove_label":text_args("Remove tag %{tag}",&[("tag",tag.clone())])})).collect::<Vec<_>>()})
 }
-

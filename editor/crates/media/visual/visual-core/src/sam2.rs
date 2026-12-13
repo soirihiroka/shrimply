@@ -4,14 +4,15 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-use cached::Cached;
 use rusqlite::{OptionalExtension, params};
-use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
-use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect, sam2::Sam2Modifier};
+use shrimply_visual_modifiers::{RasterModifierEffect, sam2::Sam2Modifier};
 use uuid::Uuid;
 
-use crate::modifier_input::{MaskStore, render_input_hash, render_input_project};
+use crate::modifier_input::{
+    MaskCache, extract_raster, find_raster_modifier, for_each_raster_modifier, render_input_hash,
+    render_input_project,
+};
 
 pub mod analysis;
 
@@ -21,6 +22,19 @@ pub const MASK_LOGIT_QUANTIZATION_SCALE: f32 = 16.0;
 const MASK_PIXELS: usize = MASK_SIZE as usize * MASK_SIZE as usize;
 const MASK_CACHE_VERSION: i64 = 6;
 const MASK_MEMORY_FRAMES: usize = 64;
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS masks (
+    cache_key TEXT NOT NULL,
+    frame INTEGER NOT NULL,
+    mask BLOB NOT NULL,
+    cache_version INTEGER NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (cache_key, frame)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS analyses (
+    cache_key TEXT PRIMARY KEY,
+    completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) WITHOUT ROWID;";
 
 pub struct ResolvedMask {
     pub target: analysis::AnalysisTarget,
@@ -31,6 +45,13 @@ pub struct ResolvedMask {
     pub softness: f32,
     pub invert: bool,
     pub mask: Option<Arc<[i8]>>,
+}
+
+pub(super) fn sam2_effect(effect: &RasterModifierEffect) -> Option<&Sam2Modifier> {
+    match effect {
+        RasterModifierEffect::Sam2(m) => Some(m),
+        _ => None,
+    }
 }
 
 pub fn resolve(
@@ -46,10 +67,7 @@ pub fn resolve(
         .modifiers
         .get(modifier_index)
         .ok_or("SAM2 modifier no longer exists")?;
-    let ModifierEffect::Raster(effect) = &modifier.effect else {
-        return Ok(None);
-    };
-    let RasterModifierEffect::Sam2(modifier) = &**effect else {
+    let Some(modifier) = extract_raster(&modifier.effect, sam2_effect) else {
         return Ok(None);
     };
     if modifier.points.is_empty() && modifier.box_prompt.is_none() {
@@ -64,7 +82,7 @@ pub fn resolve(
     let cache_key = cache_key(project, address, modifier_id, modifier_index, modifier)?;
     let mask = Sam2MaskCache::shared().get(&cache_key, frame);
     if mask.is_none() && require_mask {
-        return Err("Segment Anything 2 mask is unavailable; analyze it again".to_string());
+        return Err("Segment Anything 2 mask is unavailable; analyze it again".into());
     }
     Ok(Some(ResolvedMask {
         target: analysis::AnalysisTarget {
@@ -86,13 +104,7 @@ pub fn invalidate_item_analysis(
     item: &VideoItem,
     modifier_id: Uuid,
 ) -> bool {
-    let Some(modifier) = item.modifiers.iter().find(|m| m.id == modifier_id) else {
-        return false;
-    };
-    let ModifierEffect::Raster(effect) = &modifier.effect else {
-        return false;
-    };
-    let RasterModifierEffect::Sam2(modifier) = &**effect else {
+    let Some((_, modifier)) = find_raster_modifier(item, modifier_id, sam2_effect) else {
         return false;
     };
     analysis::invalidate_if_stale(
@@ -106,145 +118,116 @@ pub fn invalidate_item_analysis(
 }
 
 #[derive(Clone)]
-pub struct Sam2MaskCache {
-    store: Arc<Mutex<MaskStore<i8>>>,
-}
+pub(crate) struct Sam2MaskCache(MaskCache<i8>);
 
 impl Sam2MaskCache {
     pub fn shared() -> Self {
-        static CACHES: LazyLock<Mutex<HashMap<PathBuf, Sam2MaskCache>>> =
+        static CACHES: LazyLock<Mutex<HashMap<PathBuf, MaskCache<i8>>>> =
             LazyLock::new(|| Mutex::new(HashMap::new()));
-        let path = project_cache_directory().join("sam2-masks.sqlite");
-        CACHES
-            .lock()
-            .expect("SAM2 cache registry lock is poisoned")
-            .entry(path.clone())
-            .or_insert_with(|| {
-                let store =
-                    MaskStore::open(&path, MASK_MEMORY_FRAMES, "SAM2").expect("open SAM2 cache");
-                store
-                    .connection
-                    .execute_batch(
-                        "CREATE TABLE IF NOT EXISTS masks (
-                             cache_key TEXT NOT NULL,
-                             frame INTEGER NOT NULL,
-                             mask BLOB NOT NULL,
-                             cache_version INTEGER NOT NULL,
-                             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                             PRIMARY KEY (cache_key, frame)
-                         ) WITHOUT ROWID;
-                         CREATE TABLE IF NOT EXISTS analyses (
-                             cache_key TEXT PRIMARY KEY,
-                             completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                         ) WITHOUT ROWID;",
-                    )
-                    .expect("initialize SAM2 mask cache");
-                Self {
-                    store: Arc::new(Mutex::new(store)),
-                }
-            })
-            .clone()
+        Self(MaskCache::shared_in(
+            &CACHES,
+            "sam2-masks.sqlite",
+            MASK_MEMORY_FRAMES,
+            SCHEMA,
+        ))
     }
 
     pub fn get(&self, key: &str, frame: i64) -> Option<Arc<[i8]>> {
-        let mut store = self.store.lock().expect("SAM2 mask cache lock is poisoned");
-        if let Some(mask) = store.memory.cache_get(&(key.to_string(), frame)).cloned() {
-            return Some(mask);
-        }
-        let bytes = store
-            .connection
-            .query_row(
-                "SELECT masks.mask FROM masks
-                 INNER JOIN analyses USING (cache_key)
-                 WHERE masks.cache_key = ?1 AND frame = ?2 AND cache_version = ?3",
-                params![key, frame, MASK_CACHE_VERSION],
-                |row| row.get::<_, Vec<u8>>(0),
-            )
-            .optional()
-            .expect("read SAM2 mask cache")?;
-        if bytes.len() != MASK_PIXELS {
-            return None;
-        }
-        let mask: Arc<[i8]> = bytes.into_iter().map(|v| v as i8).collect::<Vec<_>>().into();
-        store.memory.cache_set((key.to_string(), frame), mask.clone());
-        Some(mask)
+        self.0
+            .get_or_load(key, frame, |conn| {
+                let bytes = conn
+                    .query_row(
+                        "SELECT masks.mask FROM masks INNER JOIN analyses USING (cache_key)
+                         WHERE masks.cache_key = ?1 AND frame = ?2 AND cache_version = ?3",
+                        params![key, frame, MASK_CACHE_VERSION],
+                        |row| row.get::<_, Vec<u8>>(0),
+                    )
+                    .optional()
+                    .expect("read SAM2 mask cache");
+                Ok(bytes
+                    .filter(|b| b.len() == MASK_PIXELS)
+                    .map(|b| b.into_iter().map(|v| v as i8).collect::<Arc<[i8]>>()))
+            })
+            .expect("read SAM2 mask cache")
     }
 
-    pub fn begin_analysis(&self, key: &str) {
-        self.store
-            .lock()
-            .expect("SAM2 mask cache lock is poisoned")
+    pub fn clear_key(&self, key: &str) {
+        self.0
             .clear_key(key, "SAM2")
             .expect("reset SAM2 analysis cache");
     }
 
-    pub fn insert_staged(&self, key: &str, frame: i64, mask: &[u8]) -> Result<(), String> {
-        if mask.len() != MASK_PIXELS {
-            return Err(format!(
-                "invalid SAM2 mask length {}; expected {MASK_PIXELS}",
-                mask.len()
-            ));
+    pub fn insert_batch(&self, key: &str, batch: &[(i64, Vec<u8>)]) -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
         }
-        self.store
-            .lock()
-            .expect("SAM2 mask cache lock is poisoned")
-            .connection
-            .execute(
-                "INSERT INTO masks (cache_key, frame, mask, cache_version, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)
-                 ON CONFLICT(cache_key, frame) DO UPDATE SET
-                     mask = excluded.mask,
-                     cache_version = excluded.cache_version,
-                     updated_at = CURRENT_TIMESTAMP",
-                params![key, frame, mask, MASK_CACHE_VERSION],
-            )
-            .map_err(|error| format!("write SAM2 mask cache: {error}"))?;
-        Ok(())
+        for (_, mask) in batch {
+            if mask.len() != MASK_PIXELS {
+                return Err(format!(
+                    "invalid SAM2 mask length {}; expected {MASK_PIXELS}",
+                    mask.len()
+                ));
+            }
+        }
+        self.0.with_store(|store| {
+            let tx = store
+                .connection
+                .transaction()
+                .map_err(|e| format!("begin SAM2 mask write: {e}"))?;
+            {
+                let mut stmt = tx
+                    .prepare_cached(
+                        "INSERT INTO masks (cache_key, frame, mask, cache_version, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)
+                         ON CONFLICT(cache_key, frame) DO UPDATE SET
+                             mask = excluded.mask, cache_version = excluded.cache_version,
+                             updated_at = CURRENT_TIMESTAMP",
+                    )
+                    .map_err(|e| format!("prepare SAM2 mask write: {e}"))?;
+                for (frame, mask) in batch {
+                    stmt.execute(params![key, frame, mask, MASK_CACHE_VERSION])
+                        .map_err(|e| format!("write SAM2 mask cache: {e}"))?;
+                }
+            }
+            tx.commit()
+                .map_err(|e| format!("commit SAM2 mask write: {e}"))
+        })
     }
 
     pub fn complete_analysis(&self, key: &str) {
-        self.store
-            .lock()
-            .expect("SAM2 mask cache lock is poisoned")
-            .connection
-            .execute(
-                "INSERT OR REPLACE INTO analyses (cache_key, completed_at)
-                 VALUES (?1, CURRENT_TIMESTAMP)",
-                params![key],
-            )
-            .expect("write SAM2 analysis completion");
-    }
-
-    pub fn abort_analysis(&self, key: &str) {
-        self.begin_analysis(key);
+        self.0.with_store(|store| {
+            store
+                .connection
+                .execute(
+                    "INSERT OR REPLACE INTO analyses (cache_key, completed_at) VALUES (?1, CURRENT_TIMESTAMP)",
+                    params![key],
+                )
+                .expect("write SAM2 analysis completion");
+        });
     }
 
     pub fn analysis_complete(&self, key: &str, frame_count: usize) -> bool {
         let Ok(frame_count) = i64::try_from(frame_count) else {
             return false;
         };
-        self.store
-            .lock()
-            .expect("SAM2 mask cache lock is poisoned")
-            .connection
-            .query_row(
-                "SELECT 1 FROM analyses
-                 WHERE cache_key = ?1
-                   AND (SELECT COUNT(*) FROM masks
-                        WHERE masks.cache_key = analyses.cache_key
-                          AND masks.cache_version = ?2) = ?3
-                   AND (SELECT COUNT(*) FROM masks
-                        WHERE masks.cache_key = analyses.cache_key) = ?3",
-                params![key, MASK_CACHE_VERSION, frame_count],
-                |_| Ok(()),
-            )
-            .optional()
-            .expect("read SAM2 analysis completion")
-            .is_some()
+        self.0.with_store(|store| {
+            store
+                .connection
+                .query_row(
+                    "SELECT 1 FROM analyses WHERE cache_key = ?1
+                       AND (SELECT COUNT(*) FROM masks WHERE masks.cache_key = analyses.cache_key) = ?3
+                       AND (SELECT COUNT(*) FROM masks WHERE masks.cache_key = analyses.cache_key AND masks.cache_version = ?2) = ?3",
+                    params![key, MASK_CACHE_VERSION, frame_count],
+                    |_| Ok(()),
+                )
+                .optional()
+                .expect("read SAM2 analysis completion")
+                .is_some()
+        })
     }
 }
 
-pub fn cache_key(
+pub(crate) fn cache_key(
     project: &Project,
     address: &ItemAddress,
     modifier_id: Uuid,
@@ -261,29 +244,18 @@ pub fn cache_key(
 
 pub fn validate_cache(project: &Project) -> Result<(), String> {
     let cache = Sam2MaskCache::shared();
-    for address in crate::sequence::video_item_addresses(project)? {
-        let item = project
-            .video_item(&address)
-            .ok_or_else(|| format!("SAM2 item {} no longer exists", address.item_id()))?;
-        for (modifier_index, modifier) in item.modifiers.iter().enumerate() {
-            let ModifierEffect::Raster(effect) = &modifier.effect else {
-                continue;
-            };
-            let RasterModifierEffect::Sam2(sam2) = &**effect else {
-                continue;
-            };
-            if !modifier.enabled || (sam2.points.is_empty() && sam2.box_prompt.is_none()) {
-                continue;
-            }
-            let key = cache_key(project, &address, modifier.id, modifier_index, sam2)?;
-            let frame_count = analysis::analysis_frame_count(project, &address)?;
-            if sam2.analysis_generation == 0 || !cache.analysis_complete(&key, frame_count) {
-                return Err(format!(
-                    "Segment Anything 2 on item {} must be analyzed before export",
-                    item.id
-                ));
-            }
+    for_each_raster_modifier(project, sam2_effect, |address, item, idx, id, sam2| {
+        if sam2.points.is_empty() && sam2.box_prompt.is_none() {
+            return Ok(true);
         }
-    }
-    Ok(())
+        let key = cache_key(project, address, id, idx, sam2)?;
+        let count = analysis::analysis_frame_count(project, address)?;
+        if sam2.analysis_generation == 0 || !cache.analysis_complete(&key, count) {
+            return Err(format!(
+                "Segment Anything 2 on item {} must be analyzed before export",
+                item.id
+            ));
+        }
+        Ok(true)
+    })
 }

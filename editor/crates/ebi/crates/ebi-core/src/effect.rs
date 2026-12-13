@@ -73,7 +73,13 @@ impl Op {
             .constructor()
             .inputs
             .iter()
-            .map(|(name, input)| (*name, input.ty(), matches!(input, Input::Color | Input::Channels)))
+            .map(|(name, input)| {
+                (
+                    *name,
+                    input.ty(),
+                    matches!(input, Input::Color | Input::Channels),
+                )
+            })
             .collect();
         (parameters, ty().as_ref().clone())
     }
@@ -139,7 +145,11 @@ const CONSTRUCTORS: [Constructor; Op::ALL.len()] = [
     Constructor {
         name: "Effect.threshold",
         documentation: "Choose the low or high color by comparing luminance with the threshold.",
-        inputs: &[("threshold", Input::Threshold), ("low", Color), ("high", Color)],
+        inputs: &[
+            ("threshold", Input::Threshold),
+            ("low", Color),
+            ("high", Color),
+        ],
     },
     Constructor {
         name: "Effect.channel_mixer",
@@ -171,7 +181,12 @@ pub fn list_type() -> Type {
 }
 
 fn from_value(value: &Value) -> Result<PixelEffect, String> {
-    let Value::Variant { ty: value_type, tag, fields } = value else {
+    let Value::Variant {
+        ty: value_type,
+        tag,
+        fields,
+    } = value
+    else {
         return Err("expected an Effect value".into());
     };
     if value_type != ty() {
@@ -203,7 +218,9 @@ fn from_value(value: &Value) -> Result<PixelEffect, String> {
                 value: scalar(val)?,
             })
         }
-        ("invert", [amount]) => PixelEffect::Invert { amount: scalar(amount)? },
+        ("invert", [amount]) => PixelEffect::Invert {
+            amount: scalar(amount)?,
+        },
         ("posterize", [levels]) => PixelEffect::Posterize {
             levels: u32::try_from(levels.number()?.usize()?)
                 .map_err(|_| "too many posterize levels")?,
@@ -232,12 +249,16 @@ pub fn list(value: &Value) -> Result<Option<Arc<Vec<PixelEffect>>>, String> {
     const MAX_EFFECTS: usize = 8;
     let list = value.list()?;
     if list.len() > MAX_EFFECTS {
-        return Err(format!("an Ebi element supports up to {MAX_EFFECTS} GPU effects"));
+        return Err(format!(
+            "an Ebi element supports up to {MAX_EFFECTS} GPU effects"
+        ));
     }
     if list.is_empty() {
         return Ok(None);
     }
-    Ok(Some(Arc::new(list.iter().map(from_value).collect::<Result<_, _>>()?)))
+    Ok(Some(Arc::new(
+        list.iter().map(from_value).collect::<Result<_, _>>()?,
+    )))
 }
 
 pub fn list_value(effects: &[PixelEffect]) -> Result<Value, String> {
@@ -249,7 +270,10 @@ pub fn list_value(effects: &[PixelEffect]) -> Result<Value, String> {
     };
     let channels = |v: [f32; 3]| {
         let [r, g, b] = v.map(scalar);
-        Ok::<_, String>(Value::List(crate::List::typed(Type::number(), vec![r?, g?, b?])))
+        Ok::<_, String>(Value::List(crate::List::typed(
+            Type::number(),
+            vec![r?, g?, b?],
+        )))
     };
     let effects = effects
         .iter()
@@ -270,13 +294,26 @@ pub fn list_value(effects: &[PixelEffect]) -> Result<Value, String> {
                     ],
                 ),
                 PixelEffect::Invert { amount } => (Op::Invert, vec![scalar(amount)?]),
-                PixelEffect::Posterize { levels } => (Op::Posterize, vec![Value::scalar(i64::from(levels))]),
-                PixelEffect::Duotone { shadow, highlight } => (Op::Duotone, vec![color(shadow)?, color(highlight)?]),
-                PixelEffect::Threshold { amount, low, high } => (Op::Threshold, vec![scalar(amount)?, color(low)?, color(high)?]),
-                PixelEffect::ChannelMixer { red, green, blue } => (Op::ChannelMixer, vec![channels(red)?, channels(green)?, channels(blue)?]),
+                PixelEffect::Posterize { levels } => {
+                    (Op::Posterize, vec![Value::scalar(i64::from(levels))])
+                }
+                PixelEffect::Duotone { shadow, highlight } => {
+                    (Op::Duotone, vec![color(shadow)?, color(highlight)?])
+                }
+                PixelEffect::Threshold { amount, low, high } => (
+                    Op::Threshold,
+                    vec![scalar(amount)?, color(low)?, color(high)?],
+                ),
+                PixelEffect::ChannelMixer { red, green, blue } => (
+                    Op::ChannelMixer,
+                    vec![channels(red)?, channels(green)?, channels(blue)?],
+                ),
             };
             Ok::<_, String>(op.value(fields))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Value::List(crate::List::typed(ty().as_ref().clone(), effects)))
+    Ok(Value::List(crate::List::typed(
+        ty().as_ref().clone(),
+        effects,
+    )))
 }

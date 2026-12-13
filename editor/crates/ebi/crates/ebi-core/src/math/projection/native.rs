@@ -48,20 +48,47 @@ impl Op {
     pub fn declaration(self) -> (&'static str, &'static str) {
         match self {
             Self::Spatial(op) => op.declaration(),
-            Self::Camera => ("Camera3D", "Set a plot camera's orbit angles, target, zoom and projection."),
-            Self::Project => ("project3d", "Project a world point through a Camera3D for an overlay."),
+            Self::Camera => (
+                "Camera3D",
+                "Set a plot camera's orbit angles, target, zoom and projection.",
+            ),
+            Self::Project => (
+                "project3d",
+                "Project a world point through a Camera3D for an overlay.",
+            ),
             Self::Path => ("Path3D", "Connect world points as a 3D line series."),
             Self::Scatter => ("Scatter3D", "Draw markers at world points."),
-            Self::Arrow => ("Arrow3D", "Draw a depth-tested arrow between two world points."),
-            Self::Flash => ("StreamlineFlash", "Move a highlighted interval along a 3D path."),
+            Self::Arrow => (
+                "Arrow3D",
+                "Draw a depth-tested arrow between two world points.",
+            ),
+            Self::Flash => (
+                "StreamlineFlash",
+                "Move a highlighted interval along a 3D path.",
+            ),
             Self::PathPoint => ("point_on_path3d", "Sample a world point along a 3D path."),
-            Self::SurfaceGrid => ("SurfaceGrid", "Draw a surface from a rectangular grid of world points."),
+            Self::SurfaceGrid => (
+                "SurfaceGrid",
+                "Draw a surface from a rectangular grid of world points.",
+            ),
             Self::ToPlane => ("Axes.c2p", "Convert data coordinates to plot positions."),
             Self::FromPlane => ("Axes.p2c", "Convert plot positions to data coordinates."),
-            Self::FromPolar => ("Axes.polar_to_point", "Convert polar coordinates to plot positions."),
-            Self::ToPolar => ("Axes.point_to_polar", "Convert plot positions to polar coordinates."),
-            Self::ToWorld => ("ThreeDAxes.c2p", "Convert data coordinates to world positions."),
-            Self::FromWorld => ("ThreeDAxes.p2c", "Convert world positions to data coordinates."),
+            Self::FromPolar => (
+                "Axes.polar_to_point",
+                "Convert polar coordinates to plot positions.",
+            ),
+            Self::ToPolar => (
+                "Axes.point_to_polar",
+                "Convert plot positions to polar coordinates.",
+            ),
+            Self::ToWorld => (
+                "ThreeDAxes.c2p",
+                "Convert data coordinates to world positions.",
+            ),
+            Self::FromWorld => (
+                "ThreeDAxes.p2c",
+                "Convert world positions to data coordinates.",
+            ),
         }
     }
 
@@ -98,7 +125,15 @@ impl Op {
             Self::Path | Self::Scatter => (
                 vec![
                     ("points", points_type(3, Unit::Length), true),
-                    (if self == Self::Path { "stroke_width" } else { "radius" }, LEN, false),
+                    (
+                        if self == Self::Path {
+                            "stroke_width"
+                        } else {
+                            "radius"
+                        },
+                        LEN,
+                        false,
+                    ),
                     ("fill", Paint::ty(), false),
                 ],
                 Series::ty(),
@@ -123,7 +158,10 @@ impl Op {
                 Series::ty(),
             ),
             Self::PathPoint => (
-                vec![("path", Series::input_type(), true), ("progress", NUM, true)],
+                vec![
+                    ("path", Series::input_type(), true),
+                    ("progress", NUM, true),
+                ],
                 vector_type(LEN, 3),
             ),
             Self::SurfaceGrid => (
@@ -152,17 +190,27 @@ impl Op {
                 if read_vector::<3>(start, Unit::Length)? == read_vector::<3>(end, Unit::Length)? {
                     return Err("Arrow3D requires distinct endpoints".into());
                 }
-                series_value("arrows", Value::List(vec![start.clone(), end.clone()].into()), 0, args)
+                series_value(
+                    "arrows",
+                    Value::List(vec![start.clone(), end.clone()].into()),
+                    0,
+                    args,
+                )
             }
             Self::Flash | Self::PathPoint => {
-                let fields = required("path")?.fields().map_err(|_| "expected a 3D path".to_owned())?;
+                let fields = required("path")?
+                    .fields()
+                    .map_err(|_| "expected a 3D path".to_owned())?;
                 if !matches!(
                     fields.get("kind").map(Value::string).transpose()?,
                     Some("path" | "streamline")
                 ) {
                     return Err("expected a 3D path".into());
                 }
-                let points = fields.get("points").ok_or("3D path is missing its points")?.list()?;
+                let points = fields
+                    .get("points")
+                    .ok_or("3D path is missing its points")?
+                    .list()?;
                 let progress = crate::math::to_f64(required("progress")?.number()?.value)?;
                 let last = points.len().saturating_sub(1) as f64;
                 let sample = |position: f64| {
@@ -184,7 +232,11 @@ impl Op {
                 }
                 let head = progress * (1. + span);
                 let (start, end) = ((head - span).max(0.) * last, head.min(1.) * last);
-                let count = if start < end { end.ceil() as usize - start.floor() as usize + 1 } else { 0 };
+                let count = if start < end {
+                    end.ceil() as usize - start.floor() as usize + 1
+                } else {
+                    0
+                };
                 reserve(NativeCost {
                     work: count,
                     bytes: 0,
@@ -204,7 +256,9 @@ impl Op {
                 }
                 let mut fields = fields.clone();
                 fields.insert("points".into(), Value::List(visible.into()));
-                fields.entry("normals".into()).or_insert_with(|| Value::List(Vec::new().into()));
+                fields
+                    .entry("normals".into())
+                    .or_insert_with(|| Value::List(Vec::new().into()));
                 if let Some(fill) = args.get("fill") {
                     fields.insert("fill".into(), fill.clone());
                 }
@@ -221,7 +275,10 @@ impl Op {
                 let camera = camera(args.get("camera"))?;
                 let [x, y, z] = read_vector(required("point")?, Unit::Length)?;
                 let depth = a.f64_or("depth", Scene::full_depth())?;
-                super::output_vector(camera.project([x, y, z * Scene::depth(depth)?])?, Unit::Length)
+                super::output_vector(
+                    camera.project([x, y, z * Scene::depth(depth)?])?,
+                    Unit::Length,
+                )
             }
             Self::ToPlane
             | Self::FromPlane
@@ -229,11 +286,23 @@ impl Op {
             | Self::ToPolar
             | Self::ToWorld
             | Self::FromWorld => {
-                let settings = required("axes")?.fields().map_err(|_| "expected plot axes".to_owned())?;
+                let settings = required("axes")?
+                    .fields()
+                    .map_err(|_| "expected plot axes".to_owned())?;
                 let point = required("point")?;
                 let inverse = matches!(self, Self::FromPlane | Self::ToPolar | Self::FromWorld);
-                let (input, output) = if inverse { (Unit::Length, Unit::Number) } else { (Unit::Number, Unit::Length) };
-                let transform = |axis: Axis, value| if inverse { axis.value(value) } else { axis.coordinate(value) };
+                let (input, output) = if inverse {
+                    (Unit::Length, Unit::Number)
+                } else {
+                    (Unit::Number, Unit::Length)
+                };
+                let transform = |axis: Axis, value| {
+                    if inverse {
+                        axis.value(value)
+                    } else {
+                        axis.coordinate(value)
+                    }
+                };
                 if matches!(self, Self::ToWorld | Self::FromWorld) {
                     let [x, y, z] = read_vector(point, input)?;
                     let result = [
@@ -244,12 +313,20 @@ impl Op {
                     return super::output_vector(result, output);
                 }
                 let point = read_vector(point, input)?;
-                let [x, y] = if self == Self::FromPolar { coordinates::polar(point[0], point[1]) } else { point };
+                let [x, y] = if self == Self::FromPolar {
+                    coordinates::polar(point[0], point[1])
+                } else {
+                    point
+                };
                 let result = [
                     transform(coordinates::axis(settings, "x", [-5., 5.], 320., 1.)?, x)?,
                     transform(coordinates::axis(settings, "y", [-3., 3.], 180., -1.)?, y)?,
                 ];
-                let result = if self == Self::ToPolar { coordinates::to_polar(result) } else { result };
+                let result = if self == Self::ToPolar {
+                    coordinates::to_polar(result)
+                } else {
+                    result
+                };
                 super::output_vector(result, output)
             }
             Self::Path | Self::Scatter | Self::SurfaceGrid => {
@@ -268,7 +345,10 @@ impl Op {
                     Self::Scatter => ("points", 0),
                     Self::SurfaceGrid => {
                         let columns = required("columns")?.number()?.usize()?;
-                        if columns < 2 || count < columns.saturating_mul(2) || !count.is_multiple_of(columns) {
+                        if columns < 2
+                            || count < columns.saturating_mul(2)
+                            || !count.is_multiple_of(columns)
+                        {
                             return Err("SurfaceGrid requires a rectangular grid with at least two rows and two columns".into());
                         }
                         ("surface", columns)
@@ -296,10 +376,14 @@ pub fn series_value(
     args: &OrdMap<String, Value>,
 ) -> Result<Value, String> {
     let length = |key, default| {
-        let number = args.get(key).map(Value::number).transpose()?.unwrap_or(Number {
-            value: Fraction::from(default),
-            unit: Unit::Length,
-        });
+        let number = args
+            .get(key)
+            .map(Value::number)
+            .transpose()?
+            .unwrap_or(Number {
+                value: Fraction::from(default),
+                unit: Unit::Length,
+            });
         if number.value <= Fraction::from(0) {
             Err(format!("{key} must be positive"))
         } else {
@@ -307,7 +391,11 @@ pub fn series_value(
         }
     };
     let opt = |key| Value::opt(args.get(key).cloned());
-    let list = |key| args.get(key).cloned().unwrap_or_else(|| Value::List(Vec::new().into()));
+    let list = |key| {
+        args.get(key)
+            .cloned()
+            .unwrap_or_else(|| Value::List(Vec::new().into()))
+    };
     let flag = |key| args.get(key).cloned().unwrap_or(Value::Bool(false));
     let fill = args
         .get("fill")
@@ -317,7 +405,10 @@ pub fn series_value(
         ("vertex_shader", opt("vertex")),
         ("fragment_shader", opt("fragment")),
         ("generator", opt("generator")),
-        ("model", super::vector_list(&crate::math::mesh_shader::IDENTITY, Unit::Number)?),
+        (
+            "model",
+            super::vector_list(&crate::math::mesh_shader::IDENTITY, Unit::Number)?,
+        ),
         ("kind", Value::String(kind.into())),
         ("points", points),
         ("normals", list("normals")),

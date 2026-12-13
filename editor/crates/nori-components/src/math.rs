@@ -1,9 +1,17 @@
-use crate::canvas::Rect;
+use crate::canvas::{Rect, Vec2, vec2};
 
 pub(crate) fn clipped(rect: Rect, clip: Option<Rect>) -> Rect {
     clip.map_or(rect, |clip| {
         Rect::from_min_max(rect.min.max(clip.min), rect.max.min(clip.max))
     })
+}
+
+pub(crate) fn inset_x(rect: Rect, pad: f32) -> Rect {
+    inset_xy(rect, pad, 0.)
+}
+
+pub(crate) fn inset_xy(rect: Rect, x: f32, y: f32) -> Rect {
+    rect.outset(-vec2(x, y).clamp(Vec2::ZERO, rect.size().max(Vec2::ZERO) * 0.5))
 }
 
 // GTK's indeterminate progress button sweeps one quarter of the bar
@@ -88,10 +96,15 @@ pub(crate) fn open_exit_progress(
     pull: f64,
 ) -> (f64, f64, bool) {
     let (opened, opening) = elapsed.map_or((1., false), |elapsed| {
-        motion.sample(0., 1., elapsed.saturating_sub(exit_elapsed.unwrap_or_default()))
+        motion.sample(
+            0.,
+            1.,
+            elapsed.saturating_sub(exit_elapsed.unwrap_or_default()),
+        )
     });
     let opened = opened * (1. - pull);
-    let (progress, animating) =
-        exit_elapsed.map_or((opened, opening), |exit_elapsed| exit.sample(opened, 0., exit_elapsed));
+    let (progress, animating) = exit_elapsed.map_or((opened, opening), |exit_elapsed| {
+        exit.sample(opened, 0., exit_elapsed)
+    });
     (opened, progress, animating)
 }

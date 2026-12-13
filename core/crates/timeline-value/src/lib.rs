@@ -21,6 +21,12 @@ use uuid::Uuid;
 
 mod edit;
 mod math;
+mod visit;
+
+pub use visit::{
+    KeyframeSpan, TimelineVisitor, TimelineVisitorMut, VisitTimelines, combine_spans,
+    ensure_timeline_value_ids, ensure_unique_id, timeline_value_span,
+};
 
 pub use edit::{
     CurveEditPolicy, CurveKeyframeInsert, DiscreteEditPolicy, add_curve_keyframe, edit_curve_value,

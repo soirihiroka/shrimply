@@ -29,20 +29,21 @@ pub fn read(path: &Path, fps: Fraction) -> Result<Vec<CaptionItem>, String> {
         let Some(value) = line.strip_prefix("Dialogue: ") else {
             continue;
         };
-        let fields = value.splitn(10, ',').collect::<Vec<_>>();
-        if fields.len() != 10 {
+        let mut fields = value.splitn(10, ',');
+        let (Some(_), Some(start_str), Some(end_str), Some(text)) =
+            (fields.next(), fields.next(), fields.next(), fields.nth(6))
+        else {
             return Err(format!("invalid ASS dialogue in {}", path.display()));
-        }
+        };
         let start =
-            math::time(ass_centiseconds(fields[1])?, Fraction::from(100u32)).snapped(frame_step);
-        let end = math::time(ass_centiseconds(fields[2])?, Fraction::from(100u32))
+            math::time(ass_centiseconds(start_str)?, Fraction::from(100u32)).snapped(frame_step);
+        let end = math::time(ass_centiseconds(end_str)?, Fraction::from(100u32))
             .snapped(frame_step)
             .max(start.saturating_add(frame_step));
         let mut item = CaptionItem::new(
             start,
             end,
-            fields[9]
-                .replace("\\N", "\n")
+            text.replace("\\N", "\n")
                 .replace("\\n", "\n")
                 .replace("\\h", " "),
         );
@@ -64,16 +65,17 @@ pub fn read(path: &Path, fps: Fraction) -> Result<Vec<CaptionItem>, String> {
 }
 
 fn ass_centiseconds(value: &str) -> Result<i64, String> {
-    let parts = value.split([':', '.']).collect::<Vec<_>>();
-    if parts.len() != 4 {
-        return Err(format!("invalid ASS time {value:?}"));
+    let mut parts = value.split([':', '.']);
+    let err = || format!("invalid ASS time {value:?}");
+    let parse = |part: Option<&str>| part.ok_or_else(err)?.parse::<i64>().map_err(|_| err());
+    let (h, m, s, cs) = (
+        parse(parts.next())?,
+        parse(parts.next())?,
+        parse(parts.next())?,
+        parse(parts.next())?,
+    );
+    if parts.next().is_some() {
+        return Err(err());
     }
-    let values = parts
-        .iter()
-        .map(|part| {
-            part.parse::<i64>()
-                .map_err(|_| format!("invalid ASS time {value:?}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(((values[0] * 60 + values[1]) * 60 + values[2]) * 100 + values[3])
+    Ok(((h * 60 + m) * 60 + s) * 100 + cs)
 }

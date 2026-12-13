@@ -663,7 +663,8 @@ impl<'a> Importer<'a> {
             let duration = time_attribute(marker, "duration")?
                 .unwrap_or(Time::ZERO)
                 .max(self.frame_duration);
-            let range = intersect_range(&(position..position.saturating_add(duration)), &scope.video);
+            let range =
+                intersect_range(&(position..position.saturating_add(duration)), &scope.video);
             if range.start < range.end
                 && let Some(range) = self.frame_range(range)
             {

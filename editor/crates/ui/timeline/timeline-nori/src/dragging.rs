@@ -1,7 +1,6 @@
-use crate::drop_area;
+use crate::drop_area::{self, DragDropContext, ItemDrop};
 use crate::folded_sequence::{self, FoldedDrag, FoldedDragKind};
-use crate::items::DragCollisionMode;
-use crate::metrics::{RULER_HEIGHT, TRACK_HEIGHT};
+use crate::items::{DragCollisionMode, DragPreviewStatus};
 use crate::project::{ItemAddress, Project};
 use crate::timeline_operation::SequenceTimeline;
 use crate::view::TimelineViewState;
@@ -15,89 +14,82 @@ pub struct DragRequest<'a> {
     pub snap_repository: &'a SnapRepo,
 }
 
+fn drop_for(
+    project: &Project,
+    request: DragRequest<'_>,
+    context: &SequenceTimeline,
+    drag: &FoldedDrag,
+) -> Option<ItemDrop> {
+    ItemDrop::at(
+        DragDropContext {
+            project,
+            view: request.view,
+            position: request.position,
+            collision_mode: request.collision_mode,
+        },
+        context,
+        &drag.key,
+        (drag.target_start, drag.target_end),
+    )
+}
+
+fn update_drag_target_time(drag: &mut FoldedDrag, project: &Project, request: DragRequest<'_>) {
+    let pointer = crate::math::time_at_x(request.view, request.position.x);
+    let target = if drag.kind == FoldedDragKind::Move {
+        pointer.signed_sub(drag.pointer_offset)
+    } else {
+        pointer
+    };
+    let target = request.snap_repository.snap(target).unwrap_or(target);
+    folded_sequence::update_drag(drag, target, project.frame_step());
+}
+
 pub fn update_nested(drag: &mut FoldedDrag, project: &Project, request: DragRequest<'_>) {
-    let previous = (
-        drag.target_start,
-        drag.target_end,
-        drag.target_track.clone(),
-        drag.items.clone(),
-    );
+    let previous = (request.collision_mode == DragCollisionMode::Block).then(|| {
+        (
+            drag.target_start,
+            drag.target_end,
+            drag.target_track.clone(),
+            drag.items.clone(),
+        )
+    });
     let context = SequenceTimeline::for_item(project, &drag.key)
         .expect("dragged item must have a valid operation scope");
     drag.cross_scope_preview_row = None;
-    if matches!(drag.kind, crate::folded_sequence::FoldedDragKind::Move)
-        && let Some(drop) = drop_area::ItemDrop::at(
-            drop_area::DragDropContext {
-                project,
-                view: request.view,
-                position: request.position,
-                collision_mode: request.collision_mode,
-            },
-            &context,
-            &drag.key,
-            (drag.target_start, drag.target_end),
-        )
-    {
+    let is_move = drag.kind == FoldedDragKind::Move;
+    if is_move && let Some(drop) = drop_for(project, request, &context, drag) {
         if let Some(target) = drop.target_track().cloned() {
             let _ = drag.set_target_track(&context, project, target);
         } else if drop.is_nested() {
-            let content_y = request.position.y + request.view.scroll_y - RULER_HEIGHT;
             drag.cross_scope_preview_row =
-                (content_y >= 0.0).then(|| (content_y / TRACK_HEIGHT).floor() as usize);
+                crate::math::track_row_at_y(request.position.y + request.view.scroll_y);
         }
     }
-    let target = crate::math::time_at_x(request.view, request.position.x);
-    let target = if drag.kind == crate::folded_sequence::FoldedDragKind::Move {
-        target.signed_sub(drag.pointer_offset)
-    } else {
-        target
-    };
-    let target = request.snap_repository.snap(target).unwrap_or(target);
-    crate::folded_sequence::update_drag(drag, target, crate::geometry::frame_step(project));
-    if matches!(drag.kind, crate::folded_sequence::FoldedDragKind::Move) {
-        let drop = drop_area::ItemDrop::at(
-            drop_area::DragDropContext {
-                project,
-                view: request.view,
-                position: request.position,
-                collision_mode: request.collision_mode,
-            },
-            &context,
-            &drag.key,
-            (drag.target_start, drag.target_end),
-        );
+    update_drag_target_time(drag, project, request);
+    if is_move {
+        let drop = drop_for(project, request, &context, drag);
         drag.valid_drop = drop.as_ref().is_some_and(|drop| {
             if drop.target_track().is_none() {
                 drag.items.len() == 1 && drop.can_apply(project)
             } else {
-                let mut candidate = project.clone();
-                crate::folded_sequence::apply_move_drag(
-                    &mut candidate,
-                    drag,
-                    request.collision_mode,
-                )
-                .is_some()
+                folded_sequence::can_apply_move_drag(project, drag, request.collision_mode)
             }
         });
         drag.preview_status = if !drag.valid_drop {
-            crate::items::DragPreviewStatus::Blocked
+            DragPreviewStatus::Blocked
         } else {
             match request.collision_mode {
-                DragCollisionMode::Overwrite => crate::items::DragPreviewStatus::Overwrite,
-                DragCollisionMode::Block => crate::items::DragPreviewStatus::Clear,
-                DragCollisionMode::NewTrack => crate::items::DragPreviewStatus::NewTrack,
+                DragCollisionMode::Overwrite => DragPreviewStatus::Overwrite,
+                DragCollisionMode::Block => DragPreviewStatus::Clear,
+                DragCollisionMode::NewTrack => DragPreviewStatus::NewTrack,
             }
         };
     }
-    if request.collision_mode == DragCollisionMode::Block
-        && !crate::folded_sequence::can_apply_drag(project, drag)
+    if let Some((start, end, track, items)) = previous
+        && !folded_sequence::can_apply_drag(project, drag)
     {
-        (
-            drag.target_start,
-            drag.target_end,
-            drag.target_track,
-            drag.items,
-        ) = previous;
+        (drag.target_start, drag.target_end, drag.target_track, drag.items) =
+            (start, end, track, items);
     }
 }
 
@@ -112,26 +104,9 @@ pub fn finish_nested(
     request: DragRequest<'_>,
 ) -> Option<NestedDrop> {
     let context = SequenceTimeline::for_item(project, &drag.key)?;
-    let pointer = crate::math::time_at_x(request.view, request.position.x);
-    let target = if drag.kind == FoldedDragKind::Move {
-        pointer.signed_sub(drag.pointer_offset)
-    } else {
-        pointer
-    };
-    let target = request.snap_repository.snap(target).unwrap_or(target);
-    folded_sequence::update_drag(drag, target, project.frame_step());
+    update_drag_target_time(drag, project, request);
     if drag.kind == FoldedDragKind::Move {
-        let item_drop = drop_area::ItemDrop::at(
-            drop_area::DragDropContext {
-                project,
-                view: request.view,
-                position: request.position,
-                collision_mode: request.collision_mode,
-            },
-            &context,
-            &drag.key,
-            (drag.target_start, drag.target_end),
-        )?;
+        let item_drop = drop_for(project, request, &context, drag)?;
         let Some(target) = item_drop.target_track().cloned() else {
             if drag.items.len() != 1 {
                 return None;
@@ -149,15 +124,12 @@ pub fn finish_nested(
             commit_name: "move-timeline-items",
         })
     } else {
+        let mode = match request.collision_mode {
+            DragCollisionMode::NewTrack => DragCollisionMode::Block,
+            mode => mode,
+        };
         Some(NestedDrop {
-            selected: folded_sequence::apply_resize_drag(
-                project,
-                drag,
-                match request.collision_mode {
-                    DragCollisionMode::NewTrack => DragCollisionMode::Block,
-                    mode => mode,
-                },
-            )?,
+            selected: folded_sequence::apply_resize_drag(project, drag, mode)?,
             commit_name: "resize-timeline-items",
         })
     }

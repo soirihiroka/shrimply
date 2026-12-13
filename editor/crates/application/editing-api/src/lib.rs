@@ -1,6 +1,6 @@
+pub mod bin_drag;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bridge;
-pub mod bin_drag;
 pub mod ebi_files;
 pub mod edit;
 mod expression;

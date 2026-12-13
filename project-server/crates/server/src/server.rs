@@ -17,8 +17,8 @@ use http_body_util::Full;
 use ring::hmac;
 use serde::{Serialize, de::DeserializeOwned};
 use shrimply_project_protocol::{
-    DNS_SD_SERVICE, LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, PublishRequest,
-    SERVER_PROTOCOL, ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES,
+    DNS_SD_SERVICE, LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, ProjectVersion,
+    PublishRequest, SERVER_PROTOCOL, ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
         STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
@@ -53,6 +53,26 @@ type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 type Reply<T> = Result<Response<T>, Status>;
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+impl From<Failure> for Status {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::BadRequest(message) => Status::invalid_argument(message),
+            Failure::Conflict(revision) => {
+                let mut status = Status::aborted("project revision conflict");
+                status
+                    .metadata_mut()
+                    .insert(REVISION_METADATA, revision.into());
+                status
+            }
+            Failure::Missing => Status::not_found("project or resource not found"),
+            Failure::Storage(error) => {
+                eprintln!("Project server storage error: {error}");
+                Status::internal("project storage error")
+            }
+        }
+    }
+}
+
 struct Upload {
     project: Uuid,
     digest: String,
@@ -75,6 +95,12 @@ struct Authority {
     maintenance_socket: Option<PathBuf>,
 }
 
+impl Authority {
+    fn lock_store(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().expect("project server store poisoned")
+    }
+}
+
 pub async fn serve(
     address: SocketAddr,
     database: &Path,
@@ -85,44 +111,34 @@ pub async fn serve(
         return Err("set a username without a colon and a nonempty password".into());
     }
     let blobs = Arc::new(BlobStore::new(database));
-    let store = Store::open(database, blobs.clone()).map_err(|error| format!("{error:?}"))?;
-    let signing_key = store.signing_key().map_err(|error| format!("{error:?}"))?;
+    let store = Store::open(database, blobs.clone()).map_err(|e| format!("{e:?}"))?;
+    let signing_key = store.signing_key().map_err(|e| format!("{e:?}"))?;
     let password_tag = hmac::sign(
         &signing_key,
-        format!(
-            "Basic {}",
-            STANDARD.encode(format!("{username}:{password}"))
-        )
-        .as_bytes(),
+        format!("Basic {}", STANDARD.encode(format!("{username}:{password}"))).as_bytes(),
     );
     drop(password);
     let token = URL_SAFE_NO_PAD.encode(password_tag.as_ref());
     let session = hmac::sign(&signing_key, format!("Bearer {token}").as_bytes());
+    let server_name = std::env::var("SHRIMPLY_PROJECT_SERVER_NAME")
+        .ok()
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| {
+            let out = std::process::Command::new("hostname").output().ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        })
+        .map(|n| n.trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+        .filter(|n| !n.is_empty());
     let authority = Arc::new(Authority {
-        version: shrimply_project_protocol::ServerVersion {
-            protocol: shrimply_project_protocol::SERVER_PROTOCOL,
+        version: ServerVersion {
+            protocol: SERVER_PROTOCOL,
             version: Some(env!("CARGO_PKG_VERSION").into()),
             git_hash: std::env::var("SHRIMPLY_BUILD_GIT_HASH")
                 .ok()
-                .filter(|hash| !hash.is_empty()),
-            name: std::env::var("SHRIMPLY_PROJECT_SERVER_NAME")
-                .ok()
-                .filter(|name| !name.trim().is_empty())
-                .or_else(|| {
-                    let hostname = std::process::Command::new("hostname").output().ok()?;
-                    hostname
-                        .status
-                        .success()
-                        .then(|| String::from_utf8_lossy(&hostname.stdout).into_owned())
-                })
-                .map(|name| {
-                    name.trim()
-                        .chars()
-                        .filter(|ch| !ch.is_control())
-                        .take(80)
-                        .collect::<String>()
-                })
-                .filter(|name| !name.is_empty()),
+                .filter(|h| !h.is_empty()),
+            name: server_name,
         },
         store: Mutex::new(store),
         database: database.to_path_buf(),
@@ -135,40 +151,33 @@ pub async fn serve(
         sign_in: rpc::Session { token },
         login_attempts: Semaphore::new(4),
         maintenance_socket: std::env::var_os("SHRIMPLY_PROJECT_SERVER_MAINTENANCE_SOCKET")
-            .filter(|socket| !socket.is_empty())
+            .filter(|s| !s.is_empty())
             .map(PathBuf::from),
     });
-    let listener = TcpListener::bind(address)
-        .await
-        .map_err(|error| error.to_string())?;
-    let address = listener.local_addr().map_err(|error| error.to_string())?;
+    let listener = TcpListener::bind(address).await.map_err(|e| e.to_string())?;
+    let address = listener.local_addr().map_err(|e| e.to_string())?;
     eprintln!("Project server listening on {address}");
     let discovery = if !address.ip().is_loopback()
         && std::env::var("SHRIMPLY_PROJECT_SERVER_DISCOVERY").as_deref() != Ok("0")
     {
-        match advertise(address, authority.version.name.as_deref()) {
-            Ok(discovery) => Some(discovery),
-            Err(error) => {
-                eprintln!("Could not advertise the project server: {error}");
-                None
-            }
-        }
+        advertise(address, authority.version.name.as_deref())
+            .inspect_err(|e| eprintln!("Could not advertise the project server: {e}"))
+            .ok()
     } else {
         None
     };
 
-    let metadata = serde_json::to_vec(&authority.version).map_err(|error| error.to_string())?;
-    let login =
-        rpc::project_sign_in_server::ProjectSignInServer::new(ProjectRpc(authority.clone()))
-            .max_decoding_message_size(1024);
-    let service =
-        rpc::project_service_server::ProjectServiceServer::new(ProjectRpc(authority.clone()))
-            .max_decoding_message_size(MAX_RPC_BYTES)
-            .max_encoding_message_size(MAX_RPC_BYTES);
-    let maintenance = maintenance_rpc::project_maintenance_server::ProjectMaintenanceServer::new(
-        ProjectRpc(authority.clone()),
-    )
-    .max_decoding_message_size(1024);
+    let metadata = serde_json::to_vec(&authority.version).map_err(|e| e.to_string())?;
+    let login = rpc::project_sign_in_server::ProjectSignInServer::new(ProjectRpc(authority.clone()))
+        .max_decoding_message_size(1024);
+    let service = rpc::project_service_server::ProjectServiceServer::new(ProjectRpc(authority.clone()))
+        .max_decoding_message_size(MAX_RPC_BYTES)
+        .max_encoding_message_size(MAX_RPC_BYTES);
+    let maintenance =
+        maintenance_rpc::project_maintenance_server::ProjectMaintenanceServer::new(ProjectRpc(
+            authority.clone(),
+        ))
+        .max_decoding_message_size(1024);
     let authenticate = move |request: Request<()>| {
         if !verify(&authority.signing_key, &request, &authority.session) {
             return Err(Status::unauthenticated(
@@ -225,7 +234,7 @@ pub async fn serve(
         .add_routes(routes.into())
         .serve_with_incoming(TcpIncoming::from(listener).with_nodelay(Some(true)))
         .await
-        .map_err(|error| error.to_string());
+        .map_err(|e| e.to_string());
     if let Some(discovery) = discovery {
         let _ = discovery.shutdown();
     }
@@ -234,7 +243,6 @@ pub async fn serve(
 
 fn advertise(address: SocketAddr, name: Option<&str>) -> mdns_sd::Result<mdns_sd::ServiceDaemon> {
     use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
-
     let id = format!("shrimply-{}", Uuid::new_v4().simple());
     let ip = Some(address.ip()).filter(|ip| !ip.is_unspecified());
     let name = name.unwrap_or("Shrimply Project Server");
@@ -262,12 +270,6 @@ fn advertise(address: SocketAddr, name: Option<&str>) -> mdns_sd::Result<mdns_sd
     Ok(discovery)
 }
 
-impl Authority {
-    fn lock_store(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.store.lock().expect("project server store poisoned")
-    }
-}
-
 struct ProjectRpc(Arc<Authority>);
 
 impl ProjectRpc {
@@ -292,7 +294,11 @@ impl ProjectRpc {
     ) -> Result<T, Status> {
         let path = self.0.database.clone();
         blocking(move || {
-            let mut db = history_connection(&path)?;
+            let mut db = rusqlite::Connection::open_with_flags(
+                &path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            db.busy_timeout(Duration::from_secs(5))?;
             let read = db.transaction()?;
             work(&read)
         })
@@ -312,8 +318,7 @@ impl ProjectRpc {
     }
 
     async fn live_id(&self, id: rpc::LiveId) -> Result<(Uuid, Uuid), Status> {
-        let project = uuid(&id.project)?;
-        let item = uuid(&id.item)?;
+        let (project, item) = (uuid(&id.project)?, uuid(&id.item)?);
         self.project_exists(project).await?;
         Ok((project, item))
     }
@@ -321,7 +326,7 @@ impl ProjectRpc {
     async fn publisher(&self, id: rpc::LiveId) -> Result<Arc<crate::live::LiveChannel>, Status> {
         let publisher = uuid(&id.publisher)?;
         let (project, item) = self.live_id(id).await?;
-        let channel = self.0.live.channel(project, item).map_err(status)?;
+        let channel = self.0.live.channel(project, item)?;
         if channel.publisher != publisher {
             return Err(Status::already_exists("live publisher was replaced"));
         }
@@ -348,9 +353,7 @@ impl ProjectRpc {
             if let Some(receipt) = authority.lock_store().completed_upload(project, &digest)? {
                 return Ok(receipt);
             }
-            let receipt = authority
-                .blobs
-                .append(project, &digest, offset, length, &bytes)?;
+            let receipt = authority.blobs.append(project, &digest, offset, length, &bytes)?;
             let store = authority.lock_store();
             if receipt.complete {
                 store.record_blob(project, &digest, receipt.offset, filename.as_deref())?;
@@ -371,8 +374,7 @@ impl ProjectRpc {
         digest: String,
     ) -> Result<rpc::UploadReceipt, Status> {
         let _guard = self.0.media_lifecycle.read().await;
-        let blobs = self.0.blobs.clone();
-        let key = digest.clone();
+        let (blobs, key) = (self.0.blobs.clone(), digest.clone());
         let partial = blocking(move || blobs.progress(project, &key)).await?;
         self.store(move |store| {
             store.exists(project)?;
@@ -419,17 +421,15 @@ impl maintenance_rpc::project_maintenance_server::ProjectMaintenance for Project
             plan.protocol, plan.version, plan.revision,
         );
         self.0.live.begin_maintenance()?;
-        let result = maintenance::exchange(socket, &command)
-            .await
-            .and_then(|reply| {
-                if reply == "accepted" {
-                    Ok(Response::new(maintenance_rpc::Empty {}))
-                } else {
-                    Err(Status::failed_precondition(
-                        "The staged build changed. Check the server version again.",
-                    ))
-                }
-            });
+        let result = maintenance::exchange(socket, &command).await.and_then(|reply| {
+            if reply == "accepted" {
+                Ok(Response::new(maintenance_rpc::Empty {}))
+            } else {
+                Err(Status::failed_precondition(
+                    "The staged build changed. Check the server version again.",
+                ))
+            }
+        });
         if result.is_err() {
             self.0.live.cancel_maintenance();
         }
@@ -457,8 +457,9 @@ impl rpc::project_sign_in_server::ProjectSignIn for ProjectRpc {
 impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn storage_info(&self, _request: Request<rpc::Empty>) -> Reply<rpc::StorageInfoReply> {
         let authority = self.0.clone();
-        let info = blocking(move || authority.blobs.storage_info(&authority.database)).await?;
-        Ok(Response::new(info))
+        Ok(Response::new(
+            blocking(move || authority.blobs.storage_info(&authority.database)).await?,
+        ))
     }
 
     async fn catalog(&self, _request: Request<rpc::Empty>) -> Reply<rpc::CatalogReply> {
@@ -466,10 +467,10 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             .store(|store| store.list())
             .await?
             .into_iter()
-            .map(|project| rpc::ProjectSummary {
-                project: project.id.to_string(),
-                name: project.name,
-                opened_at: project.opened_at,
+            .map(|p| rpc::ProjectSummary {
+                project: p.id.to_string(),
+                name: p.name,
+                opened_at: p.opened_at,
             })
             .collect();
         Ok(Response::new(rpc::CatalogReply {
@@ -479,19 +480,16 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     }
 
     async fn create(&self, request: Request<rpc::CreateRequest>) -> Reply<rpc::Document> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
-        validate_payload_size(&request.document)?;
-        let prepared = blocking(move || PreparedDocument::parse(&request.document, None)).await?;
-        let version = self
-            .store(move |store| store.create(project, prepared))
-            .await?;
-        document_reply(version)
+        let req = request.into_inner();
+        let project = uuid(&req.project)?;
+        validate_payload_size(&req.document)?;
+        let prepared = blocking(move || PreparedDocument::parse(&req.document, None)).await?;
+        document_reply(self.store(move |s| s.create(project, prepared)).await?)
     }
 
     async fn get(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Document> {
         let project = uuid(&request.into_inner().project)?;
-        document_reply(self.store(move |store| store.get(project)).await?)
+        document_reply(self.store(move |s| s.get(project)).await?)
     }
 
     async fn get_waveform(&self, request: Request<rpc::WaveformKey>) -> Reply<waveform::Peaks> {
@@ -500,20 +498,18 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         if !valid_digest(&key.key) {
             return Err(Status::invalid_argument("invalid waveform key"));
         }
-        let bins = self
-            .store(move |store| store.waveform(project, &key.key))
-            .await?;
+        let bins = self.store(move |s| s.waveform(project, &key.key)).await?;
         Ok(Response::new(waveform::Peaks { bins }))
     }
 
     async fn put_waveform(&self, request: Request<rpc::WaveformUpload>) -> Reply<rpc::Empty> {
-        let request = request.into_inner();
-        let key = required(request.key, "missing waveform key")?;
+        let req = request.into_inner();
+        let key = required(req.key, "missing waveform key")?;
         let project = uuid(&key.project)?;
-        if !valid_digest(&key.key) || !(1..=waveform::MAX_BINS).contains(&request.bins.len()) {
+        if !valid_digest(&key.key) || !(1..=waveform::MAX_BINS).contains(&req.bins.len()) {
             return Err(Status::invalid_argument("invalid waveform upload"));
         }
-        self.store(move |store| store.put_waveform(project, &key.key, &request.bins))
+        self.store(move |s| s.put_waveform(project, &key.key, &req.bins))
             .await?;
         empty()
     }
@@ -533,48 +529,40 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     }
 
     async fn publish(&self, request: Request<rpc::PublishRequest>) -> Reply<rpc::Revision> {
-        let request = request.into_inner();
-        if request.protocol != SERVER_PROTOCOL {
+        let req = request.into_inner();
+        if req.protocol != SERVER_PROTOCOL {
             return Err(Status::failed_precondition(
                 "Update Shrimply before editing this shared project",
             ));
         }
-        let project = uuid(&request.project)?;
-        let operation_id = uuid(&request.operation)?;
-        validate_payload_size(&request.document)?;
-        let label = request.label.trim().to_owned();
+        let (project, operation_id) = (uuid(&req.project)?, uuid(&req.operation)?);
+        validate_payload_size(&req.document)?;
+        let label = req.label.trim().to_owned();
         if label.len() > 256 || label.chars().any(char::is_control) {
             return Err(Status::invalid_argument("invalid project edit label"));
         }
-        let document = request.document;
-        let (previous, root) = self
-            .store(move |store| store.publication_base(project))
-            .await?;
+        let document = req.document;
+        let (previous, root) = self.store(move |s| s.publication_base(project)).await?;
         let next = self
             .history_tx(move |read| {
                 let id = project.to_string();
-                let reader = history::Reader {
-                    db: read,
-                    project: &id,
-                };
+                let reader = history::Reader { db: read, project: &id };
                 PreparedDocument::parse(&document, Some((reader, &previous, root)))
             })
             .await?;
         let publication = PublishRequest {
             operation_id,
-            operation_digest: request.operation_digest,
-            base_revision: request.base_revision,
+            operation_digest: req.operation_digest,
+            base_revision: req.base_revision,
             project: next,
-            media: request.media,
+            media: req.media,
             label: if label.is_empty() {
                 "Edit project".into()
             } else {
                 label
             },
         };
-        let revision = self
-            .store(move |store| store.publish(project, publication))
-            .await?;
+        let revision = self.store(move |s| s.publish(project, publication)).await?;
         Ok(Response::new(rpc::Revision { revision }))
     }
 
@@ -582,44 +570,43 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         &self,
         request: Request<rpc::RevisionListRequest>,
     ) -> Reply<rpc::RevisionList> {
-        let request = request.into_inner();
-        let id = uuid(&request.project)?;
-        let path = self.0.database.clone();
-        let page = blocking(move || {
-            let db = history_connection(&path)?;
-            let key = id.to_string();
-            let exists = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
-                [&key],
-                |row| row.get::<_, bool>(0),
-            )?;
-            if !exists {
-                return Err(Failure::Missing);
-            }
-            history::list(&db, &key, request.before, request.limit)
-        })
-        .await?;
+        let req = request.into_inner();
+        let id = uuid(&req.project)?;
+        let page = self
+            .history_tx(move |db| {
+                let key = id.to_string();
+                let exists: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                    [&key],
+                    |row| row.get(0),
+                )?;
+                if !exists {
+                    return Err(Failure::Missing);
+                }
+                history::list(db, &key, req.before, req.limit)
+            })
+            .await?;
         Ok(Response::new(page))
     }
 
     async fn get_revision(&self, request: Request<rpc::RevisionId>) -> Reply<rpc::Document> {
-        let request = request.into_inner();
-        let id = uuid(&request.project)?;
+        let req = request.into_inner();
+        let id = uuid(&req.project)?;
         let prepared = self
-            .history_tx(move |read| PreparedDocument::history(read, id, request.revision))
+            .history_tx(move |read| PreparedDocument::history(read, id, req.revision))
             .await?;
-        document_reply(shrimply_project_protocol::ProjectVersion {
-            revision: request.revision,
+        document_reply(ProjectVersion {
+            revision: req.revision,
             project: Arc::new(prepared.document),
         })
     }
 
     async fn name_revision(&self, request: Request<rpc::RevisionName>) -> Reply<rpc::RevisionInfo> {
-        let request = request.into_inner();
-        let version = required(request.version, "missing revision")?;
+        let req = request.into_inner();
+        let version = required(req.version, "missing revision")?;
         let project = uuid(&version.project)?;
         Ok(Response::new(
-            self.store(move |store| store.name_revision(project, version.revision, &request.name))
+            self.store(move |s| s.name_revision(project, version.revision, &req.name))
                 .await?,
         ))
     }
@@ -628,12 +615,10 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         &self,
         request: Request<rpc::RevisionRestore>,
     ) -> Reply<rpc::Revision> {
-        let request = request.into_inner();
-        let version = required(request.version, "missing revision")?;
-        let id = uuid(&version.project)?;
-        let operation_id = uuid(&request.operation)?;
-        let from = version.revision;
-        let base = request.expected_head;
+        let req = request.into_inner();
+        let version = required(req.version, "missing revision")?;
+        let (id, operation_id) = (uuid(&version.project)?, uuid(&req.operation)?);
+        let (from, base) = (version.revision, req.expected_head);
         let project = self
             .history_tx(move |read| PreparedDocument::history(read, id, from))
             .await?;
@@ -647,66 +632,62 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             media: Vec::new(),
             label: format!("Restore revision {from}"),
         };
-        let revision = self
-            .store(move |store| store.publish(id, publication))
-            .await?;
+        let revision = self.store(move |s| s.publish(id, publication)).await?;
         Ok(Response::new(rpc::Revision { revision }))
     }
 
     async fn operation_receipt(&self, request: Request<rpc::Operation>) -> Reply<rpc::Revision> {
-        let request = request.into_inner();
-        let (project, operation) = (uuid(&request.project)?, uuid(&request.operation)?);
+        let req = request.into_inner();
+        let (project, operation) = (uuid(&req.project)?, uuid(&req.operation)?);
         let revision = self
-            .store(move |store| store.receipt(project, operation))
+            .store(move |s| s.receipt(project, operation))
             .await?
-            .ok_or_else(|| status(Failure::Missing))?;
+            .ok_or(Failure::Missing)?;
         Ok(Response::new(rpc::Revision { revision }))
     }
 
     async fn sync(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Value> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
-        let request: SyncRequest<Presence> = decode_value(&request.msgpack)?;
+        let req = request.into_inner();
+        let project = uuid(&req.project)?;
+        let req: SyncRequest<Presence> = decode_value(&req.msgpack)?;
         let mut sync = self
-            .store(move |store| {
-                store.sync(
+            .store(move |s| {
+                s.sync(
                     project,
-                    request.revision,
-                    request.presence.into_iter().chain(request.participants),
+                    req.revision,
+                    req.presence.into_iter().chain(req.participants),
                 )
             })
             .await?;
-        let (mesh, sessions, recordings) = self.0.live.snapshot(project);
-        sync.mesh_devices = mesh;
-        sync.active_live_sessions = sessions;
-        sync.live_recordings = recordings;
+        (sync.mesh_devices, sync.active_live_sessions, sync.live_recordings) =
+            self.0.live.snapshot(project);
         sync.server_version = Some(self.0.version.clone());
         value_reply(&sync)
     }
 
     async fn register_node(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Empty> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
-        let node: MeshHostDevices = decode_value(&request.msgpack)?;
+        let req = request.into_inner();
+        let project = uuid(&req.project)?;
+        let node: MeshHostDevices = decode_value(&req.msgpack)?;
         self.project_exists(project).await?;
         self.0.live.upsert_node(project, node);
         empty()
     }
 
     async fn unregister_node(&self, request: Request<rpc::Node>) -> Reply<rpc::Empty> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
+        let req = request.into_inner();
+        let project = uuid(&req.project)?;
         self.project_exists(project).await?;
-        self.0.live.remove_node(project, &request.host);
+        self.0.live.remove_node(project, &req.host);
         empty()
     }
 
     async fn announce_live(&self, request: Request<rpc::LiveAnnouncement>) -> Reply<rpc::Control> {
-        let request = request.into_inner();
-        let id = required(request.live, "missing live session ID")?;
+        let req = request.into_inner();
+        let id = required(req.live, "missing live session ID")?;
         let publisher = uuid(&id.publisher)?;
         let (project, item) = self.live_id(id).await?;
-        let mut summary: LiveSessionSummary = decode_value(&request.msgpack)?;
+        let mut summary: LiveSessionSummary = decode_value(&req.msgpack)?;
         summary.item_id = item;
         Ok(Response::new(
             self.0.live.announce(project, publisher, summary),
@@ -756,12 +737,12 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     }
 
     async fn stop_clip_recording(&self, request: Request<rpc::RecordingId>) -> Reply<rpc::Empty> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
+        let req = request.into_inner();
+        let project = uuid(&req.project)?;
         self.project_exists(project).await?;
         self.0
             .live
-            .stop_recording(project, uuid(&request.recording_id)?, request.finalized);
+            .stop_recording(project, uuid(&req.recording_id)?, req.finalized);
         empty()
     }
 
@@ -770,12 +751,8 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         request: Request<Streaming<rpc::LiveUpload>>,
     ) -> Reply<rpc::Empty> {
         use rpc::live_upload::Packet;
-
         let mut stream = request.into_inner();
-        let Some(Packet::Start(id)) = next_upload(&mut stream)
-            .await?
-            .and_then(|message| message.packet)
-        else {
+        let Some(Packet::Start(id)) = next_upload(&mut stream).await?.and_then(|m| m.packet) else {
             return Err(Status::invalid_argument(
                 "live stream must start with a session ID",
             ));
@@ -796,7 +773,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 return Err(Status::cancelled("live publisher was replaced"));
             }
         }
-        Ok(Response::new(rpc::Empty {}))
+        empty()
     }
 
     type SubscribeLiveStream = Outgoing<rpc::LiveFrame>;
@@ -806,51 +783,48 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         request: Request<rpc::LiveId>,
     ) -> Reply<Self::SubscribeLiveStream> {
         let (project, item) = self.live_id(request.into_inner()).await?;
-        let channel = self.0.live.channel(project, item).map_err(status)?;
+        let channel = self.0.live.channel(project, item)?;
         Ok(Response::new(Box::pin(channel.subscribe().map(Ok))))
     }
 
     async fn stat_blob(&self, request: Request<rpc::BlobId>) -> Reply<rpc::Blob> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
-        let digest = request.digest;
-        let result = self
-            .store(move |store| store.media(project, &digest))
-            .await?;
-        Ok(Response::new(result))
+        let req = request.into_inner();
+        let project = uuid(&req.project)?;
+        Ok(Response::new(
+            self.store(move |s| s.media(project, &req.digest)).await?,
+        ))
     }
 
     async fn blob_metadata(&self, request: Request<rpc::BlobId>) -> Reply<rpc::Value> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
-        let digest = request.digest;
+        let req = request.into_inner();
+        let (project, digest) = (uuid(&req.project)?, req.digest);
         let _guard = self.0.media_lifecycle.read().await;
         let key = digest.clone();
         let (blob, metadata) = self
-            .store(move |store| Ok((store.media(project, &key)?, store.blob_metadata(&key)?)))
+            .store(move |s| Ok((s.media(project, &key)?, s.blob_metadata(&key)?)))
             .await?;
-        let msgpack = if let Some(metadata) = metadata {
-            metadata
-        } else {
-            let blobs = self.0.blobs.clone();
-            let probe = blob.clone();
-            let metadata = blocking(move || blobs.probe(&probe.digest, probe.length)).await?;
-            self.store(move |store| {
-                store.record_blob_metadata(&digest, &metadata)?;
-                Ok(metadata)
-            })
-            .await?
+        let msgpack = match metadata {
+            Some(metadata) => metadata,
+            None => {
+                let (blobs, probe) = (self.0.blobs.clone(), blob.clone());
+                let metadata = blocking(move || blobs.probe(&probe.digest, probe.length)).await?;
+                self.store(move |s| {
+                    s.record_blob_metadata(&digest, &metadata)?;
+                    Ok(metadata)
+                })
+                .await?
+            }
         };
         let mut info: shrimply_media_info::FileInfo =
-            decode(&msgpack).map_err(|error| status(Failure::Storage(error.to_string())))?;
+            decode(&msgpack).map_err(Failure::storage)?;
         info.file.file_name = blob.original_filename;
         info.file.display_name = Some(blob.display_name);
         info.file.extension = info
             .file
             .file_name
             .as_deref()
-            .and_then(|name| Path::new(name).extension())
-            .and_then(|ext| ext.to_str())
+            .and_then(|n| Path::new(n).extension())
+            .and_then(|e| e.to_str())
             .map(str::to_owned);
         value_reply(&info)
     }
@@ -859,41 +833,38 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         &self,
         request: Request<rpc::HttpAssetRequest>,
     ) -> Reply<rpc::HttpAsset> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
-        let url = http_asset_url(&request.url)?;
-        let asset = self
-            .store(move |store| store.resolve_http_asset(project, url, &request.lease))
-            .await?;
-        Ok(Response::new(asset))
+        let req = request.into_inner();
+        let (project, url) = (uuid(&req.project)?, http_asset_url(&req.url)?);
+        Ok(Response::new(
+            self.store(move |s| s.resolve_http_asset(project, url, &req.lease))
+                .await?,
+        ))
     }
 
     async fn finish_http_asset(
         &self,
         request: Request<rpc::HttpAssetCapture>,
     ) -> Reply<rpc::HttpAsset> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
-        let url = http_asset_url(&request.url)?;
-        let asset = self
-            .store(move |store| {
-                store.finish_http_asset(project, url, &request.lease, request.digest.as_deref())
+        let req = request.into_inner();
+        let (project, url) = (uuid(&req.project)?, http_asset_url(&req.url)?);
+        Ok(Response::new(
+            self.store(move |s| {
+                s.finish_http_asset(project, url, &req.lease, req.digest.as_deref())
             })
-            .await?;
-        Ok(Response::new(asset))
+            .await?,
+        ))
     }
 
     async fn list_http_assets(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::HttpAssets> {
         let project = uuid(&request.into_inner().project)?;
-        let assets = self.store(move |store| store.http_assets(project)).await?;
+        let assets = self.store(move |s| s.http_assets(project)).await?;
         Ok(Response::new(rpc::HttpAssets { assets }))
     }
 
     async fn upload_progress(&self, request: Request<rpc::BlobId>) -> Reply<rpc::UploadReceipt> {
-        let request = request.into_inner();
-        let project = uuid(&request.project)?;
-        let progress = self.upload_status(project, request.digest).await?;
-        Ok(Response::new(progress))
+        let req = request.into_inner();
+        let project = uuid(&req.project)?;
+        Ok(Response::new(self.upload_status(project, req.digest).await?))
     }
 
     async fn upload_blob(
@@ -901,11 +872,8 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         request: Request<Streaming<rpc::BlobUpload>>,
     ) -> Reply<rpc::UploadReceipt> {
         use rpc::blob_upload::Packet;
-
         let mut stream = request.into_inner();
-        let Some(Packet::Start(range)) = next_upload(&mut stream)
-            .await?
-            .and_then(|message| message.packet)
+        let Some(Packet::Start(range)) = next_upload(&mut stream).await?.and_then(|m| m.packet)
         else {
             return Err(Status::invalid_argument(
                 "upload must start with a blob and offset",
@@ -921,9 +889,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             length: range.total,
             filename: original_filename(range.original_filename)?,
         };
-        let progress = self
-            .upload_status(upload.project, upload.digest.clone())
-            .await?;
+        let progress = self.upload_status(upload.project, upload.digest.clone()).await?;
         if progress.offset > range.total {
             return Err(Status::invalid_argument("upload size changed"));
         }
@@ -939,7 +905,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             };
             let next = offset
                 .checked_add(chunk.data.len() as u64)
-                .filter(|&next| next <= range.total)
+                .filter(|&n| n <= range.total)
                 .ok_or_else(|| Status::invalid_argument("invalid media chunk size"))?;
             if !final_chunk.is_empty()
                 || chunk.data.is_empty()
@@ -948,7 +914,6 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 return Err(Status::invalid_argument("invalid media chunk size"));
             }
             if next == range.total {
-                // Commit only after a clean end of stream. Earlier chunks are already durable.
                 final_chunk = chunk.data;
                 continue;
             }
@@ -964,8 +929,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         if offset + final_chunk.len() as u64 != range.total {
             return Err(Status::invalid_argument("incomplete media upload"));
         }
-        let progress = self.append(&upload, offset, final_chunk).await?;
-        Ok(Response::new(progress))
+        Ok(Response::new(self.append(&upload, offset, final_chunk).await?))
     }
 
     type ReadBlobStream = Outgoing<rpc::Chunk>;
@@ -976,9 +940,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         let project = uuid(&blob.project)?;
         let _guard = self.0.media_lifecycle.read().await;
         let digest = blob.digest.clone();
-        let metadata = self
-            .store(move |store| store.media(project, &digest))
-            .await?;
+        let metadata = self.store(move |s| s.media(project, &digest)).await?;
         if range.total != metadata.length {
             return Err(Status::invalid_argument("invalid media length"));
         }
@@ -986,23 +948,22 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             .0
             .blobs
             .read(&blob.digest, range.offset, range.length, range.total)
-            .await
-            .map_err(status)?;
+            .await?;
         let stream = tokio_util::io::ReaderStream::with_capacity(file, TRANSFER_CHUNK_BYTES);
         Ok(Response::new(Box::pin(stream.map(|chunk| {
             chunk
                 .map(|data| rpc::Chunk { data })
-                .map_err(|error| status(Failure::Storage(error.to_string())))
+                .map_err(|e| Failure::storage(e).into())
         }))))
     }
 }
 
 fn verify<T>(key: &hmac::Key, request: &Request<T>, tag: &hmac::Tag) -> bool {
-    let authorization = request
+    let auth = request
         .metadata()
         .get("authorization")
-        .map_or(&[][..], |value| value.as_encoded_bytes());
-    hmac::verify(key, authorization, tag.as_ref()).is_ok()
+        .map_or(&[][..], |v| v.as_encoded_bytes());
+    hmac::verify(key, auth, tag.as_ref()).is_ok()
 }
 
 async fn next_upload<T>(stream: &mut Streaming<T>) -> Result<Option<T>, Status> {
@@ -1038,16 +999,12 @@ fn original_filename(filename: Option<String>) -> Result<Option<String>, Status>
 
 fn http_asset_url(value: &str) -> Result<String, Status> {
     if value.len() > 8192 {
-        return Err(Status::invalid_argument(
-            "HTTP asset URL exceeds 8192 bytes",
-        ));
+        return Err(Status::invalid_argument("HTTP asset URL exceeds 8192 bytes"));
     }
     let mut url =
         url::Url::parse(value).map_err(|_| Status::invalid_argument("invalid HTTP asset URL"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(Status::invalid_argument(
-            "HTTP asset URL must use HTTP or HTTPS",
-        ));
+        return Err(Status::invalid_argument("HTTP asset URL must use HTTP or HTTPS"));
     }
     url.set_fragment(None);
     Ok(url.into())
@@ -1055,7 +1012,7 @@ fn http_asset_url(value: &str) -> Result<String, Status> {
 
 fn decode_value<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Status> {
     validate_payload_size(bytes)?;
-    decode(bytes).map_err(|error| Status::invalid_argument(error.to_string()))
+    decode(bytes).map_err(|e| Status::invalid_argument(e.to_string()))
 }
 
 fn validate_payload_size(bytes: &[u8]) -> Result<(), Status> {
@@ -1067,15 +1024,8 @@ fn validate_payload_size(bytes: &[u8]) -> Result<(), Status> {
     Ok(())
 }
 
-fn history_connection(path: &Path) -> Result<rusqlite::Connection, Failure> {
-    let db =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    Ok(db)
-}
-
 fn encode_value(value: &impl Serialize) -> Result<Vec<u8>, Status> {
-    encode(value).map_err(|error| status(Failure::Storage(error.to_string())))
+    Ok(encode(value).map_err(Failure::storage)?)
 }
 
 fn value_reply(value: &impl Serialize) -> Reply<rpc::Value> {
@@ -1084,9 +1034,7 @@ fn value_reply(value: &impl Serialize) -> Reply<rpc::Value> {
     }))
 }
 
-fn document_reply(
-    value: shrimply_project_protocol::ProjectVersion<Document>,
-) -> Reply<rpc::Document> {
+fn document_reply(value: ProjectVersion<Document>) -> Reply<rpc::Document> {
     Ok(Response::new(rpc::Document {
         revision: value.revision,
         document: encode_value(value.project.as_ref())?,
@@ -1096,26 +1044,7 @@ fn document_reply(
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Status> {
-    tokio::task::spawn_blocking(work)
+    Ok(tokio::task::spawn_blocking(work)
         .await
-        .map_err(|error| status(Failure::Storage(error.to_string())))?
-        .map_err(status)
-}
-
-fn status(error: Failure) -> Status {
-    match error {
-        Failure::BadRequest(message) => Status::invalid_argument(message),
-        Failure::Conflict(revision) => {
-            let mut status = Status::aborted("project revision conflict");
-            status
-                .metadata_mut()
-                .insert(REVISION_METADATA, revision.into());
-            status
-        }
-        Failure::Missing => Status::not_found("project or resource not found"),
-        Failure::Storage(error) => {
-            eprintln!("Project server storage error: {error}");
-            Status::internal("project storage error")
-        }
-    }
+        .map_err(Failure::storage)??)
 }

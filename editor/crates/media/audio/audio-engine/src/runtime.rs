@@ -117,11 +117,9 @@ impl AudioRuntime {
         if !self.started.get() {
             match self.stream.play() {
                 Ok(()) => self.started.set(true),
-                Err(error) => output::fail_output(
-                    format!("Audio output failed: {error}"),
-                    &self.output,
-                    None,
-                ),
+                Err(error) => {
+                    output::fail_output(format!("Audio output failed: {error}"), &self.output, None)
+                }
             }
         }
     }

@@ -8,6 +8,7 @@ expressions = ["dep:ebi-core"]
 
 [dependencies]
 ebi-core = { workspace = true, optional = true }
+hashbrown.workspace = true
 num-traits.workspace = true
 serde = { workspace = true, features = ["derive"] }
 panko-interpolation = { workspace = true }

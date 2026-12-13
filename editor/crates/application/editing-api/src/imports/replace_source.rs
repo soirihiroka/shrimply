@@ -1,115 +1,13 @@
 use super::*;
 use crate::protocol::{ReplaceClipSourceRequest, ReplaceProjectEbiRequest};
-use shrimply_project_document::project::{AssetOrigin, MAX_TEXT_FILE_BYTES, text_digest};
 
 pub use native::bin_file_accepts_source;
-
-pub fn replace_bin_local_file(
-    project: Project,
-    path: &str,
-    source: &Path,
-    project_path: &Path,
-    default_duration: Time,
-) -> Result<PreparedEdit, String> {
-    if !source.is_file() {
-        return Err(format!("Choose a regular file: {}", source.display()));
-    }
-    let mut edit = PreparedEdit::new(project);
-    if let Some(previous) = edit.project.text_files.get(path) {
-        let digest = text_digest(previous);
-        let bytes = Asset::new(source)
-            .snapshot()?
-            .read_bounded(MAX_TEXT_FILE_BYTES)?;
-        let text = String::from_utf8(bytes).map_err(|_| "Choose a UTF-8 text file")?;
-        edit.project
-            .text_files
-            .write(path.to_owned(), text.into(), Some(&digest))?;
-        return Ok(edit);
-    }
-    let previous = edit
-        .project
-        .asset_files
-        .get(path)
-        .ok_or("The project file no longer exists")?;
-    if !bin_file_accepts_source(previous.path(), source) {
-        return Err("Choose a replacement of the same media type".into());
-    }
-    let entry = bin_entry(source.to_str().ok_or("Source path must be UTF-8")?);
-    let (mut sources, staging) = stage_sources(&[entry], false, None, project_path)?;
-    edit.staged.extend(staging);
-    let mut source = sources.pop().expect("one replacement was staged");
-    if native::file_kind(&source.inspect).is_some() {
-        prepare_import_source(&mut source, false)?;
-    }
-    let executable = matches!(
-        native::file_kind(&source.inspect),
-        Some(native::FileKind::Visual(
-            native::VisualMediaKind::Manim | native::VisualMediaKind::Blender
-        ))
-    );
-    let probe = if executable {
-        // Trust is scoped to the final file path. Return the copy to staging
-        // before handing the edit to the queue for its rebase and commit.
-        edit.promote()?;
-        Asset::new(&source.stored)
-    } else {
-        Asset::new(source.inspect)
-    };
-    let metadata = update_bin_clip_metadata(&mut edit.project, path, probe, default_duration);
-    if executable {
-        edit.discard_promoted();
-    }
-    metadata?;
-    edit.project
-        .replace_asset_backing(path, Asset::new(source.stored), AssetOrigin::Imported)?;
-    if let Some(original) = source.original_backing {
-        edit.project.set_asset_original(path, Asset::new(original));
-    }
-    Ok(edit)
-}
-
-pub fn replace_bin_with_blob(
-    mut project: Project,
-    path: &str,
-    source: &str,
-    default_duration: Time,
-) -> Result<PreparedEdit, String> {
-    let replacement = project
-        .asset_files
-        .get(source)
-        .filter(|asset| asset.has_bound_reader())
-        .ok_or("The selected server blob is unavailable")?;
-    let replacement = replacement.clone();
-    let origin = project.asset_origin(source).clone();
-    let original = project.asset_originals.get(source).cloned();
-    replace_bin_backing(
-        &mut project,
-        path,
-        replacement,
-        original,
-        origin,
-        default_duration,
-    )?;
-    Ok(PreparedEdit::new(project))
-}
 
 pub fn replace_synced_asset(
     project: &mut Project,
     path: &str,
     backing: Asset,
     original: Option<Asset>,
-    default_duration: Time,
-) -> Result<(), String> {
-    let origin = project.asset_origin(path).clone();
-    replace_bin_backing(project, path, backing, original, origin, default_duration)
-}
-
-fn replace_bin_backing(
-    project: &mut Project,
-    path: &str,
-    backing: Asset,
-    original: Option<Asset>,
-    origin: AssetOrigin,
     default_duration: Time,
 ) -> Result<(), String> {
     let previous = project
@@ -119,6 +17,7 @@ fn replace_bin_backing(
     if !bin_file_accepts_source(previous.path(), backing.path()) {
         return Err("Choose a replacement of the same media type".into());
     }
+    let origin = project.asset_origin(path).clone();
     update_bin_clip_metadata(project, path, backing.clone(), default_duration)?;
     project.replace_asset_backing(path, backing, origin)?;
     if let Some(original) = original {

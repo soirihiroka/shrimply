@@ -40,10 +40,7 @@ impl Bitmap {
     }
 
     fn rgba(size: [u32; 2], pixels: Arc<[u8]>, premultiplied: bool) -> Result<Self, String> {
-        let bytes = (size[0] as usize)
-            .checked_mul(size[1] as usize)
-            .and_then(|area| area.checked_mul(4));
-        if size.contains(&0) || bytes != Some(pixels.len()) {
+        if size.contains(&0) || crate::gpu::rgba_bytes(size) != Some(pixels.len()) {
             return Err("Ika bitmap dimensions do not match its RGBA pixels".into());
         }
         Ok(Self {
@@ -561,7 +558,7 @@ impl Canvas {
         }) = scope.layer
         {
             let children = recording.items.split_off(start);
-            let region = region.or_else(|| self.layer_region(&children, &effect));
+            let region = region.or_else(|| layer_region(self.size, &children, &effect));
             if let Some(region) = region.filter(|region| !region.size.contains(&0)) {
                 let area = (region.size[0] as usize).saturating_mul(region.size[1] as usize);
                 if !recording.charge(area) {
@@ -574,58 +571,10 @@ impl Canvas {
         }
     }
 
-    fn layer_region(&self, children: &[Item], effect: &LayerEffect) -> Option<Region> {
-        // A standalone mask samples transparent coverage across its parent wherever
-        // the caller did not provide a content region.
-        if matches!(effect, LayerEffect::Mask { .. }) {
-            return Some(Region::full(self.size));
-        }
-        let bounds = children
-            .iter()
-            .map(Item::bounds)
-            .reduce(|a, b| a.union(&b))?;
-        let padding = match effect {
-            LayerEffect::Blur { sigma, horizontal } => {
-                let pad = (3. * sigma).ceil() + 2.;
-                if *horizontal {
-                    Vec2::new(pad, 0.)
-                } else {
-                    Vec2::new(0., pad)
-                }
-            }
-            LayerEffect::Morphology {
-                step,
-                radius,
-                erode: false,
-            } => (step.abs() * *radius as f32).ceil(),
-            LayerEffect::DirectionalBlur { sigma, .. } => {
-                (sigma.abs() * 3.).ceil() + Vec2::splat(2.)
-            }
-            LayerEffect::Offset(shift)
-            | LayerEffect::Displace {
-                amplitude: shift, ..
-            } => shift.abs().ceil(),
-            LayerEffect::Outline { sigma, .. } => Vec2::splat((3. * sigma).ceil()),
-            _ => Vec2::ZERO,
-        };
-        self.region(bounds.inflate(padding.x, padding.y))
-    }
-
-    fn region(&self, bounds: Rect) -> Option<Region> {
-        let [width, height] = self.size.map(|side| side as f32);
-        let bounds = bounds.intersection(&draw::rect([0., 0., width, height]))?;
-        let min = bounds.min.to_array().map(|side| side.floor() as u32);
-        let max = bounds.max.to_array().map(|side| side.ceil() as u32);
-        Some(Region {
-            origin: min,
-            size: [max[0] - min[0], max[1] - min[1]],
-        })
-    }
-
     /// Isolate a filter with an explicit source region in local coordinates.
     pub fn save_layer_in(&self, bounds: Rect, effect: LayerEffect) {
         let bounds = device_bounds(bounds, self.local_to_device());
-        let region = self.region(bounds).unwrap_or(Region {
+        let region = region_for_size(self.size, bounds).unwrap_or(Region {
             origin: [0; 2],
             size: [0; 2],
         });
@@ -649,7 +598,8 @@ impl Canvas {
         self.save();
         let content = draw_content();
         self.restore();
-        let region = self.layer_region(
+        let region = layer_region(
+            self.size,
             &self.recording.borrow().items[start..],
             &LayerEffect::Normal,
         );
@@ -883,7 +833,7 @@ impl Canvas {
         let bounds = if reads_backdrop(&items) {
             Some(Region::full(size))
         } else {
-            Canvas::new(size).layer_region(&items, &LayerEffect::Normal)
+            layer_region(size, &items, &LayerEffect::Normal)
         };
         let bytes = retained_bytes(&items);
         (
@@ -1012,17 +962,15 @@ impl Canvas {
             return;
         }
         let [width, height] = self.size.map(|value| value as f32);
-        let mesh = Mesh {
-            vertices: [
+        let mesh = quad_mesh(
+            [
                 Vec2::ZERO,
                 Vec2::new(width, 0.),
                 Vec2::new(width, height),
                 Vec2::new(0., height),
             ]
-            .map(|p| inverse.transform_point2(p).to_array())
-            .into(),
-            indices: vec![0, 1, 2, 2, 3, 0],
-        };
+            .map(|p| inverse.transform_point2(p).to_array()),
+        );
 
         self.save_layer(1.);
         self.mesh(mesh, brush, pattern);
@@ -1097,16 +1045,12 @@ impl Canvas {
         } else {
             bounds
         };
-        let mesh = Arc::new(Mesh {
-            vertices: [
-                [quad.min.x, quad.min.y],
-                [quad.max.x, quad.min.y],
-                [quad.max.x, quad.max.y],
-                [quad.min.x, quad.max.y],
-            ]
-            .into(),
-            indices: vec![0, 1, 2, 2, 3, 0],
-        });
+        let mesh = quad_mesh([
+            [quad.min.x, quad.min.y],
+            [quad.max.x, quad.min.y],
+            [quad.max.x, quad.max.y],
+            [quad.min.x, quad.max.y],
+        ]);
         let geometry = recording.state.geometry(mesh, bounds, brush, Some(clips));
         recording.items.push(item(geometry));
     }
@@ -1296,12 +1240,7 @@ impl Canvas {
         opacity: f32,
         sampling: ImageSampling,
     ) {
-        self.image_quad(bounds, opacity, |geometry| {
-            Item::Draw(
-                geometry,
-                DrawKind::Texture(Box::new(view.clone()), sampling, false),
-            )
-        });
+        self.draw_texture(bounds, bounds, view, opacity, sampling, false);
     }
 
     /// Sample a premultiplied texture owned by the device used to render this canvas.
@@ -1312,7 +1251,7 @@ impl Canvas {
         opacity: f32,
         sampling: ImageSampling,
     ) {
-        self.image_view_clamped(bounds, bounds, view, opacity, sampling);
+        self.draw_texture(bounds, bounds, view, opacity, sampling, true);
     }
 
     /// Draw a premultiplied texture in its original coordinates, extending
@@ -1325,15 +1264,25 @@ impl Canvas {
         opacity: f32,
         sampling: ImageSampling,
     ) {
-        if image.is_empty() {
-            return;
+        if !image.is_empty() {
+            self.draw_texture(destination, image, view, opacity, sampling, true);
         }
+    }
+
+    fn draw_texture(
+        &self,
+        destination: Rect,
+        image: Rect,
+        view: &wgpu::TextureView,
+        opacity: f32,
+        sampling: ImageSampling,
+        premultiplied: bool,
+    ) {
         self.image_quad(destination, opacity, |mut geometry| {
-            // Mesh vertices define coverage. The bounds define texture UVs.
             geometry.bounds = image;
             Item::Draw(
                 geometry,
-                DrawKind::Texture(Box::new(view.clone()), sampling, true),
+                DrawKind::Texture(Box::new(view.clone()), sampling, premultiplied),
             )
         });
     }
@@ -1423,7 +1372,11 @@ impl Canvas {
         if reads_backdrop(&recording.items) {
             return Ok(Some(Region::full(self.size)));
         }
-        Ok(self.layer_region(&recording.items, &LayerEffect::Normal))
+        Ok(layer_region(
+            self.size,
+            &recording.items,
+            &LayerEffect::Normal,
+        ))
     }
 
     /// Draw a transparent crop at its original device coordinates into a tight texture.
@@ -1498,6 +1451,57 @@ pub fn flat_geometry(
         brush,
         opacity: 1.,
     }
+}
+
+fn quad_mesh(vertices: [[f32; 2]; 4]) -> Arc<Mesh> {
+    Arc::new(Mesh {
+        vertices: vertices.into(),
+        indices: vec![0, 1, 2, 2, 3, 0],
+    })
+}
+
+fn layer_region(size: [u32; 2], children: &[Item], effect: &LayerEffect) -> Option<Region> {
+    if matches!(effect, LayerEffect::Mask { .. }) {
+        return Some(Region::full(size));
+    }
+    let bounds = children
+        .iter()
+        .map(Item::bounds)
+        .reduce(|a, b| a.union(&b))?;
+    let padding = match effect {
+        LayerEffect::Blur { sigma, horizontal } => {
+            let pad = (3. * sigma).ceil() + 2.;
+            if *horizontal {
+                Vec2::new(pad, 0.)
+            } else {
+                Vec2::new(0., pad)
+            }
+        }
+        LayerEffect::Morphology {
+            step,
+            radius,
+            erode: false,
+        } => (step.abs() * *radius as f32).ceil(),
+        LayerEffect::DirectionalBlur { sigma, .. } => (sigma.abs() * 3.).ceil() + Vec2::splat(2.),
+        LayerEffect::Offset(shift)
+        | LayerEffect::Displace {
+            amplitude: shift, ..
+        } => shift.abs().ceil(),
+        LayerEffect::Outline { sigma, .. } => Vec2::splat((3. * sigma).ceil()),
+        _ => Vec2::ZERO,
+    };
+    region_for_size(size, bounds.inflate(padding.x, padding.y))
+}
+
+fn region_for_size(size: [u32; 2], bounds: Rect) -> Option<Region> {
+    let [width, height] = size.map(|side| side as f32);
+    let bounds = bounds.intersection(&draw::rect([0., 0., width, height]))?;
+    let min = bounds.min.to_array().map(|side| side.floor() as u32);
+    let max = bounds.max.to_array().map(|side| side.ceil() as u32);
+    Some(Region {
+        origin: min,
+        size: [max[0] - min[0], max[1] - min[1]],
+    })
 }
 
 fn mesh_bounds(mesh: &Mesh) -> Rect {

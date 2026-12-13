@@ -96,7 +96,10 @@ pub fn composite(
         args.set("params.source", &source.address().to_ne_bytes())?
             .set(
                 "params.clipping_base",
-                &clipping.as_ref().map_or(0, |(b, _, _)| b.address()).to_ne_bytes(),
+                &clipping
+                    .as_ref()
+                    .map_or(0, |(b, _, _)| b.address())
+                    .to_ne_bytes(),
             )?
             .set("params.source_pitch", &source_pitch.to_ne_bytes())?
             .set(

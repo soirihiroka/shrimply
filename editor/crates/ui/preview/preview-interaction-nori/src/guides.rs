@@ -103,11 +103,7 @@ impl GuideDrag {
         Self::existing(guides, viewport, position)
     }
 
-    fn existing(
-        guides: &PreviewGuides,
-        viewport: PreviewViewport,
-        position: Vec2,
-    ) -> Option<Self> {
+    fn existing(guides: &PreviewGuides, viewport: PreviewViewport, position: Vec2) -> Option<Self> {
         if position.x < RULER_SIZE_PX || position.y < RULER_SIZE_PX {
             return None;
         }
@@ -119,7 +115,8 @@ impl GuideDrag {
                     .copied()
                     .enumerate()
                     .filter_map(move |(index, value)| {
-                        let coord = viewport.canvas_point_to_screen(axis.point(value))[axis as usize];
+                        let coord =
+                            viewport.canvas_point_to_screen(axis.point(value))[axis as usize];
                         let distance = (position[axis as usize] - coord).abs();
                         (distance <= GUIDE_HIT_RADIUS_PX).then_some((
                             distance,
@@ -208,11 +205,13 @@ impl GuideInput {
             drag.update(guides, viewport, position);
             return;
         }
-        self.cursor = visible.then(|| {
-            ruler_axis(position)
-                .map(GuideAxis::cursor)
-                .or_else(|| GuideDrag::existing(guides, viewport, position).map(|d| d.axis.cursor()))
-        }).flatten();
+        self.cursor = visible
+            .then(|| {
+                ruler_axis(position).map(GuideAxis::cursor).or_else(|| {
+                    GuideDrag::existing(guides, viewport, position).map(|d| d.axis.cursor())
+                })
+            })
+            .flatten();
     }
 
     pub fn pointer_press(

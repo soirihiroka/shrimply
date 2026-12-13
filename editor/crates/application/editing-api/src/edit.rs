@@ -273,7 +273,11 @@ pub fn apply_non_import(
                     })
                     .transpose()
             };
-            let start = resolve_trim(request.start_frame, request.start_offset_frames, "trim start")?;
+            let start = resolve_trim(
+                request.start_frame,
+                request.start_offset_frames,
+                "trim start",
+            )?;
             let end = resolve_trim(request.end_frame, request.end_offset_frames, "trim end")?;
             if start.is_none() && end.is_none() {
                 return Err("trim_clip requires a start or end frame".to_string());
@@ -458,12 +462,7 @@ fn insert_captions(
             )?;
             Vec::new()
         }
-        CollisionBehavior::Overwrite => {
-            let item_ids = collisions.iter().map(|address| address.item_id()).collect();
-            let presentations = crate::query::presentations_affected_by_items(project, &item_ids)?;
-            edit::delete_items(project, &collisions)?;
-            presentations
-        }
+        CollisionBehavior::Overwrite => delete_collision_items(project, &collisions)?,
         CollisionBehavior::Reject | CollisionBehavior::NewTrack => Vec::new(),
     };
 
@@ -563,10 +562,7 @@ fn insert_text(
                 return Err("text insertion collides with an existing clip".to_string());
             }
             CollisionBehavior::Overwrite if !collisions.is_empty() => {
-                let item_ids = collisions.iter().map(|address| address.item_id()).collect();
-                deleted_presentations =
-                    crate::query::presentations_affected_by_items(project, &item_ids)?;
-                edit::delete_items(project, &collisions)?;
+                deleted_presentations = delete_collision_items(project, &collisions)?;
                 project
                     .insert_item(&target, ProjectItem::Video(Box::new(item)))
                     .expect("validated video track must accept a text item")
@@ -599,6 +595,16 @@ fn insert_text(
         deleted_presentations,
         changed_tracks,
     ))
+}
+
+fn delete_collision_items(
+    project: &mut Project,
+    collisions: &[ItemAddress],
+) -> Result<Vec<ClipSummary>, String> {
+    let item_ids = collisions.iter().map(ItemAddress::item_id).collect();
+    let presentations = crate::query::presentations_affected_by_items(project, &item_ids)?;
+    edit::delete_items(project, collisions)?;
+    Ok(presentations)
 }
 
 fn create_caption_track(project: &mut Project, enabled: bool) -> Result<ModelTrackAddress, String> {
@@ -884,10 +890,11 @@ fn set_clip_transitions(
                 );
             }
             for (side, input) in updates {
-                let slot = match side {
-                    TransitionSide::Intro => &mut item.transitions.intro,
-                    TransitionSide::Outro => &mut item.transitions.outro,
-                };
+                let slot = transition_slot(
+                    side,
+                    &mut item.transitions.intro,
+                    &mut item.transitions.outro,
+                );
                 apply_transition_update(
                     slot,
                     input,
@@ -907,10 +914,11 @@ fn set_clip_transitions(
         }
         ItemMut::Audio(item) => {
             for (side, input) in updates {
-                let slot = match side {
-                    TransitionSide::Intro => &mut item.transitions.intro,
-                    TransitionSide::Outro => &mut item.transitions.outro,
-                };
+                let slot = transition_slot(
+                    side,
+                    &mut item.transitions.intro,
+                    &mut item.transitions.outro,
+                );
                 apply_transition_update(
                     slot,
                     input,
@@ -934,6 +942,17 @@ fn set_clip_transitions(
         }
     }
     Ok(changed(address.item_id()))
+}
+
+fn transition_slot<'a, T>(
+    side: TransitionSide,
+    intro: &'a mut Option<T>,
+    outro: &'a mut Option<T>,
+) -> &'a mut Option<T> {
+    match side {
+        TransitionSide::Intro => intro,
+        TransitionSide::Outro => outro,
+    }
 }
 
 fn transition_input(

@@ -14,7 +14,10 @@ use ebi_core::{
 use std::sync::Arc;
 
 pub(crate) fn duration_type() -> Type {
-    Type::union_of([Type::duration(), Type::string_choices(["auto", "match_parent"])])
+    Type::union_of([
+        Type::duration(),
+        Type::string_choices(["auto", "match_parent"]),
+    ])
 }
 pub(crate) fn dimension(value: Option<&Value>) -> Result<TimeDimension, String> {
     match value {
@@ -266,7 +269,11 @@ fn construct(
             margin_start: time("margin_start", margin)?,
             margin_end: time("margin_end", margin)?,
             offset: time("offset", 0.into())?,
-            position_mode: a.parsed("position_mode", PositionMode::Relative, PositionMode::parse)?,
+            position_mode: a.parsed(
+                "position_mode",
+                PositionMode::Relative,
+                PositionMode::parse,
+            )?,
             overflow: a.parsed("overflow", Overflow::Hidden, Overflow::parse)?,
         };
     }

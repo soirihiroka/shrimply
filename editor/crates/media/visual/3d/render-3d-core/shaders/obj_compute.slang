@@ -14,7 +14,16 @@ struct OutputSize
     uint width;
     uint height;
     uint denoising;
-    uint guides;
+    uint denoiser_stride;
+};
+
+struct ComputeVertex
+{
+    float4 position;
+    float4 normal;
+    float4 tangent;
+    float4 tex_coords;
+    float4 color;
 };
 
 struct ComputePbr
@@ -37,45 +46,148 @@ struct ComputeMaterial
     ComputePbr pbr;
 };
 
-#ifdef SHRIMPLY_SOFTWARE_RAYS
-#include "modules/obj-software-resources.slang"
-#else
-#define OUTPUT_TEXEL(pixel) pixel
+struct SoftwareBvhNode
+{
+    float4 minimum;
+    float4 maximum;
+    uint4 range;
+};
+
 #define OBJECT_SHADING_MODEL scene.toon.shading_model
 #define OBJECT_TRANSPORT true
 #define OBJECT_GROUNDS true
 #define OBJECT_GROUND_REFLECTIONS true
+
 ConstantBuffer<SceneUniforms> scene;
 ConstantBuffer<OutputSize> output_size;
-ConstantBuffer<OutputSize> composite_size;
-RaytracingAccelerationStructure scene_acceleration;
-StructuredBuffer<float4> positions;
-StructuredBuffer<float4> normals;
-StructuredBuffer<float4> tangents;
-StructuredBuffer<float4> tex_coords_0;
-StructuredBuffer<float4> tex_coords_1;
-StructuredBuffer<float4> vertex_colors;
+StructuredBuffer<ComputeVertex> vertices;
 StructuredBuffer<ComputeMaterial> materials;
+StructuredBuffer<MeshInstance> mesh_instances;
+StructuredBuffer<SoftwareBvhNode> bvh_nodes;
+StructuredBuffer<uint4> bvh_triangles;
 Texture2D<float4> material_texture;
 SamplerState material_sampler;
 Texture2D<float4> environment_texture;
 SamplerState environment_sampler;
 Texture2D<float4> composite_texture;
-StructuredBuffer<uint> composite_pixels;
-RWTexture2D<float4> composite_texture_output;
-StructuredBuffer<MeshInstance> mesh_instances;
 RWStructuredBuffer<uint> output_pixels;
 RWStructuredBuffer<float4> outline_guide;
 RWStructuredBuffer<float2> outline_distance;
-RWTexture2D<float4> denoiser_beauty;
-RWTexture2D<float4> denoiser_background;
-RWTexture2D<float4> denoiser_alpha;
-RWTexture2D<float4> denoiser_depth_normal;
-Texture2D<float4> denoised_texture;
-Texture2D<float4> denoised_background_texture;
-Texture2D<float4> denoised_alpha_texture;
-#endif
+// Packed denoiser planes at output_size.denoiser_stride:
+// 0 = beauty, 1 = background, 2 = depth_normal, 3 = albedo.
+RWStructuredBuffer<float4> denoiser_buffers;
+StructuredBuffer<float4> denoised_beauty;
+StructuredBuffer<float4> denoised_background;
+StructuredBuffer<float4> denoiser_alpha_source;
 
+struct SoftwareRayQuery<let Flags : uint>
+{
+    RayDesc ray;
+    float3 inverse_direction;
+    uint node_index;
+    uint node_end;
+    uint leaf_index;
+    uint leaf_end;
+    uint candidate;
+    float2 coordinates;
+    float distance;
+    uint committed;
+    float2 committed_coordinates;
+    float committed_distance;
+
+    [mutating] void TraceRayInline(uint acceleration, uint flags, uint mask, RayDesc input_ray)
+    {
+        ray = input_ray;
+        inverse_direction = float3(
+            ray.Direction.x < 0.0 ? -1.0 : 1.0,
+            ray.Direction.y < 0.0 ? -1.0 : 1.0,
+            ray.Direction.z < 0.0 ? -1.0 : 1.0) / max(abs(ray.Direction), float3(1e-20));
+        node_index = 0;
+        node_end = bvh_nodes[0].range.z;
+        leaf_index = 0;
+        leaf_end = 0;
+        committed = 0xffffffffu;
+        committed_distance = ray.TMax;
+    }
+
+    bool overlaps(SoftwareBvhNode node)
+    {
+        float3 left = (node.minimum.xyz - ray.Origin) * inverse_direction;
+        float3 right = (node.maximum.xyz - ray.Origin) * inverse_direction;
+        float3 near = min(left, right);
+        float3 far = max(left, right);
+        return max(max(max(near.x, near.y), near.z), ray.TMin)
+            <= min(min(min(far.x, far.y), far.z), committed_distance);
+    }
+
+    [mutating] bool triangle(uint index)
+    {
+        uint4 reference = bvh_triangles[index];
+        MeshInstance instance = mesh_instances[reference.x];
+        uint first = (reference.y == 0 ? instance.geometry_offsets.x : instance.geometry_offsets.z)
+            + reference.z * 3;
+        float3 a = mul(instance.model, float4(vertices[first].position.xyz, 1.0)).xyz;
+        float3 b = mul(instance.model, float4(vertices[first + 1].position.xyz, 1.0)).xyz;
+        float3 c = mul(instance.model, float4(vertices[first + 2].position.xyz, 1.0)).xyz;
+        float3 edge1 = b - a;
+        float3 edge2 = c - a;
+        float3 p = cross(ray.Direction, edge2);
+        float determinant = dot(edge1, p);
+        if (abs(determinant) < 1e-10) return false;
+        float inv_det = 1.0 / determinant;
+        float3 delta = ray.Origin - a;
+        float u = dot(delta, p) * inv_det;
+        if (u < 0.0 || u > 1.0) return false;
+        float3 q = cross(delta, edge1);
+        float v = dot(ray.Direction, q) * inv_det;
+        if (v < 0.0 || u + v > 1.0) return false;
+        float t = dot(edge2, q) * inv_det;
+        if (t < ray.TMin || t > committed_distance) return false;
+        candidate = index;
+        coordinates = float2(u, v);
+        distance = t;
+        return true;
+    }
+
+    [mutating] bool Proceed()
+    {
+        while (true)
+        {
+            while (leaf_index < leaf_end)
+            {
+                uint index = leaf_index++;
+                if (triangle(index)) return true;
+            }
+            if (node_index >= node_end) return false;
+            SoftwareBvhNode node = bvh_nodes[node_index];
+            if (!overlaps(node)) { node_index = node.range.z; continue; }
+            ++node_index;
+            leaf_index = node.range.x;
+            leaf_end = leaf_index + node.range.y;
+        }
+    }
+
+    uint CandidateType() { return CANDIDATE_NON_OPAQUE_TRIANGLE; }
+    uint CandidateInstanceIndex() { return bvh_triangles[candidate].x; }
+    uint CandidateGeometryIndex() { return bvh_triangles[candidate].y; }
+    uint CandidatePrimitiveIndex() { return bvh_triangles[candidate].z; }
+    float2 CandidateTriangleBarycentrics() { return coordinates; }
+    [mutating] void CommitNonOpaqueTriangleHit()
+    {
+        committed = candidate;
+        committed_coordinates = coordinates;
+        committed_distance = distance;
+    }
+    uint CommittedStatus() { return committed == 0xffffffffu ? COMMITTED_NOTHING : COMMITTED_TRIANGLE_HIT; }
+    uint CommittedInstanceIndex() { return bvh_triangles[committed].x; }
+    uint CommittedGeometryIndex() { return bvh_triangles[committed].y; }
+    uint CommittedPrimitiveIndex() { return bvh_triangles[committed].z; }
+    float2 CommittedTriangleBarycentrics() { return committed_coordinates; }
+    float CommittedRayT() { return committed_distance; }
+};
+
+static const uint scene_acceleration = 0;
+#define RayQuery SoftwareRayQuery
 #define OBJ_COMPOSITE_TEXTURE composite_texture
 #define OBJ_MATERIALS materials
 #define OBJ_MATERIAL_TYPE ComputeMaterial
@@ -138,20 +250,9 @@ float4 unpack_color(uint color)
     return float4(color & 0xffu, (color >> 8) & 0xffu, (color >> 16) & 0xffu, color >> 24) / 255.0;
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void obj_composite_upload_compute(uint3 thread_id : SV_DispatchThreadID)
-{
-    uint2 pixel = thread_id.xy;
-    uint2 dimensions = uint2(composite_size.width, composite_size.height);
-    if (pixel.x >= dimensions.x || pixel.y >= dimensions.y)
-        return;
-    composite_texture_output[OUTPUT_TEXEL(pixel)] = unpack_color(
-        composite_pixels[pixel.y * dimensions.x + pixel.x]);
-}
-
 bool trace_surface_hit(RayDesc ray, out ComputeSurface surface, out float ray_distance)
 {
+    surface = {};
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     query.TraceRayInline(scene_acceleration, RAY_FLAG_NONE, 0xff, ray);
     while (query.Proceed())
@@ -255,11 +356,12 @@ float3 pbr_direct_lighting(ComputeSurface surface, float3 world_direction, inout
     bool path_tracing = scene.pbr.path_tracing != PathTracingMode::Off;
     bool stochastic_transport = OBJECT_TRANSPORT && (path_tracing || surface_pbr.transmission > 0.0);
     uint light_samples = stochastic_transport ? 1u : uint(scene.pbr.light_sampling_quality);
+    PbrSurface pbr = {
+        surface.world_position, surface.normal, view,
+        surface.base_color, surface.metallic, surface.roughness, surface_pbr
+    };
     SharedShadowTracer tracer;
-    return integrate_pbr_direct_lights(
-        scene, surface.world_position, surface.normal, view,
-        surface.base_color, surface.metallic, surface.roughness,
-        surface_pbr, light_samples, path_tracing, seed, tracer);
+    return integrate_pbr_direct_lights(scene, pbr, light_samples, path_tracing, seed, tracer);
 }
 
 ComputeSurface prepare_lighting_surface(ComputeSurface surface, float3 world_direction, uint2 pixel)
@@ -316,8 +418,6 @@ struct GroundTransportContinuation
     uint transmitted;
 };
 
-// Transport lighting and advancement share one implementation across backends.
-// A wavefront host dispatches the same two steps that the monolithic wrapper loops.
 #include "modules/obj-compute-transport.slang"
 #include "modules/obj-compute-sampling.slang"
 
@@ -334,33 +434,21 @@ void object_finish_pixel(uint2 pixel, uint2 dimensions, float4 color, float4 bac
     uint pixel_index = pixel.y * dimensions.x + pixel.x;
     if (output_size.denoising != 0)
     {
-        denoiser_beauty[OUTPUT_TEXEL(pixel)] = color;
-#ifdef SHRIMPLY_SOFTWARE_RAYS
-        // Refraction shares the beauty coverage for edge-aware spatial filtering.
-        // Final output alpha remains in the separate, unfiltered coverage buffer.
-        denoiser_background[OUTPUT_TEXEL(pixel)] = float4(background.rgb, color.a);
-#else
-        denoiser_background[OUTPUT_TEXEL(pixel)] = background;
-#endif
-        denoiser_alpha[OUTPUT_TEXEL(pixel)] = color.aaaa;
-#ifdef SHRIMPLY_SOFTWARE_RAYS
+        uint stride = output_size.denoiser_stride;
+        denoiser_buffers[pixel_index] = color;
+        denoiser_buffers[stride + pixel_index] = float4(background.rgb, color.a);
         CameraRay camera = camera_ray(scene, float2(pixel) + 0.5, dimensions, false, 0u);
-        ComputeSurface guide;
-        float distance;
+        ComputeSurface guide = {};
+        float distance = RAY_MAXIMUM;
         bool hit = camera.valid && trace_surface_hit(camera.object_ray, guide, distance);
         if (hit && dot(guide.normal, -camera.world_direction) < 0.0)
             guide.normal = -guide.normal;
-        denoiser_depth_normal[OUTPUT_TEXEL(pixel)] = hit
+        denoiser_buffers[stride * 2u + pixel_index] = hit
             ? float4(length(scene.camera_position.xyz - guide.world_position), guide.normal)
             : float4(RAY_MAXIMUM, 0.0, 0.0, 0.0);
-        if (output_size.guides != 0)
-            denoiser_albedo[OUTPUT_TEXEL(pixel)] = hit ? float4(guide.base_color, 1.0) : float4(0.0);
-#else
-        OutlineSurface guide = trace_outline_surface(float2(pixel) + 0.5, dimensions, 0u);
-        denoiser_depth_normal[OUTPUT_TEXEL(pixel)] = guide.hit != 0
-            ? float4(guide.depth, guide.normal)
-            : float4(RAY_MAXIMUM, 0.0, 0.0, 0.0);
-#endif
+        denoiser_buffers[stride * 3u + pixel_index] = hit
+            ? float4(guide.base_color, 1.0)
+            : float4(0.0);
     }
     else
         output_pixels[pixel_index] = pack_color(color);
@@ -406,11 +494,11 @@ void obj_denoise_composite_compute(uint3 thread_id : SV_DispatchThreadID)
     uint2 dimensions = uint2(output_size.width, output_size.height);
     if (pixel.x >= dimensions.x || pixel.y >= dimensions.y)
         return;
+    uint pixel_index = pixel.y * dimensions.x + pixel.x;
     float3 color = display_radiance(
-        denoised_texture[OUTPUT_TEXEL(pixel)].rgb,
-        denoised_background_texture[OUTPUT_TEXEL(pixel)].rgb);
-    output_pixels[pixel.y * dimensions.x + pixel.x] = pack_color(
-        float4(color, denoised_alpha_texture[OUTPUT_TEXEL(pixel)].r));
+        denoised_beauty[pixel_index].rgb,
+        denoised_background[pixel_index].rgb);
+    output_pixels[pixel_index] = pack_color(float4(color, denoiser_alpha_source[pixel_index].a));
 }
 
 [shader("compute")]
@@ -441,20 +529,16 @@ void obj_outline_compute(uint3 thread_id : SV_DispatchThreadID)
     uint pixel_index = pixel.y * dimensions.x + pixel.x;
     float4 color = composite_outline(
         output_size.denoising != 0
-            ? denoiser_beauty[OUTPUT_TEXEL(pixel)]
+            ? denoiser_buffers[pixel_index]
             : unpack_color(output_pixels[pixel_index]),
         coverage,
         scene.toon);
     if (OBJECT_SHADING_MODEL == ShadingModel::Toon)
         color.rgb = toon_palette_quantize(color.rgb, scene.toon.color_levels);
     if (output_size.denoising != 0)
-    {
-        denoiser_beauty[OUTPUT_TEXEL(pixel)] = color;
-        denoiser_alpha[OUTPUT_TEXEL(pixel)] = color.aaaa;
-    }
+        denoiser_buffers[pixel_index] = color;
     else
         output_pixels[pixel_index] = pack_color(color);
 }
 
 #include "modules/obj-compute-surface.slang"
-#include "modules/obj-wavefront.slang"

@@ -5,13 +5,10 @@ use super::{
     scratch::{Kind, Scratch, Target},
 };
 use crate::gpu;
+use crate::shaders::transparency as bindings;
 use std::sync::Arc;
 use wgpu::*;
 
-#[allow(dead_code)]
-mod bindings {
-    include!(concat!(env!("OUT_DIR"), "/transparency_bindings.rs"));
-}
 const BINDINGS: [u32; 2] = [bindings::ACCUMULATED_BINDING, bindings::REVEALAGE_BINDING];
 const _: () = assert!(bindings::ACCUMULATED_GROUP == 0 && bindings::REVEALAGE_GROUP == 0);
 
@@ -20,11 +17,10 @@ pub(super) const REVEALAGE: TextureFormat = TextureFormat::R16Float;
 
 pub(super) fn targets() -> [Option<ColorTargetState>; 2] {
     [
-        Some(ColorTargetState {
-            format: ACCUMULATED,
-            blend: Some(gpu::uniform_blend(BlendFactor::One, BlendFactor::One)),
-            write_mask: ColorWrites::ALL,
-        }),
+        Some(gpu::color_target(
+            ACCUMULATED,
+            Some(gpu::uniform_blend(BlendFactor::One, BlendFactor::One)),
+        )),
         Some(ColorTargetState {
             format: REVEALAGE,
             blend: Some(BlendState {
@@ -72,27 +68,22 @@ pub(super) struct Composite {
 
 impl Composite {
     pub(super) fn new(device: &Device, format: TextureFormat) -> Self {
-        let entries =
-            BINDINGS.map(|b| gpu::bgl_texture(b, ShaderStages::FRAGMENT, false, true));
+        let entries = BINDINGS.map(|b| gpu::bgl_texture(b, ShaderStages::FRAGMENT, false, true));
         let layout = gpu::bind_group_layout(device, "Ika translucent layer layout", &entries);
         let pipeline_layout =
             gpu::pipeline_layout(device, "Ika translucent layer layout", &[Some(&layout)]);
-        let shader = gpu::wgsl_module(
+        let shader = gpu::wgsl_module(device, "Ika transparency", bindings::WGSL);
+        let pipeline = gpu::render_pipeline(
             device,
-            "Ika transparency",
-            include_str!(concat!(env!("OUT_DIR"), "/transparency.wgsl")),
-        );
-        let targets = [Some(super::color_target(format))];
-        let pipeline = gpu::RenderPipelineBuilder::new(
             "Ika translucent layer composite",
             &pipeline_layout,
             &shader,
-            bindings::VERTEX_ENTRY,
-            bindings::FRAGMENT_ENTRY,
-            &targets,
-        )
-        .samples(SAMPLES)
-        .build(device);
+            (bindings::VERTEX_ENTRY, bindings::FRAGMENT_ENTRY),
+            None,
+            None,
+            &[Some(super::color_target(format))],
+            SAMPLES,
+        );
         Self { layout, pipeline }
     }
 
@@ -105,11 +96,14 @@ impl Composite {
         target: &TextureView,
         [width, height]: [u32; 2],
     ) {
-        let entries = std::array::from_fn::<_, 2, _>(|i| BindGroupEntry {
-            binding: BINDINGS[i],
-            resource: BindingResource::TextureView(&layer.msaa[i].view),
-        });
-        let bindings = gpu::bind_group(device, "Ika translucent layer textures", &self.layout, &entries);
+        let entries =
+            std::array::from_fn::<_, 2, _>(|i| gpu::bg_tex(BINDINGS[i], &layer.msaa[i].view));
+        let bindings = gpu::bind_group(
+            device,
+            "Ika translucent layer textures",
+            &self.layout,
+            &entries,
+        );
         let color = [Some(gpu::color_attachment(
             msaa,
             Some(target),

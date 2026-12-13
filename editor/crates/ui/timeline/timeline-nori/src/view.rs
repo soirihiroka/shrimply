@@ -99,7 +99,7 @@ impl Default for TimelineViewState {
         Self {
             scroll_seconds: 0.0,
             scroll_y: 0.0,
-            track_index_width: crate::paint::MIN_TRACK_INDEX_WIDTH,
+            track_index_width: crate::metrics::MIN_TRACK_INDEX_WIDTH,
             track_controls_progress: 1.0,
             seconds_per_pixel: 1.0 / 60.0,
             drag_start_x: 0.0,
@@ -117,7 +117,7 @@ impl Default for TimelineViewState {
 
 impl TimelineViewState {
     pub fn label_width(self) -> f64 {
-        crate::paint::math::track_label_width(self.track_index_width, self.track_controls_progress)
+        crate::math::track_label_width(self.track_index_width, self.track_controls_progress)
     }
 
     pub fn timeline_x(self) -> f64 {

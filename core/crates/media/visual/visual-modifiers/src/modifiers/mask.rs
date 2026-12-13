@@ -1,67 +1,27 @@
-use serde::{Deserialize, Serialize};
-use shrimply_property_model::timeline_value::{
-    TimelineStepVariant, TimelineValue, deserialize_timeline_value,
-};
-use uuid::Uuid;
-
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_nori::{
-    PointerEvent, PreviewBuilder, PreviewContext, PreviewEditSink, PreviewProvider,
-    PreviewResponse, PreviewTarget, Rect,
-};
+use shrimply_preview_provider_nori::{PreviewBuilder, PreviewProvider, PreviewTarget};
+use shrimply_property_model::timeline_value::deserialize_timeline_value;
+use uuid::Uuid;
 
 #[cfg(feature = "preview")]
 use super::preview;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MaskMode {
-    #[default]
-    Alpha,
-    Luminance,
+step_enum! {
+    pub enum MaskMode {
+        #[default]
+        Alpha => ("alpha", "Alpha"),
+        Luminance => ("luminance", "Luminance"),
+    }
 }
 
-shrimply_property_model::timeline_value::timeline_step_type!(
-    MaskMode,
-    MaskMode::Alpha,
-    &[
-        TimelineStepVariant {
-            value: MaskMode::Alpha,
-            key: "alpha",
-            label: "Alpha",
-            icon: None
-        },
-        TimelineStepVariant {
-            value: MaskMode::Luminance,
-            key: "luminance",
-            label: "Luminance",
-            icon: None
-        },
-    ]
-);
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct MaskModifier {
+shrimply_property_model::define_modifier! {
     #[serde(default)]
-    pub item_id: Option<Uuid>,
-    #[serde(default, deserialize_with = "deserialize_timeline_value")]
-    pub mode: TimelineValue<MaskMode>,
-    #[serde(default)]
-    pub invert: bool,
-}
-
-shrimply_property_model::impl_modifier_model!(
-    MaskModifier,
-    "Mask",
-    keywords: ["matte", "cutout", "alpha", "clip"],
-    other: [mode],
-);
-
-#[derive(Clone, Copy)]
-#[cfg(feature = "preview")]
-struct MaskPreview {
-    map: panko::Mat3,
-    size: panko::Vec2,
+    pub struct MaskModifier("Mask", ["matte", "cutout", "alpha", "clip"]) {
+        plain item_id: Option<Uuid> = None,
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        other mode: MaskMode = MaskMode::Alpha,
+        plain invert: bool = false,
+    }
 }
 
 impl MaskModifier {
@@ -75,34 +35,9 @@ impl MaskModifier {
             return None;
         }
         let geometry = builder.item_geometry(self.item_id?)?;
-        Some(Box::new(MaskPreview {
-            map: builder.viewport().canvas_to_screen * geometry.local_to_canvas,
-            size: geometry.source_size,
-        }))
-    }
-}
-
-#[cfg(feature = "preview")]
-impl PreviewProvider for MaskPreview {
-    fn on_draw(
-        &mut self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
-        _context: &dyn PreviewContext,
-    ) {
-        preview::draw_rect(
-            painter,
-            self.map,
-            Rect::from_min_size(panko::Vec2::ZERO, self.size),
-            preview::selection_color(),
-        );
-    }
-
-    fn on_pointer(
-        &mut self,
-        _event: PointerEvent<'_>,
-        _context: &dyn PreviewContext,
-        _edits: &mut dyn PreviewEditSink,
-    ) -> PreviewResponse {
-        PreviewResponse::IGNORED
+        Some(preview::static_rect(
+            builder.viewport().canvas_to_screen * geometry.local_to_canvas,
+            geometry.source_size,
+        ))
     }
 }

@@ -95,7 +95,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
             }
         }
         if state.focused {
-            painter.focus_ring(control.outset(Vec2::splat(4.)), r + 4., frame.colors().primary);
+            painter.focus_ring(
+                control.outset(Vec2::splat(4.)),
+                r + 4.,
+                frame.colors().primary,
+            );
         }
     }
 }

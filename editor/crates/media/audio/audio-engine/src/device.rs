@@ -24,7 +24,11 @@ pub unsafe fn initialize_android_context(
         "Android audio host requires live application resources"
     );
     INITIALIZED.call_once(|| unsafe { ndk_context::initialize_android_context(vm, context) });
-    assert_eq!(ndk_context::android_context().vm(), vm, "Android audio VM changed");
+    assert_eq!(
+        ndk_context::android_context().vm(),
+        vm,
+        "Android audio VM changed"
+    );
 }
 
 const SCRUB_PREVIEW_MS: u64 = 120;

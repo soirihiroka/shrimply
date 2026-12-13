@@ -109,8 +109,8 @@ impl Lifecycle {
             1.0
         };
         let target = f64::from(u8::from(over));
-        let resizing = !self.resize.is_settled(target)
-            && self.resize.advance(clock(), target, RESIZE_TIMING);
+        let resizing =
+            !self.resize.is_settled(target) && self.resize.advance(clock(), target, RESIZE_TIMING);
         let scrollbar = scrollbar.map(|mut scrollbar| {
             scrollbar.state = ScrollbarState {
                 expansion: self.resize.value() as f32,

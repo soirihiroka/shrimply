@@ -103,21 +103,34 @@ pub(super) fn inspect(
             .and_then(VideoDecoderSession::duration)
             .unwrap_or(Time::ZERO),
     );
-    let visual_kind = (video_streams > 0).then_some(VisualMediaKind::Video);
     snapshot.verify_current()?;
-    Ok(MediaInfo {
+    Ok(av_media_info(
         source,
         snapshot,
-        project_file: None,
         duration,
-        visual_kind,
         video_streams,
         video_sizes,
         video_fps,
         audio_streams,
-        caption_cues: Vec::new(),
-        layered_image_layers: Vec::new(),
-    })
+    ))
+}
+
+fn av_media_info(
+    source: Asset,
+    snapshot: AssetSnapshot,
+    duration: Time,
+    video_streams: usize,
+    video_sizes: Vec<UVec2>,
+    video_fps: Option<Fraction>,
+    audio_streams: usize,
+) -> MediaInfo {
+    let mut info = MediaInfo::new(source, snapshot, duration);
+    info.visual_kind = (video_streams > 0).then_some(VisualMediaKind::Video);
+    info.video_streams = video_streams;
+    info.video_sizes = video_sizes;
+    info.video_fps = video_fps;
+    info.audio_streams = audio_streams;
+    info
 }
 
 fn inspect_project_media(
@@ -162,19 +175,15 @@ fn inspect_project_media(
     if video_streams == 0 && audio_streams == 0 {
         return Ok(None);
     }
-    Ok(Some(MediaInfo {
-        source: source.clone(),
-        snapshot: snapshot.clone(),
-        project_file: None,
-        duration: info.playback_duration().unwrap_or(Time::ZERO),
-        visual_kind: (video_streams > 0).then_some(VisualMediaKind::Video),
+    Ok(Some(av_media_info(
+        source.clone(),
+        snapshot.clone(),
+        info.playback_duration().unwrap_or(Time::ZERO),
         video_streams,
         video_sizes,
         video_fps,
         audio_streams,
-        caption_cues: Vec::new(),
-        layered_image_layers: Vec::new(),
-    }))
+    )))
 }
 
 pub fn video_dimensions(path: &Path, track_id: u32) -> Option<UVec2> {

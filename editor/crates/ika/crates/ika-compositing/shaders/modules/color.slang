@@ -585,7 +585,7 @@ bool inverse_bilinear_quad(Vec2 corners[4], float2 point, float2 initial, out fl
   return isfinite(x) && isfinite(y);
 }
 
-uint sample_bilinear_rgba(uint *input, uint width, uint height, float x, float y) {
+uint sample_bilinear_rgba(StructuredBuffer<uint> input, uint width, uint height, float x, float y) {
   uint x0 = uint(floor(x)), y0 = uint(floor(y));
   uint x1 = min(x0 + 1u, width > 0u ? width - 1u : 0u);
   uint y1 = min(y0 + 1u, height > 0u ? height - 1u : 0u);

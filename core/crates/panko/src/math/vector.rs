@@ -22,21 +22,23 @@ impl<const N: usize> Mask<N> {
     }
 }
 
-impl<const N: usize> BitAnd for Mask<N> {
-    type Output = Self;
+macro_rules! mask_op {
+    ($trait:ident::$method:ident, |$a:ident, $b:ident| $body:expr) => {
+        impl<const N: usize> $trait for Mask<N> {
+            type Output = Self;
 
-    fn bitand(self, rhs: Self) -> Self {
-        Self(std::array::from_fn(|index| self.0[index] && rhs.0[index]))
-    }
+            fn $method(self, rhs: Self) -> Self {
+                Self(std::array::from_fn(|index| {
+                    let ($a, $b) = (self.0[index], rhs.0[index]);
+                    $body
+                }))
+            }
+        }
+    };
 }
 
-impl<const N: usize> BitOr for Mask<N> {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self {
-        Self(std::array::from_fn(|index| self.0[index] || rhs.0[index]))
-    }
-}
+mask_op!(BitAnd::bitand, |a, b| a && b);
+mask_op!(BitOr::bitor, |a, b| a || b);
 
 macro_rules! vector_op {
     ($vector:ident, $scalar:ty, [$($field:ident),+], $trait:ident::$method:ident, $assign:ident::$assign_method:ident, $op:tt) => {
@@ -80,6 +82,28 @@ macro_rules! vector_op {
                 *self = *self $op rhs;
             }
         }
+    };
+}
+
+macro_rules! vector_cmp {
+    ($len:literal, [$($field:ident),+], $($method:ident $op:tt),+) => {
+        $(
+            #[inline]
+            pub fn $method(self, rhs: Self) -> Mask<$len> {
+                Mask([$(self.$field $op rhs.$field),+])
+            }
+        )+
+    };
+}
+
+macro_rules! vector_unary {
+    ([$($field:ident),+], $($method:ident),+) => {
+        $(
+            #[inline]
+            pub fn $method(self) -> Self {
+                Self::new($(self.$field.$method()),+)
+            }
+        )+
     };
 }
 
@@ -153,30 +177,7 @@ macro_rules! vector {
                 self.$first * rhs.$first $(+ self.$field * rhs.$field)+
             }
 
-            #[inline]
-            pub fn cmpeq(self, rhs: Self) -> Mask<$len> {
-                Mask([self.$first == rhs.$first, $(self.$field == rhs.$field),+])
-            }
-
-            #[inline]
-            pub fn cmplt(self, rhs: Self) -> Mask<$len> {
-                Mask([self.$first < rhs.$first, $(self.$field < rhs.$field),+])
-            }
-
-            #[inline]
-            pub fn cmple(self, rhs: Self) -> Mask<$len> {
-                Mask([self.$first <= rhs.$first, $(self.$field <= rhs.$field),+])
-            }
-
-            #[inline]
-            pub fn cmpgt(self, rhs: Self) -> Mask<$len> {
-                rhs.cmplt(self)
-            }
-
-            #[inline]
-            pub fn cmpge(self, rhs: Self) -> Mask<$len> {
-                rhs.cmple(self)
-            }
+            vector_cmp!($len, [$first, $($field),+], cmpeq ==, cmplt <, cmple <=, cmpgt >, cmpge >=);
         }
 
         impl From<[$scalar; $len]> for $vector {
@@ -241,22 +242,9 @@ vector!(
     Vec4, f32, 4, "[f32; 4]", [x:0, y:1, z:2, w:3]
 );
 vector!(DVec4, f64, 4, "[f64; 4]", [x:0, y:1, z:2, w:3]);
-vector!(
-    #[derive(Eq, Hash)]
-    IVec2, i32, 2, "[i32; 2]", [x:0, y:1]
-);
-vector!(
-    #[derive(Eq, Hash)]
-    I64Vec2, i64, 2, "[i64; 2]", [x:0, y:1]
-);
-vector!(
-    #[derive(Eq, Hash)]
-    UVec2, u32, 2, "[u32; 2]", [x:0, y:1]
-);
-vector!(
-    #[derive(Eq, Hash)]
-    USizeVec2, usize, 2, "[usize; 2]", [x:0, y:1]
-);
+vector!(#[derive(Eq, Hash)] IVec2, i32, 2, "[i32; 2]", [x:0, y:1]);
+vector!(#[derive(Eq, Hash)] I64Vec2, i64, 2, "[i64; 2]", [x:0, y:1]);
+vector!(#[derive(Eq, Hash)] UVec2, u32, 2, "[u32; 2]", [x:0, y:1]);
 
 macro_rules! signed_vector {
     ($vector:ident, $scalar:ty, [$($field:ident),+]) => {
@@ -271,11 +259,7 @@ macro_rules! signed_vector {
 
         impl $vector {
             pub const NEG_ONE: Self = Self::splat(-1 as $scalar);
-
-            #[inline]
-            pub fn abs(self) -> Self {
-                Self::new($(self.$field.abs()),+)
-            }
+            vector_unary!([$($field),+], abs);
         }
     };
 }
@@ -343,30 +327,7 @@ macro_rules! float_vector {
                 (self - rhs).abs().cmple(Self::splat(tolerance)).all()
             }
 
-            #[inline]
-            pub fn round(self) -> Self {
-                Self::new($(self.$field.round()),+)
-            }
-
-            #[inline]
-            pub fn floor(self) -> Self {
-                Self::new($(self.$field.floor()),+)
-            }
-
-            #[inline]
-            pub fn ceil(self) -> Self {
-                Self::new($(self.$field.ceil()),+)
-            }
-
-            #[inline]
-            pub fn recip(self) -> Self {
-                Self::new($(self.$field.recip()),+)
-            }
-
-            #[inline]
-            pub fn mul_add(self, multiplier: Self, addend: Self) -> Self {
-                Self::new($(self.$field.mul_add(multiplier.$field, addend.$field)),+)
-            }
+            vector_unary!([$($field),+], round, floor, ceil, recip);
         }
     };
 }
@@ -379,11 +340,7 @@ float_vector!(Vec4, f32, [x, y, z, w]);
 float_vector!(DVec4, f64, [x, y, z, w]);
 
 macro_rules! float_vector2 {
-    ($vector:ident, $scalar:ty, $long:ident, $constructor:ident) => {
-        pub const fn $constructor(x: $scalar, y: $scalar) -> $vector {
-            $vector::new(x, y)
-        }
-
+    ($vector:ident, $scalar:ty, $long:ident) => {
         impl $vector {
             pub const X: Self = Self::new(1.0, 0.0);
             pub const Y: Self = Self::new(0.0, 1.0);
@@ -431,15 +388,11 @@ macro_rules! float_vector2 {
     };
 }
 
-float_vector2!(Vec2, f32, Vec3, vec2);
-float_vector2!(DVec2, f64, DVec3, dvec2);
+float_vector2!(Vec2, f32, Vec3);
+float_vector2!(DVec2, f64, DVec3);
 
 macro_rules! float_vector3 {
-    ($vector:ident, $scalar:ty, $short:ident, $long:ident, $constructor:ident) => {
-        pub const fn $constructor(x: $scalar, y: $scalar, z: $scalar) -> $vector {
-            $vector::new(x, y, z)
-        }
-
+    ($vector:ident, $scalar:ty, $short:ident, $long:ident) => {
         impl $vector {
             pub const X: Self = Self::new(1.0, 0.0, 0.0);
             pub const Y: Self = Self::new(0.0, 1.0, 0.0);
@@ -481,15 +434,11 @@ macro_rules! float_vector3 {
     };
 }
 
-float_vector3!(Vec3, f32, Vec2, Vec4, vec3);
-float_vector3!(DVec3, f64, DVec2, DVec4, dvec3);
+float_vector3!(Vec3, f32, Vec2, Vec4);
+float_vector3!(DVec3, f64, DVec2, DVec4);
 
 macro_rules! float_vector4 {
-    ($vector:ident, $scalar:ty, $short:ident, $constructor:ident) => {
-        pub const fn $constructor(x: $scalar, y: $scalar, z: $scalar, w: $scalar) -> $vector {
-            $vector::new(x, y, z, w)
-        }
-
+    ($vector:ident, $short:ident) => {
         impl $vector {
             pub const X: Self = Self::new(1.0, 0.0, 0.0, 0.0);
             pub const Y: Self = Self::new(0.0, 1.0, 0.0, 0.0);
@@ -503,15 +452,19 @@ macro_rules! float_vector4 {
     };
 }
 
-float_vector4!(Vec4, f32, Vec3, vec4);
-float_vector4!(DVec4, f64, DVec3, dvec4);
+float_vector4!(Vec4, Vec3);
+float_vector4!(DVec4, DVec3);
 
-pub const fn ivec2(x: i32, y: i32) -> IVec2 {
-    IVec2::new(x, y)
+pub const fn vec2(x: f32, y: f32) -> Vec2 {
+    Vec2::new(x, y)
 }
 
-pub const fn uvec2(x: u32, y: u32) -> UVec2 {
-    UVec2::new(x, y)
+pub const fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+pub const fn vec4(x: f32, y: f32, z: f32, w: f32) -> Vec4 {
+    Vec4::new(x, y, z, w)
 }
 
 macro_rules! convert_vector {
@@ -529,8 +482,6 @@ macro_rules! convert_vector {
 
 convert_vector!(Vec2, [x, y], as_dvec2: DVec2, f64; as_ivec2: IVec2, i32; as_uvec2: UVec2, u32);
 convert_vector!(DVec2, [x, y], as_vec2: Vec2, f32);
-convert_vector!(Vec3, [x, y, z], as_dvec3: DVec3, f64);
 convert_vector!(DVec3, [x, y, z], as_vec3: Vec3, f32);
 convert_vector!(IVec2, [x, y], as_i64vec2: I64Vec2, i64; as_vec2: Vec2, f32);
-convert_vector!(UVec2, [x, y], as_i64vec2: I64Vec2, i64; as_vec2: Vec2, f32; as_usizevec2: USizeVec2, usize);
-convert_vector!(USizeVec2, [x, y], as_uvec2: UVec2, u32);
+convert_vector!(UVec2, [x, y], as_i64vec2: I64Vec2, i64; as_vec2: Vec2, f32);

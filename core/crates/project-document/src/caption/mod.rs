@@ -22,9 +22,9 @@ pub struct CaptionItem {
     pub end: Time,
     pub text: String,
     pub group_id: Option<u64>,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::project::default_true")]
     pub styling_enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::project::default_true")]
     pub layout_enabled: bool,
     pub h_align: HorizontalAlign,
     pub v_align: VerticalAlign,
@@ -62,10 +62,6 @@ impl CaptionItem {
             writing_direction: CaptionWritingDirection::Horizontal,
         }
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]

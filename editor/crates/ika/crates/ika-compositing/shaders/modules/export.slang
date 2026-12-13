@@ -2,59 +2,88 @@ import abi;
 import color;
 import video_pixels;
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void
-rgba_to_nv12_luma(uint3 id : SV_DispatchThreadID, uniform uint *rgba,
-                  uniform uint width, uniform uint height,
-                  uniform ByteStorage *y_plane, uniform BufferIndex y_pitch) {
-  uint i = id.x;
-  if (i >= width * height)
+// Each invocation packs one 32-bit word (4 luma bytes, 2 NV12 chroma pairs,
+// 2 P010 luma samples, or 1 P010 chroma pair) so writes are coalesced and atomic-free.
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void rgba_to_nv12_luma(uint3 id : SV_DispatchThreadID,
+                       StructuredBuffer<uint> rgba,
+                       uniform uint width, uniform uint height,
+                       RWStructuredBuffer<uint> y_plane, uniform uint y_pitch,
+                       uniform uint has_rgba) {
+  uint words_per_row = y_pitch >> 2u;
+  uint total_words = words_per_row * height;
+  if (id.x >= total_words)
     return;
-  store_byte(y_plane, BufferIndex(i / width) * y_pitch + i % width,
-      to_bt709_ycbcr(load_pixel(rgba, width, i % width, i / width)).x);
+  uint y = id.x / words_per_row;
+  uint bx = (id.x % words_per_row) * 4u;
+  uint word = 0u;
+  for (uint k = 0u; k < 4u; ++k) {
+    uint x = bx + k;
+    if (x < width)
+      word |= (to_bt709_ycbcr(load_pixel(rgba, width, x, y, has_rgba)).x & 255u) << (k * 8u);
+  }
+  y_plane[id.x] = word;
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void rgba_to_nv12_chroma(uint3 id : SV_DispatchThreadID,
-                                          uniform uint *rgba,
-                                          uniform uint width,
-                                          uniform uint height,
-                                          uniform ByteStorage *uv_plane,
-                                          uniform BufferIndex uv_pitch) {
-  uint cw = max((width + 1u) / 2u, 1u), ch = max((height + 1u) / 2u, 1u),
-       i = id.x;
-  if (i >= cw * ch)
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void rgba_to_nv12_chroma(uint3 id : SV_DispatchThreadID,
+                         StructuredBuffer<uint> rgba,
+                         uniform uint width, uniform uint height,
+                         RWStructuredBuffer<uint> uv_plane, uniform uint uv_pitch,
+                         uniform uint has_rgba) {
+  uint cw = max((width + 1u) / 2u, 1u), ch = max((height + 1u) / 2u, 1u);
+  uint words_per_row = uv_pitch >> 2u;
+  if (id.x >= words_per_row * ch)
     return;
-  uint cx = i % cw, cy = i / cw;
-  uint3 value = to_bt709_ycbcr(average_block(rgba, width, height, cx, cy));
-  BufferIndex offset = BufferIndex(cy) * uv_pitch + BufferIndex(cx) * 2u;
-  store_byte(uv_plane, offset, value.y);
-  store_byte(uv_plane, offset + 1u, value.z);
+  uint cy = id.x / words_per_row;
+  uint cx = (id.x % words_per_row) * 2u;
+  uint word = 0u;
+  if (cx < cw) {
+    uint3 v0 = to_bt709_ycbcr(average_block(rgba, width, height, cx, cy, has_rgba));
+    word |= (v0.y & 255u) | ((v0.z & 255u) << 8u);
+  }
+  if (cx + 1u < cw) {
+    uint3 v1 = to_bt709_ycbcr(average_block(rgba, width, height, cx + 1u, cy, has_rgba));
+    word |= ((v1.y & 255u) << 16u) | ((v1.z & 255u) << 24u);
+  }
+  uv_plane[id.x] = word;
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void
-rgba_to_p010_luma(uint3 id : SV_DispatchThreadID, uniform uint *rgba,
-                  uniform uint width, uniform uint height,
-                  uniform HalfStorage *y_plane, uniform BufferIndex y_pitch) {
-  uint i = id.x;
-  if (i >= width * height)
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void rgba_to_p010_luma(uint3 id : SV_DispatchThreadID,
+                       StructuredBuffer<uint> rgba,
+                       uniform uint width, uniform uint height,
+                       RWStructuredBuffer<uint> y_plane, uniform uint y_pitch,
+                       uniform uint has_rgba) {
+  uint words_per_row = y_pitch >> 2u;
+  if (id.x >= words_per_row * height)
     return;
-  uint x = i % width, y = i / width;
-  store_half(y_plane, BufferIndex(y) * (y_pitch / 2u) + x,
-      to_bt709_ycbcr(load_pixel(rgba, width, x, y)).x << 8u);
+  uint y = id.x / words_per_row;
+  uint bx = (id.x % words_per_row) * 2u;
+  uint word = 0u;
+  if (bx < width)
+    word |= (to_bt709_ycbcr(load_pixel(rgba, width, bx, y, has_rgba)).x << 8u) & 65535u;
+  if (bx + 1u < width)
+    word |= ((to_bt709_ycbcr(load_pixel(rgba, width, bx + 1u, y, has_rgba)).x << 8u) & 65535u) << 16u;
+  y_plane[id.x] = word;
 }
 
-    [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void rgba_to_p010_chroma(uint3 id : SV_DispatchThreadID,
-                                          uniform uint *rgba,
-                                          uniform uint width,
-                                          uniform uint height,
-                                          uniform HalfStorage *uv_plane,
-                                          uniform BufferIndex uv_pitch) {
-  uint cw = max((width + 1u) / 2u, 1u), ch = max((height + 1u) / 2u, 1u),
-       i = id.x;
-  if (i >= cw * ch)
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void rgba_to_p010_chroma(uint3 id : SV_DispatchThreadID,
+                         StructuredBuffer<uint> rgba,
+                         uniform uint width, uniform uint height,
+                         RWStructuredBuffer<uint> uv_plane, uniform uint uv_pitch,
+                         uniform uint has_rgba) {
+  uint cw = max((width + 1u) / 2u, 1u), ch = max((height + 1u) / 2u, 1u);
+  uint words_per_row = uv_pitch >> 2u;
+  if (id.x >= words_per_row * ch)
     return;
-  uint cx = i % cw, cy = i / cw;
-  uint3 value = to_bt709_ycbcr(average_block(rgba, width, height, cx, cy));
-  BufferIndex offset = BufferIndex(cy) * (uv_pitch / 2u) + BufferIndex(cx) * 2u;
-  store_half(uv_plane, offset, value.y << 8u);
-  store_half(uv_plane, offset + 1u, value.z << 8u);
+  uint cy = id.x / words_per_row;
+  uint cx = id.x % words_per_row;
+  uint word = 0u;
+  if (cx < cw) {
+    uint3 value = to_bt709_ycbcr(average_block(rgba, width, height, cx, cy, has_rgba));
+    word = ((value.y << 8u) & 65535u) | (((value.z << 8u) & 65535u) << 16u);
+  }
+  uv_plane[id.x] = word;
 }

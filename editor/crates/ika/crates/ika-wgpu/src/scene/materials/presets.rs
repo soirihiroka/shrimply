@@ -2,6 +2,18 @@ use super::{Backdrop, EGGSHELL, GLASS, HATCHES, MARBLE, Material, PAPER, RIPPLE}
 use ika_2d::Corners;
 use panko::Color;
 
+fn material(
+    wgsl: &'static str,
+    rows: &[[f32; 4]],
+    backdrop: Option<Backdrop>,
+) -> Material<'static> {
+    Material {
+        wgsl,
+        inputs: std::array::from_fn(|i| rows.get(i).copied().unwrap_or_default()),
+        backdrop,
+    }
+}
+
 /// A translucent lens over the current 2D layer. Gaussian standard deviation
 /// and maximum refraction displacement use destination pixels.
 #[derive(Clone, Copy)]
@@ -16,17 +28,17 @@ impl Glass {
     /// Refract across the full curved cross-section of a capsule, including
     /// its center. Large panels instead keep a flat reading surface.
     pub fn lens(self) -> Material<'static> {
-        let mut material = self.material();
-        material.inputs[2][0] = 1.;
-        material
+        let mut m = self.material();
+        m.inputs[2][0] = 1.;
+        m
     }
 
     /// Keep a window-backed lens opaque even where the Gaussian kernel
     /// samples the transparent padding of the surrounding swapchain.
     pub fn opaque(self) -> Material<'static> {
-        let mut material = self.material();
-        material.inputs[2][1] = 1.;
-        material
+        let mut m = self.material();
+        m.inputs[2][1] = 1.;
+        m
     }
 
     pub fn material(self) -> Material<'static> {
@@ -34,23 +46,22 @@ impl Glass {
             Corners::Round(radius) => (radius, 0.),
             Corners::Continuous(radius) => (radius, 1.),
         };
-        Material {
-            wgsl: GLASS,
-            inputs: [
+        let backdrop = if self.blur > 0. {
+            Backdrop::Gaussian {
+                sigma: self.blur,
+                displacement: self.refraction,
+            }
+        } else {
+            Backdrop::Raw
+        };
+        material(
+            GLASS,
+            &[
                 self.tint.to_array(),
                 [self.blur, self.refraction, radius, continuous],
-                [0.; 4],
-                [0.; 4],
             ],
-            backdrop: Some(if self.blur > 0. {
-                Backdrop::Gaussian {
-                    sigma: self.blur,
-                    displacement: self.refraction,
-                }
-            } else {
-                Backdrop::Raw
-            }),
-        }
+            Some(backdrop),
+        )
     }
 }
 
@@ -74,9 +85,9 @@ pub struct Hatches {
 impl Hatches {
     pub fn material(self) -> Material<'static> {
         let (sin, cos) = self.angle.sin_cos();
-        Material {
-            wgsl: HATCHES,
-            inputs: [
+        material(
+            HATCHES,
+            &[
                 self.color.to_array(),
                 [
                     self.density,
@@ -85,10 +96,9 @@ impl Hatches {
                     f32::from(u8::from(self.cross)),
                 ],
                 [self.length, self.roughness, cos, 0.],
-                [0.; 4],
             ],
-            backdrop: None,
-        }
+            None,
+        )
     }
 }
 
@@ -104,16 +114,15 @@ pub struct Marble {
 
 impl Marble {
     pub fn material(self) -> Material<'static> {
-        Material {
-            wgsl: MARBLE,
-            inputs: [
+        material(
+            MARBLE,
+            &[
                 self.color.to_array(),
                 self.vein.to_array(),
                 [self.contrast, self.scale, 0., 0.],
-                [0.; 4],
             ],
-            backdrop: None,
-        }
+            None,
+        )
     }
 }
 
@@ -134,16 +143,14 @@ impl Paper {
     }
 
     fn surface(self, wgsl: &'static str) -> Material<'static> {
-        Material {
+        material(
             wgsl,
-            inputs: [
+            &[
                 self.color.to_array(),
                 [self.grain, self.scale, self.seed, 0.],
-                [0.; 4],
-                [0.; 4],
             ],
-            backdrop: None,
-        }
+            None,
+        )
     }
 }
 
@@ -172,15 +179,14 @@ pub struct Ripple {
 impl Ripple {
     pub fn material(self) -> Material<'static> {
         let [x, y] = self.origin;
-        Material {
-            wgsl: RIPPLE,
-            inputs: [
+        material(
+            RIPPLE,
+            &[
                 self.tint.to_array(),
                 [x, y, self.progress, self.grain],
                 [self.elapsed_ms, 0., 0., 0.],
-                [0.; 4],
             ],
-            backdrop: None,
-        }
+            None,
+        )
     }
 }

@@ -1,24 +1,11 @@
-import asyncio
 import logging
 import os
-from functools import partial
-from http import HTTPStatus
 
-import msgspec
 from fastapi import Request
 from fastapi.responses import Response
 
-from api import (
-    failure_handler,
-    log_request,
-    register_job_or_error,
-    request_content_type,
-    resource,
-    respond_error,
-    sam2,
-    stream_events,
-    stream_to_tempfile,
-)
+from api import handle_archive_job, resource, sam2
+from api.media import read_archive_header
 from api.sam2.protocol import (
     ANALYSIS_REQUEST_VALIDATOR,
     ARCHIVE_MAGIC,
@@ -35,13 +22,12 @@ MAXIMUM_HEADER_BYTES = 1024 * 1024
 
 def read_header(path: str, job: resource.ManagedJob) -> AnalysisRequest:
     with open(path, "rb") as file:
-        if file.read(len(ARCHIVE_MAGIC)) != ARCHIVE_MAGIC:
-            raise ValueError("Invalid SAM2 proxy archive magic")
-        header_length = int.from_bytes(file.read(8), "little")
-        if header_length <= 0 or header_length > MAXIMUM_HEADER_BYTES:
-            raise ValueError("Invalid SAM2 proxy archive header length")
-        request = ANALYSIS_REQUEST_VALIDATOR.validate_python(
-            msgspec.msgpack.decode(file.read(header_length))
+        request = read_archive_header(
+            file,
+            magic=ARCHIVE_MAGIC,
+            max_header=MAXIMUM_HEADER_BYTES,
+            validator=ANALYSIS_REQUEST_VALIDATOR,
+            label="SAM2 proxy",
         )
         size = os.path.getsize(path)
         for _ in range(request.frame_count):
@@ -50,7 +36,7 @@ def read_header(path: str, job: resource.ManagedJob) -> AnalysisRequest:
             if len(length_bytes) != 8:
                 raise ValueError("Truncated SAM2 proxy archive")
             length = int.from_bytes(length_bytes, "little")
-            if length <= 0 or length > MAXIMUM_FRAME_BYTES:
+            if not 0 < length <= MAXIMUM_FRAME_BYTES:
                 raise ValueError("Invalid SAM2 proxy frame length")
             if length > size - file.tell():
                 raise ValueError("Truncated SAM2 proxy archive")
@@ -61,84 +47,22 @@ def read_header(path: str, job: resource.ManagedJob) -> AnalysisRequest:
 
 
 async def handle_request(request: Request) -> Response:
-    log_request(request, "SAM2 analysis")
-    job = register_job_or_error(request)
-    if isinstance(job, Response):
-        return job
-
-    def reject(response: Response) -> Response:
-        resource.finish_job(job)
-        return response
-
-    if request_content_type(request) != CONTENT_TYPE:
-        return reject(
-            respond_error(
-                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
-                "unsupported_media_type",
-                f"Expected {CONTENT_TYPE}",
-            )
-        )
-    try:
-        content_length = int(request.headers.get("content-length", ""))
-    except ValueError:
-        content_length = 0
-    if content_length <= 0 or content_length > MAXIMUM_ARCHIVE_BYTES:
-        return reject(
-            respond_error(
-                HTTPStatus.BAD_REQUEST,
-                "invalid_content_length",
-                "SAM2 request must be between 1 byte and 8 GiB",
-            )
-        )
-    try:
-        resource.scheduler.reserve_temporary(job, content_length)
-    except resource.TemporaryStorageUnavailable as exception:
-        return reject(
-            respond_error(
-                HTTPStatus.INSUFFICIENT_STORAGE,
-                "temporary_storage_unavailable",
-                str(exception),
-            )
-        )
-    path: str | None = None
-    try:
-        path = await stream_to_tempfile(
-            request,
-            job,
-            content_length,
-            prefix="shrimply-sam2-",
-            label="SAM2 request",
-            truncated_message="Truncated SAM2 request body",
-        )
-        analysis_request = await asyncio.to_thread(read_header, path, job)
-    except (ValueError, msgspec.DecodeError) as exception:
-        if path is not None:
-            os.unlink(path)
-        return reject(
-            respond_error(HTTPStatus.BAD_REQUEST, "invalid_request", str(exception))
-        )
-    except resource.JobCancelled as exception:
-        if path is not None:
-            os.unlink(path)
-        return reject(
-            respond_error(HTTPStatus.CONFLICT, exception.code, str(exception))
-        )
-    except Exception:
-        if path is not None:
-            os.unlink(path)
-        resource.finish_job(job)
-        raise
-    client = request.client.host if request.client is not None else "unknown"
-    logger.info(
-        "Accepted SAM2 request from %s model=%s with %d archive bytes",
-        client,
-        analysis_request.model,
-        content_length,
-    )
-    return stream_events(
-        partial(sam2.analyze, job, analysis_request.model, path),
-        failure_handler(job, logger, "SAM2 request", ErrorEvent),
-        "sam2-request",
-        job,
-        lambda: os.unlink(path),
+    return await handle_archive_job(
+        request,
+        operation="SAM2 analysis",
+        content_type=CONTENT_TYPE,
+        max_bytes=MAXIMUM_ARCHIVE_BYTES,
+        label="SAM2 request",
+        max_label="8 GiB",
+        prefix="shrimply-sam2-",
+        read_header=read_header,
+        error_type=ErrorEvent,
+        thread_name="sam2-request",
+        run_job=lambda job, req, path, send: sam2.analyze(job, req.model, path, send),
+        on_accepted=lambda client, _job, req, size: logger.info(
+            "Accepted SAM2 request from %s model=%s with %d archive bytes",
+            client,
+            req.model,
+            size,
+        ),
     )

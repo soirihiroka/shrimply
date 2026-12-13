@@ -145,6 +145,59 @@ pub(crate) fn pipeline_layout(
     })
 }
 
+pub(crate) fn bg_entry<'a>(
+    binding: u32,
+    resource: wgpu::BindingResource<'a>,
+) -> wgpu::BindGroupEntry<'a> {
+    wgpu::BindGroupEntry { binding, resource }
+}
+
+pub(crate) fn bg_buf(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+    bg_entry(binding, buffer.as_entire_binding())
+}
+
+pub(crate) fn bg_tex(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+    bg_entry(binding, wgpu::BindingResource::TextureView(view))
+}
+
+pub(crate) fn bg_sampler(binding: u32, sampler: &wgpu::Sampler) -> wgpu::BindGroupEntry<'_> {
+    bg_entry(binding, wgpu::BindingResource::Sampler(sampler))
+}
+
+pub(crate) fn color_target(
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::ColorTargetState {
+    wgpu::ColorTargetState {
+        format,
+        blend,
+        write_mask: wgpu::ColorWrites::ALL,
+    }
+}
+
+pub(crate) fn rgba_bytes(size: [u32; 2]) -> Option<usize> {
+    (size[0] as usize)
+        .checked_mul(size[1] as usize)
+        .and_then(|area| area.checked_mul(4))
+}
+
+pub(crate) fn check_dimensions(device: &wgpu::Device, size: [u32; 2]) -> Result<(), String> {
+    let max_texture = device.limits().max_texture_dimension_2d;
+    if size.iter().any(|&side| side == 0 || side > max_texture) {
+        return Err(format!(
+            "WebGPU output dimensions must be between 1 and {max_texture}"
+        ));
+    }
+    Ok(())
+}
+
+/// View a slice of zero-padding `#[repr(C)]` reflected shader structs as bytes.
+pub(crate) fn slice_bytes<T: Copy>(values: &[T]) -> &[u8] {
+    unsafe {
+        std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
+    }
+}
+
 pub(crate) fn bind_group(
     device: &wgpu::Device,
     label: &str,
@@ -191,86 +244,47 @@ pub(crate) fn dispatch_compute(
     pass.dispatch_workgroups(x, y, z);
 }
 
-pub(crate) struct RenderPipelineBuilder<'a> {
-    label: &'a str,
-    layout: &'a wgpu::PipelineLayout,
-    module: &'a wgpu::ShaderModule,
-    vertex_entry: &'a str,
-    fragment_entry: &'a str,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_pipeline<'a>(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    (vertex_entry, fragment_entry): (&str, &str),
     vertex_buffer: Option<wgpu::VertexBufferLayout<'a>>,
-    targets: &'a [Option<wgpu::ColorTargetState>],
-    depth: Option<wgpu::DepthStencilState>,
+    depth_stencil: Option<wgpu::DepthStencilState>,
+    targets: &[Option<wgpu::ColorTargetState>],
     samples: u32,
-}
-
-impl<'a> RenderPipelineBuilder<'a> {
-    pub(crate) fn new(
-        label: &'a str,
-        layout: &'a wgpu::PipelineLayout,
-        module: &'a wgpu::ShaderModule,
-        vertex_entry: &'a str,
-        fragment_entry: &'a str,
-        targets: &'a [Option<wgpu::ColorTargetState>],
-    ) -> Self {
-        Self {
-            label,
-            layout,
+) -> wgpu::RenderPipeline {
+    let buffers = vertex_buffer.map(Some);
+    let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = match &buffers {
+        Some(b) => std::slice::from_ref(b),
+        None => &[],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
             module,
-            vertex_entry,
-            fragment_entry,
-            vertex_buffer: None,
+            entry_point: Some(vertex_entry),
+            compilation_options: Default::default(),
+            buffers,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment_entry),
+            compilation_options: Default::default(),
             targets,
-            depth: None,
-            samples: 1,
-        }
-    }
-
-    pub(crate) fn vertex(mut self, layout: wgpu::VertexBufferLayout<'a>) -> Self {
-        self.vertex_buffer = Some(layout);
-        self
-    }
-
-    pub(crate) fn depth(mut self, state: Option<wgpu::DepthStencilState>) -> Self {
-        self.depth = state;
-        self
-    }
-
-    pub(crate) fn samples(mut self, count: u32) -> Self {
-        self.samples = count;
-        self
-    }
-
-    pub(crate) fn build(self, device: &wgpu::Device) -> wgpu::RenderPipeline {
-        let buffers = self.vertex_buffer.map(Some);
-        let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = match &buffers {
-            Some(b) => std::slice::from_ref(b),
-            None => &[],
-        };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(self.label),
-            layout: Some(self.layout),
-            vertex: wgpu::VertexState {
-                module: self.module,
-                entry_point: Some(self.vertex_entry),
-                compilation_options: Default::default(),
-                buffers,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: self.module,
-                entry_point: Some(self.fragment_entry),
-                compilation_options: Default::default(),
-                targets: self.targets,
-            }),
-            primitive: Default::default(),
-            depth_stencil: self.depth,
-            multisample: wgpu::MultisampleState {
-                count: self.samples,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        })
-    }
+        }),
+        primitive: Default::default(),
+        depth_stencil,
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 pub(crate) fn blend_component(

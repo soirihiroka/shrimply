@@ -1,11 +1,30 @@
 use crate::{
     project::{ItemAddress, Project},
     selection_state,
-    timeline_operation::TimelineOperationContext,
+    timeline_operation::SequenceTimeline,
 };
+use hashbrown::HashMap;
+
+fn finalize_selection(
+    context: &SequenceTimeline,
+    project: &Project,
+    selection: &selection_state::SharedSelectionState,
+    mut selected: Vec<ItemAddress>,
+    focused: Option<ItemAddress>,
+) {
+    let order: HashMap<ItemAddress, usize> = context
+        .items(project)
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| (item, i))
+        .collect();
+    selected.sort_by_key(|item| order.get(item).copied().unwrap_or(usize::MAX));
+    selected.dedup();
+    selection_state::set_selected_item_addresses(selection, project, selected, focused);
+}
 
 pub fn commit_rectangle_selection(
-    context: &impl crate::timeline_operation::TimelineOperationContext,
+    context: &SequenceTimeline,
     project: &Project,
     selection_state: &selection_state::SharedSelectionState,
     selection: crate::TimelineSelection,
@@ -18,25 +37,15 @@ pub fn commit_rectangle_selection(
     } else {
         Vec::new()
     };
-    selected.extend(crate::items::selected_item_addresses(
-        context, project, selection,
-    ));
+    selected.extend(crate::items::selected_item_addresses(context, project, selection));
     if !selection.ignore_grouping {
         selected = crate::items::expand_grouped_item_addresses(context, project, &selected);
     }
-    let context_items = context.items(project);
-    selected.sort_by_key(|item| {
-        context_items
-            .iter()
-            .position(|candidate| candidate == item)
-            .unwrap_or(usize::MAX)
-    });
-    selected.dedup();
-    selection_state::set_selected_item_addresses(selection_state, project, selected, None);
+    finalize_selection(context, project, selection_state, selected, None);
 }
 
 pub fn select_item_in_context(
-    context: &dyn TimelineOperationContext,
+    context: &SequenceTimeline,
     project: &Project,
     selection_state: &selection_state::SharedSelectionState,
     hit: ItemAddress,
@@ -47,16 +56,15 @@ pub fn select_item_in_context(
         context.contains_item(project, &hit),
         "selected item must belong to its operation context"
     );
-    let mut selected = selection_state::selected_item_addresses(selection_state, project)
+    let mut selected: Vec<_> = selection_state::selected_item_addresses(selection_state, project)
         .into_iter()
         .filter(|item| context.contains_item(project, item))
-        .collect::<Vec<_>>();
+        .collect();
     let members = if shift {
         vec![hit.clone()]
     } else {
         crate::items::expand_grouped_item_addresses(context, project, std::slice::from_ref(&hit))
     };
-
     if ctrl {
         if members.iter().all(|item| selected.contains(item)) {
             selected.retain(|item| !members.contains(item));
@@ -66,40 +74,8 @@ pub fn select_item_in_context(
     } else if !selected.contains(&hit) || shift {
         selected = members;
     }
-
-    let context_items = context.items(project);
-    selected.sort_by_key(|item| {
-        context_items
-            .iter()
-            .position(|candidate| candidate == item)
-            .unwrap_or(usize::MAX)
-    });
-    selected.dedup();
-    let focused = selected.contains(&hit).then_some(hit.clone());
+    let focused = selected.contains(&hit).then_some(hit);
     let hit_selected = focused.is_some();
-    selection_state::set_selected_item_addresses(selection_state, project, selected, focused);
+    finalize_selection(context, project, selection_state, selected, focused);
     hit_selected
-}
-
-pub fn select_item_group_in_context(
-    context: &dyn TimelineOperationContext,
-    project: &Project,
-    selection_state: &selection_state::SharedSelectionState,
-    hit: ItemAddress,
-) {
-    assert!(
-        context.contains_item(project, &hit),
-        "selected item must belong to its operation context"
-    );
-    let mut selected =
-        crate::items::expand_grouped_item_addresses(context, project, std::slice::from_ref(&hit));
-    let context_items = context.items(project);
-    selected.sort_by_key(|item| {
-        context_items
-            .iter()
-            .position(|candidate| candidate == item)
-            .unwrap_or(usize::MAX)
-    });
-    selected.dedup();
-    selection_state::set_selected_item_addresses(selection_state, project, selected, Some(hit));
 }

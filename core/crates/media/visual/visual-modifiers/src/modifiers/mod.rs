@@ -1,3 +1,8 @@
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+};
+
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
 use std::any::Any;
@@ -5,8 +10,35 @@ use std::any::Any;
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{PreviewBuilder, PreviewProvider, PreviewTarget};
 
-use shrimply_property_model::{define_modifier_enum, impl_modifier_model_enum};
 pub use shrimply_property_model::modifier_model::*;
+use shrimply_property_model::{define_modifier_enum, impl_modifier_model_enum};
+
+macro_rules! step_enum {
+    (
+        pub enum $name:ident {
+            $($(#[$vmeta:meta])* $var:ident => ($key:literal, $label:literal)),+ $(,)?
+        }
+    ) => {
+        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($(#[$vmeta])* $var,)+
+        }
+
+        shrimply_property_model::timeline_value::timeline_step_type!(
+            $name,
+            $name::default(),
+            &[$(
+                shrimply_property_model::timeline_value::TimelineStepVariant {
+                    value: $name::$var,
+                    key: $key,
+                    label: $label,
+                    icon: None,
+                },
+            )+]
+        );
+    };
+}
 
 pub mod cache;
 mod catalog;
@@ -37,6 +69,14 @@ pub use catalog::{
 
 #[cfg(feature = "preview")]
 pub use preview::MODIFIER_PREVIEW_FACET;
+
+pub(crate) fn prompt_hash(value: &impl Serialize) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    serde_json::to_string(value)
+        .expect("serialize modifier prompts")
+        .hash(&mut hasher);
+    hasher.finish()
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VisualKind {
@@ -311,9 +351,17 @@ impl ModifierEffect {
             .iter()
             .map(|new| Self::scene_3d(new()))
             .chain(std::iter::once_with(|| Self::Vectorize(Default::default())))
-            .chain(VectorModifierEffect::CATALOG.iter().map(|new| Self::vector(new())))
+            .chain(
+                VectorModifierEffect::CATALOG
+                    .iter()
+                    .map(|new| Self::vector(new())),
+            )
             .chain(std::iter::once_with(|| Self::Rasterize(Default::default())))
-            .chain(RasterModifierEffect::CATALOG.iter().map(|new| Self::raster(new())))
+            .chain(
+                RasterModifierEffect::CATALOG
+                    .iter()
+                    .map(|new| Self::raster(new())),
+            )
     }
 
     pub fn contract(&self) -> ModifierContract {
@@ -336,13 +384,21 @@ impl ModifierEffect {
         }
         match (self, input.kind) {
             (Self::Vector(e), VisualKind::Raster) => match &**e {
-                VectorModifierEffect::Transform(v) => Some(Self::raster(RasterModifierEffect::Transform(v.clone()))),
-                VectorModifierEffect::Opacity(v) => Some(Self::raster(RasterModifierEffect::Opacity(v.clone()))),
+                VectorModifierEffect::Transform(v) => {
+                    Some(Self::raster(RasterModifierEffect::Transform(v.clone())))
+                }
+                VectorModifierEffect::Opacity(v) => {
+                    Some(Self::raster(RasterModifierEffect::Opacity(v.clone())))
+                }
                 _ => None,
             },
             (Self::Raster(e), VisualKind::Vector) => match &**e {
-                RasterModifierEffect::Transform(v) => Some(Self::vector(VectorModifierEffect::Transform(v.clone()))),
-                RasterModifierEffect::Opacity(v) => Some(Self::vector(VectorModifierEffect::Opacity(v.clone()))),
+                RasterModifierEffect::Transform(v) => {
+                    Some(Self::vector(VectorModifierEffect::Transform(v.clone())))
+                }
+                RasterModifierEffect::Opacity(v) => {
+                    Some(Self::vector(VectorModifierEffect::Opacity(v.clone())))
+                }
                 _ => None,
             },
             _ => None,
@@ -406,26 +462,21 @@ impl ModifierLifecycle {
                     index + 1,
                 ));
             }
-            return Err(format!(
-                "modifier {} requires {} input after {:?}",
-                index + 1,
-                if contract.source == Some(ModifierSource::Paint) {
-                    "Paint"
-                } else if contract.source == Some(ModifierSource::Text) {
-                    "text"
-                } else if contract.source == Some(ModifierSource::Obj) {
-                    "OBJ scene"
-                } else if contract.scene_3d && contract.vector && contract.manim {
+            let expected = match contract.source {
+                Some(ModifierSource::Paint) => "Paint",
+                Some(ModifierSource::Text) => "text",
+                Some(ModifierSource::Obj) => "OBJ scene",
+                _ if contract.scene_3d && contract.vector && contract.manim => {
                     "scene 3D, vector, or Manim"
-                } else if contract.scene_3d {
-                    "scene 3D"
-                } else if contract.vector {
-                    "vector"
-                } else if contract.manim {
-                    "Manim"
-                } else {
-                    "raster"
-                },
+                }
+                _ if contract.scene_3d => "scene 3D",
+                _ if contract.vector => "vector",
+                _ if contract.manim => "Manim",
+                _ => "raster",
+            };
+            return Err(format!(
+                "modifier {} requires {expected} input after {:?}",
+                index + 1,
                 self.state.kind,
             ));
         }

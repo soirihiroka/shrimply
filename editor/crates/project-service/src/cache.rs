@@ -10,7 +10,7 @@ use std::{
 use shrimply_resource_pipeline::fingerprint;
 use uuid::Uuid;
 
-use crate::{MediaBlob, ProjectClient, RequestError};
+use crate::{MediaBlob, ProjectClient, RequestError, write_atomic};
 
 const BLOCK_BYTES: u64 = 1024 * 1024;
 const CACHE_BUDGET: u64 = 2 * 1024 * 1024 * 1024;
@@ -32,18 +32,14 @@ impl MediaCache {
         let root = shrimply_path_core::cache_directory()?.join("shared-blob-cache");
         let cache = Self(Arc::new(DiskCache {
             root,
-            fetching: Mutex::new(BTreeMap::new()),
+            fetching: Mutex::default(),
         }));
         Ok(CACHE.get_or_init(|| cache).clone())
     }
 
     pub fn cached_bytes(&self) -> io::Result<u64> {
         let _lock = self.lock()?;
-        let bytes = Self::entries(&self.generation()?)?
-            .iter()
-            .map(|(_, length, _)| length)
-            .sum();
-        Ok(bytes)
+        Ok(Self::entries(&self.generation()?)?.iter().map(|(_, len, _)| len).sum())
     }
 
     pub fn clear(&self) -> io::Result<()> {
@@ -69,17 +65,17 @@ impl MediaCache {
     }
 
     fn generation(&self) -> io::Result<PathBuf> {
-        let generation = fs::read_to_string(self.0.root.join("generation"))?;
-        let id = Uuid::parse_str(&generation).map_err(io::Error::other)?;
+        let id = Uuid::parse_str(&fs::read_to_string(self.0.root.join("generation"))?)
+            .map_err(io::Error::other)?;
         Ok(self.0.root.join(id.to_string()))
     }
 
     fn rotate(&self) -> io::Result<()> {
         let id = Uuid::new_v4().to_string();
         fs::create_dir(self.0.root.join(&id))?;
-        let mut marker = tempfile::NamedTempFile::new_in(&self.0.root)?;
-        marker.write_all(id.as_bytes())?;
-        marker.persist(self.0.root.join("generation"))?;
+        write_atomic(&self.0.root.join("generation"), false, |f| {
+            f.write_all(id.as_bytes())
+        })?;
         for entry in fs::read_dir(&self.0.root)? {
             let entry = entry?;
             if entry.file_type()?.is_dir()
@@ -95,8 +91,8 @@ impl MediaCache {
         fs::read_dir(generation)?
             .map(|entry| {
                 let entry = entry?;
-                let metadata = entry.metadata()?;
-                Ok((entry.path(), metadata.len(), metadata.modified()?))
+                let meta = entry.metadata()?;
+                Ok((entry.path(), meta.len(), meta.modified()?))
             })
             .collect()
     }
@@ -107,8 +103,10 @@ impl MediaCache {
         if fs::read_dir(generation)?.take(CAPACITY + 1).count() > CAPACITY {
             let mut entries = Self::entries(generation)?;
             entries.sort_unstable_by_key(|(_, _, used)| *used);
-            let remove = entries.len().saturating_sub(CAPACITY - HEADROOM);
-            for (path, _, _) in entries.into_iter().take(remove) {
+            for (path, _, _) in entries
+                .into_iter()
+                .take(entries.len().saturating_sub(CAPACITY - HEADROOM))
+            {
                 fs::remove_file(path)?;
             }
         }
@@ -128,8 +126,7 @@ impl MediaCache {
             let _lock = self.lock()?;
             let generation = self.generation()?;
             let path = generation.join(format!("{}-{block}.range", reader.key));
-            let cached = read_cached(&path, length)?;
-            Ok((generation, path, cached))
+            Ok((generation, path.clone(), read_cached(&path, length)?))
         })();
         let (generation, path) = match initial {
             Ok((_, _, Some(bytes))) => return Ok(bytes),
@@ -140,11 +137,7 @@ impl MediaCache {
             }
         };
         let fetch = {
-            let mut fetching = self
-                .0
-                .fetching
-                .lock()
-                .expect("media cache fetch list poisoned");
+            let mut fetching = self.0.fetching.lock().expect("media cache fetch list poisoned");
             fetching.retain(|_, lock| lock.strong_count() > 0);
             fetching
                 .get(&path)
@@ -162,17 +155,14 @@ impl MediaCache {
             return Ok(bytes);
         }
         let bytes = fetch_remote()?;
-        let saved = (|| {
+        if let Err(error) = (|| -> io::Result<()> {
             let _lock = self.lock()?;
             if generation == self.generation()? {
-                let mut temporary = tempfile::NamedTempFile::new_in(&generation)?;
-                temporary.write_all(&bytes)?;
-                temporary.persist(path)?;
+                write_atomic(&path, false, |f| f.write_all(&bytes))?;
                 Self::trim(&generation)?;
             }
-            Ok::<_, io::Error>(())
-        })();
-        if let Err(error) = saved {
+            Ok(())
+        })() {
             eprintln!("Could not write project media cache: {error}");
         }
         Ok(bytes)
@@ -238,11 +228,7 @@ impl Read for MediaReader {
             return Ok(0);
         }
         let start = self.position - self.position % BLOCK_BYTES;
-        if self
-            .active
-            .as_ref()
-            .is_none_or(|(offset, _)| *offset != start)
-        {
+        if self.active.as_ref().is_none_or(|(offset, _)| *offset != start) {
             self.active = Some((start, self.cache.read_block(self, start)?));
         }
         let (_, block) = self.active.as_ref().expect("read initialized active block");
@@ -257,9 +243,9 @@ impl Read for MediaReader {
 impl Seek for MediaReader {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         self.position = match position {
-            SeekFrom::Start(position) => Some(position),
-            SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
-            SeekFrom::End(offset) => self.blob.length.checked_add_signed(offset),
+            SeekFrom::Start(pos) => Some(pos),
+            SeekFrom::Current(off) => self.position.checked_add_signed(off),
+            SeekFrom::End(off) => self.blob.length.checked_add_signed(off),
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid media seek"))?;
         Ok(self.position)

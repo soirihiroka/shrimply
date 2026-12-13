@@ -452,6 +452,22 @@ impl Property {
                 | Self::CodeScopeIndicators
         )
     }
+    pub(crate) fn is_bounded(self) -> bool {
+        matches!(
+            self,
+            Self::Opacity
+                | Self::Scale
+                | Self::StretchX
+                | Self::Reveal
+                | Self::Radius
+                | Self::Width
+                | Self::Height
+                | Self::FontSize
+                | Self::FontWeight
+                | Self::Latex
+                | Self::Fill
+        )
+    }
     pub fn from_name(name: &str) -> Option<Self> {
         if let Some((_, property)) = crate::code::view::INPUTS
             .iter()
@@ -665,6 +681,15 @@ impl Animation {
 }
 
 impl Element {
+    pub(crate) fn visit_ids<'a>(&'a self, visit: &mut impl FnMut(&'a str)) {
+        visit(&self.id);
+        if let Some(children) = self.geometry.children() {
+            for child in children {
+                child.visit_ids(visit);
+            }
+        }
+    }
+
     fn set_image_asset(&mut self, asset: Arc<crate::media::Asset>) -> Result<(), String> {
         let [width, height] = math::media::element_size(
             [asset.width, asset.height],
@@ -714,16 +739,14 @@ impl Element {
         }
         let dimension = |value: Option<crate::Number>| {
             value
-                .filter(|number| number.unit == crate::Unit::Length)
-                .map(|number| number.value)
+                .filter(|n| n.unit == crate::Unit::Length)
+                .map(|n| n.value)
                 .ok_or("a pill radius needs resolved dimensions")
         };
-        if self
-            .layout
-            .width
+        if [self.layout.width, self.layout.height]
             .into_iter()
-            .chain(self.layout.height)
-            .any(|number| number.unit == crate::Unit::Percent)
+            .flatten()
+            .any(|n| n.unit == crate::Unit::Percent)
         {
             return Err("a relative pill's radius depends on its parent and is resolved during layout; provide an explicit fixed radius when reading .radius in source".into());
         }
@@ -737,21 +760,20 @@ impl Element {
         Ok(radius.resolve(width, height))
     }
 
-    fn update_text<T>(
+    fn update_text(
         &mut self,
         label: &str,
-        val: T,
-        same: impl FnOnce(&Geometry, &Layout, &T) -> bool,
-        apply: impl FnOnce(&mut Geometry, &mut Layout, T),
+        unchanged: bool,
+        apply: impl FnOnce(&mut Geometry, &mut Layout),
     ) -> Result<(), String> {
         if !matches!(self.geometry.as_ref(), Geometry::Text { .. }) {
             return Err(format!("{} does not have {label}", self.id));
         }
-        if same(self.geometry.as_ref(), &self.layout, &val) {
+        if unchanged {
             return Ok(());
         }
         let geom = Arc::make_mut(&mut self.geometry);
-        apply(geom, &mut self.layout, val);
+        apply(geom, &mut self.layout);
         if let Geometry::Text { pending, .. } = geom {
             *pending = true;
         }
@@ -870,22 +892,26 @@ impl Element {
                 },
                 _ => return Err(format!("{} is not an Image", self.id)),
             },
-            Property::Text => match self.geometry.as_ref() {
-                Geometry::Text { text, .. } => Value::String(text.clone()),
-                _ => return Err(format!("{} does not have text content", self.id)),
-            },
-            Property::Font => match self.geometry.as_ref() {
-                Geometry::Text { font, .. } => Value::Font(font.clone()),
-                _ => return Err(format!("{} does not have a font", self.id)),
-            },
-            Property::FontSize => match self.geometry.as_ref() {
-                Geometry::Text { size, .. } => Value::length(*size),
-                _ => return Err(format!("{} does not have a font size", self.id)),
-            },
-            Property::FontWeight => match self.geometry.as_ref() {
-                Geometry::Text { .. } => Value::scalar(self.layout.text.font_weight()),
-                _ => return Err(format!("{} does not have a font weight", self.id)),
-            },
+            Property::Text | Property::Font | Property::FontSize | Property::FontWeight => {
+                let Geometry::Text {
+                    text, font, size, ..
+                } = self.geometry.as_ref()
+                else {
+                    let label = match property {
+                        Property::Text => "text content",
+                        Property::Font => "a font",
+                        Property::FontSize => "a font size",
+                        _ => "a font weight",
+                    };
+                    return Err(format!("{} does not have {label}", self.id));
+                };
+                match property {
+                    Property::Text => Value::String(text.clone()),
+                    Property::Font => Value::Font(font.clone()),
+                    Property::FontSize => Value::length(*size),
+                    _ => Value::scalar(self.layout.text.font_weight()),
+                }
+            }
             Property::Radius | Property::Width | Property::Height => {
                 let value = match (property, self.geometry.as_ref()) {
                     (Property::Radius, Geometry::Circle { radius }) => *radius,
@@ -965,10 +991,12 @@ impl Element {
                 }
             }
             Property::WhiteSpace => {
-                self.layout.text.white_space = Some(crate::text::WhiteSpace::parse(value.string()?)?);
+                self.layout.text.white_space =
+                    Some(crate::text::WhiteSpace::parse(value.string()?)?);
             }
             Property::OverflowWrap => {
-                self.layout.text.overflow_wrap = Some(crate::text::OverflowWrap::parse(value.string()?)?);
+                self.layout.text.overflow_wrap =
+                    Some(crate::text::OverflowWrap::parse(value.string()?)?);
             }
             Property::Texture => {
                 let asset = match value {
@@ -982,84 +1010,94 @@ impl Element {
                     }
                     _ => {
                         return Err(
-                            "Image src requires a Texture or Shader during retained playback".into(),
+                            "Image src requires a Texture or Shader during retained playback"
+                                .into(),
                         );
                     }
                 };
                 self.set_image_asset(Arc::new(asset))?;
             }
             Property::Text => {
-                let Value::String(text) = value else {
+                let Value::String(next) = value else {
                     return Err("expected a string".into());
                 };
-                if text.len() > math::format::MAX_OUTPUT_BYTES {
+                if next.len() > math::format::MAX_OUTPUT_BYTES {
                     return Err("text content exceeds its byte budget".into());
                 }
-                self.update_text(
-                    "text content",
-                    text,
-                    |g, _, v| matches!(g, Geometry::Text { text: c, .. } if c == v),
-                    |g, _, v| if let Geometry::Text { text: c, .. } = g { *c = v; },
-                )?;
+                let same =
+                    matches!(self.geometry.as_ref(), Geometry::Text { text, .. } if *text == next);
+                self.update_text("text content", same, |g, _| {
+                    if let Geometry::Text { text, .. } = g {
+                        *text = next;
+                    }
+                })?;
             }
             Property::Font => {
-                let Value::Font(font) = value else {
+                let Value::Font(next) = value else {
                     return Err("font requires a Font value".into());
                 };
-                font.validate()?;
-                self.update_text(
-                    "a font",
-                    font,
-                    |g, _, v| matches!(g, Geometry::Text { font: c, .. } if c == v),
-                    |g, _, v| if let Geometry::Text { font: c, .. } = g { *c = v; },
-                )?;
+                next.validate()?;
+                let same =
+                    matches!(self.geometry.as_ref(), Geometry::Text { font, .. } if *font == next);
+                self.update_text("a font", same, |g, _| {
+                    if let Geometry::Text { font, .. } = g {
+                        *font = next;
+                    }
+                })?;
             }
             Property::FontSize => {
-                let size = checked_number(
+                let next = checked_number(
                     &value,
                     crate::Unit::Length,
                     Some(0.into()),
                     None,
                     "font size requires a finite positive Length",
                 )?;
-                if size.is_zero() {
+                if next.is_zero() {
                     return Err("font size requires a finite positive Length".into());
                 }
-                self.update_text(
-                    "a font size",
-                    size,
-                    |g, _, v| matches!(g, Geometry::Text { size: c, .. } if c == v),
-                    |g, _, v| if let Geometry::Text { size: c, .. } = g { *c = v; },
-                )?;
+                let same =
+                    matches!(self.geometry.as_ref(), Geometry::Text { size, .. } if *size == next);
+                self.update_text("a font size", same, |g, _| {
+                    if let Geometry::Text { size, .. } = g {
+                        *size = next;
+                    }
+                })?;
             }
             Property::FontWeight => {
-                let weight = crate::text::parse_font_weight(&value)?;
-                self.update_text(
-                    "a font weight",
-                    weight,
-                    |_, l, v| l.text.font_weight() == *v,
-                    |_, l, v| l.text.font_weight = Some(v),
-                )?;
+                let next = crate::text::parse_font_weight(&value)?;
+                let same = self.layout.text.font_weight() == next;
+                self.update_text("a font weight", same, |_, l| {
+                    l.text.font_weight = Some(next)
+                })?;
             }
             Property::PositionMode => {
                 self.layout.position_mode = PositionMode::parse(value.string()?)?
             }
             Property::Overflow | Property::OverflowX | Property::OverflowY => {
                 let mode = Overflow::parse(value.string()?)?;
-                let x = if property == Property::OverflowY { self.layout.overflow_x } else { mode };
-                let y = if property == Property::OverflowX { self.layout.overflow_y } else { mode };
-                let scroll = self
-                    .layout
-                    .scroll
-                    .filter(|_| x.clips() || y.clips())
-                    .map(|mut offset| {
-                        for (axis, mode) in [x, y].into_iter().enumerate() {
-                            if !mode.clips() {
-                                offset.values[axis] = 0.;
+                let x = if property == Property::OverflowY {
+                    self.layout.overflow_x
+                } else {
+                    mode
+                };
+                let y = if property == Property::OverflowX {
+                    self.layout.overflow_y
+                } else {
+                    mode
+                };
+                let scroll =
+                    self.layout
+                        .scroll
+                        .filter(|_| x.clips() || y.clips())
+                        .map(|mut offset| {
+                            for (axis, mode) in [x, y].into_iter().enumerate() {
+                                if !mode.clips() {
+                                    offset.values[axis] = 0.;
+                                }
                             }
-                        }
-                        offset
-                    });
+                            offset
+                        });
                 self.layout.configure_overflow(x, y, scroll)?;
                 for (axis, mode) in [x, y].into_iter().enumerate() {
                     if !mode.clips() {
@@ -1074,8 +1112,13 @@ impl Element {
             }
             Property::Position => self.position = value.vec2()?,
             Property::PathSegments => {
-                let Geometry::Path { start, segments, bounds, closed, .. } =
-                    Arc::make_mut(&mut self.geometry)
+                let Geometry::Path {
+                    start,
+                    segments,
+                    bounds,
+                    closed,
+                    ..
+                } = Arc::make_mut(&mut self.geometry)
                 else {
                     return Err(format!("{} has no path geometry", self.id));
                 };
@@ -1086,19 +1129,49 @@ impl Element {
                 }
             }
             Property::Rotation => {
-                self.rotation = checked_number(&value, crate::Unit::Angle, None, None, "rotation requires a finite Angle")?;
+                self.rotation = checked_number(
+                    &value,
+                    crate::Unit::Angle,
+                    None,
+                    None,
+                    "rotation requires a finite Angle",
+                )?;
             }
             Property::Scale => {
-                self.scale = checked_number(&value, crate::Unit::Number, Some(0.into()), None, "scale requires a finite nonnegative Number")?;
+                self.scale = checked_number(
+                    &value,
+                    crate::Unit::Number,
+                    Some(0.into()),
+                    None,
+                    "scale requires a finite nonnegative Number",
+                )?;
             }
             Property::StretchX => {
-                self.horizontal.scale = checked_number(&value, crate::Unit::Number, Some(0.into()), None, "horizontal scale must be a finite nonnegative Number")?;
+                self.horizontal.scale = checked_number(
+                    &value,
+                    crate::Unit::Number,
+                    Some(0.into()),
+                    None,
+                    "horizontal scale must be a finite nonnegative Number",
+                )?;
             }
             Property::Opacity => {
-                self.opacity = checked_number(&value, crate::Unit::Number, Some(0.into()), Some(1.into()), "opacity requires a finite Number in [0,1]")?;
+                self.opacity = checked_number(
+                    &value,
+                    crate::Unit::Number,
+                    Some(0.into()),
+                    Some(1.into()),
+                    "opacity requires a finite Number in [0,1]",
+                )?;
             }
             Property::Reveal => {
-                self.reveal.progress = checked_number(&value, crate::Unit::Number, Some(0.into()), Some(1.into()), "reveal progress must be a finite Number in [0,1]")?;
+                self.reveal.progress = checked_number(
+                    &value,
+                    crate::Unit::Number,
+                    Some(0.into()),
+                    Some(1.into()),
+                    "reveal progress must be a finite Number in [0,1]",
+                )?;
             }
             Property::Fill => self.fill = crate::Paint::from_value(&value)?,
             Property::Radius
@@ -1128,10 +1201,15 @@ impl Element {
                     || positive && number.value.is_zero()
                 {
                     let requirement = if positive { "positive" } else { "nonnegative" };
-                    return Err(format!("{property:?} requires a finite {requirement} Length"));
+                    return Err(format!(
+                        "{property:?} requires a finite {requirement} Length"
+                    ));
                 }
                 if property == Property::Radius && !radial {
-                    return Err(format!("{} does not have a Radius geometry property", self.id));
+                    return Err(format!(
+                        "{} does not have a Radius geometry property",
+                        self.id
+                    ));
                 }
                 if relative {
                     match property {
@@ -1145,14 +1223,34 @@ impl Element {
                 }
                 match (property, Arc::make_mut(&mut self.geometry)) {
                     (Property::Radius, Geometry::Circle { radius }) => *radius = number.value,
-                    (Property::Width, Geometry::Media { asset, width, height, .. }) => {
-                        *width = number.value;
-                        if self.layout.height.is_none() {
-                            *height = math::arithmetic(
-                                "*",
-                                *width,
+                    (
+                        Property::Width | Property::Height,
+                        Geometry::Media {
+                            asset,
+                            width,
+                            height,
+                            ..
+                        },
+                    ) => {
+                        let (primary, secondary, other_set, ratio) = if property == Property::Width
+                        {
+                            (
+                                width,
+                                height,
+                                self.layout.height.is_some(),
                                 Fraction::new(u64::from(asset.height), u64::from(asset.width)),
-                            )?;
+                            )
+                        } else {
+                            (
+                                height,
+                                width,
+                                self.layout.width.is_some(),
+                                Fraction::new(u64::from(asset.width), u64::from(asset.height)),
+                            )
+                        };
+                        *primary = number.value;
+                        if !other_set {
+                            *secondary = math::arithmetic("*", *primary, ratio)?;
                         }
                     }
                     (
@@ -1160,16 +1258,6 @@ impl Element {
                         Geometry::Line { width, .. } | Geometry::Polyline { width, .. },
                     ) => *width = number.value,
                     (Property::Width, Geometry::Path { width, .. }) => *width = Some(number.value),
-                    (Property::Height, Geometry::Media { asset, width, height, .. }) => {
-                        *height = number.value;
-                        if self.layout.width.is_none() {
-                            *width = math::arithmetic(
-                                "*",
-                                *height,
-                                Fraction::new(u64::from(asset.width), u64::from(asset.height)),
-                            )?;
-                        }
-                    }
                     _ => unreachable!("validated geometry property"),
                 }
             }
@@ -1188,12 +1276,7 @@ impl Element {
         }
     }
     pub fn ids(&self, ids: &mut Vec<String>) {
-        ids.push(self.id.clone());
-        if let Some(children) = self.geometry.children() {
-            for child in children {
-                child.ids(ids);
-            }
-        }
+        self.visit_ids(&mut |id| ids.push(id.to_owned()));
     }
 }
 
@@ -1438,25 +1521,34 @@ impl Animation {
                 return Err(flow_position_error(id, &self.reactive));
             }
         }
-        let mut ids = vec![];
-        element.ids(&mut ids);
         let mut unique = std::collections::BTreeSet::new();
-        for id in ids {
-            let owned_here = self.list_views.owner(&id).is_some_and(|cell| {
+        let mut duplicate = None;
+        element.visit_ids(&mut |id| {
+            if duplicate.is_some() {
+                return;
+            }
+            let owned_here = self.list_views.owner(id).is_some_and(|cell| {
                 self.list_views.view_cell(&element.id) == Some(cell)
                     || self.list_views.views_in(&element, cell)
             });
-            if !unique.insert(id.clone())
+            if !unique.insert(id)
                 || self
                     .element_index
-                    .get(&id)
+                    .get(id)
                     .is_some_and(|path| !path.is_empty())
-                || self.list_views.find(&id).is_some() && !owned_here
+                || self.list_views.find(id).is_some() && !owned_here
             {
-                return Err(format!("duplicate element identity '{id}'"));
+                duplicate = Some(id.to_owned());
             }
+        });
+        if let Some(id) = duplicate {
+            return Err(format!("duplicate element identity '{id}'"));
         }
-        fn index(element: &Element, path: &mut Vec<usize>, map: &mut OrdMap<String, Vector<usize>>) {
+        fn index(
+            element: &Element,
+            path: &mut Vec<usize>,
+            map: &mut OrdMap<String, Vector<usize>>,
+        ) {
             map.insert(element.id.clone(), path.iter().copied().collect());
             if let Some(children) = element.geometry.children() {
                 for (i, child) in children.iter().enumerate() {
@@ -1466,7 +1558,11 @@ impl Animation {
                 }
             }
         }
-        index(&element, &mut vec![self.layers.len()], &mut self.element_index);
+        index(
+            &element,
+            &mut vec![self.layers.len()],
+            &mut self.element_index,
+        );
         self.flow_controlled.extend(flow);
         self.layers.push_back(Layer {
             cycle: None,
@@ -1513,17 +1609,17 @@ impl Animation {
         for motion in motions {
             collect_flow_positions(&motion.element, &self.reactive, &mut pending_flow);
             if let Some(children) = motion.element.geometry.children() {
-                let mut ids = vec![];
                 for child in children {
-                    child.ids(&mut ids);
+                    child.visit_ids(&mut |id| {
+                        descendants.insert(id);
+                    });
                 }
-                descendants.extend(ids);
             }
         }
         // Insert only ancestor roots, regardless of argument order. Child writers
         // then resolve against the same pending tree as their parent writers.
         for motion in motions {
-            if descendants.contains(&motion.element.id)
+            if descendants.contains(motion.element.id.as_str())
                 || self.find(&motion.element.id).is_some()
                 || additions
                     .iter()
@@ -1531,12 +1627,14 @@ impl Animation {
             {
                 continue;
             }
-            let mut ids = vec![];
-            motion.element.ids(&mut ids);
-            for id in ids {
-                if self.find(&id).is_some() || !new_ids.insert(id.clone()) {
-                    return Err(format!("duplicate element identity '{id}'"));
+            let mut duplicate = None;
+            motion.element.visit_ids(&mut |id| {
+                if duplicate.is_none() && (self.find(id).is_some() || !new_ids.insert(id)) {
+                    duplicate = Some(id.to_owned());
                 }
+            });
+            if let Some(id) = duplicate {
+                return Err(format!("duplicate element identity '{id}'"));
             }
             additions.push(motion.element.clone());
         }
@@ -1600,7 +1698,7 @@ impl Animation {
                     motion.element.id, motion.property
                 ));
             }
-            if !targets.insert((motion.element.id.clone(), motion.property)) {
+            if !targets.insert((motion.element.id.as_str(), motion.property)) {
                 return Err(format!(
                     "overlapping writers for {}.{:?}",
                     motion.element.id, motion.property
@@ -1665,7 +1763,9 @@ impl Animation {
                 let scale_tracks = self.property_tracks(&motion.element.id, Property::Scale);
                 if scale_tracks.is_some_and(|tracks| {
                     tracks.iter().any(|track| {
-                        track.cycle.is_some_and(|clock| clock.until().is_none_or(|end| end > start))
+                        track
+                            .cycle
+                            .is_some_and(|clock| clock.until().is_none_or(|end| end > start))
                             && (is_zero_value(&track.from) || is_zero_value(&track.to))
                     })
                 }) {
@@ -1764,20 +1864,7 @@ impl Animation {
                 from,
                 to,
                 easing,
-                bounded: matches!(
-                    motion.property,
-                    Property::Opacity
-                        | Property::Scale
-                        | Property::StretchX
-                        | Property::Reveal
-                        | Property::Radius
-                        | Property::Width
-                        | Property::Height
-                        | Property::FontSize
-                        | Property::FontWeight
-                        | Property::Latex
-                        | Property::Fill
-                ),
+                bounded: motion.property.is_bounded(),
                 reveal: motion.reveal,
                 horizontal: motion.horizontal,
             };
@@ -1904,18 +1991,18 @@ impl Track {
             .unwrap_err()
     }
     pub fn at(tracks: &Vector<Self>, time: Fraction) -> Result<Option<&Self>, String> {
-        let Some(candidate) = Self::insert_index(tracks, time)
-            .checked_sub(1)
-            .map(|index| &tracks[index])
-        else {
+        let find = |t| {
+            Self::insert_index(tracks, t)
+                .checked_sub(1)
+                .map(|i| &tracks[i])
+        };
+        let Some(candidate) = find(time) else {
             return Ok(None);
         };
-        if let Some(cycle) = candidate.cycle {
-            return Ok(Self::insert_index(tracks, cycle.time(time)?)
-                .checked_sub(1)
-                .map(|index| &tracks[index]));
+        match candidate.cycle {
+            Some(cycle) => Ok(find(cycle.time(time)?)),
+            None => Ok(Some(candidate)),
         }
-        Ok(Some(candidate))
     }
     pub fn progress(&self, time: Fraction) -> Result<Fraction, String> {
         ika::animation::Timing {

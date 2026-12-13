@@ -16,10 +16,10 @@ from transformers import (
     PPOCRV6SmallRecImageProcessor,
 )
 
+from api import log_failure, public_error_message
 from api.media import load_image
 from api.model_progress import stream_model_progress
 from api.ocr import CPU_THREADS, Error, Line, Progress, Result, Token
-from api.tts.errors import log_failure, public_error_message
 
 DETECTOR = "PaddlePaddle/PP-OCRv6_small_det_safetensors"
 DETECTOR_REVISION = "eae2ee920a39fb3087637d3dbb58df1896ec1f24"

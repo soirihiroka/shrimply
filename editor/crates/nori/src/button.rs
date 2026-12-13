@@ -192,8 +192,8 @@ impl Button {
         let background = self
             .background
             .get_or_insert_with(|| Transition::new(target));
-        let animating =
-            !background.is_settled(target) && background.advance(clock(), target, appearance.timing);
+        let animating = !background.is_settled(target)
+            && background.advance(clock(), target, appearance.timing);
         let scale_target = if pressed {
             f64::from(appearance.pressed_scale)
         } else {

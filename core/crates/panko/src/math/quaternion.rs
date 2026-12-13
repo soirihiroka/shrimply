@@ -85,9 +85,8 @@ macro_rules! quaternion {
             pub fn to_euler(self, order: EulerRot) -> ($scalar, $scalar, $scalar) {
                 let ([i, j, k], even) = order.axes();
                 let columns = self.rotation_axes().map($vector::to_array);
-                let x = columns[i][i];
-                let y = columns[j][i];
-                let cosine = (x * x + y * y).sqrt();
+                let (x, y) = (columns[i][i], columns[j][i]);
+                let cosine = x.hypot(y);
                 let middle = (-columns[k][i]).atan2(cosine);
                 let (first, last) = if cosine > 16.0 * $scalar::EPSILON {
                     (columns[k][j].atan2(columns[k][k]), y.atan2(x))
@@ -105,15 +104,15 @@ macro_rules! quaternion {
                 let dot = from.dot(to);
                 let aligned = 1.0 - 2.0 * $scalar::EPSILON;
                 if dot > aligned {
-                    return Self::IDENTITY;
-                }
-                if dot < -aligned {
-                    return Self::from_axis_angle(
+                    Self::IDENTITY
+                } else if dot < -aligned {
+                    Self::from_axis_angle(
                         from.any_orthonormal_vector(),
                         std::$scalar::consts::PI,
-                    );
+                    )
+                } else {
+                    Self::from_parts(from.cross(to), 1.0 + dot).normalize()
                 }
-                Self::from_parts(from.cross(to), 1.0 + dot).normalize()
             }
 
             pub fn dot(self, rhs: Self) -> $scalar {
@@ -144,11 +143,10 @@ macro_rules! quaternion {
                     to = -to;
                     dot = -dot;
                 }
-                let from = self.to_array();
-                let to = to.to_array();
+                let (from, to) = (self.to_array(), to.to_array());
                 if dot > 1.0 - $scalar::EPSILON {
-                    return Self::from_array(std::array::from_fn(|index| {
-                        from[index] + (to[index] - from[index]) * progress
+                    return Self::from_array(std::array::from_fn(|i| {
+                        from[i] + (to[i] - from[i]) * progress
                     }))
                     .normalize();
                 }
@@ -156,22 +154,14 @@ macro_rules! quaternion {
                 let reciprocal = angle.sin().recip();
                 let start = ((1.0 - progress) * angle).sin() * reciprocal;
                 let end = (progress * angle).sin() * reciprocal;
-                Self::from_array(std::array::from_fn(|index| {
-                    start * from[index] + end * to[index]
-                }))
+                Self::from_array(std::array::from_fn(|i| start * from[i] + end * to[i]))
             }
 
             pub(super) fn rotation_axes(self) -> [$vector; 3] {
                 let [x, y, z, w] = self.to_array();
-                let xx = x * (2.0 * x);
-                let xy = x * (2.0 * y);
-                let xz = x * (2.0 * z);
-                let yy = y * (2.0 * y);
-                let yz = y * (2.0 * z);
-                let zz = z * (2.0 * z);
-                let wx = w * (2.0 * x);
-                let wy = w * (2.0 * y);
-                let wz = w * (2.0 * z);
+                let (x2, y2, z2) = (2.0 * x, 2.0 * y, 2.0 * z);
+                let (xx, xy, xz, yy, yz, zz) = (x * x2, x * y2, x * z2, y * y2, y * z2, z * z2);
+                let (wx, wy, wz) = (w * x2, w * y2, w * z2);
                 [
                     $vector::new(1.0 - (yy + zz), xy + wz, xz - wy),
                     $vector::new(xy - wz, 1.0 - (xx + zz), yz + wx),
@@ -180,68 +170,37 @@ macro_rules! quaternion {
             }
 
             pub(super) fn from_rotation_axes(x: $vector, y: $vector, z: $vector) -> Self {
-                let diagonal = [x.x, y.y, z.z];
                 let candidates = [
-                    1.0 + diagonal[0] - diagonal[1] - diagonal[2],
-                    1.0 - diagonal[0] + diagonal[1] - diagonal[2],
-                    1.0 - diagonal[0] - diagonal[1] + diagonal[2],
-                    1.0 + diagonal[0] + diagonal[1] + diagonal[2],
+                    1.0 + x.x - y.y - z.z,
+                    1.0 - x.x + y.y - z.z,
+                    1.0 - x.x - y.y + z.z,
+                    1.0 + x.x + y.y + z.z,
                 ];
-                let mut largest = 0;
-                for index in 1..4 {
-                    if candidates[index] > candidates[largest] {
-                        largest = index;
-                    }
-                }
+                let largest = (0..4)
+                    .max_by(|&a, &b| candidates[a].total_cmp(&candidates[b]))
+                    .unwrap();
                 let component = candidates[largest].sqrt() * 0.5;
                 let denominator = 4.0 * component;
-                let related = |value| value / denominator;
+                let (xy, xz, yz) = (
+                    (x.y + y.x) / denominator,
+                    (x.z + z.x) / denominator,
+                    (y.z + z.y) / denominator,
+                );
+                let (dyz, dzx, dxy) = (
+                    (y.z - z.y) / denominator,
+                    (z.x - x.z) / denominator,
+                    (x.y - y.x) / denominator,
+                );
                 match largest {
-                    0 => Self::from_xyzw(
-                        component,
-                        related(x.y + y.x),
-                        related(x.z + z.x),
-                        related(y.z - z.y),
-                    ),
-                    1 => Self::from_xyzw(
-                        related(x.y + y.x),
-                        component,
-                        related(y.z + z.y),
-                        related(z.x - x.z),
-                    ),
-                    2 => Self::from_xyzw(
-                        related(x.z + z.x),
-                        related(y.z + z.y),
-                        component,
-                        related(x.y - y.x),
-                    ),
-                    _ => Self::from_xyzw(
-                        related(y.z - z.y),
-                        related(z.x - x.z),
-                        related(x.y - y.x),
-                        component,
-                    ),
+                    0 => Self::from_xyzw(component, xy, xz, dyz),
+                    1 => Self::from_xyzw(xy, component, yz, dzx),
+                    2 => Self::from_xyzw(xz, yz, component, dxy),
+                    _ => Self::from_xyzw(dyz, dzx, dxy, component),
                 }
             }
         }
 
-        impl Default for $name {
-            fn default() -> Self {
-                Self::IDENTITY
-            }
-        }
-
-        impl From<[$scalar; 4]> for $name {
-            fn from(values: [$scalar; 4]) -> Self {
-                Self::from_array(values)
-            }
-        }
-
-        impl From<$name> for [$scalar; 4] {
-            fn from(rotation: $name) -> Self {
-                rotation.to_array()
-            }
-        }
+        impl_identity_array!($name, $scalar, 4, |values| Self::from_array(values), to_array);
 
         impl Neg for $name {
             type Output = Self;
@@ -255,8 +214,7 @@ macro_rules! quaternion {
             type Output = Self;
 
             fn mul(self, rhs: Self) -> Self {
-                let left = self.vector();
-                let right = rhs.vector();
+                let (left, right) = (self.vector(), rhs.vector());
                 Self::from_parts(
                     right * self.w + left * rhs.w + left.cross(right),
                     self.w * rhs.w - left.dot(right),
@@ -278,13 +236,7 @@ macro_rules! quaternion {
     };
 }
 
-quaternion!(
-    #[repr(align(16))]
-    Quat,
-    Vec3,
-    f32,
-    "[f32; 4]"
-);
+quaternion!(#[repr(align(16))] Quat, Vec3, f32, "[f32; 4]");
 quaternion!(DQuat, DVec3, f64, "[f64; 4]");
 
 impl DQuat {

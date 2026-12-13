@@ -465,12 +465,8 @@ impl<'a> Importer<'a> {
         canvas: CanvasSize,
         clips: Vec<Clip>,
     ) {
-        let (lanes, overflowed) = pack_lanes(
-            clips
-                .into_iter()
-                .map(|clip| (clip.range(), clip))
-                .collect(),
-        );
+        let (lanes, overflowed) =
+            pack_lanes(clips.into_iter().map(|clip| (clip.range(), clip)).collect());
         if overflowed {
             self.warnings
                 .insert("Overlapping Resolve clips were placed on adjacent tracks.".into());

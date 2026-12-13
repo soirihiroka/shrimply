@@ -87,15 +87,39 @@ impl Colors {
             },
             accent_bg: Color::ACCENT_BLUE,
             accent_fg: Color::ACCENT_FG,
-            accent_blue_standalone: pair!(ACCENT_BLUE_STANDALONE_LIGHT, ACCENT_BLUE_STANDALONE_DARK),
-            accent_teal_standalone: pair!(ACCENT_TEAL_STANDALONE_LIGHT, ACCENT_TEAL_STANDALONE_DARK),
-            accent_green_standalone: pair!(ACCENT_GREEN_STANDALONE_LIGHT, ACCENT_GREEN_STANDALONE_DARK),
-            accent_yellow_standalone: pair!(ACCENT_YELLOW_STANDALONE_LIGHT, ACCENT_YELLOW_STANDALONE_DARK),
-            accent_orange_standalone: pair!(ACCENT_ORANGE_STANDALONE_LIGHT, ACCENT_ORANGE_STANDALONE_DARK),
+            accent_blue_standalone: pair!(
+                ACCENT_BLUE_STANDALONE_LIGHT,
+                ACCENT_BLUE_STANDALONE_DARK
+            ),
+            accent_teal_standalone: pair!(
+                ACCENT_TEAL_STANDALONE_LIGHT,
+                ACCENT_TEAL_STANDALONE_DARK
+            ),
+            accent_green_standalone: pair!(
+                ACCENT_GREEN_STANDALONE_LIGHT,
+                ACCENT_GREEN_STANDALONE_DARK
+            ),
+            accent_yellow_standalone: pair!(
+                ACCENT_YELLOW_STANDALONE_LIGHT,
+                ACCENT_YELLOW_STANDALONE_DARK
+            ),
+            accent_orange_standalone: pair!(
+                ACCENT_ORANGE_STANDALONE_LIGHT,
+                ACCENT_ORANGE_STANDALONE_DARK
+            ),
             accent_red_standalone: pair!(ACCENT_RED_STANDALONE_LIGHT, ACCENT_RED_STANDALONE_DARK),
-            accent_pink_standalone: pair!(ACCENT_PINK_STANDALONE_LIGHT, ACCENT_PINK_STANDALONE_DARK),
-            accent_purple_standalone: pair!(ACCENT_PURPLE_STANDALONE_LIGHT, ACCENT_PURPLE_STANDALONE_DARK),
-            accent_slate_standalone: pair!(ACCENT_SLATE_STANDALONE_LIGHT, ACCENT_SLATE_STANDALONE_DARK),
+            accent_pink_standalone: pair!(
+                ACCENT_PINK_STANDALONE_LIGHT,
+                ACCENT_PINK_STANDALONE_DARK
+            ),
+            accent_purple_standalone: pair!(
+                ACCENT_PURPLE_STANDALONE_LIGHT,
+                ACCENT_PURPLE_STANDALONE_DARK
+            ),
+            accent_slate_standalone: pair!(
+                ACCENT_SLATE_STANDALONE_LIGHT,
+                ACCENT_SLATE_STANDALONE_DARK
+            ),
             destructive_bg: pair!(DESTRUCTIVE_BG_LIGHT, DESTRUCTIVE_BG_DARK),
             destructive_fg: pair!(DESTRUCTIVE_FG_LIGHT, DESTRUCTIVE_FG_DARK),
             destructive: pair!(DESTRUCTIVE_LIGHT, DESTRUCTIVE_DARK),
@@ -117,7 +141,10 @@ impl Colors {
             headerbar_border: pair!(HEADERBAR_BORDER_LIGHT, HEADERBAR_BORDER_DARK),
             headerbar_backdrop: pair!(HEADERBAR_BACKDROP_LIGHT, HEADERBAR_BACKDROP_DARK),
             headerbar_shade: pair!(HEADERBAR_SHADE_LIGHT, HEADERBAR_SHADE_DARK),
-            headerbar_darker_shade: pair!(HEADERBAR_DARKER_SHADE_LIGHT, HEADERBAR_DARKER_SHADE_DARK),
+            headerbar_darker_shade: pair!(
+                HEADERBAR_DARKER_SHADE_LIGHT,
+                HEADERBAR_DARKER_SHADE_DARK
+            ),
             sidebar_bg: pair!(SIDEBAR_BG_LIGHT, SIDEBAR_BG_DARK),
             sidebar_fg: pair!(SIDEBAR_FG_LIGHT, SIDEBAR_FG_DARK),
             sidebar_backdrop: pair!(SIDEBAR_BACKDROP_LIGHT, SIDEBAR_BACKDROP_DARK),
@@ -125,9 +152,18 @@ impl Colors {
             sidebar_shade: pair!(SIDEBAR_SHADE_LIGHT, SIDEBAR_SHADE_DARK),
             secondary_sidebar_bg: pair!(SECONDARY_SIDEBAR_BG_LIGHT, SECONDARY_SIDEBAR_BG_DARK),
             secondary_sidebar_fg: pair!(SECONDARY_SIDEBAR_FG_LIGHT, SECONDARY_SIDEBAR_FG_DARK),
-            secondary_sidebar_backdrop: pair!(SECONDARY_SIDEBAR_BACKDROP_LIGHT, SECONDARY_SIDEBAR_BACKDROP_DARK),
-            secondary_sidebar_border: pair!(SECONDARY_SIDEBAR_BORDER_LIGHT, SECONDARY_SIDEBAR_BORDER_DARK),
-            secondary_sidebar_shade: pair!(SECONDARY_SIDEBAR_SHADE_LIGHT, SECONDARY_SIDEBAR_SHADE_DARK),
+            secondary_sidebar_backdrop: pair!(
+                SECONDARY_SIDEBAR_BACKDROP_LIGHT,
+                SECONDARY_SIDEBAR_BACKDROP_DARK
+            ),
+            secondary_sidebar_border: pair!(
+                SECONDARY_SIDEBAR_BORDER_LIGHT,
+                SECONDARY_SIDEBAR_BORDER_DARK
+            ),
+            secondary_sidebar_shade: pair!(
+                SECONDARY_SIDEBAR_SHADE_LIGHT,
+                SECONDARY_SIDEBAR_SHADE_DARK
+            ),
             card_bg: pair!(CARD_BG_LIGHT, CARD_BG_DARK),
             card_fg: pair!(CARD_FG_LIGHT, CARD_FG_DARK),
             card_shade: pair!(CARD_SHADE_LIGHT, CARD_SHADE_DARK),
@@ -190,4 +226,3 @@ impl Colors {
         self
     }
 }
-

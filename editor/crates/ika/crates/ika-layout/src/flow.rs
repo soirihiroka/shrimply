@@ -137,7 +137,7 @@ impl Flow {
             }));
             buf
         });
-        let key = Key {
+        let mut key = Key {
             width: self.width.to_bits(),
             fit: self.fit,
             height: self.height.map(f64::to_bits),
@@ -152,7 +152,7 @@ impl Flow {
         if let Some(plan) = CACHE.with_borrow_mut(|cache| {
             let hit = cache.entries.get(&key).cloned();
             if hit.is_some() {
-                cache.scratch = key.children;
+                cache.scratch = std::mem::take(&mut key.children);
             }
             hit
         }) {

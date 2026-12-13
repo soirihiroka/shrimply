@@ -41,26 +41,61 @@ pub fn cards(
     if let Some(font) = default_font {
         default.font_families = vec![font.clone()];
     }
-    [content_card(text, &default, rt), appearance_card(text, &default, rt)]
+    [
+        content_card(text, &default, rt),
+        appearance_card(text, &default, rt),
+    ]
 }
 
 fn builder(rt: InspectorRuntime) -> SectionBuilder {
     SectionBuilder::new("/content", rt)
-        .commits(SCALAR_EDIT_COMMIT, "edit-text-background-padding", "edit-text-color")
+        .commits(
+            SCALAR_EDIT_COMMIT,
+            "edit-text-background-padding",
+            "edit-text-color",
+        )
         .scalar_width(9)
 }
 
 fn content_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCard {
     let mut b = builder(rt);
-    b.add(layered_text(TEXT_PATH, "Text", &t.text, rt, "edit-text-item", "text-expression", TEXT_KEYFRAME_COMMITS))
-        .add(
-            InspectorControl::new(ControlKind::FontFamilies, FONT_FAMILIES_PATH, "Fonts")
-                .value(serde_json::to_string(&t.font_families).expect("text font families must serialize"))
-                .immediate_commit("edit-text-font"),
-        )
-        .step("h_align", "Align", &t.h_align, "edit-text-horizontal-align", false)
-        .step("v_align", "Vertical", &t.v_align, "edit-text-vertical-align", false)
-        .step("direction", "Direction", &t.direction, "edit-text-direction", false);
+    b.add(layered_text(
+        TEXT_PATH,
+        "Text",
+        &t.text,
+        rt,
+        "edit-text-item",
+        "text-expression",
+        TEXT_KEYFRAME_COMMITS,
+    ))
+    .add(
+        InspectorControl::new(ControlKind::FontFamilies, FONT_FAMILIES_PATH, "Fonts")
+            .value(
+                serde_json::to_string(&t.font_families).expect("text font families must serialize"),
+            )
+            .immediate_commit("edit-text-font"),
+    )
+    .step(
+        "h_align",
+        "Align",
+        &t.h_align,
+        "edit-text-horizontal-align",
+        false,
+    )
+    .step(
+        "v_align",
+        "Vertical",
+        &t.v_align,
+        "edit-text-vertical-align",
+        false,
+    )
+    .step(
+        "direction",
+        "Direction",
+        &t.direction,
+        "edit-text-direction",
+        false,
+    );
     VideoCard::new("text", "Text", b.finish(None)).reset_fields(
         [
             (FONT_FAMILIES_PATH, json(&d.font_families)),
@@ -76,8 +111,18 @@ fn appearance_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCar
     let mut b = builder(rt);
     let px0 = min_px(0.0);
     b.f32("font_size", "Font size", &t.font_size, min_px(1.0))
-        .f32("font_weight", "Font weight", &t.font_weight, num(1.0, 1000.0, 10.0, 0, ""))
-        .f32("tracking", "Tracking", &t.tracking, num(-1_000_000.0, 1_000_000.0, 0.1, 1, "px"))
+        .f32(
+            "font_weight",
+            "Font weight",
+            &t.font_weight,
+            num(1.0, 1000.0, 10.0, 0, ""),
+        )
+        .f32(
+            "tracking",
+            "Tracking",
+            &t.tracking,
+            num(-1_000_000.0, 1_000_000.0, 0.1, 1, "px"),
+        )
         .add(
             layered_scalar(
                 "/content/line_height",
@@ -90,36 +135,50 @@ fn appearance_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCar
             )
             .scale_number_display(100.0),
         )
-        .step("font_style", "Style", &t.font_style, "edit-text-font-style", false);
-    for axis in font_axes(t) {
-        let current = t
-            .font_variations
-            .iter()
-            .find(|v| v.axis == axis.tag)
-            .map_or(axis.default, |v| v.value);
-        b.add(
-            InspectorControl::new(ControlKind::Number, format!("/content/font_variations/{}", axis.tag), axis.tag.clone())
-                .tooltip(format!("{} variation axis", axis.tag))
-                .value(current.to_string())
-                .number(NumberSpec {
-                    minimum: f64::from(axis.minimum),
-                    maximum: f64::from(axis.maximum),
-                    drag_step: f64::from(((axis.maximum - axis.minimum).abs() / 100.0).max(0.01)),
-                    digits: 2,
-                    unit: "",
-                })
-                .immediate_commit("edit-text-font-variation"),
+        .step(
+            "font_style",
+            "Style",
+            &t.font_style,
+            "edit-text-font-style",
+            false,
         );
-    }
+    add_font_variation_controls(
+        &mut b,
+        &t.font_families,
+        &t.font_variations,
+        "edit-text-font-variation",
+        true,
+    );
     b.color("color", "Color", &t.color)
         .color("background_color", "Background fill", &t.background_color)
-        .f32("background_roundness", "Background roundness", &t.background_roundness, px0)
-        .vec2("background_padding", "Background padding", &t.background_padding, px0, false)
+        .f32(
+            "background_roundness",
+            "Background roundness",
+            &t.background_roundness,
+            px0,
+        )
+        .vec2(
+            "background_padding",
+            "Background padding",
+            &t.background_padding,
+            px0,
+            false,
+        )
         .color("outline_color", "Outline", &t.outline_color)
         .f32("outline_width", "Outline width", &t.outline_width, px0)
         .color("shadow_color", "Shadow color", &t.shadow_color)
-        .f32("shadow_distance", "Shadow distance", &t.shadow_distance, px0)
-        .rot_offset("shadow_direction_degrees", "Shadow direction", &t.shadow_direction_degrees, num(-1_000_000.0, 1_000_000.0, 1.0, 0, "deg"), 90.0)
+        .f32(
+            "shadow_distance",
+            "Shadow distance",
+            &t.shadow_distance,
+            px0,
+        )
+        .f32(
+            "shadow_direction_degrees",
+            "Shadow direction",
+            &t.shadow_direction_degrees,
+            num(-1_000_000.0, 1_000_000.0, 1.0, 0, "deg"),
+        )
         .f32("shadow_width", "Shadow width", &t.shadow_width, px0)
         .f32("shadow_blur", "Shadow blur", &t.shadow_blur, px0);
     VideoCard::new("text-appearance", "Appearance", b.finish(None))
@@ -133,13 +192,19 @@ fn appearance_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCar
                 ("/content/font_variations", json(&d.font_variations)),
                 ("/content/color", json(&d.color)),
                 ("/content/background_color", json(&d.background_color)),
-                ("/content/background_roundness", json(&d.background_roundness)),
+                (
+                    "/content/background_roundness",
+                    json(&d.background_roundness),
+                ),
                 ("/content/background_padding", json(&d.background_padding)),
                 ("/content/outline_color", json(&d.outline_color)),
                 ("/content/outline_width", json(&d.outline_width)),
                 ("/content/shadow_color", json(&d.shadow_color)),
                 ("/content/shadow_distance", json(&d.shadow_distance)),
-                ("/content/shadow_direction_degrees", json(&d.shadow_direction_degrees)),
+                (
+                    "/content/shadow_direction_degrees",
+                    json(&d.shadow_direction_degrees),
+                ),
                 ("/content/shadow_width", json(&d.shadow_width)),
                 ("/content/shadow_blur", json(&d.shadow_blur)),
             ],
@@ -148,8 +213,8 @@ fn appearance_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCar
         .preview_facet(TEXT_APPEARANCE_PREVIEW_FACET)
 }
 
-pub fn font_axes(text: &TextItem) -> Vec<crate::font_cache::FontAxis> {
-    let Some(family) = text.font_families.first() else {
+pub(crate) fn font_axes_for(families: &[FontFamily]) -> Vec<crate::font_cache::FontAxis> {
+    let Some(family) = families.first() else {
         return Vec::new();
     };
     crate::font_cache::capabilities(family)
@@ -159,26 +224,84 @@ pub fn font_axes(text: &TextItem) -> Vec<crate::font_cache::FontAxis> {
         .collect()
 }
 
+pub(crate) fn add_font_variation_controls(
+    b: &mut SectionBuilder,
+    families: &[FontFamily],
+    variations: &[FontVariation],
+    commit: &'static str,
+    with_tooltip: bool,
+) {
+    for axis in font_axes_for(families) {
+        let current = variations
+            .iter()
+            .find(|v| v.axis == axis.tag)
+            .map_or(axis.default, |v| v.value);
+        let mut control = InspectorControl::new(
+            ControlKind::Number,
+            b.path(&format!("font_variations/{}", axis.tag)),
+            axis.tag.clone(),
+        )
+        .value(current.to_string())
+        .number(NumberSpec {
+            minimum: f64::from(axis.minimum),
+            maximum: f64::from(axis.maximum),
+            drag_step: f64::from(((axis.maximum - axis.minimum).abs() / 100.0).max(0.01)),
+            digits: 2,
+            unit: "",
+        })
+        .immediate_commit(commit);
+        if with_tooltip {
+            control = control.tooltip(format!("{} variation axis", axis.tag));
+        }
+        b.add(control);
+    }
+}
+
 pub fn is_timeline_path(path: &str) -> bool {
     matches!(
         path,
-        TEXT_PATH | HORIZONTAL_ALIGN_PATH | VERTICAL_ALIGN_PATH | DIRECTION_PATH | FONT_STYLE_PATH
-            | "/content/font_size" | "/content/font_weight" | "/content/tracking"
-            | "/content/line_height" | "/content/color" | "/content/background_color"
-            | "/content/background_roundness" | "/content/background_padding"
-            | "/content/outline_color" | "/content/outline_width" | "/content/shadow_color"
-            | "/content/shadow_distance" | "/content/shadow_direction_degrees"
-            | "/content/shadow_width" | "/content/shadow_blur"
+        TEXT_PATH
+            | HORIZONTAL_ALIGN_PATH
+            | VERTICAL_ALIGN_PATH
+            | DIRECTION_PATH
+            | FONT_STYLE_PATH
+            | "/content/font_size"
+            | "/content/font_weight"
+            | "/content/tracking"
+            | "/content/line_height"
+            | "/content/color"
+            | "/content/background_color"
+            | "/content/background_roundness"
+            | "/content/background_padding"
+            | "/content/outline_color"
+            | "/content/outline_width"
+            | "/content/shadow_color"
+            | "/content/shadow_distance"
+            | "/content/shadow_direction_degrees"
+            | "/content/shadow_width"
+            | "/content/shadow_blur"
     )
 }
 
-pub(crate) fn text_value<'a>(item: &'a VideoItem, path: &str, id: uuid::Uuid) -> Option<&'a TimelineValue<String>> {
-    let VideoItemContent::Text(t) = &item.content else { return None };
+pub(crate) fn text_value<'a>(
+    item: &'a VideoItem,
+    path: &str,
+    id: uuid::Uuid,
+) -> Option<&'a TimelineValue<String>> {
+    let VideoItemContent::Text(t) = &item.content else {
+        return None;
+    };
     (path == TEXT_PATH && t.text.id == id).then_some(&t.text)
 }
 
-pub(crate) fn color_value<'a>(item: &'a VideoItem, path: &str, id: uuid::Uuid) -> Option<&'a TimelineValue<Color<u8>>> {
-    let VideoItemContent::Text(t) = &item.content else { return None };
+pub(crate) fn color_value<'a>(
+    item: &'a VideoItem,
+    path: &str,
+    id: uuid::Uuid,
+) -> Option<&'a TimelineValue<Color<u8>>> {
+    let VideoItemContent::Text(t) = &item.content else {
+        return None;
+    };
     let v = match path {
         "/content/color" => &t.color,
         "/content/background_color" => &t.background_color,
@@ -190,48 +313,73 @@ pub(crate) fn color_value<'a>(item: &'a VideoItem, path: &str, id: uuid::Uuid) -
 }
 
 pub fn set_field(item: &mut VideoItem, path: &str, value: &str) -> Option<Result<bool, String>> {
-    let VideoItemContent::Text(text) = &mut item.content else { return None };
+    let VideoItemContent::Text(text) = &mut item.content else {
+        return None;
+    };
     if path == FONT_FAMILIES_PATH {
-        return Some(set_font_families(text, value));
+        return Some(set_font_families(&mut text.font_families, value));
     }
     let axis = path.strip_prefix("/content/font_variations/")?;
-    Some(set_font_variation(text, axis, value))
+    Some(set_font_variation(
+        &text.font_families,
+        &mut text.font_variations,
+        axis,
+        value,
+    ))
 }
 
-fn set_font_families(text: &mut TextItem, value: &str) -> Result<bool, String> {
+pub(crate) fn set_font_families(
+    families: &mut Vec<FontFamily>,
+    value: &str,
+) -> Result<bool, String> {
     let mut next: Vec<FontFamily> =
         serde_json::from_str(value).map_err(|error| format!("invalid font families: {error}"))?;
     next.retain(|f| !f.name().trim().is_empty());
     for f in &mut next {
         match f {
-            FontFamily::Local { name } | FontFamily::GoogleFonts { name } => *name = name.trim().to_string(),
+            FontFamily::Local { name } | FontFamily::GoogleFonts { name } => {
+                *name = name.trim().to_string()
+            }
         }
     }
     let mut names = hashbrown::HashSet::new();
     next.retain(|f| names.insert(f.name().to_lowercase()));
-    if text.font_families == next {
+    if *families == next {
         return Ok(false);
     }
-    text.font_families = next;
+    *families = next;
     Ok(true)
 }
 
-fn set_font_variation(text: &mut TextItem, axis: &str, value: &str) -> Result<bool, String> {
-    let next = value.parse::<f32>().map_err(|_| format!("invalid font variation value: {value}"))?;
-    let spec = font_axes(text)
+pub(crate) fn set_font_variation(
+    families: &[FontFamily],
+    variations: &mut Vec<FontVariation>,
+    axis: &str,
+    value: &str,
+) -> Result<bool, String> {
+    let next = value
+        .parse::<f32>()
+        .map_err(|_| format!("invalid font variation value: {value}"))?;
+    let spec = font_axes_for(families)
         .into_iter()
         .find(|s| s.tag == axis)
         .ok_or_else(|| format!("font variation axis is no longer available: {axis}"))?;
     if !next.is_finite() || !(spec.minimum..=spec.maximum).contains(&next) {
-        return Err(format!("font variation {axis} must be between {} and {}", spec.minimum, spec.maximum));
+        return Err(format!(
+            "font variation {axis} must be between {} and {}",
+            spec.minimum, spec.maximum
+        ));
     }
-    if let Some(v) = text.font_variations.iter_mut().find(|v| v.axis == axis) {
+    if let Some(v) = variations.iter_mut().find(|v| v.axis == axis) {
         if v.value.to_bits() == next.to_bits() {
             return Ok(false);
         }
         v.value = next;
     } else {
-        text.font_variations.push(FontVariation { axis: axis.to_string(), value: next });
+        variations.push(FontVariation {
+            axis: axis.to_string(),
+            value: next,
+        });
     }
     Ok(true)
 }

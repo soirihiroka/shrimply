@@ -5,7 +5,25 @@ pub struct TimelineSoftwareCursor {
     pub cursor: shrimply_components_nori::cursor::SoftwareCursor,
 }
 
-pub use crate::paint::{TrackButtonId, TrackLabelAction};
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TrackLabelAction {
+    Select,
+    Toggle,
+    Add,
+    AudioRecord,
+    VideoRecord,
+}
+
+pub type TrackButtonId = (TrackKey, TrackLabelAction);
+
+pub struct TrackControlDraw<'a> {
+    pub animation_active: &'a mut bool,
+    pub buttons: &'a mut HashMap<TrackButtonId, nori::button::Button>,
+    pub touch: bool,
+    pub touch_pressed: Option<TrackButtonId>,
+    pub active_audio_recording_key: Option<TrackKey>,
+    pub active_video_recording_key: Option<TrackKey>,
+}
 
 pub struct LiveRecordingDraw {
     pub key: TrackKey,
@@ -36,7 +54,45 @@ impl<'a> WaveformState<'a> {
     }
 }
 
-pub use crate::paint::{NaturalEndMarker, PreviewTimeMode, TimedItemBox};
+#[derive(Clone, Copy)]
+pub struct NaturalEndMarker {
+    pub start: Time,
+    pub end: Time,
+    pub position: Option<Time>,
+    pub repeat_interval: Option<Time>,
+    pub real_start: Option<Time>,
+    pub real_end: Option<Time>,
+}
+
+impl NaturalEndMarker {
+    pub const fn plain(start: Time, end: Time) -> Self {
+        Self {
+            start,
+            end,
+            position: None,
+            repeat_interval: None,
+            real_start: None,
+            real_end: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TimedItemBox {
+    pub marker: NaturalEndMarker,
+    pub bounds: Rect,
+    pub fill: Color,
+    pub timeline_x: f64,
+    pub view: TimelineViewState,
+    pub selected: bool,
+    pub selected_border_color: Color,
+}
+
+#[derive(Clone, Copy)]
+pub enum PreviewTimeMode {
+    Move,
+    Resize,
+}
 
 #[derive(Default)]
 pub(crate) struct WaveformBatch<'a> {
@@ -58,8 +114,6 @@ pub struct TimelineDraw<'a> {
     pub view: TimelineViewState,
     pub animation_seconds: f64,
 }
-
-pub use crate::paint::TrackControlDraw;
 
 #[derive(Clone)]
 pub struct TimelineImportPreview {

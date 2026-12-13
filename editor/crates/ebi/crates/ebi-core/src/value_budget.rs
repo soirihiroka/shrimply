@@ -49,21 +49,33 @@ const FONT_ENTRY_BYTES: usize =
 const BYTE_ERROR: &str = "generated value byte budget exceeded";
 const ITEM_ERROR: &str = "generated value item budget exceeded";
 
-/// COW allocation guards for shared font, text, media and captured type payloads.
-/// Weak guards preserve allocation identity without keeping expired payloads alive.
-#[derive(Clone, Debug, Default)]
-pub struct Budget {
-    assets: SharedSet<Vec<u8>>,
-    media: SharedSet<crate::media::Asset>,
-    icons: SharedSet<crate::media::Icon>,
-    text: SharedSet<str>,
-    range_origins: SharedSet<crate::code::view::RangeOrigin>,
-    type_environments: SharedSet<BTreeMap<String, crate::Type>>,
-    plans: SharedSet<crate::plan::Animation>,
-    textures: SharedSet<crate::math::texture::Texture>,
-    curves: SharedSet<crate::curve::Curve>,
-    shared_visits: u64,
-    minimum_depth: Option<usize>,
+macro_rules! budget_sets {
+    ($($field:ident : $ty:ty),* $(,)?) => {
+        /// COW allocation guards for shared font, text, media and captured type payloads.
+        /// Weak guards preserve allocation identity without keeping expired payloads alive.
+        #[derive(Clone, Debug, Default)]
+        pub struct Budget {
+            assets: SharedSet<Vec<u8>>,
+            $($field: SharedSet<$ty>,)*
+            shared_visits: u64,
+            minimum_depth: Option<usize>,
+        }
+        impl Budget {
+            pub fn metadata_bytes(&self) -> usize {
+                self.assets.0.len() * FONT_ENTRY_BYTES $(+ self.$field.metadata_bytes())*
+            }
+        }
+    };
+}
+budget_sets! {
+    media: crate::media::Asset,
+    icons: crate::media::Icon,
+    text: str,
+    range_origins: crate::code::view::RangeOrigin,
+    type_environments: BTreeMap<String, crate::Type>,
+    plans: crate::plan::Animation,
+    textures: crate::math::texture::Texture,
+    curves: crate::curve::Curve,
 }
 /// Cost independent of the caller's shared-resource receipt set.
 #[derive(Clone, Copy, Debug)]
@@ -81,17 +93,6 @@ impl Budget {
     }
     fn observe_depth(&mut self, depth: usize) {
         self.minimum_depth = Some(self.minimum_depth.map_or(depth, |old| old.min(depth)));
-    }
-    pub fn metadata_bytes(&self) -> usize {
-        self.assets.0.len() * FONT_ENTRY_BYTES
-            + self.media.metadata_bytes()
-            + self.icons.metadata_bytes()
-            + self.text.metadata_bytes()
-            + self.range_origins.metadata_bytes()
-            + self.type_environments.metadata_bytes()
-            + self.plans.metadata_bytes()
-            + self.textures.metadata_bytes()
-            + self.curves.metadata_bytes()
     }
     /// Charge a captured immutable type environment once per COW execution budget.
     pub fn charge_types(
@@ -203,17 +204,21 @@ impl Cursor<'_> {
         Ok(())
     }
     fn shared_text(&mut self, text: &Arc<str>) -> Result<(), String> {
-        self.charge_once(|b| &mut b.text, text, |c, entry| {
-            c.take(entry + size_of::<(usize, usize)>() + text.len())
-        })
+        self.charge_once(
+            |b| &mut b.text,
+            text,
+            |c, entry| c.take(entry + size_of::<(usize, usize)>() + text.len()),
+        )
     }
     fn charge_texture(
         &mut self,
         texture: &Arc<crate::math::texture::Texture>,
     ) -> Result<(), String> {
-        self.charge_once(|b| &mut b.textures, texture, |c, entry| {
-            c.take(entry + size_of_val(texture.as_ref()) + texture.retained_bytes())
-        })
+        self.charge_once(
+            |b| &mut b.textures,
+            texture,
+            |c, entry| c.take(entry + size_of_val(texture.as_ref()) + texture.retained_bytes()),
+        )
     }
     fn json(&mut self, value: &serde_json::Value, depth: usize) -> Result<(), String> {
         if depth == 0 {
@@ -243,8 +248,13 @@ impl Cursor<'_> {
             return Err("animation plan nesting limit exceeded".into());
         }
         self.budget.observe_depth(depth);
-        self.charge_once(|b| &mut b.plans, value, |c, entry| {
-            c.take(entry + size_of::<crate::plan::Animation>() + size_of::<crate::plan::Node>())?;
+        self.charge_once(
+            |b| &mut b.plans,
+            value,
+            |c, entry| {
+                c.take(
+                    entry + size_of::<crate::plan::Animation>() + size_of::<crate::plan::Node>(),
+                )?;
                 if let Some(origin) = &value.origin {
                     c.shared_text(&origin.location.source)?;
                     if let Some(binding) = &origin.binding {
@@ -292,15 +302,19 @@ impl Cursor<'_> {
         let Some(origin) = &range.origin else {
             return Ok(());
         };
-        self.charge_once(|b| &mut b.range_origins, origin, |c, entry| {
-            c.take(entry + size_of_val(origin.as_ref()) + size_of::<(usize, usize)>())?;
-            c.shared_text(&origin.owner)?;
-            c.shared_text(&origin.revision)?;
-            if let Some(scope) = &origin.scope_id {
-                c.shared_text(scope)?;
-            }
-            Ok(())
-        })
+        self.charge_once(
+            |b| &mut b.range_origins,
+            origin,
+            |c, entry| {
+                c.take(entry + size_of_val(origin.as_ref()) + size_of::<(usize, usize)>())?;
+                c.shared_text(&origin.owner)?;
+                c.shared_text(&origin.revision)?;
+                if let Some(scope) = &origin.scope_id {
+                    c.shared_text(scope)?;
+                }
+                Ok(())
+            },
+        )
     }
     fn code_options(
         &mut self,
@@ -372,15 +386,18 @@ impl Cursor<'_> {
             )?;
         }
         match value.geometry.as_ref() {
-            Geometry::Media { asset, .. } => {
-                self.charge_once(|b| &mut b.media, asset, |c, entry| {
+            Geometry::Media { asset, .. } => self.charge_once(
+                |b| &mut b.media,
+                asset,
+                |c, entry| {
                     c.take(entry + size_of_val(asset.as_ref()) + asset.fingerprint().len())?;
                     match asset.source() {
                         crate::media::Source::Encoded(data) => c.take(data.len()),
-                        crate::media::Source::Icon(icon) => c
-                            .charge_once(|b| &mut b.icons, icon, |c, entry| {
-                                c.take(entry + icon.retained_bytes())
-                            }),
+                        crate::media::Source::Icon(icon) => c.charge_once(
+                            |b| &mut b.icons,
+                            icon,
+                            |c, entry| c.take(entry + icon.retained_bytes()),
+                        ),
                         crate::media::Source::Texture(texture) => c.charge_texture(texture),
                         crate::media::Source::Shader(shader) => {
                             c.take(size_of_val(shader.as_ref()) + shader.kernel.bytes())
@@ -390,8 +407,8 @@ impl Cursor<'_> {
                             c.take(size_of_val(video) + video.revision.len())
                         }
                     }
-                })?
-            }
+                },
+            )?,
             Geometry::Box { children, .. } => {
                 for child in children {
                     self.element(child, depth - 1)?;
@@ -410,8 +427,9 @@ impl Cursor<'_> {
                     let mut previous: Option<&crate::code::view::Snapshot> = None;
                     for snapshot in [&presentation.from, &presentation.to] {
                         if !Arc::ptr_eq(document, &snapshot.document)
-                            && previous
-                                .is_none_or(|other| !Arc::ptr_eq(&other.document, &snapshot.document))
+                            && previous.is_none_or(|other| {
+                                !Arc::ptr_eq(&other.document, &snapshot.document)
+                            })
                         {
                             self.visit(&Value::Code(snapshot.document.clone()), depth - 1)?;
                         }
@@ -474,9 +492,11 @@ impl Cursor<'_> {
         match value {
             Value::Texture(texture) => self.charge_texture(texture)?,
             Value::Shader(kernel) => self.take(kernel.bytes())?,
-            Value::Curve(curve) => self.charge_once(|b| &mut b.curves, curve, |c, entry| {
-                c.take(entry + curve.resident_bytes())
-            })?,
+            Value::Curve(curve) => self.charge_once(
+                |b| &mut b.curves,
+                curve,
+                |c, entry| c.take(entry + curve.resident_bytes()),
+            )?,
             Value::DataFrame(frame) => {
                 self.sub(
                     frame.retained_bytes,
@@ -644,15 +664,17 @@ impl Cursor<'_> {
                 crate::type_budget::charge(ty, self.bytes)?;
             }
             Value::Font(font) => match font {
-                crate::Font::Asset(values) => {
-                    self.charge_once(|b| &mut b.assets, values, |c, _| {
+                crate::Font::Asset(values) => self.charge_once(
+                    |b| &mut b.assets,
+                    values,
+                    |c, _| {
                         let size = values
                             .len()
                             .checked_add(FONT_ENTRY_BYTES)
                             .ok_or("shared font byte budget overflow")?;
                         c.sub_bytes(size)
-                    })?
-                }
+                    },
+                )?,
                 crate::Font::Family(families) => self.sub_bytes(
                     families
                         .iter()

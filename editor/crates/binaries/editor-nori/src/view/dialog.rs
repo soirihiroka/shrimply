@@ -33,11 +33,14 @@ pub(super) fn draw(
         });
         return;
     }
-    if let Some(view) = &mut dialog.expression {
-        let index = view.index;
+    if dialog.expression.is_some() {
         if let Screen::Editor(editor) = screen {
             modal(dialog, vec2(720., 460.)).show(ui, body, pointer, |ui, panel| {
                 dialog.modal_bounds = Some(ui.surface_bounds(panel));
+                let Some(view) = &mut dialog.expression else {
+                    return;
+                };
+                let index = view.index;
                 let sheet = nori_ui::Sheet::show(ui, panel, panel, false, Action::Dismiss);
                 nori_ui::Sheet::title(ui, sheet.header, "Expression", ui.colors().dialog);
                 let rect = sheet.content;
@@ -105,106 +108,103 @@ pub(super) fn draw(
     );
     let style = alert.style;
     modal_timing(dialog, alert.modal()).show(ui, body, pointer, |ui, viewport| {
-            dialog.modal_bounds = Some(ui.surface_bounds(viewport));
-            dialog.scroll.set_extent(alert.size.y, viewport.height());
-            let panel =
-                Rect::from_min_size(viewport.min - vec2(0., dialog.scroll.offset), alert.size);
-            dialog.focus_order.clear();
-            ui.with_vertical_scroll(viewport, |ui| {
-                let (message, extra) = alert.draw(ui, panel, |ui, rect| {
-                    ui.draw(Icon::new(dialog.status_icon).size(rect.height()), rect)
-                });
-                if dialog.busy {
-                    ui.draw(
-                        nori_ui::Spinner(dialog.opened_at.elapsed()),
-                        Rect::from_center_size(extra.center(), vec2(activity, activity)),
-                    );
-                }
-                if message.height() > 0.
-                    && let Some(nodes) = nodes
-                {
-                    nodes.push((
-                        "dialog.message",
-                        "document",
-                        ui.surface_bounds(ui.hit_bounds(message)),
-                    ));
-                }
-                let mut focus = |action, bounds: Rect| {
-                    dialog.focus_order.push(crate::app::FocusTarget {
-                        action,
-                        range: Some(bounds.top() - panel.top()..bounds.bottom() - panel.top()),
-                        tab_stop: true,
-                    })
-                };
-                if let (Some(form), Some(layout)) =
-                    (dialog.form.as_deref_mut(), form_layout.as_ref())
-                {
-                    layout.draw(form, ui, extra, &dialog.title, &mut focus);
-                    let bounds = alert.response(panel, 1);
-                    if form.can_submit() {
-                        focus(Action::SubmitForm, bounds);
-                    }
-                    ui.draw(
-                        Button::new(submit.expect("form response"), Action::SubmitForm)
-                            .style(style.suggested)
-                            .radius(style.response_radius)
-                            .disabled(!form.can_submit()),
-                        bounds,
-                    );
-                } else if let Some(input) = &mut dialog.input {
-                    focus(Action::Entry, extra);
-                    TextField::new(input).autofocus().show(
-                        ui,
-                        extra,
-                        Action::Entry,
-                        &dialog.title,
-                        nori_ui::Role::TextInput,
-                    );
-                }
-                for (row, choice) in dialog.choices.iter().enumerate() {
-                    let action = Action::Choice(row);
-                    let bounds = alert.response(panel, row + 1);
-                    if choice.enabled {
-                        focus(action, bounds);
-                    }
-                    let mut control = Button::new(&choice.label, action)
-                        .style(if choice.destructive() {
-                            ButtonStyle::ERROR
-                        } else if choice.primary {
-                            style.suggested
-                        } else {
-                            style.normal
-                        })
-                        .radius(style.response_radius)
-                        .disabled(!choice.enabled);
-                    if let Some(callback) = choice.callback() {
-                        control = control.on_click(move || callback());
-                    }
-                    if choice.is_selected(appearance) {
-                        ui.draw(
-                            control
-                                .selected(true)
-                                .leading(Icon::new("object-select-symbolic")),
-                            bounds,
-                        );
-                    } else {
-                        ui.draw(control, bounds);
-                    }
-                }
-                let close = alert.response(panel, 0);
-                if !pending {
-                    focus(Action::Dismiss, close);
+        dialog.modal_bounds = Some(ui.surface_bounds(viewport));
+        dialog.scroll.set_extent(alert.size.y, viewport.height());
+        let panel = Rect::from_min_size(viewport.min - vec2(0., dialog.scroll.offset), alert.size);
+        dialog.focus_order.clear();
+        ui.with_vertical_scroll(viewport, |ui| {
+            let (message, extra) = alert.draw(ui, panel, |ui, rect| {
+                ui.draw(Icon::new(dialog.status_icon).size(rect.height()), rect)
+            });
+            if dialog.busy {
+                ui.draw(
+                    nori_ui::Spinner(dialog.opened_at.elapsed()),
+                    Rect::from_center_size(extra.center(), vec2(activity, activity)),
+                );
+            }
+            if message.height() > 0.
+                && let Some(nodes) = nodes
+            {
+                nodes.push((
+                    "dialog.message",
+                    "document",
+                    ui.surface_bounds(ui.hit_bounds(message)),
+                ));
+            }
+            let mut focus = |action, bounds: Rect| {
+                dialog.focus_order.push(crate::app::FocusTarget {
+                    action,
+                    range: Some(bounds.top() - panel.top()..bounds.bottom() - panel.top()),
+                    tab_stop: true,
+                })
+            };
+            if let (Some(form), Some(layout)) = (dialog.form.as_deref_mut(), form_layout.as_ref()) {
+                layout.draw(form, ui, extra, &dialog.title, &mut focus);
+                let bounds = alert.response(panel, 1);
+                if form.can_submit() {
+                    focus(Action::SubmitForm, bounds);
                 }
                 ui.draw(
-                    Button::new(dismiss, Action::Dismiss)
-                        .disabled(pending)
-                        .style(style.normal)
-                        .radius(style.response_radius),
-                    close,
+                    Button::new(submit.expect("form response"), Action::SubmitForm)
+                        .style(style.suggested)
+                        .radius(style.response_radius)
+                        .disabled(!form.can_submit()),
+                    bounds,
                 );
-            });
-            nori_ui::ScrollView::new(viewport).overlay(ui, &mut dialog.scroll);
+            } else if let Some(input) = &mut dialog.input {
+                focus(Action::Entry, extra);
+                TextField::new(input).autofocus().show(
+                    ui,
+                    extra,
+                    Action::Entry,
+                    &dialog.title,
+                    nori_ui::Role::TextInput,
+                );
+            }
+            for (row, choice) in dialog.choices.iter().enumerate() {
+                let action = Action::Choice(row);
+                let bounds = alert.response(panel, row + 1);
+                if choice.enabled {
+                    focus(action, bounds);
+                }
+                let mut control = Button::new(&choice.label, action)
+                    .style(if choice.destructive() {
+                        ButtonStyle::ERROR
+                    } else if choice.primary {
+                        style.suggested
+                    } else {
+                        style.normal
+                    })
+                    .radius(style.response_radius)
+                    .disabled(!choice.enabled);
+                if let Some(callback) = choice.callback() {
+                    control = control.on_click(move || callback());
+                }
+                if choice.is_selected(appearance) {
+                    ui.draw(
+                        control
+                            .selected(true)
+                            .leading(Icon::new("object-select-symbolic")),
+                        bounds,
+                    );
+                } else {
+                    ui.draw(control, bounds);
+                }
+            }
+            let close = alert.response(panel, 0);
+            if !pending {
+                focus(Action::Dismiss, close);
+            }
+            ui.draw(
+                Button::new(dismiss, Action::Dismiss)
+                    .disabled(pending)
+                    .style(style.normal)
+                    .radius(style.response_radius),
+                close,
+            );
         });
+        nori_ui::ScrollView::new(viewport).overlay(ui, &mut dialog.scroll);
+    });
 }
 
 pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {

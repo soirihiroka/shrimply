@@ -1,5 +1,27 @@
 //! Linear algebra and geometry shared by the renderers.
 
+macro_rules! impl_identity_array {
+    ($name:ident, $scalar:ty, $len:literal, |$v:ident| $from:expr, $to:ident) => {
+        impl Default for $name {
+            fn default() -> Self {
+                Self::IDENTITY
+            }
+        }
+
+        impl From<[$scalar; $len]> for $name {
+            fn from($v: [$scalar; $len]) -> Self {
+                $from
+            }
+        }
+
+        impl From<$name> for [$scalar; $len] {
+            fn from(value: $name) -> Self {
+                value.$to()
+            }
+        }
+    };
+}
+
 pub(crate) mod affine;
 pub mod camera;
 pub mod color_matrix;

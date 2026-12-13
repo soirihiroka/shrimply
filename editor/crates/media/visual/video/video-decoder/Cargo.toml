@@ -5,8 +5,3 @@ edition = "2024"
 
 [dependencies]
 ika-video.workspace = true
-shrimply-asset = { workspace = true }
-shrimply-profiling = { workspace = true }
-panko-core = { workspace = true }
-shrimply-visual-frame = { workspace = true }
-tracing.workspace = true

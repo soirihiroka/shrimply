@@ -13,58 +13,23 @@ use std::{
 use panko::{Color, Mat4, Vec3};
 use shrimply_asset::{Asset, AssetSnapshot};
 
-pub use math::{SoftwareBvhNode, resolve_scene_uniforms, software_bvh};
+pub use math::{resolve_scene_uniforms, software_bvh};
+pub use obj::{ComputeMaterial, ComputePbr, ComputeVertex, OutputSize, SoftwareBvhNode};
 pub use shrimply_transform_3d::Projection as SceneProjection;
 
 include!(concat!(env!("OUT_DIR"), "/slang_bindings.rs"));
 
-#[repr(C)]
-pub struct ComputePbr {
-    pub modes: [u32; 4],
-    pub surface: [f32; 4],
-    pub ior: f32,
-    pub padding: [f32; 3],
-}
-
-#[repr(C, align(16))]
-pub struct ComputeMaterial {
-    pub base_color: [f32; 4],
-    pub metallic_roughness_normal_alpha: [f32; 4],
-    pub flags: [u32; 4],
-    pub base_color_texture: obj::TextureMapping,
-    pub metallic_roughness_texture: obj::TextureMapping,
-    pub normal_texture: obj::TextureMapping,
-    pub surface: [u32; 4],
-    pub pbr: ComputePbr,
-}
-
-impl From<&obj::MeshMaterial> for ComputeMaterial {
-    fn from(material: &obj::MeshMaterial) -> Self {
-        Self {
-            base_color: material.base_color_factor,
-            metallic_roughness_normal_alpha: material.metallic_roughness_normal_alpha,
-            flags: material.flags,
-            base_color_texture: material.base_color_texture,
-            metallic_roughness_texture: material.metallic_roughness_texture,
-            normal_texture: material.normal_texture,
-            surface: material.surface,
-            pbr: ComputePbr {
-                modes: [
-                    material.pbr.path_tracing as u32,
-                    material.pbr.light_sampling_quality as u32,
-                    material.pbr.render_quality as u32,
-                    material.pbr.denoising,
-                ],
-                surface: [
-                    material.pbr.subsurface,
-                    material.pbr.clearcoat,
-                    material.pbr.sheen,
-                    material.pbr.transmission,
-                ],
-                ior: material.pbr.ior,
-                padding: material.pbr._padding,
-            },
-        }
+fn compute_pbr(pbr: obj::PbrSettings) -> obj::ComputePbr {
+    obj::ComputePbr {
+        modes: [
+            pbr.path_tracing as u32,
+            pbr.light_sampling_quality as u32,
+            pbr.render_quality as u32,
+            pbr.denoising,
+        ],
+        surface: [pbr.subsurface, pbr.clearcoat, pbr.sheen, pbr.transmission],
+        ior: pbr.ior,
+        padding: pbr._padding,
     }
 }
 
@@ -474,7 +439,7 @@ pub struct ObjRenderSession {
     identity: SceneIdentity,
     geometry_identity: GeometryIdentity,
     mesh: shrimply_scene_3d::ObjMesh,
-    materials: Vec<obj::MeshMaterial>,
+    materials: Vec<obj::ComputeMaterial>,
     geometries: Vec<MeshGeometry>,
     acceleration_instances: Vec<AccelerationInstance>,
     mesh_instances: Vec<obj::MeshInstance>,
@@ -541,7 +506,12 @@ impl ObjRenderSession {
             sources: vec![identity.clone()],
             geometry: Vec::new(),
         };
-        Ok(Self::single_mesh(path, Some(identity), scene_identity, mesh))
+        Ok(Self::single_mesh(
+            path,
+            Some(identity),
+            scene_identity,
+            mesh,
+        ))
     }
 
     pub fn generated(
@@ -585,12 +555,36 @@ impl ObjRenderSession {
             .map(|(session, _, _)| session.mesh.positions.len())
             .sum::<usize>()
             .max(3);
-        let mut positions = Vec::with_capacity(total_vertices);
-        let mut normals = Vec::with_capacity(total_vertices);
-        let mut tangents = Vec::with_capacity(total_vertices);
-        let mut tex_coords_0 = Vec::with_capacity(total_vertices);
-        let mut tex_coords_1 = Vec::with_capacity(total_vertices);
-        let mut colors = Vec::with_capacity(total_vertices);
+        struct Streams {
+            positions: Vec<[f32; 4]>,
+            normals: Vec<[f32; 4]>,
+            tangents: Vec<[f32; 4]>,
+            tex_coords_0: Vec<[f32; 4]>,
+            tex_coords_1: Vec<[f32; 4]>,
+            colors: Vec<Color>,
+        }
+        impl Streams {
+            fn push(&mut self, mesh: &shrimply_scene_3d::ObjMesh, range: std::ops::Range<usize>) {
+                self.positions
+                    .extend_from_slice(&mesh.positions[range.clone()]);
+                self.normals.extend_from_slice(&mesh.normals[range.clone()]);
+                self.tangents
+                    .extend_from_slice(&mesh.tangents[range.clone()]);
+                self.tex_coords_0
+                    .extend_from_slice(&mesh.tex_coords_0[range.clone()]);
+                self.tex_coords_1
+                    .extend_from_slice(&mesh.tex_coords_1[range.clone()]);
+                self.colors.extend_from_slice(&mesh.colors[range]);
+            }
+        }
+        let mut streams = Streams {
+            positions: Vec::with_capacity(total_vertices),
+            normals: Vec::with_capacity(total_vertices),
+            tangents: Vec::with_capacity(total_vertices),
+            tex_coords_0: Vec::with_capacity(total_vertices),
+            tex_coords_1: Vec::with_capacity(total_vertices),
+            colors: Vec::with_capacity(total_vertices),
+        };
         let mut geometries = Vec::with_capacity(unique_geometry.len().max(1));
 
         let atlas_width = unique_geometry
@@ -616,11 +610,15 @@ impl ObjRenderSession {
             let mesh = &session.mesh;
             let count = mesh.positions.len();
             if count != mesh.materials.len() * 3
-                || mesh.normals.len() != count
-                || mesh.tangents.len() != count
-                || mesh.tex_coords_0.len() != count
-                || mesh.tex_coords_1.len() != count
-                || mesh.colors.len() != count
+                || [
+                    mesh.normals.len(),
+                    mesh.tangents.len(),
+                    mesh.tex_coords_0.len(),
+                    mesh.tex_coords_1.len(),
+                    mesh.colors.len(),
+                ]
+                .into_iter()
+                .any(|len| len != count)
             {
                 return Err(Render3dError::message(
                     "3D mesh attribute and material counts do not match",
@@ -633,41 +631,29 @@ impl ObjRenderSession {
                 geometry_count: 0,
             };
             let all_opaque = !*force_any_hit && mesh.materials.iter().all(|m| m.flags[1] == 0);
-            let all_transparent =
-                *force_any_hit || mesh.materials.iter().all(|m| m.flags[1] != 0);
+            let all_transparent = *force_any_hit || mesh.materials.iter().all(|m| m.flags[1] != 0);
             for opaque in [true, false] {
                 if (opaque && all_transparent) || (!opaque && all_opaque) {
                     continue;
                 }
-                let vertex_offset = u32::try_from(positions.len())
+                let vertex_offset = u32::try_from(streams.positions.len())
                     .map_err(|_| Render3dError::message("3D vertex offset overflow"))?;
                 let primitive_count = if all_opaque || all_transparent {
-                    positions.extend_from_slice(&mesh.positions);
-                    normals.extend_from_slice(&mesh.normals);
-                    tangents.extend_from_slice(&mesh.tangents);
-                    tex_coords_0.extend_from_slice(&mesh.tex_coords_0);
-                    tex_coords_1.extend_from_slice(&mesh.tex_coords_1);
-                    colors.extend_from_slice(&mesh.colors);
+                    streams.push(mesh, 0..count);
                     u32::try_from(mesh.materials.len())
                         .map_err(|_| Render3dError::message("3D primitive count overflow"))?
                 } else {
-                    let mut count = 0_u32;
-                    for (triangle, material) in mesh.materials.iter().enumerate() {
+                    let mut prims = 0_u32;
+                    for (tri, material) in mesh.materials.iter().enumerate() {
                         if (!*force_any_hit && material.flags[1] == 0) != opaque {
                             continue;
                         }
-                        let vertices = triangle * 3..triangle * 3 + 3;
-                        positions.extend_from_slice(&mesh.positions[vertices.clone()]);
-                        normals.extend_from_slice(&mesh.normals[vertices.clone()]);
-                        tangents.extend_from_slice(&mesh.tangents[vertices.clone()]);
-                        tex_coords_0.extend_from_slice(&mesh.tex_coords_0[vertices.clone()]);
-                        tex_coords_1.extend_from_slice(&mesh.tex_coords_1[vertices.clone()]);
-                        colors.extend_from_slice(&mesh.colors[vertices]);
-                        count = count
+                        streams.push(mesh, tri * 3..tri * 3 + 3);
+                        prims = prims
                             .checked_add(1)
                             .ok_or_else(|| Render3dError::message("3D primitive count overflow"))?;
                     }
-                    count
+                    prims
                 };
                 if primitive_count == 0 {
                     continue;
@@ -699,6 +685,14 @@ impl ObjRenderSession {
             }
             atlas_x += source_atlas.width;
         }
+        let Streams {
+            mut positions,
+            mut normals,
+            mut tangents,
+            mut tex_coords_0,
+            mut tex_coords_1,
+            mut colors,
+        } = streams;
 
         let mut transforms = Vec::with_capacity(objects.len());
         for object in objects {
@@ -740,10 +734,8 @@ impl ObjRenderSession {
         let mut acceleration_instances = Vec::with_capacity(objects.len().max(1));
         let mut mesh_instances = Vec::with_capacity(objects.len().max(1));
 
-        for ((object, &transform), geometry_index) in objects
-            .iter()
-            .zip(&transforms)
-            .zip(object_geometry_indices)
+        for ((object, &transform), geometry_index) in
+            objects.iter().zip(&transforms).zip(object_geometry_indices)
         {
             let geometry = geometries[geometry_index];
             let source_atlas = &object.session.mesh.texture_atlas;
@@ -910,8 +902,25 @@ impl ObjRenderSession {
         &self.mesh.colors
     }
 
-    pub fn materials(&self) -> &[obj::MeshMaterial] {
+    pub fn materials(&self) -> &[obj::ComputeMaterial] {
         &self.materials
+    }
+
+    pub fn compute_vertices(&self) -> Vec<obj::ComputeVertex> {
+        let n = self.mesh.positions.len();
+        (0..n)
+            .map(|i| {
+                let uv0 = self.mesh.tex_coords_0[i];
+                let uv1 = self.mesh.tex_coords_1[i];
+                obj::ComputeVertex {
+                    position: self.mesh.positions[i],
+                    normal: self.mesh.normals[i],
+                    tangent: self.mesh.tangents[i],
+                    tex_coords: [uv0[0], uv0[1], uv1[0], uv1[1]],
+                    color: self.mesh.colors[i].to_array(),
+                }
+            })
+            .collect()
     }
 
     pub fn texture_atlas(&self) -> &shrimply_scene_3d::TextureAtlas {
@@ -962,37 +971,28 @@ fn streaming_bounds(
     transforms: &[Mat4],
     fallback_positions: &[[f32; 4]],
 ) -> Result<(Vec3, f32), Render3dError> {
-    let (mut minimum, mut maximum) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-    let mut has_object_points = false;
-    for (object, &transform) in objects.iter().zip(transforms) {
-        for &p in &object.session.mesh.positions {
-            let point = transform.transform_point3(math::point3(p));
-            minimum = minimum.min(point);
-            maximum = maximum.max(point);
-            has_object_points = true;
-        }
-    }
-    if !has_object_points {
-        for &p in fallback_positions {
-            let point = math::point3(p);
-            minimum = minimum.min(point);
-            maximum = maximum.max(point);
-        }
-    }
-    let center = (minimum + maximum) * 0.5;
-    let mut radius_sq = 0.0_f32;
-    if has_object_points {
-        for (object, &transform) in objects.iter().zip(transforms) {
-            for &p in &object.session.mesh.positions {
-                radius_sq = radius_sq
-                    .max(transform.transform_point3(math::point3(p)).distance_squared(center));
+    let has_object_points = objects.iter().any(|o| !o.session.mesh.positions.is_empty());
+    let for_each_point = |visit: &mut dyn FnMut(Vec3)| {
+        if has_object_points {
+            for (object, &transform) in objects.iter().zip(transforms) {
+                for &p in &object.session.mesh.positions {
+                    visit(transform.transform_point3(math::point3(p)));
+                }
+            }
+        } else {
+            for &p in fallback_positions {
+                visit(math::point3(p));
             }
         }
-    } else {
-        for &p in fallback_positions {
-            radius_sq = radius_sq.max(math::point3(p).distance_squared(center));
-        }
-    }
+    };
+    let (mut minimum, mut maximum) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    for_each_point(&mut |point| {
+        minimum = minimum.min(point);
+        maximum = maximum.max(point);
+    });
+    let center = (minimum + maximum) * 0.5;
+    let mut radius_sq = 0.0_f32;
+    for_each_point(&mut |point| radius_sq = radius_sq.max(point.distance_squared(center)));
     let radius = radius_sq.sqrt().max(f32::EPSILON);
     if !center.is_finite() || !radius.is_finite() {
         return Err(Render3dError::message(
@@ -1031,133 +1031,125 @@ fn reflected_material(
     material: &shrimply_scene_3d::MeshMaterial,
     surface: [u32; 4],
     pbr: obj::PbrSettings,
-) -> obj::MeshMaterial {
-    obj::MeshMaterial {
-        base_color_factor: material.base_color_factor.to_array(),
+) -> obj::ComputeMaterial {
+    obj::ComputeMaterial {
+        base_color: material.base_color_factor.to_array(),
         metallic_roughness_normal_alpha: material.metallic_roughness_normal_alpha,
         flags: material.flags,
         base_color_texture: reflected_texture_mapping(material.base_color_texture),
         metallic_roughness_texture: reflected_texture_mapping(material.metallic_roughness_texture),
         normal_texture: reflected_texture_mapping(material.normal_texture),
         surface,
-        pbr,
-        toon: Default::default(),
+        pbr: compute_pbr(pbr),
     }
 }
 
-pub fn validate_scene(
-    width: u32,
-    height: u32,
-    params: &SceneRenderParams,
-) -> Result<(), Render3dError> {
+pub fn validate_scene(width: u32, height: u32, p: &SceneRenderParams) -> Result<(), Render3dError> {
     if width == 0 || height == 0 {
         return Err(Render3dError::message(
             "scene canvas dimensions must be nonzero",
         ));
     }
-    if params.point_lights.len() > MAX_SCENE_LIGHTS || params.sun_lights.len() > MAX_SCENE_LIGHTS {
+    if p.point_lights.len() > MAX_SCENE_LIGHTS || p.sun_lights.len() > MAX_SCENE_LIGHTS {
         return Err(Render3dError::message(format!(
             "a scene supports at most {MAX_SCENE_LIGHTS} point lights and {MAX_SCENE_LIGHTS} suns"
         )));
     }
-    if params.grounds.len() > MAX_SCENE_GROUNDS {
+    if p.grounds.len() > MAX_SCENE_GROUNDS {
         return Err(Render3dError::message(format!(
             "a scene supports at most {MAX_SCENE_GROUNDS} grounds"
         )));
     }
-    let vecs_finite = [
-        params.model_position,
-        params.model_rotation_degrees,
-        params.model_scale,
-        params.camera_position,
-        params.camera_rotation_degrees,
-        params.shadow_receiver_position,
-        params.shadow_receiver_rotation_degrees,
-        params.environment_rotation_degrees,
-    ]
-    .iter()
-    .all(|v| v.is_finite());
-    let scalars_finite = [
-        params.vertical_fov_degrees,
-        params.orthographic_height,
-        params.focus_distance,
-        params.background_distance,
-        params.f_stop,
-        params.exposure_ev,
-        params.metallic,
-        params.roughness,
-        params.subsurface,
-        params.clearcoat,
-        params.sheen,
-        params.transmission,
-        params.ior,
-        params.toon_bands,
-        params.toon_color_levels,
-        params.toon_kuwahara_radius,
-        params.toon_kuwahara_strength,
-        params.toon_shadow_strength,
-        params.toon_shadow_darkest_tone,
-        params.toon_shadow_dot_size,
-        params.toon_shadow_dot_density,
-        params.toon_shadow_dot_distribution_randomness,
-        params.toon_shadow_dot_size_randomness,
-        params.toon_shadow_line_direction_degrees,
-        params.toon_shadow_line_width,
-        params.toon_shadow_line_density,
-        params.toon_shadow_line_distribution_randomness,
-        params.toon_shadow_line_width_randomness,
-        params.toon_shadow_pattern_softness,
-        params.toon_shadow_crosshatch_angle_degrees,
-        params.toon_shadow_crosshatch_max_directions,
-        params.toon_rim_strength,
-        params.toon_rim_power,
-        params.toon_specular_size,
-        params.toon_specular_strength,
-        params.toon_outline_width,
-        params.toon_outline_opacity,
-        params.toon_outline_depth_threshold,
-        params.toon_outline_normal_angle_degrees,
-        params.toon_outline_dog_inner_radius,
-        params.toon_outline_dog_radius_ratio,
-        params.toon_outline_dog_threshold,
-        params.toon_outline_dog_sharpness,
-        params.toon_outline_offset_variation,
-        params.toon_outline_width_variation,
-        params.toon_outline_offset_frequency,
-        params.toon_outline_width_frequency,
-        params.toon_outline_aggressiveness,
-        params.toon_outline_noise_evolution,
-        params.ground_toon_shadow_strength,
-        params.shadow_receiver_opacity,
-        params.ground_shadow_strength,
-        params.ground_reflection,
-        params.ground_roughness,
-        params.ground_intensity,
-        params.background_intensity,
-        params.environment_intensity,
-    ]
-    .iter()
-    .all(|v| v.is_finite());
-    let colors_finite = [
-        params.base_color_linear,
-        params.environment_solid_color_linear,
-        params.toon_shadow_color_linear,
-        params.toon_rim_color_linear,
-        params.toon_outline_color_linear,
-        params.ground_toon_shadow_color_linear,
-    ]
-    .iter()
-    .all(|c| c.is_finite());
-    let lists_finite = params.point_lights.iter().all(|l| {
+    let vecs = [
+        p.model_position,
+        p.model_rotation_degrees,
+        p.model_scale,
+        p.camera_position,
+        p.camera_rotation_degrees,
+        p.shadow_receiver_position,
+        p.shadow_receiver_rotation_degrees,
+        p.environment_rotation_degrees,
+    ];
+    let scalars = [
+        p.vertical_fov_degrees,
+        p.orthographic_height,
+        p.focus_distance,
+        p.background_distance,
+        p.f_stop,
+        p.exposure_ev,
+        p.metallic,
+        p.roughness,
+        p.subsurface,
+        p.clearcoat,
+        p.sheen,
+        p.transmission,
+        p.ior,
+        p.toon_bands,
+        p.toon_color_levels,
+        p.toon_kuwahara_radius,
+        p.toon_kuwahara_strength,
+        p.toon_shadow_strength,
+        p.toon_shadow_darkest_tone,
+        p.toon_shadow_dot_size,
+        p.toon_shadow_dot_density,
+        p.toon_shadow_dot_distribution_randomness,
+        p.toon_shadow_dot_size_randomness,
+        p.toon_shadow_line_direction_degrees,
+        p.toon_shadow_line_width,
+        p.toon_shadow_line_density,
+        p.toon_shadow_line_distribution_randomness,
+        p.toon_shadow_line_width_randomness,
+        p.toon_shadow_pattern_softness,
+        p.toon_shadow_crosshatch_angle_degrees,
+        p.toon_shadow_crosshatch_max_directions,
+        p.toon_rim_strength,
+        p.toon_rim_power,
+        p.toon_specular_size,
+        p.toon_specular_strength,
+        p.toon_outline_width,
+        p.toon_outline_opacity,
+        p.toon_outline_depth_threshold,
+        p.toon_outline_normal_angle_degrees,
+        p.toon_outline_dog_inner_radius,
+        p.toon_outline_dog_radius_ratio,
+        p.toon_outline_dog_threshold,
+        p.toon_outline_dog_sharpness,
+        p.toon_outline_offset_variation,
+        p.toon_outline_width_variation,
+        p.toon_outline_offset_frequency,
+        p.toon_outline_width_frequency,
+        p.toon_outline_aggressiveness,
+        p.toon_outline_noise_evolution,
+        p.ground_toon_shadow_strength,
+        p.shadow_receiver_opacity,
+        p.ground_shadow_strength,
+        p.ground_reflection,
+        p.ground_roughness,
+        p.ground_intensity,
+        p.background_intensity,
+        p.environment_intensity,
+    ];
+    let colors = [
+        p.base_color_linear,
+        p.environment_solid_color_linear,
+        p.toon_shadow_color_linear,
+        p.toon_rim_color_linear,
+        p.toon_outline_color_linear,
+        p.ground_toon_shadow_color_linear,
+    ];
+    let lists_finite = p.point_lights.iter().all(|l| {
         l.position.is_finite()
             && l.color_linear.is_finite()
-            && [l.intensity, l.range, l.radius].iter().all(|v| v.is_finite())
-    }) && params.sun_lights.iter().all(|l| {
+            && [l.intensity, l.range, l.radius]
+                .iter()
+                .all(|v| v.is_finite())
+    }) && p.sun_lights.iter().all(|l| {
         l.rotation_degrees.is_finite()
             && l.color_linear.is_finite()
-            && l.intensity.is_finite()
-            && l.angular_radius_degrees.is_finite()
-    }) && params.grounds.iter().all(|g| {
+            && [l.intensity, l.angular_radius_degrees]
+                .iter()
+                .all(|v| v.is_finite())
+    }) && p.grounds.iter().all(|g| {
         g.position.is_finite()
             && g.rotation_degrees.is_finite()
             && [
@@ -1171,12 +1163,16 @@ pub fn validate_scene(
             .iter()
             .all(|v| v.is_finite())
     });
-    if !(vecs_finite && scalars_finite && colors_finite && lists_finite) {
+    if !(vecs.iter().all(|v| v.is_finite())
+        && scalars.iter().all(|v| v.is_finite())
+        && colors.iter().all(|c| c.is_finite())
+        && lists_finite)
+    {
         return Err(Render3dError::message(
             "scene contains a non-finite evaluated value",
         ));
     }
-    if params.model_scale.abs().min_element() <= f32::EPSILON {
+    if p.model_scale.abs().min_element() <= f32::EPSILON {
         return Err(Render3dError::message("model scale must be nonzero"));
     }
     Ok(())

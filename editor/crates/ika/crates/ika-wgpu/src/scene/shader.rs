@@ -77,31 +77,20 @@ impl GpuRenderer {
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             )
         });
-        let view_entry = wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(&view),
-        };
-        let compute = if let Some(buffer) = &inputs {
-            let entries = [
-                view_entry,
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buffer.as_entire_binding(),
-                },
-            ];
-            gpu::bind_group(
+        let bgl = pipeline.get_bind_group_layout(0);
+        let compute = match &inputs {
+            Some(buffer) => gpu::bind_group(
                 &self.device,
                 "Ika shader bindings",
-                &pipeline.get_bind_group_layout(0),
-                &entries,
-            )
-        } else {
-            gpu::bind_group(
+                &bgl,
+                &[gpu::bg_tex(0, &view), gpu::bg_buf(1, buffer)],
+            ),
+            None => gpu::bind_group(
                 &self.device,
                 "Ika shader bindings",
-                &pipeline.get_bind_group_layout(0),
-                &[view_entry],
-            )
+                &bgl,
+                &[gpu::bg_tex(0, &view)],
+            ),
         };
         Ok(Target {
             pipeline,
@@ -150,10 +139,7 @@ impl GpuRenderer {
         } else {
             let pipeline = self.shader_pipeline(program, shader.wgsl);
             let target = Arc::new(self.shader_target(pipeline, shader)?);
-            let bytes = (size[0] as usize)
-                .checked_mul(size[1] as usize)
-                .and_then(|bytes| bytes.checked_mul(4))
-                .ok_or("shader texture size overflow")?;
+            let bytes = gpu::rgba_bytes(size).ok_or("shader texture size overflow")?;
             self.shader_targets
                 .insert(key, target.clone(), bytes + std::mem::size_of_val(inputs));
             target

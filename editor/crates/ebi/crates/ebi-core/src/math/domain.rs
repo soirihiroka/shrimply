@@ -229,7 +229,11 @@ impl NumericDomain {
         for (bound, is_lower) in [(common.lower, false), (common.upper, true)] {
             if let Some((value, inclusive)) = bound {
                 let mut side = Self::all(self.unit, self.integer);
-                *(if is_lower { &mut side.lower } else { &mut side.upper }) = Some((value, !inclusive));
+                *(if is_lower {
+                    &mut side.lower
+                } else {
+                    &mut side.upper
+                }) = Some((value, !inclusive));
                 if let Some(part) = self.intersection(&side) {
                     output.push(part);
                 }

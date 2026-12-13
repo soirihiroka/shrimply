@@ -10,17 +10,11 @@ pub use keyframes::{
 pub use path::Interpolation;
 use path::{Coordinate, Path, Sample};
 use serde::{Deserialize, Serialize};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, atomic::AtomicU64};
 
 fn next_revision() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        value.checked_add(1)
-    })
-    .expect("curve revision counter overflowed")
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    crate::next_revision(&NEXT)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,30 +136,28 @@ impl Geometric {
     pub fn dimension(&self) -> usize {
         self.dimension
     }
-    pub fn sample(&self, progress: f64) -> Result<Value, String> {
-        let position = self.path.sample(progress, Sample::Position)?;
+    fn sample_axis(
+        &self,
+        progress: f64,
+        kind: Sample,
+        unit: impl Fn(usize) -> Unit,
+    ) -> Result<Value, String> {
+        let out = self.path.sample(progress, kind)?;
         let values = (0..self.dimension)
             .map(|axis| {
                 Ok(Value::Number(Number {
-                    value: math::functions::approximate(position[axis])?,
-                    unit: self.units[axis],
+                    value: math::functions::approximate(out[axis])?,
+                    unit: unit(axis),
                 }))
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Value::List(List::from(values)))
     }
+    pub fn sample(&self, progress: f64) -> Result<Value, String> {
+        self.sample_axis(progress, Sample::Position, |axis| self.units[axis])
+    }
     pub fn direction(&self, progress: f64) -> Result<Value, String> {
-        let direction = self.path.sample(progress, Sample::Direction)?;
-        Ok(Value::List(List::from(
-            (0..self.dimension)
-                .map(|axis| {
-                    Ok(Value::Number(Number {
-                        value: math::functions::approximate(direction[axis])?,
-                        unit: Unit::Number,
-                    }))
-                })
-                .collect::<Result<Vec<_>, String>>()?,
-        )))
+        self.sample_axis(progress, Sample::Direction, |_| Unit::Number)
     }
 }
 
@@ -187,34 +179,7 @@ enum Definition {
 fn bounded_keys<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Arc<[Keyframe]>, D::Error> {
-    struct Keys;
-    impl<'de> serde::de::Visitor<'de> for Keys {
-        type Value = Arc<[Keyframe]>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "at most {MAX_KEYS} keyframes")
-        }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut sequence: A,
-        ) -> Result<Self::Value, A::Error> {
-            if sequence.size_hint().is_some_and(|n| n > MAX_KEYS) {
-                return Err(serde::de::Error::custom(
-                    "Curve exceeds its keyframe budget",
-                ));
-            }
-            let mut keys = Vec::new();
-            while let Some(key) = sequence.next_element()? {
-                if keys.len() == MAX_KEYS {
-                    return Err(serde::de::Error::custom(
-                        "Curve exceeds its keyframe budget",
-                    ));
-                }
-                keys.push(key);
-            }
-            Ok(keys.into())
-        }
-    }
-    deserializer.deserialize_seq(Keys)
+    crate::bounded_arc_seq(deserializer, MAX_KEYS, "keyframes")
 }
 impl From<Curve> for Definition {
     fn from(curve: Curve) -> Self {

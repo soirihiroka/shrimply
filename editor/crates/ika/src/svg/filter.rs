@@ -89,13 +89,13 @@ impl Plan {
             }],
         };
         for filter in filters {
-            let region = super::usvg_rect(filter.rect());
+            let region = super::usvg_rect(filter.rect().to_rect());
             let source = plan.add(Some(region), Operation::Region(plan.output))?;
             let mut references = HashMap::new();
             let mut source_alpha = None;
             for (index, primitive) in filter.primitives().iter().enumerate() {
                 let rect = primitive.rect();
-                let crop = region.intersection(&super::usvg_rect(rect));
+                let crop = region.intersection(&super::usvg_rect(rect.to_rect()));
                 let mut input = |input: &usvg::filter::Input| match input {
                     usvg::filter::Input::SourceGraphic => Ok(source),
                     usvg::filter::Input::SourceAlpha => {
@@ -194,11 +194,7 @@ impl Plan {
                         Vec2::new(offset.dx(), offset.dy()),
                     ),
                     Kind::Flood(flood) => {
-                        let color = flood.color();
-                        Operation::Flood(
-                            Color::from_rgb8(color.red, color.green, color.blue)
-                                .with_alpha(flood.opacity().get()),
-                        )
+                        Operation::Flood(svg_color(flood.color()).with_alpha(flood.opacity().get()))
                     }
                     Kind::Merge(merge) => Operation::Merge(
                         merge.inputs().iter().map(input).collect::<Result<_, _>>()?,
@@ -471,11 +467,9 @@ impl Plan {
                 erode,
             } => {
                 let t = canvas.local_to_device().matrix2;
-                canvas.morphology(
-                    [t.x_axis * radius.x, t.y_axis * radius.y],
-                    *erode,
-                    || self.stage(canvas, *source, content),
-                );
+                canvas.morphology([t.x_axis * radius.x, t.y_axis * radius.y], *erode, || {
+                    self.stage(canvas, *source, content)
+                });
             }
             Operation::Turbulence {
                 frequency,
@@ -518,6 +512,10 @@ impl Plan {
     }
 }
 
+fn svg_color(color: usvg::Color) -> Color {
+    Color::from_rgb8(color.red, color.green, color.blue)
+}
+
 fn layer_light(
     light: usvg::filter::LightSource,
     color: usvg::Color,
@@ -527,7 +525,7 @@ fn layer_light(
 ) -> LayerLight {
     LayerLight {
         source: light_source(light),
-        color: Color::from_rgb8(color.red, color.green, color.blue),
+        color: svg_color(color),
         surface_scale,
         strength,
         specular_exponent,

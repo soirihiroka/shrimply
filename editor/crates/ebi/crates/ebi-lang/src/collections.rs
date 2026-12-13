@@ -255,7 +255,10 @@ fn ordered_dict(name: &str, args: &Arguments, mut context: Context<'_>) -> Resul
     if name == "OrderedDict" {
         return Ok(make(Dict::new(), List::typed(Type::String, Vec::new())));
     }
-    let m = Args::new(a.fields("map").map_err(|_| "expected an OrderedDict snapshot")?);
+    let m = Args::new(
+        a.fields("map")
+            .map_err(|_| "expected an OrderedDict snapshot")?,
+    );
     let entries = as_dict(m.req("entries")?)?;
     let Value::List(keys) = m.req("keys")? else {
         return Err("expected OrderedDict keys".into());

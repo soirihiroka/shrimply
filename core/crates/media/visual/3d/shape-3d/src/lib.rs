@@ -1,18 +1,10 @@
 mod math;
 mod mesh;
 
-use hashbrown::HashSet;
 use panko::Vec3;
 use serde::{Deserialize, Serialize};
-use shrimply_property_model::{
-    Color,
-    modifier_model::{
-        KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span,
-    },
-    timeline_value::TimelineValue,
-};
+use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_scene_3d::{ObjMesh, PbrMaterial, Transform3d};
-use uuid::Uuid;
 
 pub const MIN_SMOOTHNESS: f32 = 1.0;
 pub const MAX_SMOOTHNESS: f32 = 12.0;
@@ -125,133 +117,17 @@ impl Default for Shape3dModifier {
     }
 }
 
-impl ModifierModel for Shape3dModifier {
-    fn display_name(&self) -> &'static str {
-        "3D Shape"
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        &["primitive", "geometry", "mesh"]
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        for value in self.numbers_mut() {
-            ensure_timeline_value_ids(value, seen);
-        }
-        for value in self.number3s_mut() {
-            ensure_timeline_value_ids(value, seen);
-        }
-        ensure_timeline_value_ids(&mut self.transform.rotation_order, seen);
-        for value in shrimply_scene_3d::material_colors_mut(&mut self.material) {
-            ensure_timeline_value_ids(value, seen);
-        }
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        combine(
-            self.numbers()
-                .into_iter()
-                .map(timeline_value_span)
-                .chain(self.number3s().into_iter().map(timeline_value_span))
-                .chain(std::iter::once(timeline_value_span(
-                    &self.transform.rotation_order,
-                )))
-                .chain(
-                    shrimply_scene_3d::material_colors(&self.material)
-                        .into_iter()
-                        .map(timeline_value_span),
-                ),
-        )
-    }
-
-    fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        self.numbers().into_iter().find(|value| value.id == id)
-    }
-
-    fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        self.numbers_mut().into_iter().find(|value| value.id == id)
-    }
-
-    fn number3(&self, id: Uuid) -> Option<&TimelineValue<Vec3>> {
-        self.number3s().into_iter().find(|value| value.id == id)
-    }
-
-    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<Vec3>> {
-        self.number3s_mut().into_iter().find(|value| value.id == id)
-    }
-
-    fn color(&self, id: Uuid) -> Option<&TimelineValue<Color<u8>>> {
-        shrimply_scene_3d::material_colors(&self.material)
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-
-    fn color_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<Color<u8>>> {
-        shrimply_scene_3d::material_colors_mut(&mut self.material)
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-}
-
-impl Shape3dModifier {
-    fn numbers(&self) -> Vec<&TimelineValue<f32>> {
-        vec![
-            &self.corner_radius,
-            &self.edge_roundness,
-            &self.smoothness,
-            &self.star_points,
-            &self.star_inner_radius_percent,
-            &self.arrow_shaft_width_percent,
-            &self.arrow_head_length_percent,
-            &self.cross_arm_thickness_percent,
-            &self.disk_inner_radius_percent,
-            &self.disk_completion_degrees,
-            &self.torus_inner_radius_percent,
-        ]
-        .into_iter()
-        .chain(shrimply_scene_3d::material_numbers(&self.material))
-        .collect()
-    }
-
-    fn numbers_mut(&mut self) -> Vec<&mut TimelineValue<f32>> {
-        vec![
-            &mut self.corner_radius,
-            &mut self.edge_roundness,
-            &mut self.smoothness,
-            &mut self.star_points,
-            &mut self.star_inner_radius_percent,
-            &mut self.arrow_shaft_width_percent,
-            &mut self.arrow_head_length_percent,
-            &mut self.cross_arm_thickness_percent,
-            &mut self.disk_inner_radius_percent,
-            &mut self.disk_completion_degrees,
-            &mut self.torus_inner_radius_percent,
-        ]
-        .into_iter()
-        .chain(shrimply_scene_3d::material_numbers_mut(&mut self.material))
-        .collect()
-    }
-
-    fn number3s(&self) -> Vec<&TimelineValue<Vec3>> {
-        vec![
-            &self.size,
-            &self.transform.position,
-            &self.transform.anchor,
-            &self.transform.rotation_degrees,
-            &self.transform.scale,
-        ]
-    }
-
-    fn number3s_mut(&mut self) -> Vec<&mut TimelineValue<Vec3>> {
-        vec![
-            &mut self.size,
-            &mut self.transform.position,
-            &mut self.transform.anchor,
-            &mut self.transform.rotation_degrees,
-            &mut self.transform.scale,
-        ]
-    }
-}
+shrimply_property_model::impl_modifier_model!(
+    Shape3dModifier,
+    "3D Shape",
+    keywords: ["primitive", "geometry", "mesh"],
+    fields: [
+        size, corner_radius, edge_roundness, smoothness, star_points,
+        star_inner_radius_percent, arrow_shaft_width_percent, arrow_head_length_percent,
+        cross_arm_thickness_percent, disk_inner_radius_percent, disk_completion_degrees,
+        torus_inner_radius_percent, transform, material
+    ],
+);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Geometry {

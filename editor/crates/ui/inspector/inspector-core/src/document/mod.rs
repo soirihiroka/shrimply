@@ -145,7 +145,7 @@ impl crate::InspectorController {
         }
     }
 
-    pub fn document_snapshot(&self, server_url: &str) -> crate::InspectorSnapshot {
+    pub(crate) fn document_snapshot(&self, server_url: &str) -> crate::model::DocumentSnapshot {
         #[cfg(not(target_arch = "wasm32"))]
         self.retain_analysis_transitions();
         let camera_models = crate::camera_source::cached_tracking_models(server_url);
@@ -232,11 +232,6 @@ impl crate::InspectorController {
             );
         }
         snapshot
-    }
-
-    /// Configure before the first document request when the host accepts raw artwork.
-    pub fn use_in_memory_artwork(&self) {
-        self.media_metadata.borrow_mut().in_memory = true;
     }
 
     pub fn poll_metadata(&self) -> bool {

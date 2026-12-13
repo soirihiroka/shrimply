@@ -1,101 +1,34 @@
 use super::{ACHROMATIC_EPSILON, Gamut, conversion, gamut::GAMUT_STEPS, map_oklab, validate_rgba};
 use crate::{Color, Oklab};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MixSpace {
-    #[default]
-    Oklab,
-    Oklch,
-    LinearRgb,
-    Srgb,
-}
-impl MixSpace {
-    pub const ALL: [Self; 4] = [Self::Oklab, Self::Oklch, Self::LinearRgb, Self::Srgb];
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Oklab => "oklab",
-            Self::Oklch => "oklch",
-            Self::LinearRgb => "linear-rgb",
-            Self::Srgb => "srgb",
-        }
-    }
-}
-impl std::str::FromStr for MixSpace {
-    type Err = String;
-    fn from_str(name: &str) -> Result<Self, String> {
-        Self::ALL
-            .into_iter()
-            .find(|value| value.name() == name)
-            .ok_or_else(|| {
-                format!(
-                    "unknown color space '{name}'; choose {}",
-                    Self::ALL.map(Self::name).join(", ")
-                )
-            })
-    }
-}
+named_enum!(
+    MixSpace, 4, "color space",
+    #[default] Oklab => "oklab",
+    Oklch => "oklch",
+    LinearRgb => "linear-rgb",
+    Srgb => "srgb",
+);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HueInterpolation {
-    #[default]
-    Shorter,
-    Longer,
-    Increasing,
-    Decreasing,
-}
+named_enum!(
+    HueInterpolation, 4, "hue interpolation",
+    #[default] Shorter => "shorter",
+    Longer => "longer",
+    Increasing => "increasing",
+    Decreasing => "decreasing",
+);
+
 impl HueInterpolation {
-    pub const ALL: [Self; 4] = [
-        Self::Shorter,
-        Self::Longer,
-        Self::Increasing,
-        Self::Decreasing,
-    ];
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Shorter => "shorter",
-            Self::Longer => "longer",
-            Self::Increasing => "increasing",
-            Self::Decreasing => "decreasing",
-        }
-    }
     fn delta(self, start: f32, end: f32) -> f32 {
         let delta = end - start;
         match self {
-            Self::Shorter => {
-                if delta > 180.0 {
-                    delta - 360.0
-                } else if delta < -180.0 {
-                    delta + 360.0
-                } else {
-                    delta
-                }
-            }
-            Self::Longer => {
-                if delta > 0.0 && delta < 180.0 {
-                    delta - 360.0
-                } else if delta > -180.0 && delta <= 0.0 {
-                    delta + 360.0
-                } else {
-                    delta
-                }
-            }
+            Self::Shorter if delta > 180.0 => delta - 360.0,
+            Self::Shorter if delta < -180.0 => delta + 360.0,
+            Self::Longer if delta > 0.0 && delta < 180.0 => delta - 360.0,
+            Self::Longer if delta > -180.0 && delta <= 0.0 => delta + 360.0,
             Self::Increasing => delta.rem_euclid(360.0),
             Self::Decreasing => -(-delta).rem_euclid(360.0),
+            _ => delta,
         }
-    }
-}
-impl std::str::FromStr for HueInterpolation {
-    type Err = String;
-    fn from_str(name: &str) -> Result<Self, String> {
-        Self::ALL
-            .into_iter()
-            .find(|value| value.name() == name)
-            .ok_or_else(|| {
-                format!(
-                    "unknown hue interpolation '{name}'; choose {}",
-                    Self::ALL.map(Self::name).join(", ")
-                )
-            })
     }
 }
 
@@ -109,10 +42,7 @@ pub struct MixOptions {
 fn coordinates(color: [f32; 4], space: MixSpace) -> [f32; 3] {
     match space {
         MixSpace::Srgb => [color[0], color[1], color[2]],
-        MixSpace::LinearRgb => {
-            let color = Color::<f32>::from(color).to_linear();
-            [color.r, color.g, color.b]
-        }
+        MixSpace::LinearRgb => Color::<f32>::from(color).to_linear().to_rgb_array(),
         MixSpace::Oklab => {
             let lab = conversion::rgba_to_oklab(color);
             [lab.l, lab.a, lab.b]
@@ -138,8 +68,7 @@ fn interpolate(
             / output_alpha) as f32
     });
     if options.space == MixSpace::Oklch {
-        let mut start = left[2];
-        let mut end = right[2];
+        let (mut start, mut end) = (left[2], right[2]);
         if left[1] <= ACHROMATIC_EPSILON || alpha[0] == 0.0 {
             start = end;
         }
@@ -150,6 +79,7 @@ fn interpolate(
         channels[2] = (f64::from(start) + f64::from(options.hue.delta(start, end)) * amount)
             .rem_euclid(360.0) as f32;
     }
+    let out_alpha = output_alpha as f32;
     match options.space {
         MixSpace::Oklab => map_oklab(
             Oklab {
@@ -157,22 +87,16 @@ fn interpolate(
                 a: channels[1],
                 b: channels[2],
             },
-            output_alpha as f32,
+            out_alpha,
             options.gamut,
         ),
-        MixSpace::Oklch => map_oklab(
-            conversion::oklch_to_oklab(channels),
-            output_alpha as f32,
-            options.gamut,
+        MixSpace::Oklch => map_oklab(conversion::oklch_to_oklab(channels), out_alpha, options.gamut),
+        MixSpace::Srgb => Ok([channels[0], channels[1], channels[2], out_alpha]),
+        MixSpace::LinearRgb => Ok(
+            Color::<f32>::from([channels[0], channels[1], channels[2], out_alpha])
+                .linear_to_srgb::<true>()
+                .to_array(),
         ),
-        MixSpace::Srgb => Ok([channels[0], channels[1], channels[2], output_alpha as f32]),
-        MixSpace::LinearRgb => {
-            Ok(
-                Color::<f32>::from([channels[0], channels[1], channels[2], output_alpha as f32])
-                    .linear_to_srgb::<true>()
-                    .to_array(),
-            )
-        }
     }
 }
 
@@ -208,6 +132,7 @@ pub struct Ramp {
     coordinates: Vec<[f32; 3]>,
     options: MixOptions,
 }
+
 impl Ramp {
     pub const MAX_SAMPLE_WORK: usize = GAMUT_STEPS + 2;
 
@@ -236,11 +161,13 @@ impl Ramp {
             options,
         })
     }
+
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.colors.capacity() * std::mem::size_of::<[f32; 4]>()
             + self.coordinates.capacity() * std::mem::size_of::<[f32; 3]>()
     }
+
     pub fn sample(&self, position: f64) -> Result<[f32; 4], String> {
         if !position.is_finite() {
             return Err("color ramp position must be finite".into());

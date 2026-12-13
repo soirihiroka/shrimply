@@ -12,11 +12,8 @@ use shrimply_render_core::{
     effects::{CornerPin, PixelEffect},
 };
 use shrimply_visual_modifiers::{
-    RasterModifierEffect as E,
-    corner_pin::CornerPinModifier,
-    erode_dilate::ErodeDilateOperation,
-    gaussian_blur::GaussianBlurChannels,
-    kuwahara::KuwaharaVersion,
+    RasterModifierEffect as E, corner_pin::CornerPinModifier, erode_dilate::ErodeDilateOperation,
+    gaussian_blur::GaussianBlurChannels, kuwahara::KuwaharaVersion,
 };
 
 pub(crate) struct Eval<'a, 'b> {
@@ -111,9 +108,11 @@ pub fn pixel_effect(
             segments: e.u(&m.segments, 2.0, 64.0),
             rotation: e.s(&m.rotation_degrees).to_radians(),
         }),
-        E::ChannelMixer(m) => {
-            PixelEffect::ChannelMixer(crate::color_effects::channel_mixer(m, e.evaluation, e.expressions))
-        }
+        E::ChannelMixer(m) => PixelEffect::ChannelMixer(crate::color_effects::channel_mixer(
+            m,
+            e.evaluation,
+            e.expressions,
+        )),
         E::ColorizeDuotone(m) => {
             let (shadow, highlight) =
                 crate::color_effects::colorize_duotone(m, e.evaluation, e.expressions);
@@ -168,7 +167,9 @@ pub fn pixel_effect(
             curvature: e.sc(&m.curvature, 0.0, 2.0),
             mask: e.sc(&m.mask_strength, 0.0, 1.0),
         }),
-        E::Invert(m) => PixelEffect::Invert(crate::color_effects::invert(m, e.evaluation, e.expressions)),
+        E::Invert(m) => {
+            PixelEffect::Invert(crate::color_effects::invert(m, e.evaluation, e.expressions))
+        }
         E::ColorCorrection(m) => PixelEffect::ColorCorrection(
             crate::color_effects::color_correction(m, e.evaluation, e.expressions),
         ),
@@ -186,9 +187,11 @@ pub fn pixel_effect(
                 blur_alpha,
             }
         }
-        E::Posterize(m) => {
-            PixelEffect::Posterize(crate::color_effects::posterize(m, e.evaluation, e.expressions))
-        }
+        E::Posterize(m) => PixelEffect::Posterize(crate::color_effects::posterize(
+            m,
+            e.evaluation,
+            e.expressions,
+        )),
         E::Mirror(m) => PixelEffect::Mirror {
             horizontal: u32::from(m.horizontal),
             vertical: u32::from(m.vertical),

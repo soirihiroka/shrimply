@@ -159,7 +159,10 @@ impl OutputState {
         let TransportKind::Playback { position, speed } = transport.kind else {
             return None;
         };
-        let anchor = *transport.clock.lock().expect("audio playback clock poisoned");
+        let anchor = *transport
+            .clock
+            .lock()
+            .expect("audio playback clock poisoned");
         let offset = time_from_sample_frame(anchor.frame - transport.start_frame, sample_rate);
         let elapsed = offset
             .saturating_add(Time::from_duration(
@@ -223,7 +226,9 @@ impl PlaybackWindow {
             return;
         }
         let overlap = start_frame.saturating_sub(self.start_frame) as usize * CHANNELS;
-        let replace = samples.len().min(self.samples.len().saturating_sub(overlap));
+        let replace = samples
+            .len()
+            .min(self.samples.len().saturating_sub(overlap));
         for (i, &sample) in samples[..replace].iter().enumerate() {
             self.samples[overlap + i] = sample;
         }
@@ -287,7 +292,14 @@ fn build_output_stream<T: cpal::SizedSample + Copy>(
                 let ts = info.timestamp();
                 let latency = ts.playback.duration_since(ts.callback);
                 let playback_at = now.checked_add(latency).unwrap_or(now);
-                write_output(data, &output_state, now, playback_at, config.sample_rate, &convert);
+                write_output(
+                    data,
+                    &output_state,
+                    now,
+                    playback_at,
+                    config.sample_rate,
+                    &convert,
+                );
             },
             move |error| handle_output_error(error, &error_state),
             Some(STREAM_INIT_TIMEOUT),
@@ -388,7 +400,12 @@ fn next_frame(
     samples.unwrap_or((0.0, 0.0))
 }
 
-pub(super) fn write_frame<T: Copy>(frame: &mut [T], left: f32, right: f32, convert: impl Fn(f32) -> T) {
+pub(super) fn write_frame<T: Copy>(
+    frame: &mut [T],
+    left: f32,
+    right: f32,
+    convert: impl Fn(f32) -> T,
+) {
     match frame {
         [] => {}
         [mono] => *mono = convert((left + right) * 0.5),

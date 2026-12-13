@@ -15,7 +15,7 @@ pub(crate) struct Form {
     #[cfg(not(target_arch = "wasm32"))]
     discovering: bool,
     servers: Vec<DiscoveredServerInfo>,
-    probe: Option<shrimply_settings_ffi::ComputeProbe>,
+    probe: Option<preferences::settings::ComputeProbe>,
     valid: bool,
 }
 
@@ -39,7 +39,7 @@ impl Form {
         self.valid = false;
         let url = self.fields[0].text().trim();
         if !url.is_empty() {
-            match shrimply_settings_ffi::probe_compute_server(url) {
+            match preferences::settings::probe_compute_server(url) {
                 Ok(receiver) => {
                     self.valid = true;
                     self.probe = Some(receiver);
@@ -88,7 +88,6 @@ impl App {
         let discovery = if spec.discover_project_servers {
             let store = self.preferences.clone();
             self.settings
-                .bridge
                 .apply(&store, SettingsCommand::ProjectServerDiscover)?
                 .project_server_discovery
         } else {
@@ -150,7 +149,7 @@ impl App {
                 value: field(0),
             },
         };
-        match self.settings.bridge.apply(&store, command) {
+        match self.settings.apply(&store, command) {
             Err(err) => form.feedback = err,
             Ok(document) => self.finish_form(document),
         }
@@ -207,7 +206,6 @@ impl App {
             let store = self.preferences.clone();
             let Some(mut snapshot) =
                 self.settings
-                    .bridge
                     .poll_server_form(&store, pending, discovering)
             else {
                 return false;

@@ -127,7 +127,7 @@ impl App {
                         let text = editor.input_text();
                         let selection =
                             [editor.anchor_utf16(), editor.caret_utf16()].map(|offset| {
-                                text[..shrimply_code_editor_ffi::byte_at_utf16(text, offset)]
+                                text[..ebi_editor::byte_at_utf16(text, offset)]
                                     .chars()
                                     .count()
                             });
@@ -413,7 +413,7 @@ impl App {
                         {
                             self.edit_code(|draft| {
                                 draft.editor.command(
-                                    shrimply_code_editor_ffi::Command::SelectAll,
+                                    ebi_editor::Command::SelectAll,
                                     false,
                                     false,
                                 );

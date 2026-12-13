@@ -724,7 +724,7 @@ impl PreviewProvider for PaintHandler {
 }
 
 #[derive(Clone, Copy)]
-struct PaintMapping {
+pub(super) struct PaintMapping {
     stroke: ResolvedTransform2D,
     local_to_canvas: Mat3,
     canvas_to_screen: Mat3,
@@ -850,7 +850,7 @@ struct PaintGesture {
 }
 
 #[derive(Clone, Copy)]
-struct PreviewPaintRenderer<'a> {
+pub(super) struct PreviewPaintRenderer<'a> {
     mapping: PaintMapping,
     stroke_options: &'a ResolvedPaintStrokeOptions,
     fill_options: ResolvedPaintFillOptions,
@@ -1129,7 +1129,9 @@ impl PaintGesture {
         let radii: Vec<_> = self
             .object_erase_path
             .iter()
-            .map(|(_, pressure)| stroke_diameter(self.stroke_options, self.eraser_scale, *pressure) * 0.5)
+            .map(|(_, pressure)| {
+                stroke_diameter(self.stroke_options, self.eraser_scale, *pressure) * 0.5
+            })
             .collect();
         let hits = shrimply_paint_geometry::hit_test_objects_sweep(&geometry, &path, &radii);
         let changed = erase_objects(drawing, revision, &hits.stroke_ids, &hits.fill_ids);

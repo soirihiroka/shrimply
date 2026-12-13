@@ -59,7 +59,12 @@ fn gradient(
         )
     };
     let value = Value::record([
-        ("angle", a.get("angle").cloned().unwrap_or_else(|| Value::num(0.into(), Unit::Angle))),
+        (
+            "angle",
+            a.get("angle")
+                .cloned()
+                .unwrap_or_else(|| Value::num(0.into(), Unit::Angle)),
+        ),
         ("stops", stops),
     ]);
     Paint::from_value(&value).map(|paint| paint.value())
@@ -151,83 +156,22 @@ enum Values {
     WhiteSpace,
     OverflowWrap,
 }
-struct Family {
-    prefix: &'static str,
-    property: &'static str,
-    values: Values,
-}
 // Prefix order matters: axis policies precede the shorthand policy.
-const FAMILIES: &[Family] = &[
-    Family {
-        prefix: "whitespace-",
-        property: "white_space",
-        values: Values::WhiteSpace,
-    },
-    Family {
-        prefix: "wrap-",
-        property: "overflow_wrap",
-        values: Values::OverflowWrap,
-    },
-    Family {
-        prefix: "overflow-x-",
-        property: "overflow_x",
-        values: Values::Overflow,
-    },
-    Family {
-        prefix: "overflow-y-",
-        property: "overflow_y",
-        values: Values::Overflow,
-    },
-    Family {
-        prefix: "overflow-",
-        property: "overflow",
-        values: Values::Overflow,
-    },
-    Family {
-        prefix: "w-",
-        property: "width",
-        values: Values::Length { relative: true },
-    },
-    Family {
-        prefix: "h-",
-        property: "height",
-        values: Values::Length { relative: true },
-    },
-    Family {
-        prefix: "basis-",
-        property: "flex_basis",
-        values: Values::Length { relative: true },
-    },
-    Family {
-        prefix: "p-",
-        property: "padding",
-        values: Values::Length { relative: false },
-    },
-    Family {
-        prefix: "gap-",
-        property: "gap",
-        values: Values::Length { relative: false },
-    },
-    Family {
-        prefix: "rounded-",
-        property: "radius",
-        values: Values::Length { relative: false },
-    },
-    Family {
-        prefix: "bg-",
-        property: "fill",
-        values: Values::Color,
-    },
-    Family {
-        prefix: "text-",
-        property: "fill",
-        values: Values::Color,
-    },
-    Family {
-        prefix: "border-",
-        property: "border_color",
-        values: Values::Border,
-    },
+const FAMILIES: &[(&str, &str, Values)] = &[
+    ("whitespace-", "white_space", Values::WhiteSpace),
+    ("wrap-", "overflow_wrap", Values::OverflowWrap),
+    ("overflow-x-", "overflow_x", Values::Overflow),
+    ("overflow-y-", "overflow_y", Values::Overflow),
+    ("overflow-", "overflow", Values::Overflow),
+    ("w-", "width", Values::Length { relative: true }),
+    ("h-", "height", Values::Length { relative: true }),
+    ("basis-", "flex_basis", Values::Length { relative: true }),
+    ("p-", "padding", Values::Length { relative: false }),
+    ("gap-", "gap", Values::Length { relative: false }),
+    ("rounded-", "radius", Values::Length { relative: false }),
+    ("bg-", "fill", Values::Color),
+    ("text-", "fill", Values::Color),
+    ("border-", "border_color", Values::Border),
 ];
 
 /// Resolved constructor arguments from the same utility lowering used by parsing.
@@ -313,30 +257,39 @@ pub fn describe(element: &str, token: &str) -> Result<Description, String> {
 pub fn completions(element: &str, prefix: &str) -> Vec<Description> {
     let mut tokens: std::collections::BTreeSet<String> =
         PRESETS.iter().map(|(name, _)| (*name).into()).collect();
-    for family in FAMILIES {
-        if !prefix.starts_with(family.prefix) && !family.prefix.starts_with(prefix) {
+    for &(family_prefix, _, kind) in FAMILIES {
+        if !prefix.starts_with(family_prefix) && !family_prefix.starts_with(prefix) {
             continue;
         }
-        let mut values: Vec<String> = match family.values {
+        let mut values: Vec<String> = match kind {
             Values::Length { .. } | Values::Border => [0, 4, 8, 12, 16, 24, 32, 64, 100, 180, 320]
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
             Values::Color => vec![],
-            Values::WhiteSpace => ebi_core::text::WhiteSpace::VALUES.iter().map(|(n, _)| (*n).to_owned()).collect(),
-            Values::OverflowWrap => ebi_core::text::OverflowWrap::VALUES.iter().map(|(n, _)| (*n).to_owned()).collect(),
-            Values::Overflow => Overflow::VALUES.iter().map(|(n, _)| (*n).to_owned()).collect(),
+            Values::WhiteSpace => ebi_core::text::WhiteSpace::VALUES
+                .iter()
+                .map(|(n, _)| (*n).to_owned())
+                .collect(),
+            Values::OverflowWrap => ebi_core::text::OverflowWrap::VALUES
+                .iter()
+                .map(|(n, _)| (*n).to_owned())
+                .collect(),
+            Values::Overflow => Overflow::VALUES
+                .iter()
+                .map(|(n, _)| (*n).to_owned())
+                .collect(),
         };
-        if matches!(family.values, Values::Length { relative: true }) {
+        if matches!(kind, Values::Length { relative: true }) {
             values.extend(["full", "25%", "50%", "75%", "100%"].map(str::to_owned));
         }
-        if matches!(family.values, Values::Color | Values::Border) {
+        if matches!(kind, Values::Color | Values::Border) {
             values.extend(Color::names().map(str::to_owned));
         }
         tokens.extend(
             values
                 .into_iter()
-                .map(|value| format!("{}{value}", family.prefix)),
+                .map(|value| format!("{family_prefix}{value}")),
         );
     }
     tokens.extend(gradient::completions(prefix));
@@ -392,12 +345,14 @@ pub(crate) fn lower(
                 Utility::Border(value) => set("border_width", number(format!("{value}pt"))),
             }
         }
-    } else if let Some((family, value)) = FAMILIES.iter().find_map(|family| {
-        token
-            .strip_prefix(family.prefix)
-            .map(|value| (family, value))
-    }) {
-        match family.values {
+    } else if let Some((property, kind, value)) =
+        FAMILIES.iter().find_map(|&(prefix, property, kind)| {
+            token
+                .strip_prefix(prefix)
+                .map(|value| (property, kind, value))
+        })
+    {
+        match kind {
             Values::Length { relative } => {
                 let literal = if relative && value == "full" {
                     "100%".into()
@@ -408,9 +363,9 @@ pub(crate) fn lower(
                     nonnegative(value, token)?;
                     format!("{value}pt")
                 };
-                set(family.property, number(literal));
+                set(property, number(literal));
             }
-            Values::Color => set(family.property, color(value)?),
+            Values::Color => set(property, color(value)?),
             Values::Border => {
                 if value
                     .as_bytes()
@@ -425,15 +380,15 @@ pub(crate) fn lower(
             }
             Values::WhiteSpace => {
                 ebi_core::text::WhiteSpace::parse(value)?;
-                set(family.property, text(value));
+                set(property, text(value));
             }
             Values::OverflowWrap => {
                 ebi_core::text::OverflowWrap::parse(value)?;
-                set(family.property, text(value));
+                set(property, text(value));
             }
             Values::Overflow => {
                 Overflow::parse(value)?;
-                set(family.property, text(value));
+                set(property, text(value));
             }
         }
     } else {
@@ -475,7 +430,7 @@ fn nonnegative(value: &str, token: &str) -> Result<Fraction, String> {
 fn unknown(token: &str) -> String {
     let families = FAMILIES
         .iter()
-        .map(|family| format!("{}VALUE", family.prefix))
+        .map(|(prefix, _, _)| format!("{prefix}VALUE"))
         .collect::<Vec<_>>()
         .join(", ");
     format!(

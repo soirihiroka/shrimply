@@ -20,14 +20,9 @@ pub(crate) fn player_snapshot(player: &SharedPlayerState) -> player_state::Snaps
 
 pub(crate) const INSPECTOR_EDIT_COMMIT: &str = "inspector-edit";
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct InspectorSnapshot {
+pub(crate) struct DocumentSnapshot {
     pub target: InspectorTarget,
     pub title: String,
-    pub value: Value,
-    pub details: Vec<InspectorDetail>,
-    pub media: Option<crate::info::InspectorMedia>,
-    pub capabilities: InspectorCapabilities,
     pub runtime: InspectorRuntime,
     pub project: Option<crate::project::ProjectPresentation>,
     pub media_bin: crate::InspectorSection,
@@ -141,13 +136,6 @@ pub struct AudioModifierChoice {
 pub struct InspectorExpressionOutput<T = f32> {
     pub value: T,
     pub error: Option<String>,
-}
-
-pub struct TimelineModeChange<'a> {
-    pub keyframes: bool,
-    pub enabled: bool,
-    pub current: Value,
-    pub default_expression: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -516,23 +504,11 @@ impl InspectorController {
             })
     }
 
-    pub fn snapshot(&self) -> InspectorSnapshot {
-        self.snapshot_with_camera_models(None)
-    }
-
-    pub fn snapshot_with_camera_models(
+    pub(crate) fn snapshot_with_camera_models(
         &self,
         camera_models: Option<&Result<Vec<String>, String>>,
-    ) -> InspectorSnapshot {
+    ) -> DocumentSnapshot {
         let target = self.target();
-        self.snapshot_for(target, camera_models)
-    }
-
-    pub fn snapshot_for(
-        &self,
-        target: InspectorTarget,
-        camera_models: Option<&Result<Vec<String>, String>>,
-    ) -> InspectorSnapshot {
         let project = self.project.borrow();
         if !matches!(
             &target,
@@ -582,24 +558,28 @@ impl InspectorController {
             }
             _ => None,
         };
-        let (title, value) = match (&track, &transition, &video) {
-            (Some(track), _, _) => (track.title().to_string(), Value::Null),
-            (_, Some(transition), _) => (transition.title.to_string(), transition.value.clone()),
-            (_, _, Some(video)) => (video.title.to_string(), video.value.clone()),
-            (None, None, None) if matches!(&target, InspectorTarget::Project) => {
-                ("Project".to_string(), Value::Null)
-            }
-            (None, None, None) => target_value(&project, &target).expect(
-                "resolved inspector target must remain available while the project is borrowed",
-            ),
+        let title = match (&track, &transition, &video) {
+            (Some(track), _, _) => track.title().to_string(),
+            (_, Some(transition), _) => transition.title.to_string(),
+            (_, _, Some(video)) => video.title.to_string(),
+            (None, None, None) => match &target {
+                InspectorTarget::Project => "Project".to_string(),
+                InspectorTarget::MediaBin => "Media Bin".to_string(),
+                InspectorTarget::Performance => "Performance".to_string(),
+                InspectorTarget::Item(address) => match project
+                    .item(address)
+                    .expect("resolved inspector target must remain available")
+                {
+                    ItemRef::Comment(_) => "Comment",
+                    ItemRef::Caption(_) => "Caption",
+                    ItemRef::Audio(item) => audio_title(item),
+                    ItemRef::Video(item) => video_title(item),
+                }
+                .to_string(),
+                InspectorTarget::Track(_) | InspectorTarget::Transition { .. } => unreachable!(),
+            },
         };
-        InspectorSnapshot {
-            capabilities: transition
-                .as_ref()
-                .map(|transition| transition.capabilities)
-                .unwrap_or_default(),
-            details: target_details(&project, &target, track.as_ref()),
-            media: crate::info::target_media(&project, &target),
+        DocumentSnapshot {
             runtime,
             project: matches!(&target, InspectorTarget::Project)
                 .then(|| crate::project::presentation(&project)),
@@ -613,7 +593,6 @@ impl InspectorController {
             video,
             target,
             title,
-            value,
         }
     }
 
@@ -688,7 +667,7 @@ impl InspectorController {
         path: &str,
         components: &[(usize, String)],
     ) -> Result<(), String> {
-        self.edit_value(target, EditKind::Live, false, |value| {
+        self.edit_value_if_changed_with_refresh(target, EditKind::Live, false, None, |value| {
             let current = value
                 .pointer_mut(path)
                 .ok_or_else(|| format!("inspector field is no longer available: {path}"))?;
@@ -716,7 +695,7 @@ impl InspectorController {
                     _ => return Err("inspector value is not a vector or color".to_string()),
                 }
             }
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -747,36 +726,15 @@ impl InspectorController {
         )
     }
 
-    pub fn set_timeline_mode_with_commit(
+    pub(crate) fn set_expression_enabled(
         &self,
         target: &InspectorTarget,
         path: &str,
-        change: TimelineModeChange<'_>,
-        commit: InspectorCommit<'_>,
-    ) -> Result<(), String> {
-        self.set_timeline_mode_with_kind(target, path, change, EditKind::Structural, commit)
-    }
-
-    fn set_timeline_mode_with_kind(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        change: TimelineModeChange<'_>,
+        enabled: bool,
+        default_expression: &str,
         kind: EditKind,
         commit: InspectorCommit<'_>,
     ) -> Result<(), String> {
-        let local_time = if change.keyframes && change.enabled {
-            let InspectorTarget::Item(address) = target else {
-                return Err("keyframes require an item inspector target".to_string());
-            };
-            let project = self.project.borrow();
-            let position = crate::model::player_snapshot(&self.player_state).position;
-            project
-                .keyframe_time(address, position)
-                .ok_or_else(|| "the current item time is not available".to_string())?
-        } else {
-            Time::ZERO
-        };
         self.edit_value_if_changed_with_refresh_and_commit(
             target,
             kind,
@@ -784,68 +742,38 @@ impl InspectorController {
             crate::refresh::audio_path_change(target, path, kind),
             commit,
             |root| {
-                let timeline = root.pointer_mut(path).ok_or_else(|| {
-                    format!("inspector timeline value is no longer available: {path}")
-                })?;
-                if change.keyframes {
-                    return crate::keyframe_model::set_json_keyframes_enabled(
-                        timeline,
-                        local_time,
-                        change.current,
-                        change.enabled,
-                    );
-                }
-                let timeline = timeline.as_object_mut().ok_or_else(|| {
-                    format!("inspector timeline value is no longer available: {path}")
-                })?;
+                let timeline = root
+                    .pointer_mut(path)
+                    .and_then(Value::as_object_mut)
+                    .ok_or_else(|| {
+                        format!("inspector timeline value is no longer available: {path}")
+                    })?;
                 match timeline.get_mut("expression") {
                     Some(Value::Object(expression)) => {
-                        let current = expression
-                            .get("enabled")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        if current == change.enabled {
+                        if expression.get("enabled").and_then(Value::as_bool) == Some(enabled) {
                             return Ok(false);
                         }
-                        expression.insert("enabled".to_string(), Value::Bool(change.enabled));
+                        expression.insert("enabled".to_string(), Value::Bool(enabled));
                     }
-                    Some(expression @ Value::Null) if change.enabled => {
-                        *expression = serde_json::json!({
-                            "id": uuid::Uuid::new_v4(),
-                            "enabled": true,
-                            "source": change.default_expression,
-                        });
-                    }
-                    Some(Value::Null) => return Ok(false),
-                    Some(_) => return Err("inspector timeline expression is invalid".to_string()),
-                    None if change.enabled => {
+                    Some(Value::Null) | None if enabled => {
                         timeline.insert(
                             "expression".to_string(),
                             serde_json::json!({
                                 "id": uuid::Uuid::new_v4(),
                                 "enabled": true,
-                                "source": change.default_expression,
+                                "source": default_expression,
                             }),
                         );
                     }
-                    None => return Ok(false),
+                    Some(Value::Null) | None => return Ok(false),
+                    Some(_) => return Err("inspector timeline expression is invalid".to_string()),
                 }
                 Ok(true)
             },
         )
     }
 
-    pub fn set_expression_source_with_commit(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        source: &str,
-        commit: InspectorCommit<'_>,
-    ) -> Result<(), String> {
-        self.set_expression_source_with_kind(target, path, source, EditKind::Live, commit)
-    }
-
-    fn set_expression_source_with_kind(
+    pub(crate) fn set_expression_source(
         &self,
         target: &InspectorTarget,
         path: &str,
@@ -883,17 +811,7 @@ impl InspectorController {
         replacement: Value,
         commit: InspectorCommit<'_>,
     ) -> Result<(), String> {
-        self.set_timeline_base_with_kind(target, path, replacement, EditKind::Live, commit)
-    }
-
-    fn set_timeline_base_with_kind(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        replacement: Value,
-        kind: EditKind,
-        commit: InspectorCommit<'_>,
-    ) -> Result<(), String> {
+        let kind = EditKind::Live;
         let local_time = {
             let project = self.project.borrow();
             let value = target_value(&project, target)
@@ -1018,29 +936,6 @@ impl InspectorController {
         Ok(())
     }
 
-    fn edit_value(
-        &self,
-        target: &InspectorTarget,
-        kind: EditKind,
-        affects_duration: bool,
-        edit: impl FnOnce(&mut Value) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.edit_value_if_changed(target, kind, affects_duration, |value| {
-            edit(value)?;
-            Ok(true)
-        })
-    }
-
-    pub(crate) fn edit_value_if_changed(
-        &self,
-        target: &InspectorTarget,
-        kind: EditKind,
-        affects_duration: bool,
-        edit: impl FnOnce(&mut Value) -> Result<bool, String>,
-    ) -> Result<(), String> {
-        self.edit_value_if_changed_with_refresh(target, kind, affects_duration, None, edit)
-    }
-
     pub(crate) fn edit_value_if_changed_with_refresh(
         &self,
         target: &InspectorTarget,
@@ -1117,15 +1012,7 @@ impl InspectorController {
         if !edit(&mut project)? {
             return Ok(());
         }
-        match commit {
-            InspectorCommit::Deferred => {}
-            InspectorCommit::Coalesced(name) => {
-                shrimply_project_document::project::commit_coalesced_edit(&project, name);
-            }
-            InspectorCommit::Immediate(name) => {
-                shrimply_project_document::project::commit_edit(&project, name);
-            }
-        }
+        commit_project(&project, commit);
         let duration = affects_duration.then(|| project.duration());
         let mut change = refresh.unwrap_or_else(|| match kind {
             EditKind::AudioModifierLive => player_state::ProjectChange {
@@ -1176,7 +1063,7 @@ pub(crate) fn default_commit(kind: EditKind) -> InspectorCommit<'static> {
     }
 }
 
-fn target_details(
+pub(crate) fn target_details(
     project: &Project,
     target: &InspectorTarget,
     track: Option<&crate::track::TrackPresentation>,
@@ -1228,78 +1115,41 @@ fn target_details(
                     item.uses_file_asset().then_some(item.file.path()),
                 ),
             };
-            let mut details = vec![
-                InspectorDetail {
-                    label: "Type",
-                    value: kind.to_string(),
-                },
-                InspectorDetail {
-                    label: "Item ID",
-                    value: address.item_id().to_string(),
-                },
-                InspectorDetail {
-                    label: "Track ID",
-                    value: address.track_id().to_string(),
-                },
-            ];
+            let fmt = shrimply_project_document::time_format::playback_time;
+            let mut details = Vec::new();
+            let mut push = |label, value| details.push(InspectorDetail { label, value });
+            push("Type", kind.to_string());
+            push("Item ID", address.item_id().to_string());
+            push("Track ID", address.track_id().to_string());
             if !address.sequence_path().is_empty() {
-                details.push(InspectorDetail {
-                    label: "Sequence Path",
-                    value: address
+                push(
+                    "Sequence Path",
+                    address
                         .sequence_path()
                         .iter()
                         .map(uuid::Uuid::to_string)
                         .collect::<Vec<_>>()
                         .join(" / "),
-                });
+                );
             }
             if let Some((timeline_start, timeline_end)) = project.projected_item_times(address) {
-                details.push(InspectorDetail {
-                    label: "Timeline Start",
-                    value: shrimply_project_document::time_format::playback_time(timeline_start),
-                });
-                details.push(InspectorDetail {
-                    label: "Timeline End",
-                    value: shrimply_project_document::time_format::playback_time(timeline_end),
-                });
+                push("Timeline Start", fmt(timeline_start));
+                push("Timeline End", fmt(timeline_end));
             }
-            details.push(InspectorDetail {
-                label: "Local Start",
-                value: shrimply_project_document::time_format::playback_time(start),
-            });
-            details.push(InspectorDetail {
-                label: "Local End",
-                value: shrimply_project_document::time_format::playback_time(end),
-            });
+            push("Local Start", fmt(start));
+            push("Local End", fmt(end));
             if let Some(natural_duration) = natural_duration {
-                details.push(InspectorDetail {
-                    label: "Natural Duration",
-                    value: shrimply_project_document::time_format::playback_time(natural_duration),
-                });
+                push("Natural Duration", fmt(natural_duration));
             }
-            details.push(InspectorDetail {
-                label: "Timeline Duration",
-                value: shrimply_project_document::time_format::playback_time(
-                    end.saturating_sub(start),
-                ),
-            });
+            push("Timeline Duration", fmt(end.saturating_sub(start)));
             if let Some(source_offset) = source_offset {
-                details.push(InspectorDetail {
-                    label: "Source Offset",
-                    value: shrimply_project_document::time_format::playback_time(source_offset),
-                });
+                push("Source Offset", fmt(source_offset));
             }
             if let Some((width, height)) = dimensions {
-                details.push(InspectorDetail {
-                    label: "Dimensions",
-                    value: format!("{width} × {height}"),
-                });
+                push("Dimensions", format!("{width} × {height}"));
             }
             if let Some(file) = file.filter(|file| !file.as_os_str().is_empty()) {
-                details.push(InspectorDetail {
-                    label: "File Location",
-                    value: file.to_string_lossy().into_owned(),
-                });
+                push("File Location", file.to_string_lossy().into_owned());
             }
             details
         }
@@ -1405,45 +1255,36 @@ pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Optio
             Some((title.to_string(), address.read(project).ok()?))
         }
         InspectorTarget::Transition { item, side } => {
+            fn transition_entry<T: Serialize, C: Serialize>(
+                side: TransitionSide,
+                intro: Option<&T>,
+                outro: Option<&T>,
+                to_next: Option<&C>,
+            ) -> Option<(&'static str, Value)> {
+                if side == TransitionSide::Outro
+                    && let Some(t) = to_next
+                {
+                    return Some(("Transition", serialize(t)));
+                }
+                match side {
+                    TransitionSide::Intro => Some(("Intro", serialize(intro?))),
+                    TransitionSide::Outro => Some(("Outro", serialize(outro?))),
+                }
+            }
             let (title, value) = match project.item(item)? {
-                ItemRef::Video(item) => {
-                    if *side == TransitionSide::Outro
-                        && let Some(transition) = item.transitions.to_next.as_ref()
-                    {
-                        ("Transition", serialize(transition))
-                    } else {
-                        (
-                            match side {
-                                TransitionSide::Intro => "Intro",
-                                TransitionSide::Outro => "Outro",
-                            },
-                            serialize(match side {
-                                TransitionSide::Intro => item.transitions.intro.as_ref()?,
-                                TransitionSide::Outro => item.transitions.outro.as_ref()?,
-                            }),
-                        )
-                    }
-                }
-                ItemRef::Audio(item) => {
-                    if *side == TransitionSide::Outro
-                        && let Some(transition) = item.transitions.to_next.as_ref()
-                    {
-                        ("Transition", serialize(transition))
-                    } else {
-                        (
-                            match side {
-                                TransitionSide::Intro => "Intro",
-                                TransitionSide::Outro => "Outro",
-                            },
-                            serialize(match side {
-                                TransitionSide::Intro => item.transitions.intro.as_ref()?,
-                                TransitionSide::Outro => item.transitions.outro.as_ref()?,
-                            }),
-                        )
-                    }
-                }
-                ItemRef::Comment(_) => return None,
-                ItemRef::Caption(_) => return None,
+                ItemRef::Video(item) => transition_entry(
+                    *side,
+                    item.transitions.intro.as_ref(),
+                    item.transitions.outro.as_ref(),
+                    item.transitions.to_next.as_ref(),
+                )?,
+                ItemRef::Audio(item) => transition_entry(
+                    *side,
+                    item.transitions.intro.as_ref(),
+                    item.transitions.outro.as_ref(),
+                    item.transitions.to_next.as_deref(),
+                )?,
+                ItemRef::Comment(_) | ItemRef::Caption(_) => return None,
             };
             Some((title.to_string(), value))
         }
@@ -1505,6 +1346,18 @@ pub(crate) fn replace_target(
         InspectorTarget::Track(address) => address.replace(project, value)?,
     }
     Ok(())
+}
+
+pub(crate) fn commit_project(project: &Project, commit: InspectorCommit<'_>) {
+    match commit {
+        InspectorCommit::Deferred => {}
+        InspectorCommit::Coalesced(name) => {
+            shrimply_project_document::project::commit_coalesced_edit(project, name);
+        }
+        InspectorCommit::Immediate(name) => {
+            shrimply_project_document::project::commit_edit(project, name);
+        }
+    }
 }
 
 fn serialize(value: &impl Serialize) -> Value {

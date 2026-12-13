@@ -22,6 +22,32 @@ impl Upload {
         values: &[T],
         usage: BufferUsages,
     ) -> Result<Buffer, String> {
+        let empty = [T::zeroed()];
+        let values = if values.is_empty() { &empty } else { values };
+        self.write_bytes(device, queue, label, bytemuck::cast_slice(values), usage)
+    }
+
+    pub(super) fn write_raw<T: Copy + Default>(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        label: &str,
+        values: &[T],
+        usage: BufferUsages,
+    ) -> Result<Buffer, String> {
+        let empty = [T::default()];
+        let values = if values.is_empty() { &empty } else { values };
+        self.write_bytes(device, queue, label, crate::gpu::slice_bytes(values), usage)
+    }
+
+    fn write_bytes(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        label: &str,
+        bytes: &[u8],
+        usage: BufferUsages,
+    ) -> Result<Buffer, String> {
         let limits = device.limits();
         let limit = if usage.contains(BufferUsages::STORAGE) {
             limits
@@ -31,9 +57,6 @@ impl Upload {
             limits.max_buffer_size
         };
         let limit = limit / wgpu::COPY_BUFFER_ALIGNMENT * wgpu::COPY_BUFFER_ALIGNMENT;
-        let empty = [T::zeroed()];
-        let values = if values.is_empty() { &empty } else { values };
-        let bytes = bytemuck::cast_slice(values);
         let size = bytes.len() as u64;
         if size > limit {
             return Err(format!(

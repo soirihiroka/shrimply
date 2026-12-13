@@ -22,8 +22,7 @@ macro_rules! affine2 {
                 translation: $vector::ZERO,
             };
 
-            pub const fn from_cols_array(values: &[$scalar; 6]) -> Self {
-                let [a, b, c, d, x, y] = *values;
+            pub const fn from_cols_array(&[a, b, c, d, x, y]: &[$scalar; 6]) -> Self {
                 Self {
                     matrix2: $matrix::from_cols_array(&[a, b, c, d]),
                     translation: $vector::new(x, y),
@@ -90,23 +89,13 @@ macro_rules! affine2 {
             }
         }
 
-        impl Default for $name {
-            fn default() -> Self {
-                Self::IDENTITY
-            }
-        }
-
-        impl From<[$scalar; 6]> for $name {
-            fn from(values: [$scalar; 6]) -> Self {
-                Self::from_cols_array(&values)
-            }
-        }
-
-        impl From<$name> for [$scalar; 6] {
-            fn from(transform: $name) -> Self {
-                transform.to_cols_array()
-            }
-        }
+        impl_identity_array!(
+            $name,
+            $scalar,
+            6,
+            |values| Self::from_cols_array(&values),
+            to_cols_array
+        );
 
         impl Mul for $name {
             type Output = Self;

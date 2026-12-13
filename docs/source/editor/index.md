@@ -26,9 +26,6 @@ to change its settings in the **inspector**.
 
 ## Media and supported formats
 
-On macOS, see [Files pane controls](macos.md#files-pane) for searching and adding
-files in the media bin.
-
 Move the playhead to the desired start time, select the destination track, and
 click <img class="action-icon" src="../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/value-increase-symbolic.svg" alt="Add"> **Add**
 in that track's controls to choose
@@ -69,8 +66,7 @@ accepted). Saving the script, an imported module, or a data file refreshes the
 clip. Extend the clip if the animation gets longer. Values exposed with
 [`reflect(...)`](../ebi/variables.md#reflected-inputs) appear in the inspector.
 
-In GTK, pause playback, select the Ebi clip, and click a rendered element to
-inspect its source location. In the CLI, use `shrimply ebi get --help` and
+In the CLI, use `shrimply ebi get --help` and
 `shrimply ebi set --help` to inspect or change reflected parameters.
 
 ### Create and record media

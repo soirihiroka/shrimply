@@ -138,7 +138,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                 if self.expanded { trigger } else { slot },
                 |painter, _, color| {
                     if style.trigger_padding.is_some() && !self.expanded {
-                        painter.rect_bordered(trigger, style.row_radius, style.surface, style.border);
+                        painter.rect_bordered(
+                            trigger,
+                            style.row_radius,
+                            style.surface,
+                            style.border,
+                        );
                     }
                     if !self.expanded {
                         caption.paint_row(painter, label, color);

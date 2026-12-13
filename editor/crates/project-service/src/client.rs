@@ -4,7 +4,7 @@ use std::{
     fmt,
     fs::File,
     future::Future,
-    io::{self, SeekFrom},
+    io::{self, SeekFrom, Write as _},
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{
@@ -42,7 +42,10 @@ use tonic::{
 };
 use uuid::Uuid;
 
-use crate::{MediaCache, MediaReader, ProjectVersion, SyncRequest, SyncResponse};
+use crate::{
+    MediaCache, MediaReader, ProjectVersion, SyncRequest, SyncResponse, remove_if_exists, text,
+    write_atomic,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -59,6 +62,9 @@ macro_rules! rpc {
     (unit $self:expr, $method:ident, $msg:expr) => {
         call($self.rpc(false).$method($self.request($msg)?)).map(|_| ())
     };
+    (opt $self:expr, $bulk:expr, $method:ident, $msg:expr) => {
+        not_found_none(call_raw($self.rpc($bulk).$method($self.request($msg)?)))
+    };
 }
 
 #[derive(Debug)]
@@ -74,20 +80,16 @@ pub enum RequestError {
 }
 
 impl fmt::Display for RequestError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Transport(error) => error.fmt(formatter),
-            Self::Rpc(error) => error.fmt(formatter),
-            Self::Media(error) => error.fmt(formatter),
-            Self::InvalidProject(error) => formatter.write_str(error),
-            Self::Rejected {
-                message,
-                revision: None,
-            } => formatter.write_str(message),
-            Self::Rejected {
-                message,
-                revision: Some(revision),
-            } => write!(formatter, "{message}; shared revision is {revision}"),
+            Self::Transport(e) => e.fmt(f),
+            Self::Rpc(e) => e.fmt(f),
+            Self::Media(e) => e.fmt(f),
+            Self::InvalidProject(e) => f.write_str(e),
+            Self::Rejected { message, revision: None } => f.write_str(message),
+            Self::Rejected { message, revision: Some(r) } => {
+                write!(f, "{message}; shared revision is {r}")
+            }
         }
     }
 }
@@ -114,8 +116,8 @@ impl From<Status> for RequestError {
                 revision: status
                     .metadata()
                     .get(REVISION_METADATA)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse().ok()),
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse().ok()),
             },
             _ => Self::Rpc(Box::new(status)),
         }
@@ -146,7 +148,6 @@ impl ProjectClient {
     }
 
     pub fn sign_in(address: &str, username: &str, password: &str) -> Result<String, String> {
-        use std::io::Write as _;
         if username.trim().is_empty() || username.contains(':') || password.is_empty() {
             return Err("Enter a username without a colon and a password".into());
         }
@@ -156,21 +157,21 @@ impl ProjectClient {
             (_, Ok(version)) => (client, version),
             (Some(base), Err(RequestError::Transport(error)))
                 if error.is_connect()
-                    && std::iter::successors(error.source(), |&cause| cause.source()).any(
-                        |cause| {
-                            cause.downcast_ref::<io::Error>().is_some_and(|error| {
-                                matches!(
-                                    error.kind(),
-                                    io::ErrorKind::ConnectionRefused
-                                        | io::ErrorKind::HostUnreachable
-                                        | io::ErrorKind::NetworkUnreachable
-                                )
-                            })
-                        },
-                    ) =>
+                    && std::iter::successors(error.source(), |&c| c.source()).any(|c| {
+                        c.downcast_ref::<io::Error>().is_some_and(|e| {
+                            matches!(
+                                e.kind(),
+                                io::ErrorKind::ConnectionRefused
+                                    | io::ErrorKind::HostUnreachable
+                                    | io::ErrorKind::NetworkUnreachable
+                            )
+                        })
+                    }) =>
             {
                 let http = Self::from_url(base)?;
-                let version = http.version().map_err(|error| format!("Could not reach the project server on HTTP port {DEFAULT_HTTP_PORT}: {error}"))?;
+                let version = http.version().map_err(|e| {
+                    format!("Could not reach the project server on HTTP port {DEFAULT_HTTP_PORT}: {e}")
+                })?;
                 (http, version)
             }
             (None, Err(error)) => return Err(error.to_string()),
@@ -188,38 +189,34 @@ impl ProjectClient {
         }
         let request = authorized(
             rpc::Empty {},
-            format!(
-                "Basic {}",
-                STANDARD.encode(format!("{username}:{password}"))
-            ),
+            format!("Basic {}", STANDARD.encode(format!("{username}:{password}"))),
         )
-        .map_err(str_err)?;
+        .map_err(text)?;
         let mut login = rpc::project_sign_in_client::ProjectSignInClient::with_origin(
             client.control.clone(),
             client.origin.clone(),
         );
-        let token = call(login.sign_in(request)).map_err(str_err)?.token;
+        let token = call(login.sign_in(request)).map_err(text)?.token;
         if token.is_empty()
             || token.chars().any(char::is_whitespace)
             || header::HeaderValue::from_str(&token).is_err()
         {
             return Err("The project server returned an invalid session".into());
         }
-        let path = client.session_path;
-        let directory = path.parent().expect("project server session directory");
-        std::fs::create_dir_all(directory).map_err(str_err)?;
-        let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(str_err)?;
-        staged.write_all(token.as_bytes()).map_err(str_err)?;
-        staged.persist(path).map_err(|e| e.error.to_string())?;
+        std::fs::create_dir_all(
+            client
+                .session_path
+                .parent()
+                .expect("project server session directory"),
+        )
+        .map_err(text)?;
+        write_atomic(&client.session_path, false, |f| f.write_all(token.as_bytes()))
+            .map_err(text)?;
         Ok(client.base.as_str().trim_end_matches('/').to_owned())
     }
 
     pub(crate) fn forget(base: &str) -> Result<(), String> {
-        match std::fs::remove_file(Self::new(base)?.session_path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.to_string()),
-        }
+        remove_if_exists(&Self::new(base)?.session_path).map_err(text)
     }
 
     pub fn new(base: &str) -> Result<Self, String> {
@@ -242,12 +239,12 @@ impl ProjectClient {
             let url = shrimply_preferences_core::normalize_project_server_url(address)?;
             return Ok((Self::parse_base(&url)?, None));
         }
-        let ip = address
+        let host = match address
             .strip_prefix('[')
-            .and_then(|address| address.strip_suffix(']'))
+            .and_then(|a| a.strip_suffix(']'))
             .unwrap_or(address)
-            .parse::<IpAddr>();
-        let host = match ip {
+            .parse::<IpAddr>()
+        {
             Ok(IpAddr::V6(ip)) => format!("[{ip}]"),
             Ok(IpAddr::V4(ip)) => ip.to_string(),
             Err(_) if address.contains([':', '/', '\\', '@', '?', '#', '[', ']']) => {
@@ -257,14 +254,12 @@ impl ProjectClient {
         };
         Ok((
             Self::parse_base(&format!("https://{host}"))?,
-            Some(Self::parse_base(&format!(
-                "http://{host}:{DEFAULT_HTTP_PORT}"
-            ))?),
+            Some(Self::parse_base(&format!("http://{host}:{DEFAULT_HTTP_PORT}"))?),
         ))
     }
 
     fn parse_base(base: &str) -> Result<Url, String> {
-        let base = Url::parse(base).map_err(str_err)?;
+        let base = Url::parse(base).map_err(text)?;
         if !matches!(base.scheme(), "http" | "https")
             || base.host().is_none()
             || !base.username().is_empty()
@@ -282,14 +277,12 @@ impl ProjectClient {
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(str_err)?;
+            .map_err(text)?;
         let trimmed = base.as_str().trim_end_matches('/');
         let session_path = shrimply_path_core::config_directory()
             .join("project-server-sessions")
-            .join(shrimply_resource_pipeline::fingerprint::digest(
-                trimmed.as_bytes(),
-            ));
-        let origin: http::Uri = trimmed.parse().map_err(str_err)?;
+            .join(shrimply_resource_pipeline::fingerprint::digest(trimmed.as_bytes()));
+        let origin: http::Uri = trimmed.parse().map_err(text)?;
         let mut endpoint = Endpoint::from(origin.clone())
             .connect_timeout(REQUEST_TIMEOUT)
             .initial_stream_window_size(STREAM_WINDOW_BYTES)
@@ -300,12 +293,12 @@ impl ProjectClient {
             let verifier = rustls_platform_verifier::Verifier::new(Arc::new(
                 rustls::crypto::aws_lc_rs::default_provider(),
             ))
-            .map_err(str_err)?;
+            .map_err(text)?;
             endpoint = endpoint
                 .tls_config_with_verifier(ClientTlsConfig::new(), Arc::new(verifier))
-                .map_err(str_err)?;
+                .map_err(text)?;
         }
-        let _runtime = shrimply_rpc::client_runtime().map_err(str_err)?.enter();
+        let _runtime = shrimply_rpc::client_runtime().map_err(text)?.enter();
         Ok(Self {
             client,
             origin,
@@ -317,15 +310,15 @@ impl ProjectClient {
     }
 
     fn rpc(&self, bulk: bool) -> RpcClient {
-        let channel = if bulk { &self.bulk } else { &self.control };
-        RpcClient::with_origin(channel.clone(), self.origin.clone())
-            .max_decoding_message_size(MAX_RPC_BYTES)
-            .max_encoding_message_size(MAX_RPC_BYTES)
+        RpcClient::with_origin(
+            if bulk { &self.bulk } else { &self.control }.clone(),
+            self.origin.clone(),
+        )
+        .max_decoding_message_size(MAX_RPC_BYTES)
+        .max_encoding_message_size(MAX_RPC_BYTES)
     }
 
-    fn maintenance(
-        &self,
-    ) -> maintenance::project_maintenance_client::ProjectMaintenanceClient<Channel> {
+    fn maintenance(&self) -> maintenance::project_maintenance_client::ProjectMaintenanceClient<Channel> {
         maintenance::project_maintenance_client::ProjectMaintenanceClient::with_origin(
             self.control.clone(),
             self.origin.clone(),
@@ -364,12 +357,12 @@ impl ProjectClient {
         let projects = reply
             .projects
             .into_iter()
-            .map(|project| {
+            .map(|p| {
                 Ok(ProjectSummary {
-                    id: Uuid::parse_str(&project.project)
-                        .map_err(|error| RequestError::InvalidProject(error.to_string()))?,
-                    name: project.name,
-                    opened_at: project.opened_at,
+                    id: Uuid::parse_str(&p.project)
+                        .map_err(|e| RequestError::InvalidProject(e.to_string()))?,
+                    name: p.name,
+                    opened_at: p.opened_at,
                 })
             })
             .collect::<Result<_, RequestError>>()?;
@@ -393,7 +386,7 @@ impl ProjectClient {
 
     pub fn storage_info(&self) -> Result<Option<rpc::StorageInfoReply>, RequestError> {
         match rpc!(self, storage_info, rpc::Empty {}) {
-            Err(RequestError::Rpc(status)) if status.code() == Code::Unimplemented => Ok(None),
+            Err(RequestError::Rpc(s)) if s.code() == Code::Unimplemented => Ok(None),
             result => result.map(Some),
         }
     }
@@ -403,17 +396,13 @@ impl ProjectClient {
     }
 
     pub fn apply_maintenance(&self, plan: maintenance::Plan) -> Result<(), String> {
-        call(
-            self.maintenance()
-                .apply(self.request(plan.clone()).map_err(str_err)?),
-        )
-        .map_err(str_err)?;
+        call(self.maintenance().apply(self.request(plan.clone()).map_err(text)?)).map_err(text)?;
         let deadline = std::time::Instant::now() + Duration::from_secs(50);
         while std::time::Instant::now() < deadline {
-            if self.version().is_ok_and(|version| {
-                version.protocol == plan.protocol
-                    && version.version.as_deref() == Some(plan.version.as_str())
-                    && version.git_hash.as_deref() == Some(plan.revision.as_str())
+            if self.version().is_ok_and(|v| {
+                v.protocol == plan.protocol
+                    && v.version.as_deref() == Some(plan.version.as_str())
+                    && v.git_hash.as_deref() == Some(plan.revision.as_str())
             }) {
                 return Ok(());
             }
@@ -427,11 +416,16 @@ impl ProjectClient {
     }
 
     pub fn waveform(&self, id: Uuid, key: &str) -> Result<Option<Vec<u8>>, RequestError> {
-        let request = self.request(rpc::WaveformKey {
-            project: id.to_string(),
-            key: key.into(),
-        })?;
-        Ok(not_found_none(call_raw(self.rpc(true).get_waveform(request)))?.map(|p| p.bins))
+        Ok(rpc!(
+            opt self,
+            true,
+            get_waveform,
+            rpc::WaveformKey {
+                project: id.to_string(),
+                key: key.into(),
+            }
+        )?
+        .map(|p| p.bins))
     }
 
     pub fn put_waveform(&self, id: Uuid, key: &str, bins: Vec<u8>) -> Result<(), RequestError> {
@@ -453,7 +447,7 @@ impl ProjectClient {
         rpc!(unit self, delete, project_id(id))
     }
 
-    pub(super) fn publish(
+    pub(crate) fn publish(
         &self,
         id: Uuid,
         request: &PublishRequest<&Project>,
@@ -511,7 +505,7 @@ impl ProjectClient {
         )
     }
 
-    pub(super) fn restore_revision(
+    pub(crate) fn restore_revision(
         &self,
         id: Uuid,
         revision: u64,
@@ -527,25 +521,28 @@ impl ProjectClient {
                 operation: operation.to_string(),
             }
         )
-        .map(|receipt| receipt.revision)
+        .map(|r| r.revision)
     }
 
-    pub(super) fn receipt(
+    pub(crate) fn receipt(
         &self,
         id: Uuid,
         operation: Uuid,
     ) -> Result<Option<ProjectVersionReceipt>, RequestError> {
-        let request = self.request(rpc::Operation {
-            project: id.to_string(),
-            operation: operation.to_string(),
-        })?;
-        not_found_none(call_raw(self.rpc(false).operation_receipt(request)))
+        rpc!(
+            opt self,
+            false,
+            operation_receipt,
+            rpc::Operation {
+                project: id.to_string(),
+                operation: operation.to_string(),
+            }
+        )
     }
 
     pub fn sync(&self, id: Uuid, request: &SyncRequest) -> Result<SyncResponse, RequestError> {
-        let reply = rpc!(self, sync, project_value(id, request)?)?;
         let reply: shrimply_project_protocol::SyncResponse<Document, crate::Presence> =
-            decode_payload(&reply.msgpack)?;
+            decode_payload(&rpc!(self, sync, project_value(id, request)?)?.msgpack)?;
         Ok(SyncResponse {
             version: reply.version.map(decode_version).transpose()?,
             participants: reply.participants,
@@ -661,19 +658,16 @@ impl ProjectClient {
         let start = rpc::LiveUpload {
             packet: Some(Packet::Start(live_id(id, item_id, Some(publisher)))),
         };
-        let frames = stream::unfold(
-            (frames, sent_frame),
-            |(mut frames, sent_frame)| async move {
-                let frame = frames.recv().await?;
-                sent_frame.store(true, Ordering::Release);
-                Some((
-                    rpc::LiveUpload {
-                        packet: Some(Packet::Frame(frame)),
-                    },
-                    (frames, sent_frame),
-                ))
-            },
-        );
+        let frames = stream::unfold((frames, sent_frame), |(mut frames, sent_frame)| async move {
+            let frame = frames.recv().await?;
+            sent_frame.store(true, Ordering::Release);
+            Some((
+                rpc::LiveUpload {
+                    packet: Some(Packet::Frame(frame)),
+                },
+                (frames, sent_frame),
+            ))
+        });
         let request = self.request(stream::iter([start]).chain(frames))?;
         shrimply_rpc::client_runtime()
             .map_err(RequestError::Media)?
@@ -704,11 +698,11 @@ impl ProjectClient {
         MediaReader::new(self.clone(), self.base.as_str(), id, blob, cache)
     }
 
-    pub(super) fn blob_metadata(&self, id: Uuid, digest: &str) -> Result<Vec<u8>, RequestError> {
-        rpc!(self, blob_metadata, blob_id(id, digest)?).map(|metadata| metadata.msgpack)
+    pub(crate) fn blob_metadata(&self, id: Uuid, digest: &str) -> Result<Vec<u8>, RequestError> {
+        rpc!(self, blob_metadata, blob_id(id, digest)?).map(|m| m.msgpack)
     }
 
-    pub(super) fn resolve_http_asset(
+    pub(crate) fn resolve_http_asset(
         &self,
         id: Uuid,
         url: &str,
@@ -725,7 +719,7 @@ impl ProjectClient {
         )
     }
 
-    pub(super) fn finish_http_asset(
+    pub(crate) fn finish_http_asset(
         &self,
         id: Uuid,
         url: &str,
@@ -744,19 +738,19 @@ impl ProjectClient {
         )
     }
 
-    pub(super) fn http_assets(&self, id: Uuid) -> Result<Vec<rpc::HttpAsset>, RequestError> {
-        rpc!(self, list_http_assets, project_id(id)).map(|response| response.assets)
+    pub(crate) fn http_assets(&self, id: Uuid) -> Result<Vec<rpc::HttpAsset>, RequestError> {
+        rpc!(self, list_http_assets, project_id(id)).map(|r| r.assets)
     }
+
     pub fn upload_file(&self, id: Uuid, path: &Path) -> Result<MediaBlob, RequestError> {
         self.upload_named_file(
             id,
             path,
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned()),
+            path.file_name().map(|n| n.to_string_lossy().into_owned()),
         )
     }
 
-    pub(super) fn upload_named_file(
+    pub(crate) fn upload_named_file(
         &self,
         id: Uuid,
         path: &Path,
@@ -781,12 +775,8 @@ impl ProjectClient {
         filename: Option<String>,
     ) -> Result<(), RequestError> {
         use rpc::blob_upload::Packet;
-
         let blob_id = blob_id(id, &blob.digest)?;
-        let mut progress = call(
-            self.rpc(true)
-                .upload_progress(self.request(blob_id.clone())?),
-        )?;
+        let mut progress = rpc!(bulk self, upload_progress, blob_id.clone())?;
         let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
         let mut client = self.rpc(true);
         while !progress.complete {
@@ -807,9 +797,7 @@ impl ProjectClient {
             let read_error = Arc::new(Mutex::new(None));
             let source_error = read_error.clone();
             progress = runtime.block_on(async {
-                let mut file = tokio::fs::File::open(path)
-                    .await
-                    .map_err(RequestError::Media)?;
+                let mut file = tokio::fs::File::open(path).await.map_err(RequestError::Media)?;
                 file.seek(SeekFrom::Start(offset))
                     .await
                     .map_err(RequestError::Media)?;
@@ -861,9 +849,7 @@ impl ProjectClient {
             return Ok(Vec::new());
         }
         if length > UPLOAD_CHUNK_BYTES
-            || offset
-                .checked_add(length as u64)
-                .is_none_or(|end| end > blob.length)
+            || offset.checked_add(length as u64).is_none_or(|end| end > blob.length)
         {
             return Err(invalid_media("invalid media byte range"));
         }
@@ -910,7 +896,6 @@ impl ProjectClient {
 pub struct LiveStream<T>(Streaming<T>);
 
 impl<T> LiveStream<T> {
-    // A timeout lets the worker check cancellation without reopening the stream.
     pub fn next(&mut self, wait: Duration) -> Result<Option<T>, RequestError> {
         let runtime = shrimply_rpc::client_runtime().map_err(RequestError::Media)?;
         match runtime.block_on(async { tokio::time::timeout(wait, self.0.message()).await }) {
@@ -958,19 +943,13 @@ fn revision_id(project: Uuid, revision: u64) -> rpc::RevisionId {
     }
 }
 
-fn str_err(error: impl fmt::Display) -> String {
-    error.to_string()
-}
-
 fn authorized<T>(message: T, credentials: String) -> Result<Request<T>, RequestError> {
     let mut authorization: tonic::metadata::MetadataValue<_> = credentials
         .parse()
         .map_err(|_| rejected("Invalid project server credentials"))?;
     authorization.set_sensitive(true);
     let mut request = Request::new(message);
-    request
-        .metadata_mut()
-        .insert("authorization", authorization);
+    request.metadata_mut().insert("authorization", authorization);
     Ok(request)
 }
 
@@ -1034,7 +1013,7 @@ fn decode_version(
     project.validate().map_err(RequestError::InvalidProject)?;
     Ok(ProjectVersion {
         revision: version.revision,
-        project: std::sync::Arc::new(project),
+        project: Arc::new(project),
     })
 }
 

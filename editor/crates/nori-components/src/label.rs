@@ -1,6 +1,8 @@
 use crate::{
     Component, Frame, Theme,
-    canvas::{Color, FontId, Rect, TextFlow, TimelinePainter, Vec2, cached_layout_font, text_layout, vec2},
+    canvas::{
+        Color, FontId, Rect, TextFlow, TimelinePainter, Vec2, cached_layout_font, text_layout, vec2,
+    },
 };
 use ika_fonts::typography::HeadingLevel;
 
@@ -58,8 +60,9 @@ impl<'a> Label<'a> {
         let width = Some(width.max(1.));
         WrappedLabel {
             title: cached_layout_font(self.text, self.font, width, TextFlow::Wrap),
-            subtitle: (!self.subtitle.is_empty())
-                .then(|| cached_layout_font(self.subtitle, FontId::supporting(), width, TextFlow::Wrap)),
+            subtitle: (!self.subtitle.is_empty()).then(|| {
+                cached_layout_font(self.subtitle, FontId::supporting(), width, TextFlow::Wrap)
+            }),
             color: self.color,
         }
     }
@@ -96,7 +99,12 @@ impl<'a> Label<'a> {
         let title = Rect::from_xywh(bounds.left(), top, bounds.width(), title_h);
         let subtitle = Rect::from_xywh(bounds.left(), top + title_h, bounds.width(), sub_h);
         painter.draw_ellipsized(title, self.text, self.font, color);
-        painter.draw_ellipsized(subtitle, self.subtitle, supporting, color.alpha_multiply(0.62));
+        painter.draw_ellipsized(
+            subtitle,
+            self.subtitle,
+            supporting,
+            color.alpha_multiply(0.62),
+        );
     }
 }
 

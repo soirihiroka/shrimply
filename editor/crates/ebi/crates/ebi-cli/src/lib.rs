@@ -108,11 +108,19 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
     }
     let mut args = Args {
         command: argv[0].clone(),
-        path: if repl { PathBuf::new() } else { PathBuf::from(&argv[1]) },
+        path: if repl {
+            PathBuf::new()
+        } else {
+            PathBuf::from(&argv[1])
+        },
         ..Args::default()
     };
     if !COMMANDS.iter().any(|c| c.name == args.command) {
-        return Err(format!("unknown command '{}'\n{}", args.command, catalog::help()));
+        return Err(format!(
+            "unknown command '{}'\n{}",
+            args.command,
+            catalog::help()
+        ));
     }
     let (mut i, mut seen) = (if repl { 1 } else { 2 }, std::collections::BTreeSet::new());
     while i < argv.len() {
@@ -137,8 +145,14 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             i += 1;
             continue;
         }
-        let value = argv.get(i + 1).ok_or_else(|| format!("{name} needs a value"))?;
-        let integer = || value.parse::<u64>().map_err(|_| format!("{name} requires a nonnegative integer"));
+        let value = argv
+            .get(i + 1)
+            .ok_or_else(|| format!("{name} needs a value"))?;
+        let integer = || {
+            value
+                .parse::<u64>()
+                .map_err(|_| format!("{name} requires a nonnegative integer"))
+        };
         let dimension = || u32::try_from(integer()?).map_err(|_| format!("{name} exceeds u32"));
         match name.as_str() {
             "--set" => {
@@ -160,7 +174,8 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             }
             "--duration" => {
                 let duration = Number::parse(value)?;
-                if duration.unit != ebi_core::Unit::Duration || duration.value <= Fraction::from(0) {
+                if duration.unit != ebi_core::Unit::Duration || duration.value <= Fraction::from(0)
+                {
                     return Err("--duration requires a positive finite time, such as 10s".into());
                 }
                 ebi_core::math::temporal::viewport(duration.value)?;
@@ -172,7 +187,9 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             "--fps" => {
                 let rate = Number::parse(value)?;
                 if !matches!(rate.unit, ebi_core::Unit::Number | ebi_core::Unit::Rate) {
-                    return Err("--fps requires a numeric rate, for example 30 or 30000/1001".into());
+                    return Err(
+                        "--fps requires a numeric rate, for example 30 or 30000/1001".into(),
+                    );
                 }
                 args.fps = Some(rate.value);
             }
@@ -193,13 +210,19 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
     if args.cycles == Some(0) {
         return Err("--cycles must be positive".into());
     }
-    if args.samples.is_some_and(|s| s == 0 || s > profile::MAX_SAMPLES) {
+    if args
+        .samples
+        .is_some_and(|s| s == 0 || s > profile::MAX_SAMPLES)
+    {
         return Err(format!("--samples requires 1..={}", profile::MAX_SAMPLES));
     }
     if args.time.is_some() && seen.contains("frame") {
         return Err("--time and --frame select the same output; specify one".into());
     }
-    if args.warn_prepare_ms.is_some_and(|v| v.checked_mul(1000).is_none()) {
+    if args
+        .warn_prepare_ms
+        .is_some_and(|v| v.checked_mul(1000).is_none())
+    {
         return Err("--warn-prepare-ms exceeds the supported range".into());
     }
     if args.format_check && args.write {
@@ -208,7 +231,10 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
     if args.write && args.path == Path::new("-") {
         return Err("--write requires an existing .ebi file; stdin cannot be replaced".into());
     }
-    if args.command != "fmt" && !args.check_format && (args.indent_width.is_some() || args.line_width.is_some() || args.tabs) {
+    if args.command != "fmt"
+        && !args.check_format
+        && (args.indent_width.is_some() || args.line_width.is_some() || args.tabs)
+    {
         return Err("formatting options on lint/check require --check-format".into());
     }
     args.format_options().validate()?;
@@ -223,7 +249,11 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         _ => {}
     }
     let sources = FileSources::new(parent_dir(&args.path))?;
-    let entry = args.path.file_name().and_then(|v| v.to_str()).ok_or("script filename must be UTF-8")?;
+    let entry = args
+        .path
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or("script filename must be UTF-8")?;
     match args.command.as_str() {
         "run" => return console::run(&args, entry, sources),
         "watch" => return watch(&args, entry, &sources),
@@ -232,7 +262,9 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
     let mut engine = Engine::new(args.viewport());
     engine.set_progress_observer(progress_observer(args.progress));
     args.configure(&mut engine);
-    let mut lint = engine.lint(entry, &sources).map_err(|e| diagnostic(&e, args.json))?;
+    let mut lint = engine
+        .lint(entry, &sources)
+        .map_err(|e| diagnostic(&e, args.json))?;
     if args.check_format {
         source_format::check_lint(&args, entry, &sources, &mut lint)?;
     }
@@ -244,13 +276,18 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
             value["warning_count"] = lint.warning_count().into();
             println!("{value}");
         } else {
-            println!("Ebi lint: {} warning(s); source and imports type-check", lint.warning_count());
+            println!(
+                "Ebi lint: {} warning(s); source and imports type-check",
+                lint.warning_count()
+            );
             print_warnings(&lint.diagnostics, &[]);
         }
         return Ok(u8::from(!accepted));
     }
     if args.command == "duration" {
-        let report = engine.duration_json(entry, &sources, &args.sets).map_err(|e| diagnostic(&e, args.json))?;
+        let report = engine
+            .duration_json(entry, &sources, &args.sets)
+            .map_err(|e| diagnostic(&e, args.json))?;
         let accepted = !args.deny_warnings || lint.warning_count() + report.performance.len() == 0;
         if args.json {
             println!(
@@ -259,7 +296,10 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
             );
         } else {
             if report.indefinite {
-                println!("forever ({}s compiled prefix, {} frames)", report.duration, report.frames);
+                println!(
+                    "forever ({}s compiled prefix, {} frames)",
+                    report.duration, report.frames
+                );
             } else {
                 println!("{}s ({} frames)", report.duration, report.frames);
             }
@@ -268,13 +308,20 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         return Ok(u8::from(!accepted));
     }
 
-    let prepared = engine.prepare_json(entry, &sources, &args.sets).map_err(|e| diagnostic(&e, args.json))?;
+    let prepared = engine
+        .prepare_json(entry, &sources, &args.sets)
+        .map_err(|e| diagnostic(&e, args.json))?;
     if args.command == "check" {
         let render_err = |msg: String| {
-            diagnostic(&ebi_core::Diagnostic::new("R001", msg, entry, ebi_core::Span::default()), args.json)
+            diagnostic(
+                &ebi_core::Diagnostic::new("R001", msg, entry, ebi_core::Span::default()),
+                args.json,
+            )
         };
         let mut renderer = Renderer::default();
-        let scene = renderer.prepare(prepared.animation.clone()).map_err(render_err)?;
+        let scene = renderer
+            .prepare(prepared.animation.clone())
+            .map_err(render_err)?;
         renderer.validate_geometry(&scene).map_err(render_err)?;
     }
     let accepted = !args.deny_warnings || lint.warning_count() + prepared.performance.len() == 0;
@@ -301,7 +348,10 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
                 "fingerprint": prepared.fingerprint, "statistics": prepared.statistics,
                 "diagnostics": lint.diagnostics, "performance": performance_diagnostics(&prepared.performance),
             });
-            println!("{}", serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
+            );
         }
         "video" => video::render(prepared, &args, &lint, video_export)?,
         "profile" => println!(
@@ -318,8 +368,10 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         ),
         _ => println!(
             "Valid Ebi: {} layers, {}s, {}fps; {} visual checks",
-            prepared.animation.layers.len(), prepared.animation.duration,
-            prepared.animation.rate, prepared.checks.len()
+            prepared.animation.layers.len(),
+            prepared.animation.duration,
+            prepared.animation.rate,
+            prepared.checks.len()
         ),
     }
     Ok(0)
@@ -334,16 +386,24 @@ fn watch(args: &Args, entry: &str, sources: &FileSources) -> Result<u8, String> 
         runtime.set_inputs(args.sets.clone())?;
     }
     let (wake, notifications) = std::sync::mpsc::sync_channel(1);
-    runtime.set_waker(Some(std::sync::Arc::new(move || { let _ = wake.try_send(()); })));
+    runtime.set_waker(Some(std::sync::Arc::new(move || {
+        let _ = wake.try_send(());
+    })));
     let (mut renderer, mut cycles, mut revision) = (Renderer::default(), 0, 0);
     let (mut failed_generation, mut progress) = (None, None);
     let emit_failed = |diag: serde_json::Value, last_good: Option<u64>| {
-        eprintln!("{}", serde_json::json!({"event": "failed", "diagnostic": diag, "last_good_revision": last_good}));
+        eprintln!(
+            "{}",
+            serde_json::json!({"event": "failed", "diagnostic": diag, "last_good_revision": last_good})
+        );
     };
     while notifications.recv().is_ok() {
         let state = runtime.snapshot();
         if args.progress && progress.as_ref() != Some(&state.progress) {
-            eprintln!("{}", serde_json::to_string(&state.progress).map_err(|e| e.to_string())?);
+            eprintln!(
+                "{}",
+                serde_json::to_string(&state.progress).map_err(|e| e.to_string())?
+            );
             progress = Some(state.progress.clone());
         }
         if state.preparing {
@@ -404,7 +464,9 @@ fn watch(args: &Args, entry: &str, sources: &FileSources) -> Result<u8, String> 
 }
 
 pub(crate) fn parent_dir(path: &Path) -> &Path {
-    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> std::io::Result<Vec<u8>> {
@@ -413,17 +475,26 @@ pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> std::io::Result<V
     Ok(bytes)
 }
 
-fn print_warnings(diagnostics: &[ebi_lang::LintDiagnostic], warnings: &[ebi_lang::PerformanceWarning]) {
+fn print_warnings(
+    diagnostics: &[ebi_lang::LintDiagnostic],
+    warnings: &[ebi_lang::PerformanceWarning],
+) {
     for d in diagnostics {
         let severity = match d.severity {
             ebi_lang::LintSeverity::Warning => "warning",
             ebi_lang::LintSeverity::Error => "error",
             ebi_lang::LintSeverity::Unused => "unused",
         };
-        eprintln!("{}:{}:{}: {severity} {}: {}", d.source, d.span.line, d.span.column, d.code, d.message);
+        eprintln!(
+            "{}:{}:{}: {severity} {}: {}",
+            d.source, d.span.line, d.span.column, d.code, d.message
+        );
     }
     for w in warnings {
-        eprintln!("{}:{}:{}: warning {}: {}", w.source, w.span.line, w.span.column, w.code, w.message);
+        eprintln!(
+            "{}:{}:{}: warning {}: {}",
+            w.source, w.span.line, w.span.column, w.code, w.message
+        );
     }
 }
 
@@ -449,7 +520,10 @@ fn diagnostic(error: &ebi_core::Diagnostic, json: bool) -> String {
 fn progress_observer(enabled: bool) -> Option<ebi_lang::progress::Observer> {
     enabled.then(|| {
         std::sync::Arc::new(|progress| {
-            eprintln!("{}", serde_json::json!({"event": "progress", "progress": progress}));
+            eprintln!(
+                "{}",
+                serde_json::json!({"event": "progress", "progress": progress})
+            );
         }) as ebi_lang::progress::Observer
     })
 }
@@ -462,7 +536,10 @@ fn render(prepared: &Prepared, args: &Args, renderer: &mut Renderer) -> Result<u
         None => scene.animation().frame_time(args.frame)?,
     };
     if !scene.animation().indefinite && time > scene.animation().duration {
-        return Err(format!("requested time {time}s exceeds animation duration {}s", scene.animation().duration));
+        return Err(format!(
+            "requested time {time}s exceeds animation duration {}s",
+            scene.animation().duration
+        ));
     }
     let frame = renderer.render(&scene, time, &options)?;
     let output = args.output.as_ref().ok_or("missing output path")?;
@@ -472,7 +549,10 @@ fn render(prepared: &Prepared, args: &Args, renderer: &mut Renderer) -> Result<u
     Ok(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX))
 }
 
-pub(crate) fn prepare_scene(prepared: &Prepared, renderer: &mut Renderer) -> Result<(Scene, Options), String> {
+pub(crate) fn prepare_scene(
+    prepared: &Prepared,
+    renderer: &mut Renderer,
+) -> Result<(Scene, Options), String> {
     let scene = renderer.prepare(prepared.animation.clone())?;
     let options = Options::for_animation(scene.animation());
     Ok((scene, options))
@@ -496,9 +576,15 @@ impl Args {
     }
     fn limits(&self) -> ebi_lang::Limits {
         let mut limits = ebi_lang::Limits::default();
-        if let Some(work) = self.max_native_work { limits.max_native_work = work; }
-        if let Some(ops) = self.warn_operations { limits.warn_operations = ops; }
-        if let Some(ms) = self.warn_prepare_ms { limits.warn_prepare_micros = ms * 1000; }
+        if let Some(work) = self.max_native_work {
+            limits.max_native_work = work;
+        }
+        if let Some(ops) = self.warn_operations {
+            limits.warn_operations = ops;
+        }
+        if let Some(ms) = self.warn_prepare_ms {
+            limits.warn_prepare_micros = ms * 1000;
+        }
         limits
     }
     fn viewport(&self) -> ebi_core::Viewport {

@@ -243,16 +243,16 @@ impl Session {
             .engine
             .prepare_with(&self.entry, sources, overrides_input, false)
             .map(|mut prepared| {
-            if !cold && let Some(publish) = probe {
-                publish(prepared.animation.duration);
-            }
-            prepared.statistics.prepare_micros = prepared
-                .statistics
-                .prepare_micros
-                .saturating_add(planning_micros);
-            prepared.performance.extend(planning_performance);
-            prepared
-        });
+                if !cold && let Some(publish) = probe {
+                    publish(prepared.animation.duration);
+                }
+                prepared.statistics.prepare_micros = prepared
+                    .statistics
+                    .prepare_micros
+                    .saturating_add(planning_micros);
+                prepared.performance.extend(planning_performance);
+                prepared
+            });
         match prepared {
             Ok(prepared) => {
                 self.last_error = None;

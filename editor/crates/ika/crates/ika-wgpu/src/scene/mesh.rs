@@ -5,7 +5,7 @@ use wgpu::{BufferBindingType, BufferUsages, ShaderStages};
 
 const ADAPTER: &str = include_str!(concat!(env!("OUT_DIR"), "/mesh_adapter.wgsl"));
 const SAMPLER_BINDINGS: [u32; 2] = [2, 3];
-const TEXTURE_BINDINGS: [u32; 4] = [4, 5, 6, 7];
+pub(super) const TEXTURE_BINDINGS: [u32; 4] = [4, 5, 6, 7];
 const WORDS: &str = "
     @group(1) @binding(0) var<storage, read> ika_vertex_words: array<u32>;
     @group(1) @binding(1) var<storage, read> ika_fragment_words: array<u32>;
@@ -86,26 +86,29 @@ impl Renderer {
         scene_layout: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
         stages: [Option<MeshShader<'_>>; 2],
-        images: &[Arc<CachedImage>],
+        images: &[Option<Arc<CachedImage>>; TEXTURE_BINDINGS.len()],
         opaque: bool,
     ) -> Result<Prepared, String> {
-        if images.len() > TEXTURE_BINDINGS.len() {
-            return Err("too many mesh fragment textures".into());
-        }
         let hashes = std::array::from_fn(|i| {
-            digest_bytes(stages[i].as_ref().map_or(b"".as_slice(), |s| s.source.as_bytes()))
+            digest_bytes(
+                stages[i]
+                    .as_ref()
+                    .map_or(b"".as_slice(), |s| s.source.as_bytes()),
+            )
         });
         let key = (hashes, opaque);
         let layout = self.layout.get_or_insert_with(|| {
+            let f = ShaderStages::FRAGMENT;
+            let ro = BufferBindingType::Storage { read_only: true };
             let entries = [
-                gpu::bgl_buffer(0, ShaderStages::VERTEX_FRAGMENT, BufferBindingType::Storage { read_only: true }, false, None),
-                gpu::bgl_buffer(1, ShaderStages::FRAGMENT, BufferBindingType::Storage { read_only: true }, false, None),
-                gpu::bgl_sampler(SAMPLER_BINDINGS[0], ShaderStages::FRAGMENT),
-                gpu::bgl_sampler(SAMPLER_BINDINGS[1], ShaderStages::FRAGMENT),
-                gpu::bgl_texture(TEXTURE_BINDINGS[0], ShaderStages::FRAGMENT, true, false),
-                gpu::bgl_texture(TEXTURE_BINDINGS[1], ShaderStages::FRAGMENT, true, false),
-                gpu::bgl_texture(TEXTURE_BINDINGS[2], ShaderStages::FRAGMENT, true, false),
-                gpu::bgl_texture(TEXTURE_BINDINGS[3], ShaderStages::FRAGMENT, true, false),
+                gpu::bgl_buffer(0, ShaderStages::VERTEX_FRAGMENT, ro, false, None),
+                gpu::bgl_buffer(1, f, ro, false, None),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[0], f),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[1], f),
+                gpu::bgl_texture(TEXTURE_BINDINGS[0], f, true, false),
+                gpu::bgl_texture(TEXTURE_BINDINGS[1], f, true, false),
+                gpu::bgl_texture(TEXTURE_BINDINGS[2], f, true, false),
+                gpu::bgl_texture(TEXTURE_BINDINGS[3], f, true, false),
             ];
             let inputs = gpu::bind_group_layout(device, "Ika mesh arguments", &entries);
             let pipeline = gpu::pipeline_layout(
@@ -164,16 +167,16 @@ impl Renderer {
                 BufferUsages::STORAGE,
             )
         });
-        let tex = |i: usize| images.get(i).map_or(&self.fallback, |img| &img.view);
+        let tex = |i: usize| images[i].as_ref().map_or(&self.fallback, |img| &img.view);
         let entries = [
-            wgpu::BindGroupEntry { binding: 0, resource: buffers[0].as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: buffers[1].as_entire_binding() },
-            wgpu::BindGroupEntry { binding: SAMPLER_BINDINGS[0], resource: wgpu::BindingResource::Sampler(&layout.samplers[0]) },
-            wgpu::BindGroupEntry { binding: SAMPLER_BINDINGS[1], resource: wgpu::BindingResource::Sampler(&layout.samplers[1]) },
-            wgpu::BindGroupEntry { binding: TEXTURE_BINDINGS[0], resource: wgpu::BindingResource::TextureView(tex(0)) },
-            wgpu::BindGroupEntry { binding: TEXTURE_BINDINGS[1], resource: wgpu::BindingResource::TextureView(tex(1)) },
-            wgpu::BindGroupEntry { binding: TEXTURE_BINDINGS[2], resource: wgpu::BindingResource::TextureView(tex(2)) },
-            wgpu::BindGroupEntry { binding: TEXTURE_BINDINGS[3], resource: wgpu::BindingResource::TextureView(tex(3)) },
+            gpu::bg_buf(0, &buffers[0]),
+            gpu::bg_buf(1, &buffers[1]),
+            gpu::bg_sampler(SAMPLER_BINDINGS[0], &layout.samplers[0]),
+            gpu::bg_sampler(SAMPLER_BINDINGS[1], &layout.samplers[1]),
+            gpu::bg_tex(TEXTURE_BINDINGS[0], tex(0)),
+            gpu::bg_tex(TEXTURE_BINDINGS[1], tex(1)),
+            gpu::bg_tex(TEXTURE_BINDINGS[2], tex(2)),
+            gpu::bg_tex(TEXTURE_BINDINGS[3], tex(3)),
         ];
         let inputs = gpu::bind_group(device, "Ika mesh arguments", &layout.inputs, &entries);
         Ok(Prepared {
@@ -248,10 +251,7 @@ impl Renderer {
                 BufferUsages::STORAGE,
             );
             let bufs = [&words, output, &parameters, &generated.indirect];
-            let entries = std::array::from_fn::<_, 4, _>(|i| wgpu::BindGroupEntry {
-                binding: i as u32,
-                resource: bufs[i].as_entire_binding(),
-            });
+            let entries = std::array::from_fn::<_, 4, _>(|i| gpu::bg_buf(i as u32, bufs[i]));
             let bindings = gpu::bind_group(
                 device,
                 "Ika mesh generation buffers",
@@ -302,11 +302,12 @@ const mesh_draw = {draw}u; const mesh_normal = {normal}u;\n{source}"
         let module = gpu::wgsl_module(device, "Ika mesh generator", source.as_str());
         let layout = self.generation_layout.get_or_insert_with(|| {
             let entries = [0, 1, 2, 3].map(|binding| {
-                let ty = match binding {
-                    2 => BufferBindingType::Uniform,
-                    _ => BufferBindingType::Storage {
+                let ty = if binding == 2 {
+                    BufferBindingType::Uniform
+                } else {
+                    BufferBindingType::Storage {
                         read_only: binding == 0,
-                    },
+                    }
                 };
                 gpu::bgl_buffer(binding, ShaderStages::COMPUTE, ty, false, None)
             });

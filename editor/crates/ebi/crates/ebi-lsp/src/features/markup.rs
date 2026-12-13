@@ -17,7 +17,10 @@ pub(super) fn non_code(syntax: &Syntax, offset: usize) -> bool {
     ebi_lang::editing::non_code(&syntax.highlights, offset)
 }
 
-pub(super) fn native_tag_at(syntax: &Syntax, offset: usize) -> Option<(&'static prelude::Builtin, Span)> {
+pub(super) fn native_tag_at(
+    syntax: &Syntax,
+    offset: usize,
+) -> Option<(&'static prelude::Builtin, Span)> {
     let opening = markup_opening_at(&syntax.markup, offset)?;
     let span = [Some(opening.name_span), opening.closing]
         .into_iter()
@@ -28,7 +31,9 @@ pub(super) fn native_tag_at(syntax: &Syntax, offset: usize) -> Option<(&'static 
 
 pub(super) fn attribute_position(syntax: &Syntax, offset: usize) -> Option<(&MarkupOpening, Span)> {
     let opening = markup_opening_at(&syntax.markup, offset)?;
-    (!non_code(syntax, offset)).then(|| Some((opening, markup_attribute_span(opening, offset)?))).flatten()
+    (!non_code(syntax, offset))
+        .then(|| Some((opening, markup_attribute_span(opening, offset)?)))
+        .flatten()
 }
 
 fn tags() -> &'static BTreeMap<&'static str, &'static prelude::Builtin> {
@@ -45,11 +50,25 @@ fn tags() -> &'static BTreeMap<&'static str, &'static prelude::Builtin> {
     })
 }
 
-fn value_completion(document: &Document, opening: &MarkupOpening, attribute: &MarkupAttribute, offset: usize) -> Option<Value> {
-    let param = prelude::builtin(&opening.name)?.parameters.iter().find(|p| p.name == attribute.name)?;
+fn value_completion(
+    document: &Document,
+    opening: &MarkupOpening,
+    attribute: &MarkupAttribute,
+    offset: usize,
+) -> Option<Value> {
+    let param = prelude::builtin(&opening.name)?
+        .parameters
+        .iter()
+        .find(|p| p.name == attribute.name)?;
     let span = attribute.value.filter(|&s| contains_end(s, offset))?;
     let braced = document.text[..span.start].trim_end().ends_with('{');
-    let wrap = |v: &str| if braced { v.to_owned() } else { format!("{{{v}}}") };
+    let wrap = |v: &str| {
+        if braced {
+            v.to_owned()
+        } else {
+            format!("{{{v}}}")
+        }
+    };
     if let Type::Enum { name, variants } = &param.ty {
         return Some(completion_list(
             variants
@@ -73,7 +92,12 @@ fn value_completion(document: &Document, opening: &MarkupOpening, attribute: &Ma
     static_value_items(document, span, &param.ty, false)
 }
 
-pub(super) fn completion(document: &Document, syntax: &Syntax, offset: usize, snippets: bool) -> Option<Value> {
+pub(super) fn completion(
+    document: &Document,
+    syntax: &Syntax,
+    offset: usize,
+    snippets: bool,
+) -> Option<Value> {
     let opening = markup_opening_at(&syntax.markup, offset)?;
     if contains_end(opening.name_span, offset) {
         let prefix = &document.text[opening.name_span.start..offset];
@@ -127,13 +151,25 @@ pub(super) fn completion(document: &Document, syntax: &Syntax, offset: usize, sn
         )
         .then(|| completion_list(vec![]));
     }
-    if let Some(attr) = opening.attributes.iter().find(|a| a.value.is_some_and(|s| contains_end(s, offset))) {
+    if let Some(attr) = opening
+        .attributes
+        .iter()
+        .find(|a| a.value.is_some_and(|s| contains_end(s, offset)))
+    {
         return value_completion(document, opening, attr, offset);
     }
     let (_, span) = attribute_position(syntax, offset)?;
     let prefix = &document.text[span.start..offset];
-    let used: Vec<_> = opening.attributes.iter().filter(|a| a.span != span).collect();
-    let explicit: BTreeSet<_> = used.iter().filter(|a| !a.utility).map(|a| a.name.as_str()).collect();
+    let used: Vec<_> = opening
+        .attributes
+        .iter()
+        .filter(|a| a.span != span)
+        .collect();
+    let explicit: BTreeSet<_> = used
+        .iter()
+        .filter(|a| !a.utility)
+        .map(|a| a.name.as_str())
+        .collect();
     let mut items: Vec<_> = utility_completions(opening, span, prefix)
         .into_iter()
         .map(|u| json!({"label":u.token,"kind":20,"detail":u.detail(),"documentation":super::markdown(u.markdown()),"textEdit":{"range":document.range(span),"newText":u.token}}))

@@ -1,16 +1,22 @@
 use std::{
     borrow::Cow,
-    collections::hash_map::DefaultHasher,
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     fs,
     hash::{Hash, Hasher},
-    path::Path,
-    sync::Arc,
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
+    thread,
     time::Duration,
 };
 
-use cached::stores::LruCache;
+use cached::{Cached, stores::LruCache};
+use panko_core::Fraction;
 use rusqlite::{Connection, params};
-use shrimply_project_document::project::{ItemAddress, Project, TrackMut, VideoItem};
+use shrimply_path_core::project_cache_directory;
+use shrimply_project_document::project::{ItemAddress, Project, Time, TrackMut, VideoItem};
+use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
+use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CaptureBranch {
@@ -34,8 +40,6 @@ pub fn capture_branch(target: &ItemAddress, address: &ItemAddress) -> CaptureBra
 
 /// Modifier inputs include the source transform and preceding modifiers, but
 /// exclude clip compositing and transitions. Ancestor hosts only carry timing.
-/// Normalize a local render item, retaining the original project for expressions
-/// and external masks. Preserve property IDs so repeated captures remain stable.
 pub fn capture_item(mut item: Cow<'_, VideoItem>, branch: CaptureBranch) -> Cow<'_, VideoItem> {
     if branch == CaptureBranch::Normal {
         return item;
@@ -56,20 +60,13 @@ pub fn capture_item(mut item: Cow<'_, VideoItem>, branch: CaptureBranch) -> Cow<
     item
 }
 
-pub fn render_input_project(
-    project: &Project,
+pub(crate) fn truncate_modifier_input(
+    project: &mut Project,
     address: &ItemAddress,
     modifier_index: usize,
-) -> Result<Project, String> {
-    let mut render_project = project.clone();
-    render_project.format_version = 0;
-    render_project.name.clear();
-    render_project.expanded_sequence_paths.clear();
-    render_project.cursor_position = None;
-    render_project.timeline_zoom = None;
-    render_project.preview_guides = Box::default();
+) -> Result<(), String> {
     let target_item_id = address.item_id();
-    let TrackMut::Video(track) = render_project
+    let TrackMut::Video(track) = project
         .track_mut(&address.track())
         .ok_or_else(|| "modifier input track no longer exists".to_string())?
     else {
@@ -85,12 +82,40 @@ pub fn render_input_project(
             item.transitions.to_next = None;
         }
     }
-    render_project
+    project
         .video_item_mut(address)
         .ok_or_else(|| "modifier input item no longer exists".to_string())?
         .modifiers
         .truncate(modifier_index);
+    Ok(())
+}
+
+pub fn render_input_project(
+    project: &Project,
+    address: &ItemAddress,
+    modifier_index: usize,
+) -> Result<Project, String> {
+    let mut render_project = project.clone();
+    render_project.format_version = 0;
+    render_project.name.clear();
+    render_project.expanded_sequence_paths.clear();
+    render_project.cursor_position = None;
+    render_project.timeline_zoom = None;
+    render_project.preview_guides = Box::default();
+    truncate_modifier_input(&mut render_project, address, modifier_index)?;
     Ok(render_project)
+}
+
+struct HashWriter<'a>(&'a mut DefaultHasher);
+
+impl io::Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub(crate) fn render_input_hash(
@@ -99,9 +124,8 @@ pub(crate) fn render_input_hash(
     prompt_signature: u64,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
-    serde_json::to_vec(render_project)
-        .expect("serialize modifier render input project")
-        .hash(&mut hasher);
+    serde_json::to_writer(HashWriter(&mut hasher), render_project)
+        .expect("serialize modifier render input project");
     let mut assets: Vec<_> = render_project
         .assets()
         .into_iter()
@@ -114,29 +138,147 @@ pub(crate) fn render_input_hash(
     hasher.finish()
 }
 
+pub(crate) fn open_cache_db(filename: &str, wal: bool, schema: &str) -> Result<Connection, String> {
+    open_cache_db_at(&project_cache_directory().join(filename), wal, schema)
+}
+
+pub(crate) fn open_cache_db_at(path: &Path, wal: bool, schema: &str) -> Result<Connection, String> {
+    fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))
+        .map_err(|e| format!("create cache directory: {e}"))?;
+    let conn = Connection::open(path).map_err(|e| format!("open cache {}: {e}", path.display()))?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| format!("configure cache timeout: {e}"))?;
+    if wal {
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            .map_err(|e| format!("configure cache WAL: {e}"))?;
+    }
+    if !schema.is_empty() {
+        conn.execute_batch(schema)
+            .map_err(|e| format!("initialize cache schema: {e}"))?;
+    }
+    Ok(conn)
+}
+
+pub(crate) fn rgba_byte_len(width: u32, height: u32) -> Result<usize, String> {
+    usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| "RGBA frame dimensions overflow".to_string())
+}
+
+pub(crate) fn display_compute_error(error: String) -> String {
+    if error.starts_with("Compute server connection failed") {
+        "Compute server connection failed".to_string()
+    } else {
+        error
+    }
+}
+
+pub(crate) fn poll_frame<T>(
+    mut is_cancelled: impl FnMut() -> bool,
+    mut poll: impl FnMut() -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    loop {
+        if is_cancelled() {
+            return Ok(None);
+        }
+        if let Some(frame) = poll()? {
+            return Ok(Some(frame));
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+pub(crate) fn collect_analysis_frames(
+    fps: Fraction,
+    start: Time,
+    end: Time,
+    clamp_start: bool,
+    mut map: impl FnMut(Time) -> Result<Option<(Time, i64)>, String>,
+) -> Result<Vec<(Time, Time, i64)>, String> {
+    let timeline_frames =
+        panko_core::frame_range(start, end, fps).ok_or("project frame rate must be positive")?;
+    let mut seen = HashSet::new();
+    let mut frames = Vec::new();
+    for timeline_frame in timeline_frames {
+        let mut timeline_position =
+            panko_core::time_from_frame(timeline_frame, fps).ok_or("invalid project frame rate")?;
+        if clamp_start {
+            timeline_position = timeline_position.max(start);
+        }
+        let Some((sequence_position, cache_frame)) = map(timeline_position)? else {
+            continue;
+        };
+        if seen.insert(cache_frame) {
+            frames.push((timeline_position, sequence_position, cache_frame));
+        }
+    }
+    if frames.is_empty() {
+        return Err("cannot analyze an item shorter than one visible project frame".into());
+    }
+    Ok(frames)
+}
+
+pub(crate) fn extract_raster<'a, T>(
+    effect: &'a ModifierEffect,
+    extract: fn(&RasterModifierEffect) -> Option<&T>,
+) -> Option<&'a T> {
+    let ModifierEffect::Raster(raster) = effect else {
+        return None;
+    };
+    extract(raster)
+}
+
+pub(crate) fn find_raster_modifier<'a, T>(
+    item: &'a VideoItem,
+    modifier_id: Uuid,
+    extract: fn(&RasterModifierEffect) -> Option<&T>,
+) -> Option<(usize, &'a T)> {
+    item.modifiers
+        .iter()
+        .enumerate()
+        .find(|(_, m)| m.id == modifier_id)
+        .and_then(|(index, m)| Some((index, extract_raster(&m.effect, extract)?)))
+}
+
+pub(crate) fn for_each_raster_modifier<T>(
+    project: &Project,
+    extract: fn(&RasterModifierEffect) -> Option<&T>,
+    mut visit: impl FnMut(&ItemAddress, &VideoItem, usize, Uuid, &T) -> Result<bool, String>,
+) -> Result<(), String> {
+    for address in crate::sequence::video_item_addresses(project)? {
+        let item = project
+            .video_item(&address)
+            .ok_or_else(|| format!("modifier item {} no longer exists", address.item_id()))?;
+        for (index, modifier) in item.modifiers.iter().enumerate() {
+            if !modifier.enabled {
+                continue;
+            }
+            let Some(data) = extract_raster(&modifier.effect, extract) else {
+                continue;
+            };
+            if !visit(&address, item, index, modifier.id, data)? {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct MaskStore<T> {
     pub memory: LruCache<(String, i64), Arc<[T]>>,
     pub connection: Connection,
 }
 
 impl<T> MaskStore<T> {
-    pub fn open(path: &Path, memory_frames: usize, label: &str) -> Result<Self, String> {
-        fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))
-            .map_err(|error| format!("create {label} cache directory: {error}"))?;
-        let connection =
-            Connection::open(path).map_err(|error| format!("open {label} mask cache: {error}"))?;
-        connection
-            .busy_timeout(Duration::from_secs(5))
-            .map_err(|error| format!("configure {label} cache timeout: {error}"))?;
-        connection
-            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
-            .map_err(|error| format!("configure {label} mask cache: {error}"))?;
+    pub fn open(path: &Path, memory_frames: usize, schema: &str) -> Result<Self, String> {
         Ok(Self {
             memory: LruCache::builder()
                 .max_size(memory_frames)
                 .build()
                 .expect("valid mask memory cache size"),
-            connection,
+            connection: open_cache_db_at(path, true, schema)?,
         })
     }
 
@@ -145,11 +287,74 @@ impl<T> MaskStore<T> {
         let tx = self
             .connection
             .transaction()
-            .map_err(|error| format!("begin {label} cache reset: {error}"))?;
+            .map_err(|e| format!("begin {label} cache reset: {e}"))?;
         tx.execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
             .and_then(|_| tx.execute("DELETE FROM masks WHERE cache_key = ?1", params![key]))
-            .map_err(|error| format!("reset {label} mask cache: {error}"))?;
+            .map_err(|e| format!("reset {label} mask cache: {e}"))?;
         tx.commit()
-            .map_err(|error| format!("commit {label} cache reset: {error}"))
+            .map_err(|e| format!("commit {label} cache reset: {e}"))
+    }
+}
+
+pub(crate) struct MaskCache<T> {
+    store: Arc<Mutex<MaskStore<T>>>,
+}
+
+impl<T> Clone for MaskCache<T> {
+    fn clone(&self) -> Self {
+        Self {
+            store: Arc::clone(&self.store),
+        }
+    }
+}
+
+impl<T> MaskCache<T> {
+    pub fn shared_in(
+        registry: &'static LazyLock<Mutex<HashMap<PathBuf, Self>>>,
+        filename: &str,
+        memory_frames: usize,
+        schema: &str,
+    ) -> Self {
+        let path = project_cache_directory().join(filename);
+        registry
+            .lock()
+            .expect("mask cache registry lock poisoned")
+            .entry(path.clone())
+            .or_insert_with(|| {
+                Self::open(&path, memory_frames, schema).expect("open mask cache")
+            })
+            .clone()
+    }
+
+    pub fn open(path: &Path, memory_frames: usize, schema: &str) -> Result<Self, String> {
+        Ok(Self {
+            store: Arc::new(Mutex::new(MaskStore::open(path, memory_frames, schema)?)),
+        })
+    }
+
+    pub fn with_store<R>(&self, f: impl FnOnce(&mut MaskStore<T>) -> R) -> R {
+        f(&mut self.store.lock().expect("mask cache lock poisoned"))
+    }
+
+    pub fn get_or_load(
+        &self,
+        key: &str,
+        frame: i64,
+        load: impl FnOnce(&Connection) -> Result<Option<Arc<[T]>>, String>,
+    ) -> Result<Option<Arc<[T]>>, String> {
+        let mut store = self.store.lock().expect("mask cache lock poisoned");
+        let lookup = (key.to_string(), frame);
+        if let Some(mask) = store.memory.cache_get(&lookup).cloned() {
+            return Ok(Some(mask));
+        }
+        let Some(mask) = load(&store.connection)? else {
+            return Ok(None);
+        };
+        store.memory.cache_set(lookup, mask.clone());
+        Ok(Some(mask))
+    }
+
+    pub fn clear_key(&self, key: &str, label: &str) -> Result<(), String> {
+        self.with_store(|s| s.clear_key(key, label))
     }
 }

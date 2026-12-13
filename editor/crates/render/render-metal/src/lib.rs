@@ -144,7 +144,11 @@ fn use_buffers(
     }
 }
 
-pub(crate) fn checked_rgba_bytes(width: u32, height: u32, label: &str) -> Result<(usize, usize), String> {
+pub(crate) fn checked_rgba_bytes(
+    width: u32,
+    height: u32,
+    label: &str,
+) -> Result<(usize, usize), String> {
     let count = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| format!("{label} pixel count overflow"))?;
@@ -331,13 +335,21 @@ impl Renderer {
         Ok((output, Submission::new(command, resources)))
     }
 
-    fn compile_library(&mut self, module: &Module, kernel_name: Option<&str>) -> Result<(), String> {
+    fn compile_library(
+        &mut self,
+        module: &Module,
+        kernel_name: Option<&str>,
+    ) -> Result<(), String> {
         if self.libraries.contains_key(module.name) {
             return Ok(());
         }
         let started = std::time::Instant::now();
         if let Some(kernel) = kernel_name {
-            tracing::info!(module = module.name, kernel, "Compiling shared Slang Metal module");
+            tracing::info!(
+                module = module.name,
+                kernel,
+                "Compiling shared Slang Metal module"
+            );
         }
         let options = (module.name == "tracking").then(|| {
             let options = MTLCompileOptions::new();

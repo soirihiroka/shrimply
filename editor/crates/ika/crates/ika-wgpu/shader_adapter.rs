@@ -3,13 +3,7 @@ use std::path::Path;
 
 pub fn write(output: &Path) {
     let mut module = read_module(output, "custom_surface");
-    let material = module
-        .functions
-        .iter()
-        .find_map(|(_, function)| {
-            compiler_name(function.name.as_deref()?, "material").then_some(function)
-        })
-        .expect("Slang surface adapter omitted the material call");
+    let material = find_function(&module, "material");
     let input_type = material.arguments[0].ty;
     let mut input = module.types[input_type].clone();
     input.name = Some("SurfaceInput".into());
@@ -68,13 +62,9 @@ pub fn write_mesh(output: &Path) {
             "ika_simplex_noise",
         ],
     );
-    let output_type = module
-        .functions
-        .iter()
-        .find_map(|(_, function)| {
-            (function.name.as_deref() == Some("ika_mesh_vertex")).then_some(function)
-        })
-        .and_then(|function| function.result.as_ref())
+    let output_type = find_function(&module, "ika_mesh_vertex")
+        .result
+        .as_ref()
         .expect("mesh vertex hook returns varyings")
         .ty;
     let mut output_type_def = module.types[output_type].clone();
@@ -148,17 +138,20 @@ fn read_module(output: &Path, name: &str) -> naga::Module {
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&generated)))
 }
 
+fn find_function<'a>(module: &'a naga::Module, name: &str) -> &'a naga::Function {
+    module
+        .functions
+        .iter()
+        .find_map(|(_, f)| compiler_name(f.name.as_deref()?, name).then_some(f))
+        .unwrap_or_else(|| panic!("Slang omitted shader ABI function {name}"))
+}
+
 fn preserve_functions<const N: usize>(module: &mut naga::Module, names: [&str; N]) {
     for name in names {
         let (_, function) = module
             .functions
             .iter_mut()
-            .find(|(_, function)| {
-                function
-                    .name
-                    .as_deref()
-                    .is_some_and(|symbol| compiler_name(symbol, name))
-            })
+            .find(|(_, f)| f.name.as_deref().is_some_and(|s| compiler_name(s, name)))
             .unwrap_or_else(|| panic!("Slang omitted shader ABI function {name}"));
         function.name = Some(name.into());
     }

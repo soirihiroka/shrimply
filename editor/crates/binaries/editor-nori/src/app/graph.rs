@@ -14,7 +14,7 @@ use shrimply_framegraph_nori::{
 use shrimply_inspector_core::{
     ControlKind, InspectorGraphEdit, document::graph, keyframe_model, same_graph_control,
 };
-use shrimply_inspector_ffi::InspectorDocument;
+use shrimply_inspector_core::InspectorDocument;
 use std::rc::Weak;
 use uuid::Uuid;
 use winit::event::MouseButton;

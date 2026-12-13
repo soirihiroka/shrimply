@@ -1,3 +1,5 @@
+import { el } from "./dom";
+
 export type ResultValue =
   | { kind: "scalar"; text: string; tone: string }
   | { kind: "tree"; label: string; entries: [string, ResultValue][]; omitted: number }
@@ -9,46 +11,40 @@ function valueRow(
   key?: string,
   path = "",
 ): HTMLElement {
-  const label = document.createElement("span");
-  label.className = "ebi-result-key";
-  label.textContent = key ?? "";
-  label.setAttribute("data-inspector-text", "");
+  const label = el("span", "ebi-result-key", { text: key ?? "", "data-inspector-text": true });
   if (value.kind === "table") {
     const view = resultTable(value);
     if (key !== undefined) view.prepend(label);
     return view;
   }
   if (value.kind === "scalar") {
-    const row = document.createElement("div");
-    row.className = "ebi-result-row";
-    const text = document.createElement("span");
+    const text = el(
+      "span",
+      undefined,
+      undefined,
+      el("span", undefined, {
+        "data-inspector-text": true,
+        text: value.tone === "string" ? JSON.stringify(value.text) : value.text,
+      }),
+    );
     text.dataset.tone = value.tone;
-    const labelText = document.createElement("span");
-    labelText.setAttribute("data-inspector-text", "");
-    labelText.textContent = value.tone === "string" ? JSON.stringify(value.text) : value.text;
-    text.append(labelText);
     if (value.tone === "color" && /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(value.text)) {
-      const swatch = document.createElement("span");
-      swatch.className = "ebi-result-swatch";
+      const swatch = el("span", "ebi-result-swatch", { "aria-hidden": "true" });
       swatch.style.backgroundColor = value.text;
-      swatch.setAttribute("aria-hidden", "true");
       text.prepend(swatch);
     }
-    if (key !== undefined) row.append(label);
-    row.append(text);
-    return row;
+    return el("div", "ebi-result-row", undefined, ...(key !== undefined ? [label, text] : [text]));
   }
 
-  const tree = document.createElement("details");
-  tree.className = "ebi-result-tree";
+  const summary = el(
+    "summary",
+    undefined,
+    undefined,
+    ...(key !== undefined ? [label] : []),
+    el("span", undefined, { "data-inspector-text": true, text: value.label }),
+  );
+  const tree = el("details", "ebi-result-tree", undefined, summary);
   tree.dataset.resultPath = path;
-  const summary = document.createElement("summary");
-  const type = document.createElement("span");
-  type.setAttribute("data-inspector-text", "");
-  type.textContent = value.label;
-  if (key !== undefined) summary.append(label);
-  summary.append(type);
-  tree.append(summary);
 
   const populate = () => tree.append(valueBranch(value, expanded, path));
   if (expanded.has(path)) {
@@ -61,33 +57,21 @@ function valueRow(
 }
 
 function valueBranch(value: Extract<ResultValue, { kind: "tree" }>, expanded: Set<string>, path: string) {
-  const branch = document.createElement("div");
-  branch.className = "ebi-result-branch";
+  const branch = el("div", "ebi-result-branch");
   for (const [key, item] of value.entries) {
     branch.append(valueRow(item, expanded, key, path + "/" + JSON.stringify(key)));
   }
   if (value.omitted) {
-    const more = document.createElement("div");
-    more.className = "ebi-result-note";
-    more.setAttribute("data-inspector-text", "");
-    more.textContent = `${value.omitted} more`;
-    branch.append(more);
+    branch.append(el("div", "ebi-result-note", { "data-inspector-text": true, text: `${value.omitted} more` }));
   }
   return branch;
 }
 
 function resultTable(value: Extract<ResultValue, { kind: "table" }>) {
-  const container = document.createElement("div");
-  container.className = "ebi-result-table column-view";
-  container.tabIndex = 0;
-  container.setAttribute("role", "region");
-  container.setAttribute("aria-label", "Result table");
-  const table = document.createElement("table");
+  const table = el("table");
   const header = table.createTHead().insertRow();
   for (const [index, column] of value.columns.entries()) {
-    const cell = document.createElement("th");
-    cell.scope = "col";
-    cell.textContent = column;
+    const cell = el("th", undefined, { scope: "col", text: column });
     if (value.rows.some((row) => row[index].kind === "scalar" && row[index].tone === "number")) {
       cell.dataset.tone = "number";
     }
@@ -103,12 +87,10 @@ function resultTable(value: Extract<ResultValue, { kind: "table" }>) {
       td.textContent = cell.text;
     }
   }
-  container.append(table);
   if (value.truncated || value.rows.length === 0) {
-    const caption = table.createCaption();
-    caption.textContent = value.truncated ? `First ${value.rows.length} rows` : "No rows";
+    table.createCaption().textContent = value.truncated ? `First ${value.rows.length} rows` : "No rows";
   }
-  return container;
+  return el("div", "ebi-result-table column-view", { tabIndex: 0, role: "region", "aria-label": "Result table" }, table);
 }
 
 export function showResult(section: HTMLElement, value: ResultValue | null) {

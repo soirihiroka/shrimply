@@ -22,35 +22,55 @@ const DEFINITIONS: [Definition; 5] = [
         constructor_docs: "Construct a color from red, green, blue, and optional alpha components.",
         method: "Color.to_rgb",
         method_docs: "Convert the color to red, green, blue, and alpha components.",
-        channels: [("red", Unit::Number), ("green", Unit::Number), ("blue", Unit::Number)],
+        channels: [
+            ("red", Unit::Number),
+            ("green", Unit::Number),
+            ("blue", Unit::Number),
+        ],
     },
     Definition {
         constructor: "Hsl",
         constructor_docs: "Construct a color from hue, saturation, lightness, and optional alpha.",
         method: "Color.to_hsl",
         method_docs: "Convert the color to hue, saturation, lightness, and alpha components.",
-        channels: [("hue", Unit::Angle), ("saturation", Unit::Number), ("lightness", Unit::Number)],
+        channels: [
+            ("hue", Unit::Angle),
+            ("saturation", Unit::Number),
+            ("lightness", Unit::Number),
+        ],
     },
     Definition {
         constructor: "Hsv",
         constructor_docs: "Construct a color from hue, saturation, value, and optional alpha.",
         method: "Color.to_hsv",
         method_docs: "Convert the color to hue, saturation, value, and alpha components.",
-        channels: [("hue", Unit::Angle), ("saturation", Unit::Number), ("value", Unit::Number)],
+        channels: [
+            ("hue", Unit::Angle),
+            ("saturation", Unit::Number),
+            ("value", Unit::Number),
+        ],
     },
     Definition {
         constructor: "Oklab",
         constructor_docs: "Construct a color from OKLab lightness, a, b, and optional alpha.",
         method: "Color.to_oklab",
         method_docs: "Convert the color to OKLab lightness, a, b, and alpha components.",
-        channels: [("lightness", Unit::Number), ("a", Unit::Number), ("b", Unit::Number)],
+        channels: [
+            ("lightness", Unit::Number),
+            ("a", Unit::Number),
+            ("b", Unit::Number),
+        ],
     },
     Definition {
         constructor: "Oklch",
         constructor_docs: "Construct a color from OKLCH lightness, chroma, hue, and optional alpha.",
         method: "Color.to_oklch",
         method_docs: "Convert the color to OKLCH lightness, chroma, hue, and alpha components.",
-        channels: [("lightness", Unit::Number), ("chroma", Unit::Number), ("hue", Unit::Angle)],
+        channels: [
+            ("lightness", Unit::Number),
+            ("chroma", Unit::Number),
+            ("hue", Unit::Angle),
+        ],
     },
 ];
 impl Space {
@@ -113,7 +133,11 @@ impl Space {
             Self::Hsl => hsl_to_rgba(channels),
             Self::Hsv => hsv_to_rgba(channels),
             Self::Oklab => map_oklab(
-                panko::Oklab { l: channels[0], a: channels[1], b: channels[2] },
+                panko::Oklab {
+                    l: channels[0],
+                    a: channels[1],
+                    b: channels[2],
+                },
                 channels[3],
                 gamut(args)?,
             )?,

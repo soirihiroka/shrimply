@@ -2,6 +2,8 @@ use crate::{
     Buffer, Renderer, Submission,
     device::{checked_pixel_bytes, checked_rgba_bytes, pod_bytes},
 };
+use shrimply_render_core::background_shader as bg;
+use wgpu::util::DeviceExt;
 
 impl Renderer {
     pub fn mesh_flow(
@@ -20,7 +22,7 @@ impl Renderer {
             || (grid_width as usize).checked_mul(grid_height as usize) != Some(offsets.len())
             || offsets.iter().flatten().any(|v| !v.is_finite())
         {
-            return Err("Invalid Vulkan MeshFlow field".into());
+            return Err("Invalid MeshFlow field".into());
         }
         if checked_rgba_bytes(width, height, "MeshFlow")? != input.len() {
             return Err("MeshFlow source dimensions do not match its storage".into());
@@ -37,7 +39,9 @@ impl Renderer {
         offsets: Buffer,
         scale: f32,
     ) -> Result<(Buffer, Submission), String> {
-        let count = (width as usize).checked_mul(height as usize).ok_or("MeshFlow size overflow")?;
+        let count = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or("MeshFlow size overflow")?;
         if width < 2
             || height < 2
             || grid_width < 2
@@ -51,32 +55,69 @@ impl Renderer {
         }
         let output = self.allocate(input.len())?;
         let mut args = self.arguments("mesh_flow_warp")?;
-        args.set_val("input", input.address())?
-            .set_val("offsets", offsets.address())?
-            .set_val("output", output.address())?
+        args.set_buffer("input", &input)?
+            .set_buffer("offsets", &offsets)?
+            .set_buffer("output", &output)?
             .set_val("width", width)?
             .set_val("height", height)?
             .set_val("grid_width", grid_width)?
             .set_val("grid_height", grid_height)?
             .set_val("offset_scale", scale)?;
-        let submission =
-            unsafe { self.dispatch(args, vec![input, offsets, output.clone()], [count, 1, 1]) }?;
+        let submission = self.dispatch(args, [count, 1, 1])?;
         Ok((output, submission))
     }
 
     pub fn background(
         &mut self,
-        uniforms: &shrimply_render_core::background_spirv::BackgroundUniforms,
+        uniforms: &bg::BackgroundUniforms,
     ) -> Result<(Buffer, Submission), String> {
         let (w, h) = (uniforms.common.width, uniforms.common.height);
         let output = self.allocate(checked_rgba_bytes(w, h, "Background")?)?;
-        let mut args = self.arguments("render_background")?;
-        args.set_val("output", output.address())?;
-        shrimply_render_core::background_arguments(uniforms, |name, bytes| {
-            args.set(name, bytes).map(|_| ())
-        })?;
-        let submission =
-            unsafe { self.dispatch(args, vec![output.clone()], [w as usize, h as usize, 1]) }?;
-        Ok((output, submission))
+        let device = &self.device.device;
+        let pipeline = self.background_pipeline.get_or_insert_with(|| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Ika background"),
+                source: wgpu::ShaderSource::Wgsl(bg::WGSL.trim_end_matches('\0').into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("render_background"),
+                layout: None,
+                module: &module,
+                entry_point: Some(bg::RENDER_BACKGROUND_ENTRY),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Background uniforms"),
+            contents: uniforms.as_bytes(),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Background bind group"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: bg::OUTPUT_PIXELS_BINDING,
+                    resource: output.raw().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: bg::UNIFORMS_BINDING,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Render background"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            let [wx, wy, _] = bg::RENDER_BACKGROUND_WORKGROUP;
+            pass.dispatch_workgroups(w.div_ceil(wx), h.div_ceil(wy), 1);
+        }
+        let index = self.device.queue.submit(Some(encoder.finish()));
+        Ok((output, Submission::from_index(self.device.clone(), index)))
     }
 }

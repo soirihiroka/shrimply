@@ -1,7 +1,7 @@
-use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 use shrimply_property_model::{
-    modifier_model::ensure_timeline_value_ids, timeline_value::TimelineValue,
+    modifier_model::{VisitTimelines, impl_visit_timelines},
+    timeline_value::TimelineValue,
 };
 use uuid::Uuid;
 
@@ -43,14 +43,11 @@ impl AudioWaveform {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AudioGenerator {
-    #[serde(default)]
     pub waveform: AudioWaveform,
-    #[serde(default = "default_frequency_hz")]
     pub frequency_hz: TimelineValue<f32>,
-    #[serde(default = "default_pulse_width")]
     pub pulse_width: TimelineValue<f32>,
-    #[serde(default)]
     pub seed: TimelineValue<f32>,
 }
 
@@ -58,31 +55,17 @@ impl Default for AudioGenerator {
     fn default() -> Self {
         Self {
             waveform: AudioWaveform::default(),
-            frequency_hz: default_frequency_hz(),
-            pulse_width: default_pulse_width(),
+            frequency_hz: TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ),
+            pulse_width: TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH),
             seed: TimelineValue::new_const(0.0),
         }
     }
 }
 
+impl_visit_timelines!(AudioGenerator, fields: [frequency_hz, pulse_width, seed]);
+
 impl AudioGenerator {
     pub fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        [&self.frequency_hz, &self.pulse_width, &self.seed]
-            .into_iter()
-            .find(|value| value.id == id)
+        self.timeline(id)
     }
-
-    pub fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        ensure_timeline_value_ids(&mut self.frequency_hz, seen);
-        ensure_timeline_value_ids(&mut self.pulse_width, seen);
-        ensure_timeline_value_ids(&mut self.seed, seen);
-    }
-}
-
-fn default_frequency_hz() -> TimelineValue<f32> {
-    TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ)
-}
-
-fn default_pulse_width() -> TimelineValue<f32> {
-    TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH)
 }

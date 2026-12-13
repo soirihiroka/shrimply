@@ -129,8 +129,16 @@ pub(crate) fn execute_effect(
         .expect("scroll viewport retained by native layout");
     let as_percent = |v: Vec2| {
         Vec2::new(
-            if maximum[0] == 0. { 0. } else { v.values[0] / maximum[0] },
-            if maximum[1] == 0. { 0. } else { v.values[1] / maximum[1] },
+            if maximum[0] == 0. {
+                0.
+            } else {
+                v.values[0] / maximum[0]
+            },
+            if maximum[1] == 0. {
+                0.
+            } else {
+                v.values[1] / maximum[1]
+            },
             Unit::Percent,
         )
     };
@@ -138,7 +146,12 @@ pub(crate) fn execute_effect(
     if let Some(target) = a.opt_vec2("to")? {
         to = target;
     } else if args.contains_key("x") || args.contains_key("y") {
-        to.unit = a.get("x").or_else(|| a.get("y")).expect("axis target").number()?.unit;
+        to.unit = a
+            .get("x")
+            .or_else(|| a.get("y"))
+            .expect("axis target")
+            .number()?
+            .unit;
         if to.unit == Unit::Percent {
             to = as_percent(from);
         }
@@ -173,7 +186,11 @@ pub(crate) fn execute_effect(
         to.values[1] = match a.str_or("align", "nearest")? {
             "nearest" if top < from.values[1] => top,
             "nearest" if bottom > from.values[1] + viewport_height => {
-                if bottom - top > viewport_height { top } else { bottom - viewport_height }
+                if bottom - top > viewport_height {
+                    top
+                } else {
+                    bottom - viewport_height
+                }
             }
             "nearest" => from.values[1],
             "start" => top,
@@ -188,10 +205,18 @@ pub(crate) fn execute_effect(
     }
     scrolling::validate(rendered, to)?;
     for (axis, maximum) in maximum.into_iter().enumerate() {
-        let cap = if to.unit == Unit::Percent { 1. } else { maximum };
+        let cap = if to.unit == Unit::Percent {
+            1.
+        } else {
+            maximum
+        };
         to.values[axis] = to.values[axis].clamp(0., cap);
     }
-    let from = if to.unit == Unit::Percent { as_percent(from) } else { from };
+    let from = if to.unit == Unit::Percent {
+        as_percent(from)
+    } else {
+        from
+    };
     context.schedule_property(
         view.as_ref().clone(),
         Property::Scroll,

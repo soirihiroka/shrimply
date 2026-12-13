@@ -59,9 +59,11 @@ impl<'a, A, C> ValueRow<'a, A, C> {
             0.
         };
         let value_width = match &self.font {
-            Some(font) => crate::canvas::text_layout_with_style(self.value, font, None, false)
-                .size
-                .x,
+            Some(font) => {
+                crate::canvas::text_layout_with_style(self.value, font, None, false)
+                    .size
+                    .x
+            }
             None => FontId::body().width(self.value),
         }
         .ceil();
@@ -109,9 +111,12 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
                 .with_clip_rect(value)
                 .system_text_ellipsized(value, self.value, font, ink);
         } else if FontId::body().line_height() > value.height() {
-            ui.painter
-                .with_clip_rect(value)
-                .draw_ellipsized(value, self.value, FontId::body(), ink);
+            ui.painter.with_clip_rect(value).draw_ellipsized(
+                value,
+                self.value,
+                FontId::body(),
+                ink,
+            );
         } else {
             ui.painter
                 .draw_ellipsized(value, self.value, FontId::body(), ink);

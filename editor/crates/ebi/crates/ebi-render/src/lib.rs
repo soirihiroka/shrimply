@@ -63,7 +63,10 @@ impl Options {
             .checked_mul(self.height as usize)
             .ok_or("output dimensions overflow")?;
         if pixels == 0 || pixels > self.max_pixels {
-            return Err(format!("output needs {pixels} pixels; limit {}", self.max_pixels));
+            return Err(format!(
+                "output needs {pixels} pixels; limit {}",
+                self.max_pixels
+            ));
         }
         Ok(())
     }
@@ -80,8 +83,12 @@ pub struct Scene {
     video_entries: Vec<video::Entry>,
 }
 impl Scene {
-    pub fn animation(&self) -> &Animation { &self.animation }
-    pub fn new(animation: Animation) -> Result<Self, String> { Renderer::default().prepare(animation) }
+    pub fn animation(&self) -> &Animation {
+        &self.animation
+    }
+    pub fn new(animation: Animation) -> Result<Self, String> {
+        Renderer::default().prepare(animation)
+    }
 }
 
 #[derive(Debug)]
@@ -106,9 +113,19 @@ pub struct Recording {
     element_tree: OnceLock<Arc<[RenderedElement]>>,
 }
 impl Recording {
-    fn new(width: u32, height: u32, started: Instant, work: usize, commands: Vec<draw::Command>, has_video: bool) -> Self {
-        let bytes = std::mem::size_of::<Self>() + commands.iter().map(draw::Command::bytes).sum::<usize>();
-        let backdrop = commands.iter().any(ika::gpu::scene::DrawCommand::reads_backdrop);
+    fn new(
+        width: u32,
+        height: u32,
+        started: Instant,
+        work: usize,
+        commands: Vec<draw::Command>,
+        has_video: bool,
+    ) -> Self {
+        let bytes =
+            std::mem::size_of::<Self>() + commands.iter().map(draw::Command::bytes).sum::<usize>();
+        let backdrop = commands
+            .iter()
+            .any(ika::gpu::scene::DrawCommand::reads_backdrop);
         Self {
             width,
             height,
@@ -126,7 +143,10 @@ impl Recording {
         if (base.width, base.height) != (overlay.width, overlay.height) {
             return Err("Ebi overlay dimensions differ from the base frame".into());
         }
-        let work = base.work.checked_add(overlay.work).ok_or("Ebi overlay work overflow")?;
+        let work = base
+            .work
+            .checked_add(overlay.work)
+            .ok_or("Ebi overlay work overflow")?;
         let has_video = base.has_video || overlay.has_video;
         Ok(Self::new(
             base.width,
@@ -138,7 +158,9 @@ impl Recording {
         ))
     }
 
-    pub fn bytes(&self) -> usize { self.bytes }
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn video_frames(&self) -> Vec<&VideoFrame> {
@@ -157,10 +179,14 @@ impl Recording {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn rasterize(&self, encode_png: bool) -> Result<Frame, String> { gpu::read_frame(self, encode_png, false) }
+    pub fn rasterize(&self, encode_png: bool) -> Result<Frame, String> {
+        gpu::read_frame(self, encode_png, false)
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn rasterize_opaque(&self) -> Result<Frame, String> { gpu::read_frame(self, false, true) }
+    pub fn rasterize_opaque(&self) -> Result<Frame, String> {
+        gpu::read_frame(self, false, true)
+    }
 }
 
 /// Independent bounds for calculated states and GPU command recordings.
@@ -173,7 +199,11 @@ pub struct CacheLimits {
 impl Default for CacheLimits {
     fn default() -> Self {
         const MIB: usize = 1024 * 1024;
-        Self { entries: 256, state_bytes: 64 * MIB, recording_bytes: 64 * MIB }
+        Self {
+            entries: 256,
+            state_bytes: 64 * MIB,
+            recording_bytes: 64 * MIB,
+        }
     }
 }
 
@@ -184,7 +214,9 @@ pub struct FrameState {
     pub compute_micros: u64,
 }
 impl FrameState {
-    pub fn elements(&self) -> &[Element] { &self.elements }
+    pub fn elements(&self) -> &[Element] {
+        &self.elements
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -226,19 +258,32 @@ pub struct Renderer {
     video: video::Playback,
 }
 impl Default for Renderer {
-    fn default() -> Self { Self::with_cache_limits(CacheLimits::default()) }
+    fn default() -> Self {
+        Self::with_cache_limits(CacheLimits::default())
+    }
 }
 
 impl Renderer {
-    pub fn record_overlay(&mut self, elements: &[Element], options: &Options) -> Result<Recording, String> {
+    pub fn record_overlay(
+        &mut self,
+        elements: &[Element],
+        options: &Options,
+    ) -> Result<Recording, String> {
         let started = Instant::now();
         options.validate_pixels()?;
-        let context = draw::Context::new(options.width, options.height, options.logical_width, options.logical_height)?;
+        let context = draw::Context::new(options)?;
         let mut drawing = draw::Drawing::new(self, options.max_work);
         for element in elements {
             drawing.element(&context, element, Reveal::default())?;
         }
-        Ok(Recording::new(options.width, options.height, started, options.max_work - drawing.work, drawing.commands, false))
+        Ok(Recording::new(
+            options.width,
+            options.height,
+            started,
+            options.max_work - drawing.work,
+            drawing.commands,
+            false,
+        ))
     }
 
     pub fn with_cache_limits(limits: CacheLimits) -> Self {
@@ -257,7 +302,10 @@ impl Renderer {
             geometry_cache_hits: 0,
             geometries_prepared: 0,
             geometry_key_hits: 0,
-            geometry_cache: Cache::new(geometry::MAX_GEOMETRY_CACHE_BYTES, geometry::MAX_GEOMETRY_CACHE_ENTRIES),
+            geometry_cache: Cache::new(
+                geometry::MAX_GEOMETRY_CACHE_BYTES,
+                geometry::MAX_GEOMETRY_CACHE_ENTRIES,
+            ),
             geometry_hints: BTreeMap::new(),
             video: video::Playback::default(),
         }
@@ -268,8 +316,13 @@ impl Renderer {
         install_texture_drawing();
         install_texture_shader();
         self.geometry_hints.retain(|_, hint| hint.alive());
-        let live: std::collections::BTreeSet<_> = self.geometry_hints.values().map(|h| h.key.as_str()).collect();
-        self.geometry_cache.rekey(|key| live.contains(key.as_str()).then_some(key));
+        let live: std::collections::BTreeSet<_> = self
+            .geometry_hints
+            .values()
+            .map(|h| h.key.as_str())
+            .collect();
+        self.geometry_cache
+            .rekey(|key| live.contains(key.as_str()).then_some(key));
         let key = digest(&animation.visual_key()?);
         let times = SampleTimes::new(&animation);
         let layer_times = SampleTimes::for_layers(&animation);
@@ -339,7 +392,13 @@ impl Renderer {
             }
             Ok(())
         }
-        for element in scene.animation.layers.iter().map(|l| &l.element).chain(scene.animation.list_views.elements()) {
+        for element in scene
+            .animation
+            .layers
+            .iter()
+            .map(|l| &l.element)
+            .chain(scene.animation.list_views.elements())
+        {
             visit(element, self)?;
         }
         Ok(())
@@ -355,11 +414,21 @@ impl Renderer {
         self.video.clear();
     }
 
-    pub fn frame_state(&mut self, scene: &Scene, time: Fraction, options: &Options) -> Result<Arc<FrameState>, String> {
+    pub fn frame_state(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+    ) -> Result<Arc<FrameState>, String> {
         self.frame_state_at(scene, state_key(scene, time, options, false)?, options)
     }
 
-    fn frame_state_at(&mut self, scene: &Scene, key: StateKey, options: &Options) -> Result<Arc<FrameState>, String> {
+    fn frame_state_at(
+        &mut self,
+        scene: &Scene,
+        key: StateKey,
+        options: &Options,
+    ) -> Result<Arc<FrameState>, String> {
         if let Some(state) = self.states.get(&key) {
             self.state_cache_hits += 1;
             return Ok(state);
@@ -367,37 +436,74 @@ impl Renderer {
         let started = Instant::now();
         let (elements, roots) = self.layout_history(scene, &key, options)?;
         let bytes = state_bytes(&elements, ebi_data::Limits::default().max_depth)?;
-        let state = Arc::new(FrameState { elements, roots, compute_micros: elapsed_micros(started) });
+        let state = Arc::new(FrameState {
+            elements,
+            roots,
+            compute_micros: elapsed_micros(started),
+        });
         self.states_computed += 1;
         self.states.insert(key, state.clone(), bytes);
         Ok(state)
     }
 
-    pub fn record(&mut self, scene: &Scene, time: Fraction, options: &Options) -> Result<Arc<Recording>, String> {
+    pub fn record(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+    ) -> Result<Arc<Recording>, String> {
         self.record_mode(scene, time, options, false, VideoMode::Export)
     }
 
-    pub fn record_gpu(&mut self, scene: &Scene, time: Fraction, options: &Options) -> Result<Arc<Recording>, String> {
+    pub fn record_gpu(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+    ) -> Result<Arc<Recording>, String> {
         self.record_gpu_video(scene, time, options, VideoMode::Export)
     }
 
-    pub fn record_gpu_video(&mut self, scene: &Scene, time: Fraction, options: &Options, mode: VideoMode) -> Result<Arc<Recording>, String> {
+    pub fn record_gpu_video(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+        mode: VideoMode,
+    ) -> Result<Arc<Recording>, String> {
         self.record_mode(scene, time, options, true, mode)
     }
 
-    pub fn set_video_waker(&mut self, wake: Option<video::Wake>) { self.video.set_waker(wake); }
+    pub fn set_video_waker(&mut self, wake: Option<video::Wake>) {
+        self.video.set_waker(wake);
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_video_backend(&mut self, backend: VideoBackend) { self.video.set_backend(backend); }
+    pub fn set_video_backend(&mut self, backend: VideoBackend) {
+        self.video.set_backend(backend);
+    }
     #[cfg(target_arch = "wasm32")]
-    pub fn video_decoder(&self) -> &ika::video::BrowserDecoder { &self.video.decoder }
+    pub fn video_decoder(&self) -> &ika::video::BrowserDecoder {
+        &self.video.decoder
+    }
     #[cfg(target_arch = "wasm32")]
-    pub fn video_decoder_mut(&mut self) -> &mut ika::video::BrowserDecoder { &mut self.video.decoder }
+    pub fn video_decoder_mut(&mut self) -> &mut ika::video::BrowserDecoder {
+        &mut self.video.decoder
+    }
     #[cfg(target_arch = "wasm32")]
-    pub fn set_video_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue, enable_prores: bool) {
+    pub fn set_video_webgpu(
+        &mut self,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        enable_prores: bool,
+    ) {
         self.video.set_webgpu(device, queue, enable_prores);
     }
-    pub fn video_changed(&self) -> bool { self.video.changed() }
-    pub fn video_pending(&self) -> bool { self.video.pending() }
+    pub fn video_changed(&self) -> bool {
+        self.video.changed()
+    }
+    pub fn video_pending(&self) -> bool {
+        self.video.pending()
+    }
     #[cfg(target_arch = "wasm32")]
     pub fn prepare_video_start(&mut self, scene: &Scene, time: Fraction) -> bool {
         self.video.begin_frame();
@@ -406,7 +512,9 @@ impl Renderer {
         ready
     }
     #[cfg(target_arch = "wasm32")]
-    pub fn video_missing_frame(&self) -> bool { self.video.missing_frame() }
+    pub fn video_missing_frame(&self) -> bool {
+        self.video.missing_frame()
+    }
 
     fn record_mode(
         &mut self,
@@ -440,23 +548,47 @@ impl Renderer {
         }
         self.video.end_frame();
         let (work, commands) = drawn?;
-        let recording = Arc::new(Recording::new(options.width, options.height, started, work, commands, scene.has_video));
+        let recording = Arc::new(Recording::new(
+            options.width,
+            options.height,
+            started,
+            work,
+            commands,
+            scene.has_video,
+        ));
         if !scene.has_video {
-            self.recordings.insert(key, recording.clone(), recording.bytes());
+            self.recordings
+                .insert(key, recording.clone(), recording.bytes());
         }
         Ok(recording)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn render(&mut self, scene: &Scene, time: Fraction, options: &Options) -> Result<Arc<Frame>, String> {
+    pub fn render(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+    ) -> Result<Arc<Frame>, String> {
         self.render_frame(scene, time, options, false)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn render_opaque(&mut self, scene: &Scene, time: Fraction, options: &Options) -> Result<Arc<Frame>, String> {
+    pub fn render_opaque(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+    ) -> Result<Arc<Frame>, String> {
         self.render_frame(scene, time, options, true)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    fn render_frame(&mut self, scene: &Scene, time: Fraction, options: &Options, opaque: bool) -> Result<Arc<Frame>, String> {
+    fn render_frame(
+        &mut self,
+        scene: &Scene,
+        time: Fraction,
+        options: &Options,
+        opaque: bool,
+    ) -> Result<Arc<Frame>, String> {
         let started = Instant::now();
         let recording = self.record_gpu(scene, time, options)?;
         let mut frame = gpu::read_frame(&recording, options.encode_png && !opaque, opaque)?;
@@ -465,7 +597,12 @@ impl Renderer {
     }
 }
 
-fn state_key(scene: &Scene, time: Fraction, options: &Options, shader_images: bool) -> Result<StateKey, String> {
+fn state_key(
+    scene: &Scene,
+    time: Fraction,
+    options: &Options,
+    shader_images: bool,
+) -> Result<StateKey, String> {
     Ok(StateKey {
         scene: scene.key.clone(),
         shader_images: shader_images && scene.shader_images,
@@ -489,5 +626,8 @@ fn state_bytes(elements: &Vec<Element>, max_depth: usize) -> Result<usize, Strin
             &mut fonts,
         )?;
     }
-    Ok(usize::MAX - bytes + (elements.capacity() - elements.len()) * std::mem::size_of::<Element>())
+    Ok(
+        usize::MAX - bytes
+            + (elements.capacity() - elements.len()) * std::mem::size_of::<Element>(),
+    )
 }

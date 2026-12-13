@@ -12,7 +12,12 @@ impl Recording {
         gpu: &mut scene::GpuRenderer,
         target: &wgpu::TextureView,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
-        gpu.render([self.width, self.height], &self.commands, target, wgpu::Color::TRANSPARENT)
+        gpu.render(
+            [self.width, self.height],
+            &self.commands,
+            target,
+            wgpu::Color::TRANSPARENT,
+        )
     }
 }
 
@@ -24,8 +29,14 @@ impl GpuRenderer {
     }
 
     /// Compile the built-in materials that can appear in a scene before playback.
-    pub fn prepare_material_pipelines(&mut self, animation: &ebi_core::Animation) -> Result<bool, String> {
-        let roots = animation.layers.iter().map(|layer| (&layer.element, layer.birth));
+    pub fn prepare_material_pipelines(
+        &mut self,
+        animation: &ebi_core::Animation,
+    ) -> Result<bool, String> {
+        let roots = animation
+            .layers
+            .iter()
+            .map(|layer| (&layer.element, layer.birth));
         let (mut materials, mut seen) = (Vec::new(), std::collections::BTreeSet::new());
         animation.list_views.visit_reachable(roots, |reachable| {
             let el = reachable.element;
@@ -43,11 +54,19 @@ impl GpuRenderer {
         self.0.prepare_material_pipelines(materials)
     }
 
-    pub fn render(&mut self, recording: &Recording, target: &wgpu::TextureView) -> Result<Option<wgpu::SubmissionIndex>, String> {
+    pub fn render(
+        &mut self,
+        recording: &Recording,
+        target: &wgpu::TextureView,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         recording.render_on(&mut self.0, target)
     }
 
-    pub fn render_canvas(&mut self, canvas: &Canvas, target: &wgpu::TextureView) -> Result<Option<wgpu::SubmissionIndex>, String> {
+    pub fn render_canvas(
+        &mut self,
+        canvas: &Canvas,
+        target: &wgpu::TextureView,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         canvas.render(&mut self.0, target, panko::Color::TRANSPARENT)
     }
 
@@ -89,7 +108,12 @@ impl GpuRenderer {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) async fn shader_rgba(&mut self, wgsl: &str, size: [u32; 2], inputs: &[f32]) -> Result<Vec<u8>, String> {
+    pub(crate) async fn shader_rgba(
+        &mut self,
+        wgsl: &str,
+        size: [u32; 2],
+        inputs: &[f32],
+    ) -> Result<Vec<u8>, String> {
         self.0.shader_rgba(texture_shader(wgsl, size, inputs)).await
     }
 
@@ -106,21 +130,53 @@ impl GpuRenderer {
 }
 
 fn texture_shader<'a>(wgsl: &'a str, size: [u32; 2], inputs: &'a [f32]) -> scene::Shader<'a> {
-    scene::Shader { wgsl, inputs, size, groups: workgroups(size) }
+    scene::Shader {
+        wgsl,
+        inputs,
+        size,
+        groups: workgroups(size),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_frame(recording: &Recording, encode_png: bool, opaque: bool) -> Result<crate::Frame, String> {
+pub(crate) fn read_frame(
+    recording: &Recording,
+    encode_png: bool,
+    opaque: bool,
+) -> Result<crate::Frame, String> {
     let started = crate::Instant::now();
     let [width, height] = [recording.width, recording.height];
-    let clear = if opaque { wgpu::Color::BLACK } else { wgpu::Color::TRANSPARENT };
+    let clear = if opaque {
+        wgpu::Color::BLACK
+    } else {
+        wgpu::Color::TRANSPARENT
+    };
     let readback = scene::copy_headless_frame([width, height], &recording.commands, clear)?;
-    let rgba = if opaque { readback.into_pixels()? } else { readback.into_straight_pixels()? };
-    let png = if encode_png { ika::image::encode_png(width, height, &rgba)? } else { Vec::new() };
-    Ok(crate::Frame { width, height, rgba, png, render_micros: crate::elapsed_micros(started) })
+    let rgba = if opaque {
+        readback.into_pixels()?
+    } else {
+        readback.into_straight_pixels()?
+    };
+    let png = if encode_png {
+        ika::image::encode_png(width, height, &rgba)?
+    } else {
+        Vec::new()
+    };
+    Ok(crate::Frame {
+        width,
+        height,
+        rgba,
+        png,
+        render_micros: crate::elapsed_micros(started),
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn bake_shader(wgsl: &str, size: [u32; 2], inputs: &[f32], _: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn bake_shader(
+    wgsl: &str,
+    size: [u32; 2],
+    inputs: &[f32],
+    _: &str,
+) -> Result<Vec<u8>, String> {
     scene::bake_shader(texture_shader(wgsl, size, inputs))
 }

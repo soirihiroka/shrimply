@@ -153,7 +153,11 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
         opt("edge_axes", Type::Bool),
         opt("axis_fill", Paint::ty()),
     ];
-    plot_parameters.extend(frame_parameters().into_iter().filter(|p| p.ty != Type::Bool));
+    plot_parameters.extend(
+        frame_parameters()
+            .into_iter()
+            .filter(|p| p.ty != Type::Bool),
+    );
     let plot = visual(
         "Plot",
         "Lay out axes, series, and overlays in one shared coordinate space.",
@@ -163,9 +167,18 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
     );
     [
         ("Axes", "Define Cartesian plot coordinates."),
-        ("NumberPlane", "Define Cartesian plot coordinates with a grid."),
-        ("ComplexPlane", "Define a complex plane using [real, imaginary] pairs."),
-        ("PolarPlane", "Define polar plot coordinates with circles and radial guides."),
+        (
+            "NumberPlane",
+            "Define Cartesian plot coordinates with a grid.",
+        ),
+        (
+            "ComplexPlane",
+            "Define a complex plane using [real, imaginary] pairs.",
+        ),
+        (
+            "PolarPlane",
+            "Define polar plot coordinates with circles and radial guides.",
+        ),
     ]
     .into_iter()
     .map(|(name, doc)| {
@@ -193,7 +206,12 @@ pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
             false,
         )
     }))
-    .chain(METHODS.iter().filter(|(n, _, _)| !n.contains('.')).map(operation))
+    .chain(
+        METHODS
+            .iter()
+            .filter(|(n, _, _)| !n.contains('.'))
+            .map(operation),
+    )
     .chain([plot])
     .chain(spatial::builtins())
 }
@@ -248,8 +266,16 @@ fn visual(
         params.extend(common);
     }
     if sampled {
-        Builtin::new(name, doc, params, result, Execution::Plot { cache_expressions: true })
-            .with_check(sample::check)
+        Builtin::new(
+            name,
+            doc,
+            params,
+            result,
+            Execution::Plot {
+                cache_expressions: true,
+            },
+        )
+        .with_check(sample::check)
     } else {
         Builtin::pure(name, doc, params, result, evaluate)
     }
@@ -311,12 +337,18 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
             opt("font_size", len.clone()),
         ]),
         Op::Guides | Op::Vertical | Op::Horizontal | Op::Vector => {
-            params.extend([req("point", pair(num.clone())), opt("stroke_width", len.clone())]);
+            params.extend([
+                req("point", pair(num.clone())),
+                opt("stroke_width", len.clone()),
+            ]);
         }
         Op::Line | Op::Scatter => {
             params.extend([req("points", points()), opt("radius", len.clone())]);
             if op == Op::Line {
-                params.extend([opt("add_vertex_dots", Type::Bool), opt("stroke_width", len.clone())]);
+                params.extend([
+                    opt("add_vertex_dots", Type::Bool),
+                    opt("stroke_width", len.clone()),
+                ]);
             }
         }
         Op::Bars => {
@@ -338,7 +370,11 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
             ]);
         }
         Op::Secant | Op::TangentLine => {
-            params.extend([req("x", num.clone()), opt("dx", num.clone()), opt("stroke_width", len.clone())]);
+            params.extend([
+                req("x", num.clone()),
+                opt("dx", num.clone()),
+                opt("stroke_width", len.clone()),
+            ]);
             if op == Op::TangentLine {
                 params.push(opt("line_length", len.clone()));
             }
@@ -346,7 +382,8 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
         Op::VerticalToGraph | Op::HorizontalToGraph => {
             params.extend([req("x", num.clone()), opt("stroke_width", len.clone())]);
         }
-        Op::Origin | Op::GraphPoint | Op::GraphCoords | Op::Tangent | Op::Angle | Op::Transform => {}
+        Op::Origin | Op::GraphPoint | Op::GraphCoords | Op::Tangent | Op::Angle | Op::Transform => {
+        }
         _ => {
             let ranged = matches!(op, Op::Parametric | Op::Polar);
             let two_d = matches!(op, Op::Implicit | Op::Field | Op::Streamlines);
@@ -374,7 +411,10 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
                     if op == Op::Riemann {
                         params.extend([
                             opt("dx", num.clone()),
-                            opt("input_sample_type", Type::string_choices(["left", "center", "right"])),
+                            opt(
+                                "input_sample_type",
+                                Type::string_choices(["left", "center", "right"]),
+                            ),
                             opt("negative_fill", Type::Color),
                         ]);
                     }
@@ -382,7 +422,9 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
                 Op::Implicit => params.push(opt("level", num.clone())),
                 Op::Integral => params.push(opt("initial", num.clone())),
                 Op::Field => params.push(opt("vector_scale", num.clone())),
-                Op::Streamlines => params.extend([opt("steps", num.clone()), opt("dt", num.clone())]),
+                Op::Streamlines => {
+                    params.extend([opt("steps", num.clone()), opt("dt", num.clone())])
+                }
                 Op::Plot | Op::Parametric | Op::Polar => {
                     params.push(opt("discontinuities", Type::list(num.clone())));
                     if op == Op::Plot {
@@ -461,7 +503,10 @@ impl<const N: usize> Axes<N> {
 
 impl Axes<2> {
     fn read_2d(args: &ArgMap) -> Result<Self, String> {
-        Self::read(args, [("x", [-5., 5.], 320., 1.), ("y", [-3., 3.], 180., -1.)])
+        Self::read(
+            args,
+            [("x", [-5., 5.], 320., 1.), ("y", [-3., 3.], 180., -1.)],
+        )
     }
     fn x(self) -> Axis {
         self.0[0]

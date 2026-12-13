@@ -7,50 +7,24 @@ from api.video_generation.wan.inference import (
 )
 
 GIB = 1024**3
+_WAN_PROFILES = {
+    WAN21_MODEL_ID: ResourceProfile(20 * GIB, 3 * GIB, 4 * GIB, 7 * GIB),
+    WAN22_MODEL_ID: ResourceProfile(24 * GIB, 10 * GIB, 8 * GIB, 14 * GIB),
+}
+_H3_PROFILES = {
+    "bf16": ResourceProfile(120 * GIB, 50 * GIB, 20 * GIB, 20 * GIB),
+    "stream": ResourceProfile(120 * GIB, 18 * GIB, 20 * GIB, 6 * GIB),
+    "int8": ResourceProfile(64 * GIB, 36 * GIB, 16 * GIB, 12 * GIB),
+    "auto": ResourceProfile(0, 50 * GIB, 0, 20 * GIB),
+    "hybrid": ResourceProfile(0, 50 * GIB, 0, 20 * GIB),
+}
 
 
 def profile(prepared: H3Request | WanRequest) -> ResourceProfile:
     if isinstance(prepared, WanRequest):
-        match prepared.model:
-            case value if value == WAN21_MODEL_ID:
-                return ResourceProfile(
-                    resident_ram=20 * GIB,
-                    resident_vram=3 * GIB,
-                    active_ram=4 * GIB,
-                    active_vram=7 * GIB,
-                )
-            case value if value == WAN22_MODEL_ID:
-                return ResourceProfile(
-                    resident_ram=24 * GIB,
-                    resident_vram=10 * GIB,
-                    active_ram=8 * GIB,
-                    active_vram=14 * GIB,
-                )
-            case _:
-                raise ValueError(f"Unknown Wan model: {prepared.model}")
-    match prepared.memory:
-        case "bf16":
-            return ResourceProfile(
-                resident_ram=120 * GIB,
-                resident_vram=50 * GIB,
-                active_ram=20 * GIB,
-                active_vram=20 * GIB,
-            )
-        case "stream":
-            return ResourceProfile(
-                resident_ram=120 * GIB,
-                resident_vram=18 * GIB,
-                active_ram=20 * GIB,
-                active_vram=6 * GIB,
-            )
-        case "int8":
-            return ResourceProfile(
-                resident_ram=64 * GIB,
-                resident_vram=36 * GIB,
-                active_ram=16 * GIB,
-                active_vram=12 * GIB,
-            )
-        case "auto" | "hybrid":
-            return ResourceProfile(resident_vram=50 * GIB, active_vram=20 * GIB)
-        case _:
-            raise ValueError(f"Unknown MiniMax H3 memory mode: {prepared.memory}")
+        if prepared.model not in _WAN_PROFILES:
+            raise ValueError(f"Unknown Wan model: {prepared.model}")
+        return _WAN_PROFILES[prepared.model]
+    if prepared.memory not in _H3_PROFILES:
+        raise ValueError(f"Unknown MiniMax H3 memory mode: {prepared.memory}")
+    return _H3_PROFILES[prepared.memory]

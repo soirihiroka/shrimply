@@ -30,7 +30,10 @@ impl Op {
                 Type::String
             }
             Self::PadStart | Self::PadEnd | Self::PadCenter => {
-                parameters.extend([("width", Type::number(), true), ("fill", Type::String, false)]);
+                parameters.extend([
+                    ("width", Type::number(), true),
+                    ("fill", Type::String, false),
+                ]);
                 Type::String
             }
         };

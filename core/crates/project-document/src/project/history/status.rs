@@ -19,7 +19,7 @@ pub(super) enum SaveStatus {
     Failed(String),
 }
 
-enum StatusEvent {
+pub(super) enum StatusEvent {
     Finish,
     Save(SaveStatus),
 }
@@ -69,12 +69,11 @@ pub(super) fn set_save(status: SaveStatus) {
     update(|manager| manager.save_status = status);
 }
 
-pub(super) fn request_save(status: SaveStatus) {
-    send(StatusEvent::Save(status));
-}
-
-pub(super) fn request_finish() {
-    send(StatusEvent::Finish);
+pub(super) fn post(event: StatusEvent) {
+    status_events()
+        .0
+        .send(event)
+        .expect("project status receiver stopped unexpectedly");
 }
 
 pub fn poll() {
@@ -89,13 +88,6 @@ pub fn poll() {
             StatusEvent::Save(status) => set_save(status),
         }
     }
-}
-
-fn send(event: StatusEvent) {
-    status_events()
-        .0
-        .send(event)
-        .expect("project status receiver stopped unexpectedly");
 }
 
 fn status_events() -> &'static (

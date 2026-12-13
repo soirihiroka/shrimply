@@ -1,10 +1,12 @@
-use serde::de::DeserializeOwned;
 use shrimply_project_document::project::VideoItem;
-use shrimply_scene_3d::{MAX_IOR, MIN_IOR, MIN_ROUGHNESS};
 use shrimply_shape_3d::{MAX_SMOOTHNESS, MIN_SMOOTHNESS, Shape3dKind, Shape3dModifier};
 use shrimply_visual_modifiers::{ModifierEffect, scene_3d::Scene3dModifierEffect};
 
-use crate::{ControlKind, InspectorControl, InspectorRuntime, InspectorSection, NumberSpec};
+use super::object_3d::{add_transform_and_material, enum_value, set_field_value};
+use crate::{
+    InspectorRuntime, InspectorSection, NumberSpec,
+    present::{POS_3D, SectionBuilder, enum_text, int_range, num, range},
+};
 
 pub(super) fn presentation(
     value: &Shape3dModifier,
@@ -12,10 +14,16 @@ pub(super) fn presentation(
     modifier_id: uuid::Uuid,
     runtime: InspectorRuntime,
 ) -> InspectorSection {
-    let base = format!("/modifiers/{index}/effect/effect/config");
-    let mut section = InspectorSection::default();
-    section.add(selector(
-        format!("{base}/shape"),
+    let mut b = SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
+    let pct = range(0.0, 1.0, "%");
+    let nonneg = NumberSpec {
+        minimum: 0.0,
+        drag_step: 0.01,
+        digits: 2,
+        ..NumberSpec::default()
+    };
+    b.choice(
+        "shape",
         "Shape",
         enum_text(value.shape),
         &[
@@ -36,111 +44,88 @@ pub(super) fn presentation(
             ("capsule", "Capsule"),
         ],
         "edit-3d-shape-kind",
-    ));
-    section.add(super::modifier_vector3_control(
-        format!("{base}/size"),
+    )
+    .vec3_locked(
+        "size",
         "Size",
         &value.size,
-        runtime,
         NumberSpec {
             minimum: 0.0,
-            drag_step: 0.1,
-            digits: 2,
-            ..NumberSpec::default()
+            ..POS_3D
         },
         true,
-        false,
-    ));
+    );
 
     match value.shape {
         Shape3dKind::Star => {
-            section.add(integer(
-                &base,
+            b.int(
                 "star_points",
                 "Points",
                 &value.star_points,
-                runtime,
-                spec(3.0, 64.0, 1.0, 0, ""),
-            ));
-            section.add(scalar_control(
-                &base,
+                int_range(3.0, 64.0, ""),
+            )
+            .f32(
                 "star_inner_radius_percent",
                 "Inner radius",
                 &value.star_inner_radius_percent,
-                runtime,
-                unit_spec("%"),
-            ));
+                pct,
+            );
         }
         Shape3dKind::Arrow => {
-            section.add(scalar_control(
-                &base,
+            b.f32(
                 "arrow_shaft_width_percent",
                 "Shaft width",
                 &value.arrow_shaft_width_percent,
-                runtime,
-                unit_spec("%"),
-            ));
-            section.add(scalar_control(
-                &base,
+                pct,
+            )
+            .f32(
                 "arrow_head_length_percent",
                 "Head length",
                 &value.arrow_head_length_percent,
-                runtime,
-                unit_spec("%"),
-            ));
+                pct,
+            );
         }
-        Shape3dKind::Cross => section.add(scalar_control(
-            &base,
-            "cross_arm_thickness_percent",
-            "Arm thickness",
-            &value.cross_arm_thickness_percent,
-            runtime,
-            unit_spec("%"),
-        )),
+        Shape3dKind::Cross => {
+            b.f32(
+                "cross_arm_thickness_percent",
+                "Arm thickness",
+                &value.cross_arm_thickness_percent,
+                pct,
+            );
+        }
         Shape3dKind::Disk => {
-            section.add(scalar_control(
-                &base,
+            b.f32(
                 "disk_completion_degrees",
                 "Completion",
                 &value.disk_completion_degrees,
-                runtime,
-                spec(0.0, 360.0, 0.01, 2, "deg"),
-            ));
-            section.add(scalar_control(
-                &base,
+                num(0.0, 360.0, 0.01, 2, "deg"),
+            )
+            .f32(
                 "disk_inner_radius_percent",
                 "Inner radius",
                 &value.disk_inner_radius_percent,
-                runtime,
-                unit_spec("%"),
-            ));
+                pct,
+            );
         }
-        Shape3dKind::Torus => section.add(scalar_control(
-            &base,
-            "torus_inner_radius_percent",
-            "Inner radius",
-            &value.torus_inner_radius_percent,
-            runtime,
-            unit_spec("%"),
-        )),
+        Shape3dKind::Torus => {
+            b.f32(
+                "torus_inner_radius_percent",
+                "Inner radius",
+                &value.torus_inner_radius_percent,
+                pct,
+            );
+        }
         _ => {}
     }
     if value.shape.has_profile_corners() {
-        section.add(scalar_control(
-            &base,
+        b.f32(
             "corner_radius",
             "Corner radius",
             &value.corner_radius,
-            runtime,
-            NumberSpec {
-                minimum: 0.0,
-                drag_step: 0.01,
-                digits: 2,
-                ..NumberSpec::default()
-            },
-        ));
-        section.add(selector(
-            format!("{base}/rounding_strategy"),
+            nonneg,
+        )
+        .choice(
+            "rounding_strategy",
             "Corner rounding",
             enum_text(value.rounding_strategy),
             &[
@@ -149,217 +134,29 @@ pub(super) fn presentation(
                 ("chamfer", "Chamfer"),
             ],
             "edit-3d-shape-rounding",
-        ));
+        );
     }
     if value.shape.is_extruded() || value.shape == Shape3dKind::Cone {
-        section.add(scalar_control(
-            &base,
+        b.f32(
             "edge_roundness",
             "Depth edge roundness",
             &value.edge_roundness,
-            runtime,
-            NumberSpec {
-                minimum: 0.0,
-                drag_step: 0.01,
-                digits: 2,
-                ..NumberSpec::default()
-            },
-        ));
+            nonneg,
+        );
     }
-    section.add(integer(
-        &base,
+    b.int(
         "smoothness",
         "Smoothness",
         &value.smoothness,
-        runtime,
-        spec(
-            f64::from(MIN_SMOOTHNESS),
-            f64::from(MAX_SMOOTHNESS),
-            1.0,
-            0,
-            "",
-        ),
-    ));
-    section.add(super::modifier_vector3_control(
-        format!("{base}/transform/position"),
-        "Position",
-        &value.transform.position,
-        runtime,
-        vector_spec(false),
-        false,
-        false,
-    ));
-    section.add(super::modifier_vector3_control(
-        format!("{base}/transform/anchor"),
-        "Anchor",
-        &value.transform.anchor,
-        runtime,
-        vector_spec(false),
-        false,
-        false,
-    ));
-    section.add(super::modifier_vector3_control(
-        format!("{base}/transform/rotation_degrees"),
-        "Rotation",
-        &value.transform.rotation_degrees,
-        runtime,
-        vector_spec(true),
-        false,
-        true,
-    ));
-    section.add(super::modifier_vector3_control(
-        format!("{base}/transform/scale"),
-        "Scale",
-        &value.transform.scale,
-        runtime,
-        NumberSpec {
-            minimum: 0.0,
-            drag_step: 0.1,
-            digits: 2,
-            ..NumberSpec::default()
-        },
-        true,
-        false,
-    ));
-    section.add(super::modifier_color_control(
-        format!("{base}/material/base_color"),
-        "Base color",
-        &value.material.base_color,
-        runtime,
-    ));
-    for (field, label, timeline, minimum, maximum) in [
-        ("metallic", "Metallic", &value.material.metallic, 0.0, 1.0),
-        (
-            "roughness",
-            "Roughness",
-            &value.material.roughness,
-            f64::from(MIN_ROUGHNESS),
-            1.0,
-        ),
-        (
-            "subsurface",
-            "Subsurface",
-            &value.material.subsurface,
-            0.0,
-            1.0,
-        ),
-        (
-            "clearcoat",
-            "Clearcoat",
-            &value.material.clearcoat,
-            0.0,
-            1.0,
-        ),
-        ("sheen", "Sheen", &value.material.sheen, 0.0, 1.0),
-        (
-            "transmission",
-            "Transmission",
-            &value.material.transmission,
-            0.0,
-            1.0,
-        ),
-        (
-            "ior",
-            "Index of refraction",
-            &value.material.ior,
-            f64::from(MIN_IOR),
-            f64::from(MAX_IOR),
-        ),
-    ] {
-        section.add(scalar_control(
-            &base,
-            &format!("material/{field}"),
-            label,
-            timeline,
-            runtime,
-            spec(minimum, maximum, 0.01, 2, ""),
-        ));
-    }
-    section.add(selector(
-        format!("{base}/material/normal_mode"),
-        "Normals",
-        enum_text(value.material.normal_mode),
-        &[
-            ("smooth", "Phong"),
-            ("spherical", "SLERP"),
-            ("pn_triangle", "PN triangles"),
-            ("flat", "Flat"),
-        ],
+        int_range(f64::from(MIN_SMOOTHNESS), f64::from(MAX_SMOOTHNESS), ""),
+    );
+    add_transform_and_material(
+        &mut b,
+        &value.transform,
+        &value.material,
         "edit-3d-shape-normals",
-    ));
-    section.set_target(modifier_id);
-    section
-}
-
-fn integer(
-    base: &str,
-    field: &str,
-    label: &'static str,
-    value: &shrimply_property_model::timeline_value::TimelineValue<f32>,
-    runtime: InspectorRuntime,
-    spec: NumberSpec,
-) -> InspectorControl {
-    scalar_control(base, field, label, value, runtime, spec).integer()
-}
-
-fn scalar_control(
-    base: &str,
-    field: &str,
-    label: &'static str,
-    value: &shrimply_property_model::timeline_value::TimelineValue<f32>,
-    runtime: InspectorRuntime,
-    spec: NumberSpec,
-) -> InspectorControl {
-    super::modifier_scalar_control(
-        format!("{base}/{field}"),
-        label,
-        value,
-        runtime,
-        spec,
-        false,
-    )
-}
-fn vector_spec(degrees: bool) -> NumberSpec {
-    NumberSpec {
-        drag_step: if degrees { 1.0 } else { 0.1 },
-        digits: 2,
-        unit: if degrees { "°" } else { "" },
-        ..NumberSpec::default()
-    }
-}
-fn unit_spec(unit: &'static str) -> NumberSpec {
-    spec(0.0, 1.0, 0.01, 2, unit)
-}
-fn spec(minimum: f64, maximum: f64, drag_step: f64, digits: i32, unit: &'static str) -> NumberSpec {
-    NumberSpec {
-        minimum,
-        maximum,
-        drag_step,
-        digits,
-        unit,
-    }
-}
-fn selector(
-    path: String,
-    label: &'static str,
-    value: String,
-    choices: &[(&str, &str)],
-    commit: &'static str,
-) -> InspectorControl {
-    InspectorControl::new(ControlKind::Selector, path, label)
-        .value(value)
-        .choices(
-            choices.iter().map(|v| v.0.to_string()).collect(),
-            choices.iter().map(|v| v.1.to_string()).collect(),
-        )
-        .immediate_commit(commit)
-}
-fn enum_text(value: impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .expect("3D shape enum must serialize")
-        .as_str()
-        .expect("3D shape enum must be text")
-        .to_string()
+    );
+    b.finish(Some(modifier_id))
 }
 
 pub(super) fn set_field(
@@ -379,7 +176,7 @@ pub(super) fn set_field(
     let Some(modifier) = index
         .parse::<usize>()
         .ok()
-        .and_then(|index| item.modifiers.get_mut(index))
+        .and_then(|i| item.modifiers.get_mut(i))
     else {
         return Some(Err("3D shape modifier is no longer available".to_string()));
     };
@@ -390,27 +187,13 @@ pub(super) fn set_field(
         return Some(Err("modifier is no longer a 3D shape".to_string()));
     };
     Some(match field {
-        "effect/effect/config/shape" => set(&mut value.shape, enum_value(text)),
+        "effect/effect/config/shape" => set_field_value(&mut value.shape, enum_value(text)),
         "effect/effect/config/rounding_strategy" => {
-            set(&mut value.rounding_strategy, enum_value(text))
+            set_field_value(&mut value.rounding_strategy, enum_value(text))
         }
         "effect/effect/config/material/normal_mode" => {
-            set(&mut value.material.normal_mode, enum_value(text))
+            set_field_value(&mut value.material.normal_mode, enum_value(text))
         }
         _ => unreachable!("validated 3D shape field must be handled"),
     })
-}
-
-fn set<T: PartialEq>(field: &mut T, next: Result<T, String>) -> Result<bool, String> {
-    let next = next?;
-    if *field == next {
-        return Ok(false);
-    }
-    *field = next;
-    Ok(true)
-}
-
-fn enum_value<T: DeserializeOwned>(text: &str) -> Result<T, String> {
-    serde_json::from_value(serde_json::Value::String(text.to_string()))
-        .map_err(|error| error.to_string())
 }

@@ -65,7 +65,8 @@ impl BeatCache {
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((available, sample_rate, period_frames, bar_phase, confidence, bytes)) = row else {
+        let Some((available, sample_rate, period_frames, bar_phase, confidence, bytes)) = row
+        else {
             return Ok(None);
         };
         if !available {

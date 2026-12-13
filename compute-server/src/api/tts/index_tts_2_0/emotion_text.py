@@ -1,12 +1,15 @@
-import json
-import re
 from functools import cache
+import json
 from pathlib import Path
+import re
 
-import torch
 from pydantic import BaseModel, ConfigDict, Field
+import torch
 from torch import Tensor
 from transformers import AutoModelForCausalLM, AutoTokenizer
+
+_FALLBACK_RE = re.compile(r'([^\s":.,]+?)"?\s*:\s*([\d.]+)')
+_MELANCHOLIC_WORDS = frozenset(("低落", "melancholy", "melancholic", "depression", "depressed", "gloomy"))
 
 
 class EmotionScores(BaseModel):
@@ -21,73 +24,29 @@ class EmotionScores(BaseModel):
     surprised: float = Field(default=0.0, alias="惊讶", ge=0.0, le=1.2)
     calm: float = Field(default=0.0, alias="自然", ge=0.0, le=1.2)
 
-    def in_model_order(self) -> list[float]:
-        return [
-            self.happy,
-            self.angry,
-            self.sad,
-            self.afraid,
-            self.disgusted,
-            self.melancholic,
-            self.surprised,
-            self.calm,
-        ]
-
-
-_FALLBACK_SCORE_PATTERN = re.compile(r'([^\s":.,]+?)"?\s*:\s*([\d.]+)')
-_MELANCHOLIC_WORDS = frozenset(
-    (
-        "低落",
-        "melancholy",
-        "melancholic",
-        "depression",
-        "depressed",
-        "gloomy",
-    )
-)
-_END_THINK_TOKEN = 151_668
-_MAX_GENERATED_TOKENS = 32_768
-
 
 class EmotionTextAnalyzer:
-    def __init__(
-        self, model_directory: Path, device: torch.device, dtype: torch.dtype
-    ) -> None:
-        tokenizer = AutoTokenizer.from_pretrained(
-            model_directory, local_files_only=True
-        )
+    def __init__(self, model_directory: Path, device: torch.device, dtype: torch.dtype) -> None:
+        tokenizer = AutoTokenizer.from_pretrained(model_directory, local_files_only=True)
         if tokenizer is None:
             raise RuntimeError("Could not load the emotion tokenizer")
         self._tokenizer = tokenizer
-        model = AutoModelForCausalLM.from_pretrained(
-            model_directory,
-            local_files_only=True,
-            dtype=dtype,
-        ).to(device)
-        model.eval()
-        self._model = model
+        self._model = AutoModelForCausalLM.from_pretrained(
+            model_directory, local_files_only=True, dtype=dtype
+        ).to(device).eval()
 
     @torch.inference_mode()
     def analyze(self, text: str) -> list[float]:
-        messages = [
-            {"role": "system", "content": "文本情感分类"},
-            {"role": "user", "content": text},
-        ]
         prompt = self._tokenizer.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
-            enable_thinking=False,
+            [{"role": "system", "content": "文本情感分类"}, {"role": "user", "content": text}],
+            tokenize=False, add_generation_prompt=True, enable_thinking=False,
         )
         if not isinstance(prompt, str):
             raise RuntimeError("Emotion tokenizer did not produce a text prompt")
         encoded = self._tokenizer([prompt], return_tensors="pt")
-        input_ids = encoded["input_ids"]
-        attention_mask = encoded["attention_mask"]
+        input_ids, attention_mask = encoded["input_ids"], encoded["attention_mask"]
         if not isinstance(input_ids, Tensor) or not isinstance(attention_mask, Tensor):
             raise RuntimeError("Emotion tokenizer did not produce tensor inputs")
-        input_ids = input_ids.to(self._model.device)
-        attention_mask = attention_mask.to(self._model.device)
         eos_token = self._tokenizer.eos_token_id
         if eos_token is None:
             raise RuntimeError("Emotion tokenizer has no end token")
@@ -95,47 +54,36 @@ class EmotionTextAnalyzer:
         if not callable(generate):
             raise TypeError("Emotion model does not support generation")
         generated = generate(
-            input_ids,
-            attention_mask=attention_mask,
-            max_new_tokens=_MAX_GENERATED_TOKENS,
+            input_ids.to(self._model.device),
+            attention_mask=attention_mask.to(self._model.device),
+            max_new_tokens=32_768,
             pad_token_id=eos_token,
         )
         if not isinstance(generated, Tensor):
             raise TypeError("Emotion model returned invalid token IDs")
         output = generated[0, input_ids.shape[1] :].tolist()
-        try:
-            content_start = len(output) - output[::-1].index(_END_THINK_TOKEN)
-        except ValueError:
-            content_start = 0
-        decoded = self._tokenizer.decode(
-            output[content_start:], skip_special_tokens=True
-        )
+        start = len(output) - output[::-1].index(151_668) if 151_668 in output else 0
+        decoded = self._tokenizer.decode(output[start:], skip_special_tokens=True)
         if not isinstance(decoded, str):
             raise RuntimeError("Emotion tokenizer returned multiple responses")
-        scores = _parse_scores(decoded)
-        if any(word in text.lower() for word in _MELANCHOLIC_WORDS):
+        try:
+            raw = json.loads(decoded)
+        except json.JSONDecodeError:
+            raw = {m.group(1): float(m.group(2)) for m in _FALLBACK_RE.finditer(decoded)}
+        if not isinstance(raw, dict):
+            raise ValueError("Emotion model response must be a JSON mapping")
+        scores = EmotionScores.model_validate(raw)
+        if any(w in text.lower() for w in _MELANCHOLIC_WORDS):
             scores.sad, scores.melancholic = scores.melancholic, scores.sad
-        values = scores.in_model_order()
-        if not any(value > 0 for value in values):
+        values = [
+            scores.happy, scores.angry, scores.sad, scores.afraid,
+            scores.disgusted, scores.melancholic, scores.surprised, scores.calm,
+        ]
+        if not any(v > 0 for v in values):
             values[-1] = 1.0
         return values
 
 
-def _parse_scores(content: str) -> EmotionScores:
-    try:
-        decoded = json.loads(content)
-    except json.JSONDecodeError:
-        decoded = {
-            match.group(1): float(match.group(2))
-            for match in _FALLBACK_SCORE_PATTERN.finditer(content)
-        }
-    if not isinstance(decoded, dict):
-        raise ValueError("Emotion model response must be a JSON mapping")
-    return EmotionScores.model_validate(decoded)
-
-
 @cache
-def load_emotion_text_analyzer(
-    model_directory: Path, device: torch.device, dtype: torch.dtype
-) -> EmotionTextAnalyzer:
+def load_emotion_text_analyzer(model_directory: Path, device: torch.device, dtype: torch.dtype) -> EmotionTextAnalyzer:
     return EmotionTextAnalyzer(model_directory, device, dtype)

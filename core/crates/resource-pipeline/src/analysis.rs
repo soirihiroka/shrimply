@@ -323,11 +323,7 @@ where
     ) -> bool {
         {
             let mut state = self.lock();
-            if state
-                .active
-                .get(key)
-                .is_none_or(|job| job.run_id != run_id)
-            {
+            if state.active.get(key).is_none_or(|job| job.run_id != run_id) {
                 return false;
             }
             let job = state

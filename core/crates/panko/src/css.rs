@@ -2,13 +2,51 @@
 //! GTK/Pango-compatible picker color syntax, independent of a native toolkit.
 //! Adapted from GTK 4.22.5 gdkrgba.c/gdkhsla.c and Pango 1.58.0 pango-color.c.
 //! Copyright and original licensing notices are retained in css/NOTICE and css/LICENSE.
+use std::sync::LazyLock;
+
 use crate::Color;
 
 mod names;
 
 /// Named colors supported by the picker parser.
 pub fn css_color_names() -> impl Iterator<Item = &'static str> {
-    names::NAMES.iter().map(|(name, _)| *name)
+    static GENERATED: LazyLock<Box<[String]>> = LazyLock::new(|| {
+        let shades = names::SHADES
+            .iter()
+            .flat_map(|(base, _)| (1..=4).map(move |shade| format!("{base}{shade}")));
+        let grays = ["gray", "grey"]
+            .into_iter()
+            .flat_map(|prefix| (0..=100).map(move |level| format!("{prefix}{level}")));
+        shades.chain(grays).collect()
+    });
+    names::SINGLES
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(names::SHADES.iter().map(|(name, _)| *name))
+        .chain(GENERATED.iter().map(String::as_str))
+}
+
+fn lookup_named(name: &str) -> Option<Color<u8>> {
+    if let Ok(index) = names::SINGLES.binary_search_by_key(&name, |(entry, _)| *entry) {
+        return Some(names::SINGLES[index].1);
+    }
+    let (base, shade) = match name.as_bytes().last() {
+        Some(digit @ b'1'..=b'4') => (&name[..name.len() - 1], usize::from(digit - b'0')),
+        _ => (name, 0),
+    };
+    if let Ok(index) = names::SHADES.binary_search_by_key(&base, |(entry, _)| *entry) {
+        return Some(Color::from_rgb_u32(names::SHADES[index].1[shade]));
+    }
+    let rest = name
+        .strip_prefix("gray")
+        .or_else(|| name.strip_prefix("grey"))?;
+    if !rest.bytes().all(|byte| byte.is_ascii_digit()) || (rest.len() > 1 && rest.starts_with('0'))
+    {
+        return None;
+    }
+    let level = rest.parse::<u8>().ok().filter(|&level| level <= 100)?;
+    let channel = (f64::from(level) * 2.55 + 0.5) as u8;
+    Some(Color::from_rgb(channel, channel, channel))
 }
 
 /// Parse the same color strings as the GTK picker, including legacy wide hex channels.
@@ -24,12 +62,12 @@ pub fn parse_css_color(value: &str) -> Option<Color<u8>> {
             return None;
         }
         let mut rgba = [1.0; 4];
-        for (channel, value) in rgba
+        for (channel, chunk) in rgba
             .iter_mut()
             .zip(hex.as_bytes().chunks(digits))
             .take(channels)
         {
-            let mut value = u32::from_str_radix(std::str::from_utf8(value).ok()?, 16).ok()?;
+            let mut value = u32::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()?;
             let mut bits = digits * 4;
             value <<= 16 - bits;
             while bits < 16 {
@@ -40,30 +78,25 @@ pub fn parse_css_color(value: &str) -> Option<Color<u8>> {
         }
         return Some(Color::from_srgba(rgba));
     }
-    let function = ["rgba", "rgb", "hsla", "hsl"]
+    let Some(function) = ["rgba", "rgb", "hsla", "hsl"]
         .into_iter()
-        .find(|name| value.starts_with(name));
-    let Some(function) = function else {
-        let name = value
+        .find(|name| value.starts_with(name))
+    else {
+        let name: Vec<u8> = value
             .bytes()
-            .filter(|byte| *byte != b' ')
+            .filter(|&byte| byte != b' ')
             .map(|byte| byte.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        let name = std::str::from_utf8(&name).ok()?;
-        let index = names::NAMES
-            .binary_search_by_key(&name, |(name, _)| *name)
-            .ok()?;
-        return Some(names::NAMES[index].1);
+            .collect();
+        return lookup_named(std::str::from_utf8(&name).ok()?);
     };
     let body = value
         .strip_prefix(function)?
         .trim_start_matches(' ')
         .strip_prefix('(')?
         .strip_suffix(')')?;
-    let has_alpha = function.ends_with('a');
     let is_hsl = function.starts_with('h');
-    let values = body.split(',').collect::<Vec<_>>();
-    if values.len() != if has_alpha { 4 } else { 3 } {
+    let values: Vec<_> = body.split(',').collect();
+    if values.len() != 3 + usize::from(function.ends_with('a')) {
         return None;
     }
     let mut rgba = [1.0_f64; 4];
@@ -78,19 +111,15 @@ pub fn parse_css_color(value: &str) -> Option<Color<u8>> {
         } else {
             token
         };
-        let number = number(token)?;
-        let number = if index == 3 {
-            number
-        } else if percent {
-            number / 100.0
-        } else if is_hsl && index == 0 {
-            number.rem_euclid(360.0) / 360.0
-        } else if is_hsl {
-            number / 100.0
-        } else {
-            number / u8::MAX as f64
+        let parsed = number(token)?;
+        let normalized = match (index, percent, is_hsl) {
+            (3, _, _) => parsed,
+            (_, true, _) => parsed / 100.0,
+            (0, false, true) => parsed.rem_euclid(360.0) / 360.0,
+            (_, false, true) => parsed / 100.0,
+            (_, false, false) => parsed / f64::from(u8::MAX),
         };
-        rgba[index] = number.clamp(0.0, 1.0);
+        rgba[index] = normalized.clamp(0.0, 1.0);
     }
     let rgba = if is_hsl {
         hsla([
@@ -100,7 +129,7 @@ pub fn parse_css_color(value: &str) -> Option<Color<u8>> {
             rgba[3] as f32,
         ])
     } else {
-        rgba.map(|value| value as f32)
+        rgba.map(|channel| channel as f32)
     };
     Some(Color::from_srgba(rgba))
 }
@@ -120,9 +149,7 @@ fn number(token: &str) -> Option<f64> {
     {
         let (mantissa, exponent) = hex
             .split_once(['p', 'P'])
-            .map_or(Some((hex, 0)), |(mantissa, exponent)| {
-                Some((mantissa, exponent.parse::<i32>().ok()?))
-            })?;
+            .map_or(Some((hex, 0)), |(m, e)| Some((m, e.parse::<i32>().ok()?)))?;
         let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
         if whole.is_empty() && fraction.is_empty() {
             return None;

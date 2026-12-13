@@ -14,7 +14,9 @@ pub fn cards(
 ) -> Option<[VideoCard; 2]> {
     match &item.content {
         VideoItemContent::Shape(shape) => Some(shape::cards(shape, canvas_size, runtime)),
-        VideoItemContent::Text(text) => Some(text::cards(text, canvas_size, runtime, default_text_font)),
+        VideoItemContent::Text(text) => {
+            Some(text::cards(text, canvas_size, runtime, default_text_font))
+        }
         _ => None,
     }
 }
@@ -26,7 +28,10 @@ pub fn set_field(item: &mut VideoItem, path: &str, value: &str) -> Option<Result
 }
 
 pub fn is_timeline_control(control: &InspectorControl) -> bool {
-    let path = control.timeline_path.as_deref().unwrap_or(control.path.as_str());
+    let path = control
+        .timeline_path
+        .as_deref()
+        .unwrap_or(control.path.as_str());
     matches!(
         control.kind,
         ControlKind::LayeredNumber

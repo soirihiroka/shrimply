@@ -103,18 +103,22 @@ impl State {
                 evaluation: &eval,
                 expressions: &mut self.expressions,
             };
-            let push_object = |e: &mut Eval<'_, '_>,
-                               objects: &mut Vec<_>,
-                               source,
-                               model: &shrimply_scene_3d::ModelTransform,
-                               material: &shrimply_scene_3d::Material| {
-                let object_scene = shrimply_scene_3d::ObjScene {
-                    model: model.clone(),
-                    material: material.clone(),
-                    ..(**scene).clone()
+            let push_object =
+                |e: &mut Eval<'_, '_>,
+                 objects: &mut Vec<_>,
+                 source,
+                 model: &shrimply_scene_3d::Transform3d,
+                 material: &shrimply_scene_3d::PbrMaterial| {
+                    let object_scene = shrimply_scene_3d::ObjScene {
+                        model: model.clone(),
+                        material: material.clone(),
+                        ..(**scene).clone()
+                    };
+                    objects.push((
+                        source,
+                        resolve_obj_scene(&object_scene, e.evaluation, e.expressions),
+                    ));
                 };
-                objects.push((source, resolve_obj_scene(&object_scene, e.evaluation, e.expressions)));
-            };
             match &**effect {
                 Scene3dModifierEffect::Object(object) => {
                     if let Some(path) = object.file.clone() {
@@ -151,9 +155,14 @@ impl State {
                         &text.transform,
                         &text.material,
                     );
-                    ensure_generated(&mut self.generated, 0, modifier.id, key, "<3D text>", || {
-                        shrimply_text_3d::generate_mesh(&geometry).map_err(|e| e.to_string())
-                    })?;
+                    ensure_generated(
+                        &mut self.generated,
+                        0,
+                        modifier.id,
+                        key,
+                        "<3D text>",
+                        || shrimply_text_3d::generate_mesh(&geometry).map_err(|e| e.to_string()),
+                    )?;
                 }
                 Scene3dModifierEffect::Shape(shape) => {
                     let geometry = shrimply_shape_3d::Geometry {
@@ -180,9 +189,14 @@ impl State {
                         &shape.transform,
                         &shape.material,
                     );
-                    ensure_generated(&mut self.generated, 1, modifier.id, key, "<3D shape>", || {
-                        shrimply_shape_3d::generate_mesh(geometry).map_err(|e| e.to_string())
-                    })?;
+                    ensure_generated(
+                        &mut self.generated,
+                        1,
+                        modifier.id,
+                        key,
+                        "<3D shape>",
+                        || shrimply_shape_3d::generate_mesh(geometry).map_err(|e| e.to_string()),
+                    )?;
                 }
                 Scene3dModifierEffect::Ground(ground) => {
                     params.grounds.push(GroundParams {
@@ -332,7 +346,7 @@ fn ensure_generated(
     id: Uuid,
     key: u64,
     label: &str,
-    build: impl FnOnce() -> Result<shrimply_scene_3d::Mesh, String>,
+    build: impl FnOnce() -> Result<shrimply_scene_3d::ObjMesh, String>,
 ) -> Result<(), String> {
     if generated
         .get(&(tag, id))

@@ -16,13 +16,8 @@ pub struct Style {
 }
 impl Style {
     pub fn overlay(&mut self, other: &Self) {
-        if let Some(v) = &other.fill { self.fill = Some(v.clone()); }
-        if let Some(v) = &other.background { self.background = Some(v.clone()); }
-        if let Some(v) = other.bold { self.bold = Some(v); }
-        if let Some(v) = other.italic { self.italic = Some(v); }
-        if let Some(v) = other.underline { self.underline = Some(v); }
-        if let Some(v) = other.strike { self.strike = Some(v); }
-        if let Some(v) = other.opacity { self.opacity = Some(v); }
+        macro_rules! take { ($($f:ident),+) => { $(if let Some(v) = &other.$f { self.$f = Some(v.clone()); })+ }; }
+        take!(fill, background, bold, italic, underline, strike, opacity);
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -681,12 +676,17 @@ pub fn input_type(property: Property) -> Option<Type> {
     })
 }
 pub fn property(geometry: &Geometry, property: Property) -> Result<Value, String> {
-    let Geometry::Code { document, options, .. } = geometry else {
+    let Geometry::Code {
+        document, options, ..
+    } = geometry
+    else {
         return Err("code property requires Code".into());
     };
     Ok(match property {
         Property::Code => Value::String(document.text.clone()),
-        Property::CodeLanguage => Value::String(document.language.name().to_ascii_lowercase().into()),
+        Property::CodeLanguage => {
+            Value::String(document.language.name().to_ascii_lowercase().into())
+        }
         Property::CodeTheme => super::values::theme_value(&options.theme),
         Property::CodeSpans => super::values::spans_value(&options.spans),
         Property::Font => Value::Font(options.font.clone()),
@@ -703,7 +703,14 @@ fn apply_to_code(
     is_source: bool,
     apply: impl Fn(&mut Arc<Document>, &mut Arc<Options>) -> Result<bool, String>,
 ) -> Result<(), String> {
-    let Geometry::Code { document, options, pending, source_changed, presentation, .. } = geometry
+    let Geometry::Code {
+        document,
+        options,
+        pending,
+        source_changed,
+        presentation,
+        ..
+    } = geometry
     else {
         return Err("code input requires Code".into());
     };
@@ -735,13 +742,21 @@ fn set_opt<T: PartialEq + Clone>(
     Ok(true)
 }
 pub fn set(geometry: &mut Geometry, property: Property, value: Value) -> Result<(), String> {
-    let positive_length = |value: &Value| {
+    let positive_length = |value: &Value| -> Result<Fraction, String> {
         let n = value.number()?;
         if n.unit != Unit::Length || !math::finite(&n.value) || n.value <= 0.into() {
             return Err("Code font_size/line_height requires finite positive Length".into());
         }
         Ok(n.value)
     };
+    macro_rules! opt_field {
+        ($field:ident, $val:expr) => {{
+            let val = $val;
+            apply_to_code(geometry, false, |_, o| {
+                set_opt(o, |o| &o.$field, |o, v| o.$field = v, &val)
+            })
+        }};
+    }
     match property {
         Property::Code => {
             let Value::String(text) = value else {
@@ -751,7 +766,11 @@ pub fn set(geometry: &mut Geometry, property: Property, value: Value) -> Result<
                 if doc.text == text {
                     return Ok(false);
                 }
-                *doc = Arc::new(Document::source_shared(&doc.path, text.clone(), doc.language)?);
+                *doc = Arc::new(Document::source_shared(
+                    &doc.path,
+                    text.clone(),
+                    doc.language,
+                )?);
                 Ok(true)
             })
         }
@@ -781,7 +800,7 @@ pub fn set(geometry: &mut Geometry, property: Property, value: Value) -> Result<
                 return Err("Code font requires Font".into());
             };
             font.validate()?;
-            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.font, |o, v| o.font = v, &font))
+            opt_field!(font, font)
         }
         Property::FontSize => {
             let size = positive_length(&value)?;
@@ -818,26 +837,12 @@ pub fn set(geometry: &mut Geometry, property: Property, value: Value) -> Result<
             if !(1..=32).contains(&tab) {
                 return Err("Code tab_size must be an integer from 1 to 32".into());
             }
-            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.tab_size, |o, v| o.tab_size = v, &tab))
+            opt_field!(tab_size, tab)
         }
-        Property::CodeLineNumbers => {
-            let on = value.boolean()?;
-            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.line_numbers, |o, v| o.line_numbers = v, &on))
-        }
-        Property::CodeScopeIndicators => {
-            let on = value.boolean()?;
-            apply_to_code(geometry, false, |_, o| {
-                set_opt(o, |o| &o.scope_indicators, |o, v| o.scope_indicators = v, &on)
-            })
-        }
-        Property::CodeTheme => {
-            let theme = Arc::new(super::values::theme(&value)?);
-            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.theme, |o, v| o.theme = v, &theme))
-        }
-        Property::CodeSpans => {
-            let spans = super::values::spans(&value)?;
-            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.spans, |o, v| o.spans = v, &spans))
-        }
+        Property::CodeLineNumbers => opt_field!(line_numbers, value.boolean()?),
+        Property::CodeScopeIndicators => opt_field!(scope_indicators, value.boolean()?),
+        Property::CodeTheme => opt_field!(theme, Arc::new(super::values::theme(&value)?)),
+        Property::CodeSpans => opt_field!(spans, super::values::spans(&value)?),
         _ => Err("unknown Code input property".into()),
     }
 }

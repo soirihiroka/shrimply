@@ -12,8 +12,8 @@ use shrimply_project_document::project::{
     default_playback_speed,
 };
 use shrimply_resource_pipeline::JobContext;
-use shrimply_resource_pipeline::baked_cache::{BakeProgress as Progress, BakedCache};
 pub use shrimply_resource_pipeline::baked_cache::BakeStatus as Status;
+use shrimply_resource_pipeline::baked_cache::{BakeProgress as Progress, BakedCache};
 use uuid::Uuid;
 
 const MANIFEST_NAME: &str = "manifest.json";
@@ -53,7 +53,7 @@ static CACHE: LazyLock<BakedCache<Uuid, BakeInput>> = LazyLock::new(|| {
     BakedCache::builder(
         "audio",
         |modifier_id| cache_directory(*modifier_id),
-        |modifier_id, input, context| {
+        |modifier_id, input: BakeInput, context| {
             bake_inner(
                 input.project,
                 modifier_id,

@@ -28,8 +28,7 @@ use shrimply_components_nori::{
     theme::Theme,
 };
 use shrimply_editor_state::player_state;
-use shrimply_inspector_core::ControlKind;
-use shrimply_inspector_ffi::InspectorListItem;
+use shrimply_inspector_core::{ControlKind, InspectorListItem};
 use shrimply_project_document::time_format;
 
 use nori_ui::Theme as _;
@@ -90,7 +89,7 @@ pub fn draw(
                 physical_size[0] as f32,
                 physical_size[1] as f32,
             )),
-            ika::gpu::canvas::Corners::Round(0.0),
+            ika::draw::Corners::Round(0.0),
             theme.colors.window_bg,
         );
     }

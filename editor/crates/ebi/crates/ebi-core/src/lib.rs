@@ -114,7 +114,7 @@ pub fn earlier(a: Option<Fraction>, b: Option<Fraction>) -> Option<Fraction> {
 pub(crate) fn next_revision(counter: &std::sync::atomic::AtomicU64) -> u64 {
     use std::sync::atomic::Ordering;
     counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             Some(n.wrapping_add(1).max(1))
         })
         .expect("monotonic revision")
@@ -141,6 +141,12 @@ where
             self,
             mut seq: A,
         ) -> Result<Self::Value, A::Error> {
+            if seq.size_hint().is_some_and(|n| n > self.0) {
+                return Err(serde::de::Error::custom(format!(
+                    "{} exceed maximum length {}",
+                    self.1, self.0
+                )));
+            }
             let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(self.0));
             while let Some(item) = seq.next_element()? {
                 if items.len() >= self.0 {

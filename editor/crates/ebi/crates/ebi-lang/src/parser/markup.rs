@@ -18,7 +18,13 @@ pub(super) fn attribute_len(text: &str) -> usize {
 fn call(name: &str, args: Vec<(Option<String>, Expr)>, span: Span) -> Expr {
     Expr::new(
         ExprKind::Call {
-            callee: Box::new(Expr::name(name, Span { end: span.start, ..span })),
+            callee: Box::new(Expr::name(
+                name,
+                Span {
+                    end: span.start,
+                    ..span
+                },
+            )),
             types: vec![],
             args: args.into(),
             markup: None,

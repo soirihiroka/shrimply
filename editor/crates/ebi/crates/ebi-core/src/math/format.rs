@@ -515,7 +515,10 @@ fn pad_body(body: &str, head: usize, padding: usize, fill: char, align: char) ->
 
 fn split_scientific(body: &str) -> Result<(&str, i32), String> {
     let (mantissa, exp) = body.split_once('e').ok_or("invalid scientific format")?;
-    Ok((mantissa, exp.parse::<i32>().map_err(|error| error.to_string())?))
+    Ok((
+        mantissa,
+        exp.parse::<i32>().map_err(|error| error.to_string())?,
+    ))
 }
 
 fn format_exp(mantissa: &str, exp: i32, uppercase: bool) -> String {

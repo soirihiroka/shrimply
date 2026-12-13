@@ -323,7 +323,11 @@ fn draw_cursor_lane(
     accent_color: Color,
     theme: &shrimply_cross_ui_theme::Theme,
 ) {
-    painter.rect_filled(rect(0.0, 0.0, width, CURSOR_LANE_HEIGHT), 0, theme.sidebar_bg);
+    painter.rect_filled(
+        rect(0.0, 0.0, width, CURSOR_LANE_HEIGHT),
+        0,
+        theme.sidebar_bg,
+    );
     let tick_color = theme.view_fg.alpha_multiply(RULER_TICK_ALPHA);
     painter.stroke_segments(
         ticks.iter().map(|&(x, frame)| {
@@ -547,7 +551,10 @@ fn draw_speed_curve_section(
 
 fn draw_hline(painter: &TimelinePainter, width: f64, y: f64, stroke: Stroke) {
     painter.line_segment(
-        [vec2(GRAPH_PAD as f32, y as f32), vec2((width - GRAPH_PAD) as f32, y as f32)],
+        [
+            vec2(GRAPH_PAD as f32, y as f32),
+            vec2((width - GRAPH_PAD) as f32, y as f32),
+        ],
         stroke,
     );
 }
@@ -670,8 +677,7 @@ pub(crate) fn raw_range(
         fill_curve_progresses(segment.interpolation, progresses);
         for &progress in progresses.iter() {
             let value = segment.start_value
-                + (segment.end_value - segment.start_value)
-                    * segment.interpolation.value(progress);
+                + (segment.end_value - segment.start_value) * segment.interpolation.value(progress);
             min_value = min_value.min(value);
             max_value = max_value.max(value);
         }
@@ -735,7 +741,9 @@ pub(crate) fn graph_value_at(graph: &KeyframeGraph, playhead: Time) -> f64 {
             if playhead <= first.time {
                 return first.value;
             }
-            let last = points.last().expect("non-empty raw graph must have a last point");
+            let last = points
+                .last()
+                .expect("non-empty raw graph must have a last point");
             if playhead >= last.time {
                 return last.value;
             }
@@ -766,6 +774,10 @@ pub(crate) fn graph_value_at(graph: &KeyframeGraph, playhead: Time) -> f64 {
                 .clamp(0.0, 1.0);
                 segment_speed_at(segment, progress)
             })
-            .unwrap_or(if segments.is_empty() { *static_value } else { 0.0 }),
+            .unwrap_or(if segments.is_empty() {
+                *static_value
+            } else {
+                0.0
+            }),
     }
 }

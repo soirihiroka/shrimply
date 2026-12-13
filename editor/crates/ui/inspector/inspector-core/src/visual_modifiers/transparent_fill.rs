@@ -1,4 +1,3 @@
-use shrimply_property_model::timeline_value::TimelineValue;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::transparent_fill::analysis::{self as transparent_fill_analysis, Status};
 use shrimply_visual_modifiers::{
@@ -7,9 +6,9 @@ use shrimply_visual_modifiers::{
 };
 
 use crate::{
-    AnalysisControlPresentation, AnalysisTooltip, ControlKind, ControlRowRole, InspectorControl,
-    InspectorControlAction, InspectorController, InspectorRuntime, InspectorSection,
-    InspectorTarget, NumberSpec, model::AnalysisTransitionKey,
+    AnalysisControlPresentation, ControlKind, InspectorControl, InspectorControlAction,
+    InspectorController, InspectorRuntime, InspectorSection, InspectorTarget, NumberSpec,
+    model::AnalysisTransitionKey,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,19 +25,14 @@ pub(super) fn presentation(
 ) -> InspectorSection {
     let base = format!("/modifiers/{index}/effect/effect/config");
     let mut section = InspectorSection::default();
-    section.add(super::modifier_scalar_control(
+    section.add(crate::present::layered_scalar(
         format!("{base}/tolerance"),
         "Tolerance",
         &value.tolerance,
         runtime,
-        NumberSpec {
-            minimum: 0.0,
-            maximum: 1.0,
-            drag_step: 0.01,
-            digits: 2,
-            unit: "",
-        },
-        false,
+        crate::present::UNIT,
+        8,
+        "visual-modifier-value",
     ));
     section.add(
         InspectorControl::new(
@@ -59,40 +53,31 @@ pub(super) fn presentation(
         .live_commit(EDIT_COMMIT),
     );
     for (point_index, point) in value.points.iter().enumerate() {
+        section.add(crate::present::layered_vec2(
+            format!("{base}/points/{point_index}/position"),
+            shrimply_i18n::text_args(
+                "Point %{number}",
+                &[("number", (point_index + 1).to_string())],
+            ),
+            &point.position,
+            runtime,
+            crate::present::UNIT_X,
+            (["X", "Y"], false),
+            "visual-modifier-vector",
+        ));
         section.add(
-            super::modifier_vector2_control(
-                format!("{base}/points/{point_index}/position"),
-                shrimply_i18n::text_args(
-                    "Point %{number}",
-                    &[("number", (point_index + 1).to_string())],
-                ),
-                &point.position,
-                runtime,
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 1.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "x",
+            crate::present::action_button(
+                format!("{base}/points/{point_index}/remove"),
+                "",
+                "Remove point",
+                "user-trash-symbolic",
+                InspectorControlAction::RemoveTransparentFillPoint {
+                    modifier_id,
+                    point_id: point.id,
                 },
-                false,
             )
-            .row_group(point.id, ControlRowRole::Primary),
+            .tooltip("Remove point"),
         );
-        let mut remove = InspectorControl::new(
-            ControlKind::Action,
-            format!("{base}/points/{point_index}/remove"),
-            "",
-        )
-        .value("Remove point")
-        .tooltip("Remove point")
-        .action(InspectorControlAction::RemoveTransparentFillPoint {
-            modifier_id,
-            point_id: point.id,
-        })
-        .row_group(point.id, ControlRowRole::TrailingAction);
-        remove.prefix_icon = "user-trash-symbolic".to_string();
-        section.add(remove);
     }
     #[cfg(not(target_arch = "wasm32"))]
     section.add(super::modifier_analysis_control(
@@ -108,7 +93,9 @@ pub(super) fn presentation(
 fn analysis_status(status: Status, can_analyze: bool) -> AnalysisControlPresentation {
     use shrimply_resource_pipeline::process::ProcessState;
     let state = match status {
-        Status::Running { completed, total } => ProcessState::running("Analyzing…", completed, total),
+        Status::Running { completed, total } => {
+            ProcessState::running("Analyzing…", completed, total)
+        }
         Status::Complete => ProcessState::Ready,
         Status::Failed(error) => ProcessState::Failed(error),
         Status::Cancelled => ProcessState::Cancelled,

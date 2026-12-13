@@ -10,8 +10,16 @@ fn pass(kernel: &'static str, mut base: Vec<Arg>, extra: impl IntoIterator<Item 
     }
 }
 
-fn color_floats(color: panko::Color<f32>) -> [f32; 4] {
-    [color.r, color.g, color.b, color.a]
+fn color_floats(c: panko::Color<f32>) -> [f32; 4] {
+    [c.r, c.g, c.b, c.a]
+}
+
+fn join_floats(slices: &[&[f32]]) -> Value {
+    let mut out = Vec::with_capacity(slices.iter().map(|s| s.len()).sum());
+    for s in slices {
+        out.extend_from_slice(s);
+    }
+    Value::Floats(out)
 }
 
 impl PixelEffect {
@@ -20,64 +28,63 @@ impl PixelEffect {
         use Value::{Bool, Buffer, F32, Floats, U32, U64};
 
         let count = u64::from(width) * u64::from(height);
-        let io_short = || {
+        let io = |out_name, len_name| {
             vec![
                 ("input", Buffer(Input)),
-                ("out", Buffer(Output)),
-                ("out_len", U64(count)),
+                (out_name, Buffer(Output)),
+                (len_name, U64(count)),
             ]
         };
-        let io_long = || {
-            vec![
-                ("input", Buffer(Input)),
-                ("output", Buffer(Output)),
-                ("output_count", U64(count)),
-            ]
-        };
-        let iwh_short = |w_name, h_name, out_slot| {
-            vec![
-                ("input", Buffer(Input)),
-                (w_name, U32(width)),
-                (h_name, U32(height)),
-                ("out", Buffer(out_slot)),
-                ("out_len", U64(count)),
-            ]
-        };
-        let iwh_long = || {
-            vec![
-                ("input", Buffer(Input)),
-                ("width", U32(width)),
-                ("height", U32(height)),
-                ("output", Buffer(Output)),
-                ("output_count", U64(count)),
-            ]
-        };
-        let iw_long = |in_slot, out_slot| {
+        let iw = |in_slot, out_slot, out_name, len_name| {
             vec![
                 ("input", Buffer(in_slot)),
                 ("width", U32(width)),
-                ("output", Buffer(out_slot)),
-                ("output_count", U64(count)),
+                (out_name, Buffer(out_slot)),
+                (len_name, U64(count)),
+            ]
+        };
+        let iwh = |in_slot, w, h, out_slot, out_name, len_name| {
+            vec![
+                ("input", Buffer(in_slot)),
+                (w, U32(width)),
+                (h, U32(height)),
+                (out_name, Buffer(out_slot)),
+                (len_name, U64(count)),
+            ]
+        };
+        let io_s = || io("out", "out_len");
+        let io_l = || io("output", "output_count");
+        let iwh_s = |w, h, out_slot| iwh(Input, w, h, out_slot, "out", "out_len");
+        let iwh_l = || iwh(Input, "width", "height", Output, "output", "output_count");
+        let iw_l = |i, o| iw(i, o, "output", "output_count");
+        let vert = |in_name, mid_name, out_name, len_name| {
+            vec![
+                (in_name, Buffer(Input)),
+                (mid_name, Buffer(Scratch)),
+                ("width", U32(width)),
+                ("height", U32(height)),
+                (out_name, Buffer(Output)),
+                (len_name, U64(count)),
             ]
         };
         let blur_pair = |in_slot, mid_slot, out_slot, radius| {
             vec![
                 pass(
                     "sharpen_blur_horizontal",
-                    iw_long(in_slot, mid_slot),
+                    iw_l(in_slot, mid_slot),
                     [("radius", U32(radius))],
                 ),
                 pass(
                     "sharpen_blur_vertical",
-                    vec![
-                        ("input", Buffer(mid_slot)),
-                        ("width", U32(width)),
-                        ("height", U32(height)),
-                        ("output", Buffer(out_slot)),
-                        ("output_count", U64(count)),
-                        ("radius", U32(radius)),
-                    ],
-                    [],
+                    iwh(
+                        mid_slot,
+                        "width",
+                        "height",
+                        out_slot,
+                        "output",
+                        "output_count",
+                    ),
+                    [("radius", U32(radius))],
                 ),
             ]
         };
@@ -86,6 +93,7 @@ impl PixelEffect {
             Self::CornerPin(parameters) => vec![pass(
                 "corner_pin",
                 vec![
+                    ("input", Buffer(Input)),
                     (
                         "params",
                         Value::CornerPin {
@@ -102,21 +110,13 @@ impl PixelEffect {
             Self::DropShadow(params) => vec![
                 pass(
                     "drop_shadow_horizontal",
-                    iwh_short("width", "height", Scratch),
+                    iwh_s("width", "height", Scratch),
                     [("params", Value::DropShadow(params))],
                 ),
                 pass(
                     "drop_shadow_vertical",
-                    vec![
-                        ("input", Buffer(Input)),
-                        ("horizontal", Buffer(Scratch)),
-                        ("width", U32(width)),
-                        ("height", U32(height)),
-                        ("out", Buffer(Output)),
-                        ("out_len", U64(count)),
-                        ("params", Value::DropShadow(params)),
-                    ],
-                    [],
+                    vert("input", "horizontal", "out", "out_len"),
+                    [("params", Value::DropShadow(params))],
                 ),
             ],
             Self::GlowBloom {
@@ -126,29 +126,23 @@ impl PixelEffect {
             } => vec![
                 pass(
                     "glow_bloom_horizontal",
-                    iw_long(Input, Scratch),
+                    iw_l(Input, Scratch),
                     [("threshold", F32(threshold)), ("radius_u", U32(radius))],
                 ),
                 pass(
                     "glow_bloom_vertical",
-                    vec![
-                        ("input", Buffer(Input)),
-                        ("horizontal", Buffer(Scratch)),
-                        ("width", U32(width)),
-                        ("height", U32(height)),
-                        ("output", Buffer(Output)),
-                        ("output_count", U64(count)),
-                        ("radius_u", U32(radius)),
-                        ("intensity", F32(intensity)),
-                    ],
-                    [],
+                    vert("input", "horizontal", "output", "output_count"),
+                    [("radius_u", U32(radius)), ("intensity", F32(intensity))],
                 ),
             ],
-            Self::ChromaKey(p) => {
-                let mut floats = color_floats(p.key).to_vec();
-                floats.extend([p.similarity, p.softness, p.spill]);
-                vec![pass("chroma_key", io_long(), [("params", Floats(floats))])]
-            }
+            Self::ChromaKey(p) => vec![pass(
+                "chroma_key",
+                io_l(),
+                [(
+                    "params",
+                    join_floats(&[&color_floats(p.key), &[p.similarity, p.softness, p.spill]]),
+                )],
+            )],
             Self::BulgePinch {
                 center,
                 radius_fraction,
@@ -164,7 +158,7 @@ impl PixelEffect {
                 } else {
                     "twirl"
                 },
-                iwh_short("w", "h", Output),
+                iwh_s("w", "h", Output),
                 [(
                     "params",
                     Floats(vec![
@@ -177,7 +171,7 @@ impl PixelEffect {
             )],
             Self::WaveRipple(p) => vec![pass(
                 "wave_ripple",
-                iwh_short("w", "h", Output),
+                iwh_s("w", "h", Output),
                 [(
                     "params",
                     Floats(vec![p.amplitude, p.wavelength, p.angle, p.phase]),
@@ -189,7 +183,7 @@ impl PixelEffect {
                 phase,
             } => vec![pass(
                 "displacement_map",
-                iwh_short("w", "h", Output),
+                iwh_s("w", "h", Output),
                 [
                     ("amount", F32(amount)),
                     ("scale", F32(scale)),
@@ -198,7 +192,7 @@ impl PixelEffect {
             )],
             Self::Fisheye { intensity, center } => vec![pass(
                 "fisheye",
-                iwh_short("width", "height", Output),
+                iwh_s("width", "height", Output),
                 [
                     ("intensity", F32(intensity)),
                     ("center_value", Floats(center.to_array().to_vec())),
@@ -206,7 +200,7 @@ impl PixelEffect {
             )],
             Self::LensDistortion { distortion, center } => vec![pass(
                 "lens_distortion",
-                iwh_short("w", "h", Output),
+                iwh_s("w", "h", Output),
                 [
                     ("distortion", F32(distortion)),
                     ("center", Floats(center.to_array().to_vec())),
@@ -214,39 +208,44 @@ impl PixelEffect {
             )],
             Self::Kaleidoscope(params) => vec![pass(
                 "kaleidoscope",
-                iwh_short("w", "h", Output),
+                iwh_s("w", "h", Output),
                 [("params", Value::Kaleidoscope(params))],
             )],
-            Self::ChannelMixer(matrix) => vec![pass(
-                "channel_mixer",
-                io_short(),
-                [("params", Value::ChannelMixer(matrix))],
+            Self::ChannelMixer(matrix) => {
+                vec![pass(
+                    "channel_mixer",
+                    io_s(),
+                    [("params", Value::ChannelMixer(matrix))],
+                )]
+            }
+            Self::ColorizeDuotone(p) => vec![pass(
+                "colorize_duotone",
+                io_s(),
+                [(
+                    "params",
+                    join_floats(&[&color_floats(p.shadow), &color_floats(p.highlight)]),
+                )],
             )],
-            Self::ColorizeDuotone(p) => {
-                let mut floats = color_floats(p.shadow).to_vec();
-                floats.extend(color_floats(p.highlight));
-                vec![pass(
-                    "colorize_duotone",
-                    io_short(),
-                    [("params", Floats(floats))],
-                )]
-            }
-            Self::Threshold(p) => {
-                let mut floats = color_floats(p.low).to_vec();
-                floats.extend(color_floats(p.high));
-                floats.push(p.threshold);
-                vec![pass("threshold", io_short(), [("params", Floats(floats))])]
-            }
-            Self::EdgeDetection(p) => {
-                let mut floats = color_floats(p.edge).to_vec();
-                floats.extend(color_floats(p.background));
-                floats.push(p.amount);
-                vec![pass(
-                    "edge_detection",
-                    iwh_short("width", "height", Output),
-                    [("params", Floats(floats))],
-                )]
-            }
+            Self::Threshold(p) => vec![pass(
+                "threshold",
+                io_s(),
+                [(
+                    "params",
+                    join_floats(&[&color_floats(p.low), &color_floats(p.high), &[p.threshold]]),
+                )],
+            )],
+            Self::EdgeDetection(p) => vec![pass(
+                "edge_detection",
+                iwh_s("width", "height", Output),
+                [(
+                    "params",
+                    join_floats(&[
+                        &color_floats(p.edge),
+                        &color_floats(p.background),
+                        &[p.amount],
+                    ]),
+                )],
+            )],
             Self::FilmGrain {
                 amount,
                 size,
@@ -254,12 +253,7 @@ impl PixelEffect {
                 seed,
             } => vec![pass(
                 "film_grain",
-                vec![
-                    ("input", Buffer(Input)),
-                    ("width", U32(width)),
-                    ("out", Buffer(Output)),
-                    ("out_len", U64(count)),
-                ],
+                iw(Input, Output, "out", "out_len"),
                 [
                     ("amount", F32(amount)),
                     ("size", F32(size)),
@@ -269,7 +263,7 @@ impl PixelEffect {
             )],
             Self::ScanlinesCrt(p) => vec![pass(
                 "scanlines_crt",
-                iwh_short("width", "height", Output),
+                iwh_s("width", "height", Output),
                 [(
                     "params",
                     Floats(vec![p.spacing, p.intensity, p.curvature, p.mask]),
@@ -277,39 +271,19 @@ impl PixelEffect {
             )],
             Self::Halftone(params) => vec![pass(
                 "halftone",
-                vec![
-                    ("input", Buffer(Input)),
-                    ("width", U32(width)),
-                    ("out", Buffer(Output)),
-                    ("out_len", U64(count)),
-                ],
+                iw(Input, Output, "out", "out_len"),
                 [("params", Value::Halftone(params))],
             )],
             Self::AlphaOutline { radius, color } => vec![
                 pass(
                     "alpha_outline_horizontal",
-                    vec![
-                        ("input", Buffer(Input)),
-                        ("width", U32(width)),
-                        ("out", Buffer(Scratch)),
-                        ("out_len", U64(count)),
-                        ("radius", U32(radius)),
-                    ],
-                    [],
+                    iw(Input, Scratch, "out", "out_len"),
+                    [("radius", U32(radius))],
                 ),
                 pass(
                     "alpha_outline_vertical",
-                    vec![
-                        ("input", Buffer(Input)),
-                        ("horizontal", Buffer(Scratch)),
-                        ("width", U32(width)),
-                        ("height", U32(height)),
-                        ("out", Buffer(Output)),
-                        ("out_len", U64(count)),
-                        ("radius", U32(radius)),
-                        ("outline_value", U32(color)),
-                    ],
-                    [],
+                    vert("input", "horizontal", "out", "out_len"),
+                    [("radius", U32(radius)), ("outline_value", U32(color))],
                 ),
             ],
             Self::Erode(radius) | Self::Dilate(radius) => {
@@ -319,19 +293,11 @@ impl PixelEffect {
                     ("dilate_horizontal", "dilate_vertical")
                 };
                 vec![
-                    pass(h, iw_long(Input, Scratch), [("radius", U32(radius))]),
+                    pass(h, iw_l(Input, Scratch), [("radius", U32(radius))]),
                     pass(
                         v,
-                        vec![
-                            ("source", Buffer(Input)),
-                            ("horizontal", Buffer(Scratch)),
-                            ("width", U32(width)),
-                            ("height", U32(height)),
-                            ("output", Buffer(Output)),
-                            ("output_count", U64(count)),
-                            ("radius", U32(radius)),
-                        ],
-                        [],
+                        vert("source", "horizontal", "output", "output_count"),
+                        [("radius", U32(radius))],
                     ),
                 ]
             }
@@ -341,22 +307,13 @@ impl PixelEffect {
             } => vec![
                 pass(
                     "kuwahara_horizontal_statistics",
-                    iw_long(Input, Scratch),
+                    iw_l(Input, Scratch),
                     [("radius", U32(radius))],
                 ),
                 pass(
                     "kuwahara_vertical",
-                    vec![
-                        ("input", Buffer(Input)),
-                        ("statistics", Buffer(Scratch)),
-                        ("width", U32(width)),
-                        ("height", U32(height)),
-                        ("output", Buffer(Output)),
-                        ("output_count", U64(count)),
-                        ("radius", U32(radius)),
-                        ("generalized", Bool(generalized)),
-                    ],
-                    [],
+                    vert("input", "statistics", "output", "output_count"),
+                    [("radius", U32(radius)), ("generalized", Bool(generalized))],
                 ),
             ],
             Self::PixelateMosaic {
@@ -364,20 +321,20 @@ impl PixelEffect {
                 block_height,
             } => vec![pass(
                 "pixelate_mosaic",
-                iwh_short("width", "height", Output),
+                iwh_s("width", "height", Output),
                 [
                     ("block_width", U32(block_width)),
                     ("block_height", U32(block_height)),
                 ],
             )],
-            Self::TransitionPixelate(block_size) => Self::PixelateMosaic {
-                block_width: block_size,
-                block_height: block_size,
+            Self::TransitionPixelate(b) => Self::PixelateMosaic {
+                block_width: b,
+                block_height: b,
             }
             .passes(width, height),
             Self::ChromaticAberration(offsets) => vec![pass(
                 "chromatic_aberration",
-                iwh_short("width", "height", Output),
+                iwh_s("width", "height", Output),
                 [("params", Floats(offsets.to_vec()))],
             )],
             Self::Emboss {
@@ -386,7 +343,7 @@ impl PixelEffect {
                 amount,
             } => vec![pass(
                 "emboss",
-                iwh_short("width", "height", Output),
+                iwh_s("width", "height", Output),
                 [
                     ("direction", F32(direction)),
                     ("depth", F32(depth)),
@@ -399,7 +356,7 @@ impl PixelEffect {
                 invert,
             } => vec![pass(
                 "luma_key",
-                io_long(),
+                io_l(),
                 [
                     ("threshold", F32(threshold)),
                     ("softness", F32(softness)),
@@ -408,12 +365,12 @@ impl PixelEffect {
             )],
             Self::DirectionalBlur { radius, angle } => vec![pass(
                 "directional_blur",
-                iwh_long(),
+                iwh_l(),
                 [("radius", U32(radius)), ("angle", F32(angle))],
             )],
             Self::ZoomBlur(p) => vec![pass(
                 "zoom_blur",
-                iwh_long(),
+                iwh_l(),
                 [(
                     "params",
                     Value::SampledBlur {
@@ -425,7 +382,7 @@ impl PixelEffect {
             )],
             Self::RadialBlur(p) => vec![pass(
                 "radial_blur",
-                iwh_long(),
+                iwh_l(),
                 [(
                     "params",
                     Value::SampledBlur {
@@ -451,37 +408,35 @@ impl PixelEffect {
                 passes
             }
             Self::TransitionBlur(radius) => blur_pair(Input, Scratch, Output, radius),
-            Self::TransitionMask(mask) => vec![pass(
+            Self::TransitionMask(m) => vec![pass(
                 "visual_transition_mask",
-                iwh_long(),
+                iwh_l(),
                 [(
                     "params",
                     Value::TransitionMask(crate::VisualTransitionMaskParams {
-                        kind: mask.kind,
-                        visibility: mask.visibility,
-                        angle_degrees: mask.angle_degrees,
-                        softness: mask.softness,
-                        center: if mask.normalized_center {
-                            mask.center * panko::Vec2::new(width as f32, height as f32)
+                        kind: m.kind,
+                        visibility: m.visibility,
+                        angle_degrees: m.angle_degrees,
+                        softness: m.softness,
+                        center: if m.normalized_center {
+                            m.center * panko::Vec2::new(width as f32, height as f32)
                         } else {
-                            mask.center
+                            m.center
                         },
-                        grain_size: mask.grain_size,
-                        line_variation: mask.line_variation,
-                        circle_direction: mask.circle_direction,
-                        circle_growth_feather: mask.circle_growth_feather,
+                        grain_size: m.grain_size,
+                        line_variation: m.line_variation,
+                        circle_direction: m.circle_direction,
+                        circle_growth_feather: m.circle_growth_feather,
                     }),
                 )],
             )],
-            Self::Posterize(levels) => {
-                vec![pass("posterize", io_short(), [("levels", F32(levels))])]
-            }
+            Self::Posterize(levels) => vec![pass("posterize", io_s(), [("levels", F32(levels))])],
             Self::Mirror {
                 horizontal,
                 vertical,
             } => vec![pass(
                 "mirror",
-                iwh_short("w", "h", Output),
+                iwh_s("w", "h", Output),
                 [("horizontal", U32(horizontal)), ("vertical", U32(vertical))],
             )],
             Self::Vignette {
@@ -490,27 +445,31 @@ impl PixelEffect {
                 softness,
             } => vec![pass(
                 "vignette",
-                iwh_short("width", "height", Output),
+                iwh_s("width", "height", Output),
                 [
                     ("amount", F32(amount)),
                     ("midpoint", F32(midpoint)),
                     ("softness", F32(softness)),
                 ],
             )],
-            Self::Invert(amount) => vec![pass("invert", io_short(), [("amount", F32(amount))])],
-            Self::ColorCorrection(params) => vec![pass(
-                "color_correction",
-                io_short(),
-                [("params", Value::ColorCorrection(params))],
-            )],
+            Self::Invert(amount) => vec![pass("invert", io_s(), [("amount", F32(amount))])],
+            Self::ColorCorrection(params) => {
+                vec![pass(
+                    "color_correction",
+                    io_s(),
+                    [("params", Value::ColorCorrection(params))],
+                )]
+            }
             Self::GaussianBlur {
                 radius_x,
                 radius_y,
                 blur_rgb,
                 blur_alpha,
             } => {
-                let fft_x = radius_x >= GAUSSIAN_FFT_MIN_RADIUS;
-                let fft_y = radius_y >= GAUSSIAN_FFT_MIN_RADIUS;
+                let (fft_x, fft_y) = (
+                    radius_x >= GAUSSIAN_FFT_MIN_RADIUS,
+                    radius_y >= GAUSSIAN_FFT_MIN_RADIUS,
+                );
                 let mut h = vec![
                     ("input", Buffer(Input)),
                     ("width", U32(width)),

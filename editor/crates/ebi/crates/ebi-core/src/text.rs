@@ -42,9 +42,11 @@ impl Cursor {
     }
 
     pub fn ty() -> Type {
-        Type::record(Self::parameters().into_iter().map(|(name, ty, _)| {
-            (name, if name == "width" { Type::opt(ty) } else { ty })
-        }))
+        Type::record(
+            Self::parameters()
+                .into_iter()
+                .map(|(name, ty, _)| (name, if name == "width" { Type::opt(ty) } else { ty })),
+        )
     }
 
     pub fn list_type() -> Type {
@@ -78,13 +80,23 @@ impl Cursor {
         }
         let shape = CursorShape::parse(args.str_or("shape", "bar")?)?;
         let color = match args.get("color") {
-            Some(v) => v.color().map_err(|_| "TextCursor color requires a Color")?.clone(),
+            Some(v) => v
+                .color()
+                .map_err(|_| "TextCursor color requires a Color")?
+                .clone(),
             None => crate::Color::parse(match shape {
                 CursorShape::Bar => "blue2",
                 CursorShape::Block => "#62a0ea80",
             })?,
         };
-        Ok(Self { line, column, shape, color, width, radius: length("radius")?.unwrap_or(1.into()) })
+        Ok(Self {
+            line,
+            column,
+            shape,
+            color,
+            width,
+            radius: length("radius")?.unwrap_or(1.into()),
+        })
     }
 
     pub fn value(&self) -> Value {
@@ -104,7 +116,9 @@ impl Cursor {
         if list.len() > MAX_CURSORS {
             return Err(format!("a text view supports up to {MAX_CURSORS} cursors"));
         }
-        list.iter().map(|v| Self::from_fields(v.fields()?)).collect()
+        list.iter()
+            .map(|v| Self::from_fields(v.fields()?))
+            .collect()
     }
 }
 define_string_enum! {

@@ -35,28 +35,95 @@ pub(crate) fn definitions() -> &'static [Definition] {
         let target = Type::union_of([Type::Element, Type::list(Type::Element)]);
         let position = Type::coordinates();
         [
-            (Kind::MoveTo, "Element.move_to", "Animate this element to an absolute position or along a two-dimensional Curve."),
-            (Kind::Shift, "Element.shift", "Animate this element by a relative displacement."),
-            (Kind::RotateTo, "Element.rotate_to", "Animate this element to an absolute rotation."),
-            (Kind::ScaleTo, "Element.scale_to", "Animate this element to an absolute scale factor."),
-            (Kind::FillTo, "Element.fill_to", "Animate this element's fill to a new paint."),
-            (Kind::FadeIn, "Element.fade_in", "Bring this element into view by increasing its opacity."),
-            (Kind::FadeOut, "Element.fade_out", "Hide this element by reducing its opacity."),
-            (Kind::Create, "Element.create", "Reveal this element's outline or geometry over time."),
-            (Kind::Uncreate, "Element.uncreate", "Reverse the element's creation reveal."),
-            (Kind::Write, "Element.write", "Reveal the element progressively in writing order."),
-            (Kind::Unwrite, "Element.unwrite", "Reverse the element's writing reveal."),
-            (Kind::GrowFromCenter, "Element.grow_from_center", "Grow this element from its center to full size."),
-            (Kind::ShrinkToCenter, "Element.shrink_to_center", "Shrink this element toward its center."),
-            (Kind::ExpandX, "Element.expand_x", "Reveal this element horizontally from an origin."),
-            (Kind::StretchXTo, "Element.stretch_x_to", "Animate this element's horizontal stretch from a chosen origin."),
-            (Kind::Ripple, "Element.ripple", "Play a transient press ripple on this Box."),
+            (
+                Kind::MoveTo,
+                "Element.move_to",
+                "Animate this element to an absolute position or along a two-dimensional Curve.",
+            ),
+            (
+                Kind::Shift,
+                "Element.shift",
+                "Animate this element by a relative displacement.",
+            ),
+            (
+                Kind::RotateTo,
+                "Element.rotate_to",
+                "Animate this element to an absolute rotation.",
+            ),
+            (
+                Kind::ScaleTo,
+                "Element.scale_to",
+                "Animate this element to an absolute scale factor.",
+            ),
+            (
+                Kind::FillTo,
+                "Element.fill_to",
+                "Animate this element's fill to a new paint.",
+            ),
+            (
+                Kind::FadeIn,
+                "Element.fade_in",
+                "Bring this element into view by increasing its opacity.",
+            ),
+            (
+                Kind::FadeOut,
+                "Element.fade_out",
+                "Hide this element by reducing its opacity.",
+            ),
+            (
+                Kind::Create,
+                "Element.create",
+                "Reveal this element's outline or geometry over time.",
+            ),
+            (
+                Kind::Uncreate,
+                "Element.uncreate",
+                "Reverse the element's creation reveal.",
+            ),
+            (
+                Kind::Write,
+                "Element.write",
+                "Reveal the element progressively in writing order.",
+            ),
+            (
+                Kind::Unwrite,
+                "Element.unwrite",
+                "Reverse the element's writing reveal.",
+            ),
+            (
+                Kind::GrowFromCenter,
+                "Element.grow_from_center",
+                "Grow this element from its center to full size.",
+            ),
+            (
+                Kind::ShrinkToCenter,
+                "Element.shrink_to_center",
+                "Shrink this element toward its center.",
+            ),
+            (
+                Kind::ExpandX,
+                "Element.expand_x",
+                "Reveal this element horizontally from an origin.",
+            ),
+            (
+                Kind::StretchXTo,
+                "Element.stretch_x_to",
+                "Animate this element's horizontal stretch from a chosen origin.",
+            ),
+            (
+                Kind::Ripple,
+                "Element.ripple",
+                "Play a transient press ripple on this Box.",
+            ),
         ]
         .into_iter()
         .map(|(kind, name, documentation)| {
             let mut parameters = vec![req("element", target.clone())];
             let to = match kind {
-                Kind::MoveTo => Some(Type::union_of([position.clone(), Type::curve(position.clone())])),
+                Kind::MoveTo => Some(Type::union_of([
+                    position.clone(),
+                    Type::curve(position.clone()),
+                ])),
                 Kind::Shift => Some(position.clone()),
                 Kind::RotateTo => Some(Type::angle()),
                 Kind::ScaleTo | Kind::StretchXTo => Some(Type::number()),
@@ -82,22 +149,32 @@ pub(crate) fn definitions() -> &'static [Definition] {
                     opt("grain", Type::number()),
                 ]);
             } else if matches!(kind, Kind::ExpandX | Kind::StretchXTo) {
-                parameters.extend([opt("origin", Type::percent()), opt("offset", Type::length())]);
+                parameters.extend([
+                    opt("origin", Type::percent()),
+                    opt("offset", Type::length()),
+                ]);
             }
             let easing = match kind {
                 Kind::Ripple => Easing::Linear,
-                Kind::FadeIn | Kind::FadeOut | Kind::FillTo | Kind::Create | Kind::Uncreate | Kind::Write | Kind::Unwrite => Easing::Smootherstep,
+                Kind::FadeIn
+                | Kind::FadeOut
+                | Kind::FillTo
+                | Kind::Create
+                | Kind::Uncreate
+                | Kind::Write
+                | Kind::Unwrite => Easing::Smootherstep,
                 _ => Easing::Spring,
             };
-            let mut builtin = Builtin::pure(name, documentation, parameters, Type::Animation, execute)
-                .with_timing(crate::timing::Timing {
-                    default: if kind == Kind::Ripple {
-                        Fraction::new(math::RIPPLE_DURATION_MS, 1000u64)
-                    } else {
-                        Fraction::new(3u64, 10u64)
-                    },
-                    easing,
-                });
+            let mut builtin =
+                Builtin::pure(name, documentation, parameters, Type::Animation, execute)
+                    .with_timing(crate::timing::Timing {
+                        default: if kind == Kind::Ripple {
+                            Fraction::new(math::RIPPLE_DURATION_MS, 1000u64)
+                        } else {
+                            Fraction::new(3u64, 10u64)
+                        },
+                        easing,
+                    });
             crate::prelude::finalize(&mut builtin);
             Definition {
                 builtin,
@@ -109,8 +186,9 @@ pub(crate) fn definitions() -> &'static [Definition] {
     })
 }
 pub(crate) fn definition(name: &str) -> Option<&'static Definition> {
-    static INDEX: std::sync::OnceLock<std::collections::BTreeMap<&'static str, &'static Definition>> =
-        std::sync::OnceLock::new();
+    static INDEX: std::sync::OnceLock<
+        std::collections::BTreeMap<&'static str, &'static Definition>,
+    > = std::sync::OnceLock::new();
     INDEX
         .get_or_init(|| {
             definitions()
@@ -118,7 +196,14 @@ pub(crate) fn definition(name: &str) -> Option<&'static Definition> {
                 .flat_map(|d| {
                     [
                         (d.builtin.name, d),
-                        (d.builtin.name.rsplit('.').next().expect("animation method name"), d),
+                        (
+                            d.builtin
+                                .name
+                                .rsplit('.')
+                                .next()
+                                .expect("animation method name"),
+                            d,
+                        ),
                     ]
                 })
                 .collect()
@@ -176,7 +261,9 @@ pub(crate) fn wrappers() -> impl Iterator<Item = Builtin> {
         let mut builtin = definition.builtin.clone();
         builtin.name = definition.wrapper;
         builtin.parameters.remove(0);
-        builtin.parameters.push(opt("children", crate::animation_plan::children_type()));
+        builtin
+            .parameters
+            .push(opt("children", crate::animation_plan::children_type()));
         builtin.execute = Execution::Native(crate::animation_plan::wrapper);
         builtin
     })
@@ -203,7 +290,15 @@ pub(crate) fn execute_effect(
         definition(name).ok_or_else(|| format!("unknown animation operation {name}"))?;
     let motions = elements
         .iter()
-        .map(|element| motion(definition, args, element, context.animation, *context.cursor))
+        .map(|element| {
+            motion(
+                definition,
+                args,
+                element,
+                context.animation,
+                *context.cursor,
+            )
+        })
         .collect::<Result<Vec<_>, _>>()?;
     context.schedule(&motions)?;
     *context.cursor = math::temporal::writer_end(*context.cursor, context.duration)?;
@@ -246,7 +341,11 @@ fn motion(
                 None,
             )
         }
-        Kind::FadeIn => (Property::Opacity, Value::scalar(element.opacity), Some(Value::scalar(0))),
+        Kind::FadeIn => (
+            Property::Opacity,
+            Value::scalar(element.opacity),
+            Some(Value::scalar(0)),
+        ),
         Kind::FadeOut => (Property::Opacity, Value::scalar(0), None),
         Kind::Create | Kind::Write => (Property::Reveal, Value::scalar(1), Some(Value::scalar(0))),
         Kind::Uncreate | Kind::Unwrite => (Property::Reveal, Value::scalar(0), None),
@@ -257,7 +356,11 @@ fn motion(
                 ));
             }
             if kind == Kind::GrowFromCenter {
-                (Property::Scale, Value::scalar(element.scale), Some(Value::scalar(0)))
+                (
+                    Property::Scale,
+                    Value::scalar(element.scale),
+                    Some(Value::scalar(0)),
+                )
             } else {
                 (Property::Scale, Value::scalar(0), None)
             }
@@ -283,10 +386,17 @@ fn motion(
             if !matches!(element.geometry.as_ref(), Geometry::Box { .. }) {
                 return Err("ripple requires a Box".into());
             }
-            (Property::Ripple, Value::None, Some(ripple::Ripple::configuration(args)?))
+            (
+                Property::Ripple,
+                Value::None,
+                Some(ripple::Ripple::configuration(args)?),
+            )
         }
         Kind::FillTo => {
-            if !matches!(animation.sample_property(element, Property::Fill, cursor)?, Value::Color(_)) {
+            if !matches!(
+                animation.sample_property(element, Property::Fill, cursor)?,
+                Value::Color(_)
+            ) {
                 return Err("fill_to currently interpolates solid Color fills; a LinearGradient can be set as a static fill, but its stops cannot be interpolated. Animate opacity or transform the gradient-filled element instead.".into());
             }
             (Property::Fill, a.req("to")?.clone(), None)
@@ -303,27 +413,28 @@ fn motion(
             _ => None,
         },
         horizontal: (kind == Kind::ExpandX
-            || kind == Kind::StretchXTo && (args.contains_key("origin") || args.contains_key("offset")))
-            .then(|| {
-                let default_origin = if matches!(element.geometry.as_ref(), Geometry::Box { .. }) {
-                    if element.horizontal == HorizontalTransform::default() {
-                        Fraction::new(1u64, 2u64)
-                    } else {
-                        element.horizontal.origin.value
-                    }
+            || kind == Kind::StretchXTo
+                && (args.contains_key("origin") || args.contains_key("offset")))
+        .then(|| {
+            let default_origin = if matches!(element.geometry.as_ref(), Geometry::Box { .. }) {
+                if element.horizontal == HorizontalTransform::default() {
+                    Fraction::new(1u64, 2u64)
                 } else {
-                    0.into()
-                };
-                Ok::<_, String>(HorizontalTransform {
-                    scale: 1.into(),
-                    origin: Number {
-                        value: number(args, "origin", default_origin)?,
-                        unit: Unit::Percent,
-                    },
-                    offset: number(args, "offset", element.horizontal.offset)?,
-                })
+                    element.horizontal.origin.value
+                }
+            } else {
+                0.into()
+            };
+            Ok::<_, String>(HorizontalTransform {
+                scale: 1.into(),
+                origin: Number {
+                    value: number(args, "origin", default_origin)?,
+                    unit: Unit::Percent,
+                },
+                offset: number(args, "offset", element.horizontal.offset)?,
             })
-            .transpose()?,
+        })
+        .transpose()?,
         easing: None,
     })
 }

@@ -1,15 +1,12 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import Field, TypeAdapter, model_validator
 
 from api.media import AudioUpload
+from api.protocol import ErrorEvent, ProtocolModel, QueuedEvent
 
 type PitchMethod = Literal["crepe", "rmvpe", "fcpe", "swift-f0"]
 type WorkerState = Literal["stopped", "loading", "converting", "ready"]
-
-
-class ProtocolModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 class ModelMetadata(ProtocolModel):
@@ -58,17 +55,6 @@ class ProgressEvent(ProtocolModel):
 class ResultEvent(ProtocolModel):
     kind: Literal["result"] = "result"
     result: ConvertedAudio
-
-
-class ErrorEvent(ProtocolModel):
-    kind: Literal["error"] = "error"
-    code: str
-    message: str
-
-
-class QueuedEvent(ProtocolModel):
-    kind: Literal["queued"] = "queued"
-    position: int = Field(ge=1)
 
 
 type WorkerEvent = Annotated[

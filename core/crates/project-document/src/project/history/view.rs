@@ -8,9 +8,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Project, Time};
 #[cfg(not(target_arch = "wasm32"))]
 use super::atomic_file;
+use super::{Project, Time};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct View {

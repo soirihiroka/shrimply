@@ -155,27 +155,16 @@ impl InspectorController {
     }
 
     pub fn set_video_stream(&self, target: &InspectorTarget, track_id: u32) -> Result<(), String> {
-        let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = target else {
-            return Err("inspector target is not a video item".to_string());
-        };
-        let mut project = self.project.borrow_mut();
-        let item = project
-            .video_item_mut(address)
-            .ok_or_else(|| "video item is no longer available".to_string())?;
-        if item.track_id == track_id {
-            return Ok(());
-        }
-        item.track_id = track_id;
-        if item.alpha_mask_video == Some(track_id) {
-            item.alpha_mask_video = None;
-        }
-        shrimply_project_document::project::commit_edit(&project, "video-stream");
-        drop(project);
-        shrimply_editor_state::player_state::refresh_project(
-            &self.player_state,
-            crate::refresh::target_change(target, None, true),
-        );
-        Ok(())
+        self.edit_video_item(target, "video-stream", |item| {
+            if item.track_id == track_id {
+                return Ok(false);
+            }
+            item.track_id = track_id;
+            if item.alpha_mask_video == Some(track_id) {
+                item.alpha_mask_video = None;
+            }
+            Ok(true)
+        })
     }
 
     fn set_video_alpha_mask_stream(
@@ -183,27 +172,16 @@ impl InspectorController {
         target: &InspectorTarget,
         stream: Option<u32>,
     ) -> Result<(), String> {
-        let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = target else {
-            return Err("inspector target is not a video item".to_string());
-        };
-        let mut project = self.project.borrow_mut();
-        let item = project
-            .video_item_mut(address)
-            .ok_or_else(|| "video item is no longer available".to_string())?;
-        if stream == Some(item.track_id) {
-            return Err("alpha-mask stream must differ from the video stream".to_string());
-        }
-        if item.alpha_mask_video == stream {
-            return Ok(());
-        }
-        item.alpha_mask_video = stream;
-        shrimply_project_document::project::commit_edit(&project, "video-alpha-mask-stream");
-        drop(project);
-        shrimply_editor_state::player_state::refresh_project(
-            &self.player_state,
-            crate::refresh::target_change(target, None, true),
-        );
-        Ok(())
+        self.edit_video_item(target, "video-alpha-mask-stream", |item| {
+            if stream == Some(item.track_id) {
+                return Err("alpha-mask stream must differ from the video stream".into());
+            }
+            if item.alpha_mask_video == stream {
+                return Ok(false);
+            }
+            item.alpha_mask_video = stream;
+            Ok(true)
+        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -212,26 +190,38 @@ impl InspectorController {
         target: &InspectorTarget,
         text: &str,
     ) -> Result<(), String> {
-        let InspectorTarget::Item(address) = target else {
-            return Err("inspector target is not a video item".to_string());
-        };
         let method: VideoStabilizationMethod =
             serde_json::from_value(Value::String(text.to_string()))
                 .map_err(|error| format!("invalid inspector value: {error}"))?;
+        self.edit_video_item(target, "video-stabilization-method", |item| {
+            if item.stabilization_method() == method {
+                return Ok(false);
+            }
+            shrimply_visual_core::stabilization::cancel(item);
+            item.stabilize_video = !matches!(method, VideoStabilizationMethod::Off);
+            item.stabilization_method = method;
+            if item.stabilize_video {
+                shrimply_visual_core::stabilization::request(item);
+            }
+            Ok(true)
+        })
+    }
+
+    fn edit_video_item(
+        &self,
+        target: &InspectorTarget,
+        commit: &'static str,
+        edit: impl FnOnce(&mut shrimply_project_document::project::VideoItem) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let address = crate::timeline::video_item_address(target)?;
         let mut project = self.project.borrow_mut();
         let item = project
             .video_item_mut(address)
-            .ok_or_else(|| "video item is no longer available".to_string())?;
-        if item.stabilization_method() == method {
+            .ok_or("video item is no longer available")?;
+        if !edit(item)? {
             return Ok(());
         }
-        shrimply_visual_core::stabilization::cancel(item);
-        item.stabilize_video = !matches!(method, VideoStabilizationMethod::Off);
-        item.stabilization_method = method;
-        if item.stabilize_video {
-            shrimply_visual_core::stabilization::request(item);
-        }
-        shrimply_project_document::project::commit_edit(&project, "video-stabilization-method");
+        shrimply_project_document::project::commit_edit(&project, commit);
         drop(project);
         shrimply_editor_state::player_state::refresh_project(
             &self.player_state,

@@ -8,7 +8,7 @@ use shrimply_project_document::project::{
 
 use crate::ProjectLink;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{ProjectClient, SharedWorkspace};
+use crate::{ProjectClient, SharedWorkspace, text};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct ProjectEntry {
@@ -33,15 +33,15 @@ impl ProjectEntry {
         if let Some(link) = &self.remote {
             return ProjectClient::new(&link.server)?
                 .delete(link.project_id)
-                .map_err(|error| error.to_string());
+                .map_err(text);
         }
         let path = self.path.as_deref().ok_or("Project file is missing")?;
         if !is_project_path(path) {
             return Err("Only .shrimp project files can be deleted here".into());
         }
         acquire_project_lock(path)
-            .map_err(|error| format!("Could not acquire the project for deletion: {error:?}"))?;
-        let result = std::fs::remove_file(path).map_err(|error| error.to_string());
+            .map_err(|e| format!("Could not acquire the project for deletion: {e:?}"))?;
+        let result = std::fs::remove_file(path).map_err(text);
         release_project_lock(path);
         result
     }
@@ -58,19 +58,14 @@ impl ProjectEntry {
 
 pub fn search(query: &str) -> impl Fn(&ProjectEntry) -> bool {
     let query = query.trim().to_lowercase();
-    move |project| {
+    move |p| {
         query.is_empty()
-            || project.name.to_lowercase().contains(&query)
-            || project
-                .tags
-                .iter()
-                .any(|tag| tag.to_lowercase().contains(&query))
-            || project
-                .path
+            || p.name.to_lowercase().contains(&query)
+            || p.tags.iter().any(|t| t.to_lowercase().contains(&query))
+            || p.path
                 .as_ref()
                 .is_some_and(|path| path.to_string_lossy().to_lowercase().contains(&query))
-            || project
-                .remote
+            || p.remote
                 .as_ref()
                 .is_some_and(|link| link.server.to_lowercase().contains(&query))
     }
@@ -112,31 +107,6 @@ pub struct ProjectSource {
     pub error: Option<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-impl ProjectSource {
-    fn new(url: String) -> Self {
-        let name = url
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .to_owned();
-        Self {
-            url,
-            name,
-            error: None,
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn project_sources() -> Vec<ProjectSource> {
-    let preferences = shrimply_preferences_core::open_with_defaults();
-    shrimply_preferences_core::snapshot(&preferences)
-        .project_server_urls
-        .into_iter()
-        .map(ProjectSource::new)
-        .collect()
-}
-
 #[derive(Clone)]
 pub struct ProjectCatalog {
     pub projects: Vec<ProjectEntry>,
@@ -148,10 +118,28 @@ pub use desktop::*;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use super::*;
+
+    fn new_source(url: String) -> ProjectSource {
+        let name = url
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .to_owned();
+        ProjectSource {
+            url,
+            name,
+            error: None,
+        }
+    }
+
     pub fn local_catalog() -> Result<ProjectCatalog, String> {
+        let prefs = shrimply_preferences_core::open_with_defaults();
         Ok(ProjectCatalog {
             projects: local_projects()?,
-            servers: project_sources(),
+            servers: shrimply_preferences_core::snapshot(&prefs)
+                .project_server_urls
+                .into_iter()
+                .map(new_source)
+                .collect(),
         })
     }
 
@@ -163,7 +151,7 @@ mod desktop {
         let server = shrimply_preferences_core::normalize_project_server_url(server)?;
         let catalog = load_remote(ProjectCatalog {
             projects: Vec::new(),
-            servers: vec![ProjectSource::new(server)],
+            servers: vec![new_source(server)],
         });
         if let Some(error) = &catalog.servers[0].error {
             return Err(format!(
@@ -176,42 +164,41 @@ mod desktop {
 
     pub fn load_remote(mut catalog: ProjectCatalog) -> ProjectCatalog {
         std::thread::scope(|scope| {
-            let tasks = catalog
+            let tasks: Vec<_> = catalog
                 .servers
                 .iter_mut()
                 .map(|source| {
                     scope.spawn(move || {
-                    let result = ProjectClient::new(&source.url).and_then(|client| {
-                        client.list_projects().map_err(|error| error.to_string())
-                    });
-                    match result {
-                        Ok((projects, name)) => {
-                            if let Some(name) = name {
-                                source.name = name;
+                        match ProjectClient::new(&source.url)
+                            .and_then(|c| c.list_projects().map_err(text))
+                        {
+                            Ok((projects, name)) => {
+                                if let Some(name) = name {
+                                    source.name = name;
+                                }
+                                projects
+                                    .into_iter()
+                                    .map(|entry| ProjectEntry {
+                                        name: entry.name,
+                                        tags: Vec::new(),
+                                        path: None,
+                                        remote: Some(ProjectLink {
+                                            server: source.url.clone(),
+                                            project_id: entry.id,
+                                        }),
+                                        opened_at: entry.opened_at,
+                                    })
+                                    .collect()
                             }
-                            projects
-                                .into_iter()
-                                .map(|entry| ProjectEntry {
-                                    name: entry.name,
-                                    tags: Vec::new(),
-                                    path: None,
-                                    remote: Some(ProjectLink {
-                                        server: source.url.clone(),
-                                        project_id: entry.id,
-                                    }),
-                                    opened_at: entry.opened_at,
-                                })
-                                .collect::<Vec<_>>()
+                            Err(error) => {
+                                tracing::warn!(server = %source.url, %error, "Could not list projects");
+                                source.error = Some(error);
+                                Vec::new()
+                            }
                         }
-                        Err(error) => {
-                            tracing::warn!(server = %source.url, %error, "Could not list projects");
-                            source.error = Some(error);
-                            Vec::new()
-                        }
-                    }
+                    })
                 })
-                })
-                .collect::<Vec<_>>();
+                .collect();
             for task in tasks {
                 catalog
                     .projects

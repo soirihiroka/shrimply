@@ -1,13 +1,8 @@
 use super::*;
-use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
+use crate::timeline_operation::SequenceTimeline;
 
 pub fn item_address_group_id(project: &Project, address: &ItemAddress) -> Option<u64> {
-    match project.item(address)? {
-        ItemRef::Comment(item) => item.group_id,
-        ItemRef::Caption(item) => item.group_id,
-        ItemRef::Video(item) => item.group_id,
-        ItemRef::Audio(item) => item.group_id,
-    }
+    dispatch_item_ref!(project.item(address)?, |item| item.group_id)
 }
 
 pub fn set_item_address_group_id(
@@ -15,41 +10,34 @@ pub fn set_item_address_group_id(
     address: &ItemAddress,
     group_id: Option<u64>,
 ) -> bool {
-    match project.item_mut(address) {
-        Some(ItemMut::Comment(item)) => item.group_id = group_id,
-        Some(ItemMut::Caption(item)) => item.group_id = group_id,
-        Some(ItemMut::Video(item)) => item.group_id = group_id,
-        Some(ItemMut::Audio(item)) => item.group_id = group_id,
-        None => return false,
-    }
+    let Some(item) = project.item_mut(address) else {
+        return false;
+    };
+    dispatch_item_mut!(item, |item| item.group_id = group_id);
     true
 }
 
 pub fn group_item_addresses(
-    context: &impl TimelineOperationContext,
+    context: &SequenceTimeline,
     project: &mut Project,
     selected_items: &[ItemAddress],
 ) -> Option<Vec<ItemAddress>> {
     assert!(
-        selected_items
-            .iter()
-            .all(|address| context.contains_item(project, address)),
+        selected_items.iter().all(|a| context.contains_item(project, a)),
         "grouped items must belong to their operation context"
     );
     if selected_items.len() < 2 {
         return None;
     }
     let mut seen = HashSet::new();
-    let addresses = selected_items
+    let addresses: Vec<_> = selected_items
         .iter()
-        .filter(|address| project.item(address).is_some())
-        .filter(|address| seen.insert((*address).clone()))
+        .filter(|a| project.item(a).is_some() && seen.insert((*a).clone()))
         .cloned()
-        .collect::<Vec<_>>();
+        .collect();
     if addresses.len() < 2 {
         return None;
     }
-
     let group_id = Some(next_group_id(project));
     for address in &addresses {
         set_item_address_group_id(project, address, group_id);
@@ -58,7 +46,7 @@ pub fn group_item_addresses(
 }
 
 pub fn ungroup_item_addresses(
-    context: &impl TimelineOperationContext,
+    context: &SequenceTimeline,
     project: &mut Project,
     selected_items: &[ItemAddress],
 ) -> Option<Vec<ItemAddress>> {
@@ -73,77 +61,66 @@ pub fn ungroup_item_addresses(
 }
 
 pub fn expand_grouped_item_addresses(
-    context: &dyn TimelineOperationContext,
+    context: &SequenceTimeline,
     project: &Project,
     selected_items: &[ItemAddress],
 ) -> Vec<ItemAddress> {
     assert!(
-        selected_items
-            .iter()
-            .all(|address| context.contains_item(project, address)),
+        selected_items.iter().all(|a| context.contains_item(project, a)),
         "grouped items must belong to their operation context"
     );
-
-    let scope = context.items(project);
-    let mut expanded = Vec::new();
+    let mut group_ids = HashSet::new();
+    let mut expanded = Vec::with_capacity(selected_items.len());
     let mut seen = HashSet::new();
     for address in selected_items {
         if let Some(group_id) = item_address_group_id(project, address) {
-            for member in &scope {
-                if item_address_group_id(project, member) == Some(group_id)
-                    && seen.insert(member.clone())
-                {
-                    expanded.push(member.clone());
-                }
-            }
+            group_ids.insert(group_id);
         } else if project.item(address).is_some() && seen.insert(address.clone()) {
             expanded.push(address.clone());
+        }
+    }
+    if !group_ids.is_empty() {
+        for member in context.items(project) {
+            if item_address_group_id(project, &member).is_some_and(|g| group_ids.contains(&g))
+                && seen.insert(member.clone())
+            {
+                expanded.push(member);
+            }
         }
     }
     expanded
 }
 
 pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<Vec<ItemKey>> {
-    let mut keys = selected_items
+    let mut keys: Vec<_> = selected_items
         .iter()
         .copied()
-        .filter(|key| matches!(key.kind, TrackKind::Video | TrackKind::Audio))
-        .filter(|key| item_times(project, *key).is_some())
-        .collect::<Vec<_>>();
+        .filter(|k| matches!(k.kind, TrackKind::Video | TrackKind::Audio) && item_times(project, *k).is_some())
+        .collect();
     keys.sort_by_key(item_key_sort_key);
     keys.dedup();
     if keys.len() < 2 || keys.len() != selected_items.len() {
         return None;
     }
-    let origin = keys
-        .iter()
-        .filter_map(|key| item_times(project, *key).map(|times| times.0))
-        .min()?;
-    let end = keys
-        .iter()
-        .filter_map(|key| item_times(project, *key).map(|times| times.1))
-        .max()?;
+    let origin = keys.iter().filter_map(|k| item_times(project, *k).map(|t| t.0)).min()?;
+    let end = keys.iter().filter_map(|k| item_times(project, *k).map(|t| t.1)).max()?;
     let duration = end.saturating_sub(origin);
     if duration <= Time::ZERO {
         return None;
     }
 
     let sequence_id = Uuid::new_v4();
-    let instance_id = Uuid::new_v4();
     let reference = SequenceReference {
         sequence_id,
-        instance_id,
+        instance_id: Uuid::new_v4(),
     };
-    let group_id = (keys.iter().any(|key| key.kind == TrackKind::Video)
-        && keys.iter().any(|key| key.kind == TrackKind::Audio))
+    let group_id = (keys.iter().any(|k| k.kind == TrackKind::Video)
+        && keys.iter().any(|k| k.kind == TrackKind::Audio))
     .then(|| next_group_id(project));
 
     let mut items_by_track = HashMap::<_, HashSet<_>>::new();
     for key in &keys {
-        items_by_track
-            .entry((key.kind, key.track_index))
-            .or_default()
-            .insert(key.item_index);
+        items_by_track.entry((key.kind, key.track_index)).or_default().insert(key.item_index);
     }
     let (sequence_video_tracks, visual_proxy) =
         extract_folded_tracks(&project.video_tracks, &items_by_track, origin);
@@ -152,8 +129,8 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
     remove_folded_items(&mut project.video_tracks, &sequence_video_tracks);
     remove_folded_items(&mut project.audio_tracks, &sequence_audio_tracks);
 
-    let video_requires_enabled_track = sequence_video_tracks.iter().any(|track| track.enabled);
-    let audio_requires_enabled_track = sequence_audio_tracks.iter().any(|track| track.enabled);
+    let video_needs_enabled = sequence_video_tracks.iter().any(|t| t.enabled);
+    let audio_needs_enabled = sequence_audio_tracks.iter().any(|t| t.enabled);
     project.folded_sequences.push(FoldedSequence {
         id: sequence_id,
         video_tracks: sequence_video_tracks,
@@ -161,10 +138,10 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
     });
 
     let source_tracks = |kind| {
-        let mut indices = items_by_track
+        let mut indices: Vec<_> = items_by_track
             .keys()
-            .filter_map(|&(track_kind, index)| (track_kind == kind).then_some(index))
-            .collect::<Vec<_>>();
+            .filter_map(|&(k, i)| (k == kind).then_some(i))
+            .collect();
         indices.sort_unstable();
         indices
     };
@@ -203,15 +180,8 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
             &mut project.video_tracks,
             &source_tracks(TrackKind::Video),
             item,
-            |track| {
-                (!video_requires_enabled_track || track.enabled)
-                    && !timeline_search::collides(&track.items, origin, end)
-            },
-            |item| VisualTrack {
-                id: Uuid::new_v4(),
-                enabled: true,
-                items: vec![item],
-            },
+            |track| (!video_needs_enabled || track.enabled) && !timeline_search::collides(&track.items, origin, end),
+            |item| VisualTrack { id: Uuid::new_v4(), enabled: true, items: vec![item] },
         ));
     }
     if let Some(mut item) = audio_proxy {
@@ -235,16 +205,11 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
             &source_tracks(TrackKind::Audio),
             item,
             |track| {
-                (!audio_requires_enabled_track || track.enabled)
+                (!audio_needs_enabled || track.enabled)
                     && track.gain_db == 0.0
                     && !timeline_search::collides(&track.items, origin, end)
             },
-            |item| AudioTrack {
-                id: Uuid::new_v4(),
-                enabled: true,
-                gain_db: 0.0,
-                items: vec![item],
-            },
+            |item| AudioTrack { id: Uuid::new_v4(), enabled: true, gain_db: 0.0, items: vec![item] },
         ));
     }
     Some(selection)
@@ -266,12 +231,9 @@ fn extract_folded_tracks<T: TimelineTrack + Clone>(
         let extracted = std::mem::take(nested.items_mut())
             .into_iter()
             .enumerate()
-            .filter_map(|(index, mut item)| {
-                indices.contains(&index).then(|| {
-                    item.set_times(
-                        item.start().saturating_sub(origin),
-                        item.end().saturating_sub(origin),
-                    );
+            .filter_map(|(i, mut item)| {
+                indices.contains(&i).then(|| {
+                    item.set_times(item.start().saturating_sub(origin), item.end().saturating_sub(origin));
                     item
                 })
             })
@@ -286,15 +248,12 @@ fn extract_folded_tracks<T: TimelineTrack + Clone>(
 }
 
 fn remove_folded_items<T: TimelineTrack>(tracks: &mut [T], folded: &[T]) {
-    for track in tracks.iter_mut().rev() {
-        track.items_mut().retain(|item| {
-            !folded.iter().any(|nested_track| {
-                nested_track
-                    .items()
-                    .iter()
-                    .any(|nested| nested.id() == item.id())
-            })
-        });
+    let ids: HashSet<Uuid> = folded
+        .iter()
+        .flat_map(|t| t.items().iter().map(TimelineItem::id))
+        .collect();
+    for track in tracks.iter_mut() {
+        track.items_mut().retain(|item| !ids.contains(&item.id()));
     }
 }
 
@@ -305,17 +264,16 @@ fn insert_folded_proxy<T: TimelineTrack>(
     can_reuse: impl Fn(&T) -> bool,
     new_track: impl FnOnce(T::Item) -> T,
 ) -> ItemKey {
-    let preferred_index = indices[0];
-    let target = indices
+    let preferred = indices[0];
+    let (track_index, item_index) = if let Some(index) = indices
         .iter()
         .copied()
-        .find(|&index| tracks.get(index).is_some_and(&can_reuse));
-    let (track_index, item_index) = if let Some(index) = target {
-        let item_index = insert_sorted(tracks[index].items_mut(), item);
-        (index, item_index)
+        .find(|&i| tracks.get(i).is_some_and(&can_reuse))
+    {
+        (index, insert_sorted(tracks[index].items_mut(), item))
     } else {
-        tracks.insert(preferred_index, new_track(item));
-        (preferred_index, 0)
+        tracks.insert(preferred, new_track(item));
+        (preferred, 0)
     };
     ItemKey {
         kind: T::KIND,
@@ -325,44 +283,31 @@ fn insert_folded_proxy<T: TimelineTrack>(
 }
 
 pub fn expand_grouped_selection(project: &Project, selection: &[ItemKey]) -> Vec<ItemKey> {
-    let addresses = selection
+    let addresses: Vec<_> = selection
         .iter()
-        .filter_map(|key| crate::selection_state::item_address(project, *key))
-        .collect::<Vec<_>>();
+        .filter_map(|k| crate::selection_state::item_address(project, *k))
+        .collect();
     expand_grouped_item_addresses(&SequenceTimeline::root(), project, &addresses)
         .iter()
-        .filter_map(|address| crate::selection_state::item_key(project, address))
+        .filter_map(|a| crate::selection_state::item_key(project, a))
         .collect()
 }
 
 pub fn split_item_addresses(
-    context: &impl TimelineOperationContext,
+    context: &SequenceTimeline,
     project: &mut Project,
     addresses: &[ItemAddress],
     cut: Time,
 ) -> (Vec<ItemAddress>, Vec<ItemAddress>) {
     let mut addresses = expand_grouped_item_addresses(context, project, addresses);
-    addresses.sort_by_key(|address| {
-        (
-            match address.kind() {
-                ItemKind::Comment => 0,
-                ItemKind::Caption => 1,
-                ItemKind::Video => 2,
-                ItemKind::Audio => 3,
-            },
-            address.track_id(),
-            address.item_id(),
-        )
-    });
+    addresses.sort_by_key(|a| (kind_order(a.kind()), a.track_id(), a.item_id()));
     addresses.dedup();
 
     let mut groups: Vec<(Option<u64>, Vec<ItemAddress>)> = Vec::new();
     for address in addresses {
         let group_id = item_address_group_id(project, &address);
-        if let Some(group_id) = group_id
-            && let Some((_, members)) = groups
-                .iter_mut()
-                .find(|(existing, _)| *existing == Some(group_id))
+        if let Some(id) = group_id
+            && let Some((_, members)) = groups.iter_mut().find(|(g, _)| *g == Some(id))
         {
             members.push(address);
         } else {
@@ -370,37 +315,34 @@ pub fn split_item_addresses(
         }
     }
 
-    let mut left = Vec::new();
-    let mut right = Vec::new();
+    let (mut left, mut right) = (Vec::new(), Vec::new());
     for (group_id, members) in groups {
-        let split_group_ids = group_id.map(|_| {
-            let left = next_group_id(project);
-            (left, left.saturating_add(1))
+        let split_ids = group_id.map(|_| {
+            let l = next_group_id(project);
+            (l, l.saturating_add(1))
         });
         for address in members {
             let Some((start, end)) = context.timeline_item_times(project, &address) else {
                 continue;
             };
             if start < cut && cut < end {
-                let Some((left_address, right_address)) =
-                    crate::items::split_item_address(project, &address, cut)
-                else {
+                let Some((l_addr, r_addr)) = split_item_address(project, &address, cut) else {
                     continue;
                 };
-                if let Some((left_group_id, right_group_id)) = split_group_ids {
-                    set_item_address_group_id(project, &left_address, Some(left_group_id));
-                    set_item_address_group_id(project, &right_address, Some(right_group_id));
+                if let Some((lg, rg)) = split_ids {
+                    set_item_address_group_id(project, &l_addr, Some(lg));
+                    set_item_address_group_id(project, &r_addr, Some(rg));
                 }
-                left.push(left_address);
-                right.push(right_address);
+                left.push(l_addr);
+                right.push(r_addr);
             } else if end <= cut {
-                if let Some((left_group_id, _)) = split_group_ids {
-                    set_item_address_group_id(project, &address, Some(left_group_id));
+                if let Some((lg, _)) = split_ids {
+                    set_item_address_group_id(project, &address, Some(lg));
                 }
                 left.push(address);
             } else {
-                if let Some((_, right_group_id)) = split_group_ids {
-                    set_item_address_group_id(project, &address, Some(right_group_id));
+                if let Some((_, rg)) = split_ids {
+                    set_item_address_group_id(project, &address, Some(rg));
                 }
                 right.push(address);
             }

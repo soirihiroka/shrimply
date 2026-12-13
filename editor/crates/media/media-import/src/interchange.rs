@@ -117,8 +117,10 @@ pub struct MediaClip {
 
 impl MediaClip {
     fn source_duration(&self) -> Time {
-        self.source_duration
-            .unwrap_or_else(|| self.source_offset.saturating_add(range_duration(&self.range)))
+        self.source_duration.unwrap_or_else(|| {
+            self.source_offset
+                .saturating_add(range_duration(&self.range))
+        })
     }
 
     pub fn video(&self, canvas_size: CanvasSize) -> VideoItem {

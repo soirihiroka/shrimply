@@ -57,7 +57,12 @@ pub fn input_devices() -> Result<Vec<(String, String)>, String> {
     let host = super::host::connect()?;
     let devices = host.input_devices().map_err(|e| e.to_string())?;
     Ok(devices
-        .filter_map(|d| Some((d.id().ok()?.to_string(), d.description().ok()?.name().into())))
+        .filter_map(|d| {
+            Some((
+                d.id().ok()?.to_string(),
+                d.description().ok()?.name().into(),
+            ))
+        })
         .collect())
 }
 
@@ -105,7 +110,11 @@ fn probe_device_features(device: &cpal::Device) -> Vec<DeviceFeatureDescriptor> 
         }) {
             let (min, max) = (range.min_sample_rate(), range.max_sample_rate());
             rates.extend([min, max]);
-            rates.extend([44_100, 48_000, 96_000].into_iter().filter(|r| (min..=max).contains(r)));
+            rates.extend(
+                [44_100, 48_000, 96_000]
+                    .into_iter()
+                    .filter(|r| (min..=max).contains(r)),
+            );
         }
     }
     rates.sort_unstable();
@@ -123,7 +132,11 @@ fn probe_device_features(device: &cpal::Device) -> Vec<DeviceFeatureDescriptor> 
         ]);
     }
     let rate_options = std::iter::once(DeviceFeatureOption::new("", "Device Default"))
-        .chain(rates.into_iter().map(|r| DeviceFeatureOption::new(r.to_string(), format!("{r} Hz"))))
+        .chain(
+            rates
+                .into_iter()
+                .map(|r| DeviceFeatureOption::new(r.to_string(), format!("{r} Hz"))),
+        )
         .collect();
 
     let mut gain = feature(
@@ -259,7 +272,9 @@ impl LiveMicTelemetryRecorder {
             i64::from(sample_rate.max(1)),
         );
         let mut record_metric = |last: &mut Option<f32>, key: &str, value: f32| {
-            if force || last.is_none_or(|prev| (value - prev).abs() >= TELEMETRY_CHANGE_THRESHOLD_DB) {
+            if force
+                || last.is_none_or(|prev| (value - prev).abs() >= TELEMETRY_CHANGE_THRESHOLD_DB)
+            {
                 *last = Some(value);
                 self.log
                     .entry(key.into())
@@ -345,13 +360,16 @@ impl LiveMicSession {
         let default_config = device.default_input_config().map_err(|e| e.to_string())?;
         let mut stream_cfg = default_config.config();
         if let Some(rate) = config.sample_rate
-            && device.supported_input_configs().ok().is_some_and(|mut cfgs| {
-                cfgs.any(|r| {
-                    r.channels() == default_config.channels()
-                        && r.sample_format() == default_config.sample_format()
-                        && (r.min_sample_rate()..=r.max_sample_rate()).contains(&rate)
+            && device
+                .supported_input_configs()
+                .ok()
+                .is_some_and(|mut cfgs| {
+                    cfgs.any(|r| {
+                        r.channels() == default_config.channels()
+                            && r.sample_format() == default_config.sample_format()
+                            && (r.min_sample_rate()..=r.max_sample_rate()).contains(&rate)
+                    })
                 })
-            })
         {
             stream_cfg.sample_rate = rate;
         }
@@ -393,7 +411,9 @@ impl LiveMicSession {
     }
 
     pub fn apply_config(&self, config: &LiveMicConfig) {
-        self.shared.auto_gain.store(config.auto_gain, Ordering::Relaxed);
+        self.shared
+            .auto_gain
+            .store(config.auto_gain, Ordering::Relaxed);
         if let Some(db) = config.gain_db {
             let clamped = db.clamp(LIVE_MIC_GAIN_MIN_DB, LIVE_MIC_GAIN_MAX_DB);
             self.shared
@@ -431,8 +451,14 @@ impl LiveMicSession {
         let gain_db = f32::from_bits(self.shared.effective_gain_db_bits.load(Ordering::Relaxed));
         let level_db = f32::from_bits(self.shared.input_level_db_bits.load(Ordering::Relaxed));
         LiveTelemetryMap::from([
-            ("gain_db".into(), DeviceFeatureValue::Float(f64::from(gain_db))),
-            ("input_level_db".into(), DeviceFeatureValue::Float(f64::from(level_db))),
+            (
+                "gain_db".into(),
+                DeviceFeatureValue::Float(f64::from(gain_db)),
+            ),
+            (
+                "input_level_db".into(),
+                DeviceFeatureValue::Float(f64::from(level_db)),
+            ),
         ])
     }
 
@@ -455,9 +481,15 @@ impl LiveMicSession {
         if capture.samples.len() < CHANNELS {
             return Err("Recording captured no audio".to_string());
         }
-        let path = shrimply_path_core::recording_directory()?.join(format!("{}.opus", Uuid::new_v4()));
+        let path =
+            shrimply_path_core::recording_directory()?.join(format!("{}.opus", Uuid::new_v4()));
         publish_opus(&path, |staged| {
-            codec::encode_opus(staged, &capture.samples, self.sample_rate, RECORDING_OPUS_BIT_RATE)
+            codec::encode_opus(
+                staged,
+                &capture.samples,
+                self.sample_rate,
+                RECORDING_OPUS_BIT_RATE,
+            )
         })?;
         let duration = Time::from_fraction(
             i64::try_from(capture.samples.len() / CHANNELS)
@@ -555,7 +587,11 @@ fn build_live_input_stream(
 
 #[inline]
 fn amplitude_to_dbfs(amp: f32) -> f32 {
-    if amp > 1e-6 { 20.0 * amp.log10() } else { -96.0 }
+    if amp > 1e-6 {
+        20.0 * amp.log10()
+    } else {
+        -96.0
+    }
 }
 
 #[inline]
@@ -593,7 +629,8 @@ where
                 let record = shared.recording.load(Ordering::Acquire);
                 let monitor = shared.monitor.load(Ordering::Relaxed);
                 let effective_gain_db = if shared.manual_gain_active.load(Ordering::Acquire) {
-                    agc_gain_db = f32::from_bits(shared.manual_gain_db_bits.load(Ordering::Relaxed));
+                    agc_gain_db =
+                        f32::from_bits(shared.manual_gain_db_bits.load(Ordering::Relaxed));
                     agc_gain_db
                 } else if shared.auto_gain.load(Ordering::Relaxed) {
                     let (mut sum_sq, mut raw_frames) = (0.0_f64, 0_usize);
@@ -603,7 +640,8 @@ where
                         raw_frames += 1;
                     }
                     if raw_frames > 0 {
-                        let rms_db = amplitude_to_dbfs((sum_sq / (raw_frames * 2) as f64).sqrt() as f32);
+                        let rms_db =
+                            amplitude_to_dbfs((sum_sq / (raw_frames * 2) as f64).sqrt() as f32);
                         if rms_db > AGC_NOISE_FLOOR_DBFS {
                             let target = (AGC_TARGET_DBFS - rms_db)
                                 .clamp(LIVE_MIC_GAIN_MIN_DB, LIVE_MIC_GAIN_MAX_DB);
@@ -665,10 +703,17 @@ where
                     );
                     capture.samples.extend_from_slice(&buf);
                 }
-                if monitor && !buf.is_empty() && let Ok(mut ring) = shared.monitor_ring.lock() {
+                if monitor
+                    && !buf.is_empty()
+                    && let Ok(mut ring) = shared.monitor_ring.lock()
+                {
                     let keep = &buf[buf.len().saturating_sub(MAX_MONITOR_SAMPLES)..];
-                    let overflow = ring.len().saturating_add(keep.len()).saturating_sub(MAX_MONITOR_SAMPLES);
-                    ring.drain(..overflow.min(ring.len()));
+                    let overflow = ring
+                        .len()
+                        .saturating_add(keep.len())
+                        .saturating_sub(MAX_MONITOR_SAMPLES);
+                    let drop_len = overflow.min(ring.len());
+                    ring.drain(..drop_len);
                     ring.extend(keep.iter().copied());
                 }
             },
@@ -774,7 +819,8 @@ pub fn transcode_to_wav(input_path: &Path) -> Result<Vec<u8>, String> {
         return Ok(wav);
     }
     let max_samples = TTS_REFERENCE_MAX_SECONDS * TTS_REFERENCE_RATE as usize * CHANNELS;
-    let (stereo, _) = codec::decode_stereo(input_path, Some(TTS_REFERENCE_RATE), Some(max_samples))?;
+    let (stereo, _) =
+        codec::decode_stereo(input_path, Some(TTS_REFERENCE_RATE), Some(max_samples))?;
     let frames = stereo.as_chunks::<CHANNELS>().0;
     let data_size = u32::try_from(frames.len().saturating_mul(size_of::<f32>()))
         .map_err(|_| "reference audio is too large".to_string())?;

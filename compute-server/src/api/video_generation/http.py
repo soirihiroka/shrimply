@@ -1,22 +1,10 @@
 import logging
-from functools import partial
 from http import HTTPStatus
 
-import msgspec
 from fastapi import Request
 from fastapi.responses import Response
-from pydantic import ValidationError
 
-from api import (
-    failure_handler,
-    gpu,
-    log_request,
-    read_msgpack_request,
-    resource,
-    respond_error,
-    stream_events,
-)
-from api.tts.errors import log_failure, public_error_message
+from api import gpu, handle_msgpack_job, respond_error
 from api.video_generation import generate
 from api.video_generation.protocol import ErrorEvent, GENERATION_REQUEST_VALIDATOR
 from api.video_generation.requests import validate_inputs
@@ -36,41 +24,19 @@ def _require_cuda() -> Response | None:
 
 
 async def handle_request(request: Request) -> Response:
-    log_request(request, "video generation")
-    received = await read_msgpack_request(
+    return await handle_msgpack_job(
         request,
+        operation="video generation",
         max_bytes=MAXIMUM_REQUEST_BYTES,
         label="Video-generation request",
         max_label="513 MiB",
+        validator=GENERATION_REQUEST_VALIDATOR,
+        error_type=ErrorEvent,
+        thread_name="video-generation-request",
+        run_job=lambda req, job, send: generate(job, req, send),
         precheck=_require_cuda,
-    )
-    if isinstance(received, Response):
-        return received
-    job, payload = received
-    try:
-        generation_request = GENERATION_REQUEST_VALIDATOR.validate_python(
-            msgspec.msgpack.decode(payload)
-        )
-        validate_inputs(generation_request)
-    except (msgspec.DecodeError, ValidationError, ValueError) as exception:
-        resource.finish_job(job)
-        return respond_error(HTTPStatus.BAD_REQUEST, "invalid_request", str(exception))
-    client = request.client.host if request.client is not None else "unknown"
-    logger.info(
-        "Accepted video-generation request from %s model=%s",
-        client,
-        generation_request.model,
-    )
-    return stream_events(
-        partial(generate, job, generation_request),
-        failure_handler(
-            job,
-            logger,
-            "Video-generation request",
-            ErrorEvent,
-            sanitize=public_error_message,
-            log_error=log_failure,
+        validate=validate_inputs,
+        on_accepted=lambda client, req: logger.info(
+            "Accepted video-generation request from %s model=%s", client, req.model
         ),
-        "video-generation-request",
-        job,
     )

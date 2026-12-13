@@ -85,7 +85,11 @@ impl Cast {
 
     pub fn call(self, value: &Value, fallible: bool) -> Result<Value, String> {
         let result = self.evaluate(value);
-        if fallible { Ok(Value::opt(result.ok())) } else { result }
+        if fallible {
+            Ok(Value::opt(result.ok()))
+        } else {
+            result
+        }
     }
 
     fn sources(self) -> &'static [Type] {
@@ -223,8 +227,16 @@ impl Cast {
             Value::Bool(!value.is_zero())
         } else {
             Value::num(
-                if self == Self::Int { value.trunc() } else { value },
-                if self == Self::Duration { Unit::Duration } else { Unit::Number },
+                if self == Self::Int {
+                    value.trunc()
+                } else {
+                    value
+                },
+                if self == Self::Duration {
+                    Unit::Duration
+                } else {
+                    Unit::Number
+                },
             )
         })
     }

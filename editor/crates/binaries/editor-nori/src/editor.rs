@@ -19,7 +19,9 @@ pub use layout::{Layout, Panel};
 use nori_signals::{ReadSignal, Runtime, WriteSignal};
 use panko::{Affine2, Color, Vec2, vec2};
 use shrimply_components_nori::audio_meter::AudioMeter;
-use shrimply_inspector_ffi::{InspectorDocument, MediaBinSelection, media_bin_matches};
+use shrimply_inspector_core::{
+    InspectorController, InspectorDocument, MediaBinSelection, media_bin_matches,
+};
 use shrimply_preview_render_core::scopes;
 use std::{cell::RefCell, rc::Rc};
 
@@ -30,8 +32,6 @@ use shrimply_editor_state::{
     preferences::{self, EditorLayout},
     preview_focus::{self, FocusedPreview},
 };
-use shrimply_inspector_core::InspectorController;
-use shrimply_inspector_ffi::InspectorHost;
 use shrimply_preview_interaction_nori::{
     captions::CaptionAppearance,
     surface::{self, Clock, Configuration, Surface},
@@ -180,23 +180,22 @@ impl Editor {
         #[cfg(not(target_arch = "wasm32"))]
         timeline.set_wake(wake.clone());
         timeline.set_recording_available(true, cfg!(target_arch = "wasm32"));
-        let inspector = NoriInspector::configure_inspector(
-            InspectorController::new(
-                session.project.clone(),
-                session.player_state.clone(),
-                session.selection_state.clone(),
-            ),
-            session.preferences.clone(),
+        let inspector = InspectorController::new(
+            session.project.clone(),
+            session.player_state.clone(),
+            session.selection_state.clone(),
         )
+        .with_preferences(session.preferences.clone())
         .with_property_clipboard(session.property_clipboard.clone());
         #[cfg(not(target_arch = "wasm32"))]
-        let inspector = inspector.with_project_fonts();
+        let inspector = inspector
+            .with_analysis_backend(shrimply_inspector_core::InspectorAnalysisBackend::native())
+            .with_project_fonts();
         #[cfg(target_arch = "wasm32")]
         let media = browser::Media::default();
         #[cfg(target_arch = "wasm32")]
         let inspector = inspector.with_audio_sampler(media.inspector_sampler());
-        inspector.use_in_memory_artwork();
-        let document = Rc::new(NoriInspector::inspector_document(&inspector).with_code());
+        let document = Rc::new(inspector.inspector_document());
         let (document_revision, invalidate_document) = runtime.create_signal(0u64);
         let invalidate = invalidate_document.clone();
         inspector.connect_document_refresh(
@@ -567,7 +566,7 @@ impl Editor {
 
     pub fn reload_document(&mut self) -> bool {
         self.mounted_revision = self.document_revision.get();
-        let document = NoriInspector::inspector_document(&self.inspector).with_code();
+        let document = self.inspector.inspector_document();
         let changed = document.target != self.document.target;
         if let Some(focus) = preview_focus::snapshot(&self.session.preview_focus)
             && !matches!(&document.target,shrimply_inspector_core::InspectorTarget::Item(address)
@@ -682,31 +681,25 @@ impl Editor {
     }
 }
 
-pub struct NoriInspector;
-
-impl InspectorHost for NoriInspector {
-    const INLINE_PROPERTIES: bool = false;
-    const INLINE_SPEECH: bool = true;
-    fn format_date(seconds: i64) -> Option<String> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            Some(
-                js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(seconds as f64 * 1000.))
-                    .to_string()
-                    .into(),
-            )
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use chrono::{Local, TimeZone};
-            Some(
-                Local
-                    .timestamp_opt(seconds, 0)
-                    .single()?
-                    .format("%x %X")
-                    .to_string(),
-            )
-        }
+pub fn format_date(seconds: i64) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(
+            js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(seconds as f64 * 1000.))
+                .to_string()
+                .into(),
+        )
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use chrono::{Local, TimeZone};
+        Some(
+            Local
+                .timestamp_opt(seconds, 0)
+                .single()?
+                .format("%x %X")
+                .to_string(),
+        )
     }
 }
 

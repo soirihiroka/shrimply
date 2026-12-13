@@ -1,14 +1,14 @@
-use super::code::CodeId;
+use super::code::{CodeField, CodeId};
 use crate::{
     app::{Action, Property},
     view::Ui,
 };
+use ebi_editor::surface::Editor;
 use nori_ui::{
     Button, Icon, Label, Role, TextField,
     canvas::{FontId, Rect},
     text_entry::TextEntry,
 };
-use shrimply_code_editor_ffi::{Editor, nori::CodeField};
 use shrimply_inspector_core::{
     InspectorController,
     expression_editor::{self, EDITOR_HEIGHT},
@@ -193,4 +193,4 @@ impl Expression {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_code_editor_ffi::copilot::Inline;
+use super::code::copilot::Inline;

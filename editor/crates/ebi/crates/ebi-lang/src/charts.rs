@@ -413,7 +413,10 @@ impl<'a> Chart<'a> {
         let mut polygon = upper.to_vec();
         match lower {
             Some(low) => polygon.extend(low.iter().rev().copied()),
-            None => polygon.extend([[upper[upper.len() - 1][0], baseline], [upper[0][0], baseline]]),
+            None => polygon.extend([
+                [upper[upper.len() - 1][0], baseline],
+                [upper[0][0], baseline],
+            ]),
         }
         self.path(key, &polygon, ink, None, opacity)
     }
@@ -563,8 +566,21 @@ impl<'a> AxisStyle<'a> {
         })
     }
 
-    fn label(&self, chart: &mut Chart<'_>, key: &str, pos: [f64; 2], text: &str) -> Result<(), String> {
-        chart.text(key, pos, Value::String(text.into()), &self.font, self.size, self.ink)
+    fn label(
+        &self,
+        chart: &mut Chart<'_>,
+        key: &str,
+        pos: [f64; 2],
+        text: &str,
+    ) -> Result<(), String> {
+        chart.text(
+            key,
+            pos,
+            Value::String(text.into()),
+            &self.font,
+            self.size,
+            self.ink,
+        )
     }
 
     fn draw_baseline(
@@ -608,7 +624,11 @@ impl<'a> AxisStyle<'a> {
         vertical: bool,
         imaginary: bool,
     ) -> Result<(), String> {
-        let dir = if vertical { PlotAxis::Vertical } else { PlotAxis::Horizontal };
+        let dir = if vertical {
+            PlotAxis::Vertical
+        } else {
+            PlotAxis::Horizontal
+        };
         self.draw_baseline(
             chart,
             &format!("{key}/axis"),
@@ -631,7 +651,15 @@ impl<'a> AxisStyle<'a> {
             .ceil()
             .max(1.) as usize;
         for (i, (tick, at)) in ticks.into_iter().zip(coords).enumerate() {
-            self.draw_tick(chart, &format!("{key}/tick/{i}"), dir, at, baseline, self.size / 6., 0.8)?;
+            self.draw_tick(
+                chart,
+                &format!("{key}/tick/{i}"),
+                dir,
+                at,
+                baseline,
+                self.size / 6.,
+                0.8,
+            )?;
             if self.show_labels && i % label_every == 0 && (tick != 0. || self.show_zero) {
                 let mut label = number_label(tick, false);
                 if imaginary {
@@ -642,7 +670,12 @@ impl<'a> AxisStyle<'a> {
                 } else {
                     self.size * 0.85
                 };
-                self.label(chart, &format!("{key}/label/{i}"), dir.point(at, baseline + offset), &label)?;
+                self.label(
+                    chart,
+                    &format!("{key}/label/{i}"),
+                    dir.point(at, baseline + offset),
+                    &label,
+                )?;
             }
         }
         Ok(())
@@ -681,7 +714,10 @@ pub(crate) fn evaluate(
             }
             .validate()?;
             return Ok(Value::record([
-                ("domain", Value::from_vector(scale.domain.to_vec(), Unit::Number)?),
+                (
+                    "domain",
+                    Value::from_vector(scale.domain.to_vec(), Unit::Number)?,
+                ),
                 ("range", vec2(scale.range[0], scale.range[1])?),
                 ("clamp", Value::Bool(scale.clamp)),
             ]));
@@ -708,11 +744,18 @@ pub(crate) fn evaluate(
     let ink = paint_or(
         a,
         "fill",
-        if matches!(name, "Scatter" | "BoxPlot") { "blue3" } else { "light5" },
+        if matches!(name, "Scatter" | "BoxPlot") {
+            "blue3"
+        } else {
+            "light5"
+        },
     )?;
     match name {
         "Scatter" => {
-            let (xs, ys) = (parse_scale(a.req("x_scale")?)?, parse_scale(a.req("y_scale")?)?);
+            let (xs, ys) = (
+                parse_scale(a.req("x_scale")?)?,
+                parse_scale(a.req("y_scale")?)?,
+            );
             let rows = a.req("data")?.list()?;
             if rows.len() + 1 > chart.max_elements {
                 return Err(format!(
@@ -820,7 +863,11 @@ pub(crate) fn evaluate(
             let scale = parse_scale(a.req("scale")?)?;
             let values = ticks(a, scale)?;
             let vertical = a.bool_or("vertical", false)?;
-            let dir = if vertical { PlotAxis::Vertical } else { PlotAxis::Horizontal };
+            let dir = if vertical {
+                PlotAxis::Vertical
+            } else {
+                PlotAxis::Horizontal
+            };
             let width = a.positive_f64("width", if name == "Grid" { 0.75 } else { 1.125 })?;
             if name == "Grid" {
                 let spans = a.req("spans")?.list()?;
@@ -850,7 +897,14 @@ pub(crate) fn evaluate(
                             ));
                         }
                         let [p, q] = dir.mark(along, [s, e]);
-                        chart.line(&format!("tick/{value}/span/{j}"), p, q, &ink, width, opacity)?;
+                        chart.line(
+                            &format!("tick/{value}/span/{j}"),
+                            p,
+                            q,
+                            &ink,
+                            width,
+                            opacity,
+                        )?;
                     }
                 }
             } else {
@@ -888,7 +942,15 @@ fn axis(
     for (index, &value) in values.iter().enumerate() {
         let along = scale.map(value)?;
         let key = value.to_string();
-        style.draw_tick(chart, &format!("tick/{key}"), dir, along, 0., length / 2., 1.)?;
+        style.draw_tick(
+            chart,
+            &format!("tick/{key}"),
+            dir,
+            along,
+            0.,
+            length / 2.,
+            1.,
+        )?;
         if !style.show_labels {
             continue;
         }

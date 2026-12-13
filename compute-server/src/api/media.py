@@ -4,14 +4,17 @@ from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Annotated, BinaryIO, Literal, Self
+from typing import Annotated, BinaryIO, Literal, Self, TypeVar
 import warnings
 
 import av
+import msgspec
 import numpy as np
 from PIL import Image, ImageOps
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+import soundfile
 
+_T = TypeVar("_T")
 MAXIMUM_AUDIO_BYTES = 512 * 1024**2
 FLOAT_BYTES = 4
 PCM_BLOCK_FRAMES = 4096
@@ -20,14 +23,12 @@ NON_RASTER_FORMATS = frozenset(("EPS", "PDF", "PSD", "WMF"))
 
 class EncodedAudio(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     kind: Literal["encoded"] = "encoded"
     data: bytes = Field(min_length=1, max_length=MAXIMUM_AUDIO_BYTES)
 
 
 class PcmAudio(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     kind: Literal["pcm"] = "pcm"
     data: bytes = Field(min_length=FLOAT_BYTES, max_length=MAXIMUM_AUDIO_BYTES)
     sample_rate: int = Field(gt=0)
@@ -51,24 +52,15 @@ def _pcm_frames(samples: np.ndarray, sample_rate: int) -> Iterator[av.AudioFrame
     for start in range(0, length, PCM_BLOCK_FRAMES):
         frame = av.AudioFrame.from_ndarray(
             np.ascontiguousarray(samples[:, start : start + PCM_BLOCK_FRAMES]),
-            format="fltp",
-            layout="mono" if channels == 1 else "stereo",
+            format="fltp", layout="mono" if channels == 1 else "stereo",
         )
-        frame.sample_rate = sample_rate
-        frame.pts = start
-        frame.time_base = Fraction(1, sample_rate)
+        frame.sample_rate, frame.pts, frame.time_base = sample_rate, start, Fraction(1, sample_rate)
         yield frame
 
 
 def encode_video(
-    output: Path,
-    frames: np.ndarray,
-    fps: int,
-    gpu_index: int,
-    *,
-    audio: tuple[int, np.ndarray] | None = None,
+    output: Path, frames: np.ndarray, fps: int, gpu_index: int, *, audio: tuple[int, np.ndarray] | None = None
 ) -> None:
-    """Write frames from a CUDA generation worker to H.264 with NVENC."""
     if frames.ndim != 4 or frames.shape[-1] != 3 or not frames.shape[0]:
         raise ValueError(f"Expected RGB video frames, got shape {frames.shape}")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -76,11 +68,8 @@ def encode_video(
         partial = Path(temp.name)
     try:
         with av.open(str(partial), mode="w", format="mp4") as container:
-            video = container.add_stream(
-                "h264_nvenc", rate=fps, options={"gpu": str(gpu_index)}
-            )
-            video.height, video.width = frames.shape[1:3]
-            video.pix_fmt = "yuv420p"
+            video = container.add_stream("h264_nvenc", rate=fps, options={"gpu": str(gpu_index)})
+            video.height, video.width, video.pix_fmt = frames.shape[1], frames.shape[2], "yuv420p"
             sound = None
             if audio is not None:
                 sound = container.add_stream("aac", rate=audio[0])
@@ -89,10 +78,7 @@ def encode_video(
             for pixels in frames:
                 if np.issubdtype(pixels.dtype, np.floating):
                     pixels = np.rint(np.clip(pixels, 0, 1) * 255)
-                frame = av.VideoFrame.from_ndarray(
-                    np.ascontiguousarray(pixels, dtype=np.uint8), format="rgb24"
-                )
-                container.mux(video.encode(frame))
+                container.mux(video.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(pixels, dtype=np.uint8), format="rgb24")))
             container.mux(video.encode())
             if audio is not None and sound is not None:
                 for pcm in _pcm_frames(audio[1], audio[0]):
@@ -104,55 +90,37 @@ def encode_video(
 
 
 def decode_audio(
-    source: AudioSource,
-    *,
-    sample_rate: int | None = None,
-    layout: Literal["mono", "stereo"] = "mono",
-    maximum_seconds: int | None = None,
-    maximum_bytes: int = MAXIMUM_AUDIO_BYTES,
+    source: AudioSource, *, sample_rate: int | None = None, layout: Literal["mono", "stereo"] = "mono",
+    maximum_seconds: int | None = None, maximum_bytes: int = MAXIMUM_AUDIO_BYTES,
     check_cancelled: Callable[[], None] | None = None,
 ) -> tuple[int, np.ndarray]:
-    """Return planar float32 samples at the requested rate and channel layout."""
     if sample_rate is not None and sample_rate <= 0:
         raise ValueError("Audio sample rate must be positive")
     if maximum_seconds is not None and maximum_seconds <= 0:
         raise ValueError("Audio duration limit must be positive")
     with ExitStack() as stack:
         if isinstance(source, PcmAudio):
-            source_rate = source.sample_rate
-            source_channels = source.channels
-            samples = np.frombuffer(source.data, dtype="<f4").reshape(-1, source.channels)
-            frames = _pcm_frames(samples.T, source_rate)
+            src_rate, src_ch = source.sample_rate, source.channels
+            frames = _pcm_frames(np.frombuffer(source.data, dtype="<f4").reshape(-1, src_ch).T, src_rate)
         else:
             if isinstance(source, EncodedAudio):
                 source = source.data
             if isinstance(source, bytes):
                 source = BytesIO(source)
-            container = stack.enter_context(
-                av.open(str(source) if isinstance(source, Path) else source, mode="r")
-            )
+            container = stack.enter_context(av.open(str(source) if isinstance(source, Path) else source, mode="r"))
             if not container.streams.audio:
                 raise ValueError("Media contains no audio stream")
             stream = container.streams.audio[0]
-            source_rate = stream.codec_context.sample_rate
-            source_channels = len(stream.codec_context.layout.channels)
+            src_rate, src_ch = stream.codec_context.sample_rate, len(stream.codec_context.layout.channels)
             frames = container.decode(stream)
-        if source_rate <= 0 or source_channels <= 0:
+        if src_rate <= 0 or src_ch <= 0:
             raise ValueError("Audio is missing a sample rate or channel layout")
-        output_rate = sample_rate or source_rate
-        channels = 1 if layout == "mono" else 2
-        maximum_frames = maximum_bytes // (FLOAT_BYTES * channels)
-        duration_frames = (
-            maximum_seconds * output_rate if maximum_seconds is not None else None
-        )
-        resampler = av.AudioResampler(
-            format="fltp",
-            layout="stereo" if layout == "stereo" and source_channels > 2 else None,
-            rate=output_rate,
-        )
+        out_rate = sample_rate or src_rate
+        max_frames = maximum_bytes // (FLOAT_BYTES * (1 if layout == "mono" else 2))
+        dur_frames = maximum_seconds * out_rate if maximum_seconds is not None else None
+        resampler = av.AudioResampler(format="fltp", layout="stereo" if layout == "stereo" and src_ch > 2 else None, rate=out_rate)
         chunks: list[np.ndarray] = []
-        count = 0
-        source_duration = Fraction(0)
+        count, src_dur = 0, Fraction(0)
 
         def collect(frame: av.AudioFrame | None) -> None:
             nonlocal count
@@ -162,9 +130,9 @@ def decode_audio(
                     samples = samples.mean(axis=0, keepdims=True)
                 elif layout == "stereo" and samples.shape[0] == 1:
                     samples = np.repeat(samples, 2, axis=0)
-                if duration_frames is not None:
-                    samples = samples[:, : max(0, duration_frames - count)]
-                if count + samples.shape[1] > maximum_frames:
+                if dur_frames is not None:
+                    samples = samples[:, : max(0, dur_frames - count)]
+                if count + samples.shape[1] > max_frames:
                     raise ValueError("Decoded or resampled audio is too large")
                 if not np.isfinite(samples).all():
                     raise ValueError("Audio contains non-finite samples")
@@ -181,20 +149,16 @@ def decode_audio(
                 raise ValueError("Audio contains non-finite samples")
             frame.pts = None
             collect(frame)
-            source_duration += Fraction(frame.samples, frame.sample_rate)
-            if maximum_seconds is not None and source_duration >= maximum_seconds:
+            src_dur += Fraction(frame.samples, frame.sample_rate)
+            if maximum_seconds is not None and src_dur >= maximum_seconds:
                 break
         collect(None)
         if not count:
             raise ValueError("Audio contains no decodable samples")
-        return output_rate, np.concatenate(chunks, axis=1)
+        return out_rate, np.concatenate(chunks, axis=1)
 
 
-def load_image(
-    source: Path | str | BinaryIO, *,
-    max_pixels: int | None = None,
-    matte: str = "white",
-) -> Image.Image:
+def load_image(source: Path | str | BinaryIO, *, max_pixels: int | None = None, matte: str = "white") -> Image.Image:
     with warnings.catch_warnings():
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         with Image.open(source) as original:
@@ -206,6 +170,30 @@ def load_image(
             image = ImageOps.exif_transpose(original)
             if image.mode in ("RGBA", "LA") or "transparency" in image.info:
                 rgba = image.convert("RGBA")
-                background = Image.new("RGBA", rgba.size, matte)
-                return Image.alpha_composite(background, rgba).convert("RGB")
+                return Image.alpha_composite(Image.new("RGBA", rgba.size, matte), rgba).convert("RGB")
             return image.convert("RGB")
+
+
+def encode_wav(samples: np.ndarray, sample_rate: int) -> bytes:
+    wav = BytesIO()
+    soundfile.write(wav, samples, sample_rate, format="WAV", subtype="FLOAT")
+    return wav.getvalue()
+
+
+def read_exact(file: BinaryIO, length: int, label: str) -> bytes:
+    value = file.read(length)
+    if len(value) != length:
+        raise ValueError(f"Truncated {label} archive")
+    return value
+
+
+def read_archive_header(file: BinaryIO, *, magic: bytes, max_header: int, validator: TypeAdapter[_T], label: str) -> _T:
+    if read_exact(file, len(magic), label) != magic:
+        raise ValueError(f"Invalid {label} archive magic")
+    header_length = int.from_bytes(read_exact(file, 8, label), "little")
+    if not 0 < header_length <= max_header:
+        raise ValueError(f"Invalid {label} archive header length")
+    try:
+        return validator.validate_python(msgspec.msgpack.decode(read_exact(file, header_length, label)))
+    except (msgspec.DecodeError, ValidationError) as exc:
+        raise ValueError(f"Invalid {label} header: {exc}") from exc

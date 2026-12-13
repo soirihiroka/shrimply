@@ -193,45 +193,29 @@ pub fn metadata_controls(blender: &BlenderItem, metadata: &MetadataState) -> Vec
 }
 
 pub fn settings_controls(blender: &BlenderItem) -> Vec<InspectorControl> {
-    let mut section = InspectorSection::default();
-    section.add(
-        crate::selector::selector(
-            "/content/render_method",
-            "Accurate Render Method",
-            enum_text(blender.render_method),
-            render_methods(),
-        )
-        .immediate_commit("blender-render-method"),
-    );
-    section.add(
-        crate::selector::selector(
-            "/content/preview_render_method",
-            "Preview Render Method",
-            enum_text(blender.preview_render_method),
-            render_methods(),
-        )
-        .immediate_commit("blender-preview-render-method"),
-    );
-    section.add(
-        crate::selector::selector(
+    const METHODS: &[(BlenderRenderMethod, &str)] = &[
+        (BlenderRenderMethod::Solid, "Solid"),
+        (BlenderRenderMethod::MaterialPreview, "Material Preview"),
+        (BlenderRenderMethod::SceneRenderer, "Scene Renderer"),
+    ];
+    vec![
+        crate::present::enum_choice("/content/render_method", "Accurate Render Method", blender.render_method, METHODS, "blender-render-method"),
+        crate::present::enum_choice("/content/preview_render_method", "Preview Render Method", blender.preview_render_method, METHODS, "blender-preview-render-method"),
+        crate::present::enum_choice(
             "/content/preview_downsample",
             "Preview Downsampling",
-            enum_text(blender.preview_downsample),
-            [
-                (
-                    enum_text(BlenderPreviewDownsample::Full),
-                    "Off (Full Resolution)".to_string(),
-                ),
-                (enum_text(BlenderPreviewDownsample::X2), "2×".to_string()),
-                (enum_text(BlenderPreviewDownsample::X4), "4×".to_string()),
-                (enum_text(BlenderPreviewDownsample::X8), "8×".to_string()),
-                (enum_text(BlenderPreviewDownsample::X16), "16×".to_string()),
-                (enum_text(BlenderPreviewDownsample::X32), "32×".to_string()),
+            blender.preview_downsample,
+            &[
+                (BlenderPreviewDownsample::Full, "Off (Full Resolution)"),
+                (BlenderPreviewDownsample::X2, "2×"),
+                (BlenderPreviewDownsample::X4, "4×"),
+                (BlenderPreviewDownsample::X8, "8×"),
+                (BlenderPreviewDownsample::X16, "16×"),
+                (BlenderPreviewDownsample::X32, "32×"),
             ],
-        )
-        .immediate_commit("blender-preview-downsampling"),
-    );
-    section.controls
+            "blender-preview-downsampling",
+        ),
+    ]
 }
 
 pub fn card(blender: &BlenderItem, asset: &str, metadata: &MetadataState) -> VideoCard {
@@ -247,21 +231,9 @@ pub fn card(blender: &BlenderItem, asset: &str, metadata: &MetadataState) -> Vid
                 (SCENE_PATH, Value::String(default.scene)),
                 (VIEW_LAYER_PATH, Value::String(default.view_layer)),
                 (CAMERA_PATH, Value::String(default.camera)),
-                (
-                    "/content/render_method",
-                    serde_json::to_value(default.render_method)
-                        .expect("Blender render method must serialize"),
-                ),
-                (
-                    "/content/preview_render_method",
-                    serde_json::to_value(default.preview_render_method)
-                        .expect("Blender preview render method must serialize"),
-                ),
-                (
-                    "/content/preview_downsample",
-                    serde_json::to_value(default.preview_downsample)
-                        .expect("Blender preview downsampling must serialize"),
-                ),
+                ("/content/render_method", crate::present::json(&default.render_method)),
+                ("/content/preview_render_method", crate::present::json(&default.preview_render_method)),
+                ("/content/preview_downsample", crate::present::json(&default.preview_downsample)),
             ],
             "reset-blender",
         )
@@ -390,28 +362,6 @@ fn failed_controls(section: &mut InspectorSection, blender: &BlenderItem, error:
     scene.values = vec![scene.value.clone()];
     scene.labels = vec![scene.value.clone()];
     scene.tooltip = error.to_string();
-}
-
-fn render_methods() -> [(String, String); 3] {
-    [
-        (enum_text(BlenderRenderMethod::Solid), "Solid".to_string()),
-        (
-            enum_text(BlenderRenderMethod::MaterialPreview),
-            "Material Preview".to_string(),
-        ),
-        (
-            enum_text(BlenderRenderMethod::SceneRenderer),
-            "Scene Renderer".to_string(),
-        ),
-    ]
-}
-
-fn enum_text(value: impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .expect("Blender option must serialize")
-        .as_str()
-        .expect("Blender option must serialize as text")
-        .to_string()
 }
 
 fn receive_metadata(cache: &mut MetadataCache) -> bool {

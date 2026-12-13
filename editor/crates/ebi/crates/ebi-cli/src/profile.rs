@@ -18,7 +18,9 @@ pub(crate) fn run(prepared: &Prepared, args: &Args) -> Result<Value, String> {
             let frame = if samples == 1 {
                 0
             } else {
-                i.checked_mul(frames - 1).ok_or("profile frame index overflow")? / (samples - 1)
+                i.checked_mul(frames - 1)
+                    .ok_or("profile frame index overflow")?
+                    / (samples - 1)
             };
             scene.animation().frame_time(frame)
         })
@@ -26,8 +28,12 @@ pub(crate) fn run(prepared: &Prepared, args: &Args) -> Result<Value, String> {
     let mut passes = Vec::new();
     for name in ["cold", "warm"] {
         let b = (
-            renderer.states_computed, renderer.state_cache_hits, renderer.cache_hits,
-            renderer.geometry_cache_hits, renderer.geometries_prepared, renderer.geometry_key_hits,
+            renderer.states_computed,
+            renderer.state_cache_hits,
+            renderer.cache_hits,
+            renderer.geometry_cache_hits,
+            renderer.geometries_prepared,
+            renderer.geometry_key_hits,
         );
         let started = std::time::Instant::now();
         let mut latencies = Vec::with_capacity(times.len());

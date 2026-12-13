@@ -1,263 +1,104 @@
 use crate::device::Device;
-use ash::vk;
 use std::sync::Arc;
-#[cfg(target_os = "linux")]
-use std::sync::OnceLock;
 
 #[derive(Clone)]
 pub struct Buffer(Arc<Storage>);
 
 struct Storage {
-    #[cfg(target_os = "linux")]
-    oidn: OnceLock<Result<shrimply_denoise_oidn::SharedBuffer, String>>,
     device: Arc<Device>,
-    buffer: vk::Buffer,
-    memory: vk::DeviceMemory,
-    size: u64,
-    capacity: u64,
-    address: u64,
-    mapped: Option<*mut u8>,
-    exportable: bool,
-    #[cfg(target_os = "linux")]
-    allocation_size: usize,
-}
-
-unsafe impl Send for Storage {}
-unsafe impl Sync for Storage {}
-
-pub(crate) fn aligned_storage_size(device: &Device, length: usize) -> usize {
-    if device.word_storage {
-        length.next_multiple_of(size_of::<u32>())
-    } else {
-        length
-    }
+    raw: wgpu::Buffer,
+    len: usize,
+    id: u64,
 }
 
 impl Buffer {
-    pub(crate) fn new(
-        device: Arc<Device>,
-        size: usize,
-        upload: bool,
-        exportable: bool,
-    ) -> Result<Self, String> {
-        if size == 0 {
-            return Err("Vulkan buffers must not be empty".into());
-        }
-        let storage_size = aligned_storage_size(&device, size);
-        let mut external = vk::ExternalMemoryBufferCreateInfo::default()
-            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
-        let mut info = vk::BufferCreateInfo::default()
-            .size(storage_size as u64)
-            .usage(
-                vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-                    | vk::BufferUsageFlags::STORAGE_BUFFER
-                    | vk::BufferUsageFlags::TRANSFER_SRC
-                    | vk::BufferUsageFlags::TRANSFER_DST,
-            )
-            .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        if exportable {
-            info = info.push_next(&mut external);
-        }
-        let buffer = unsafe { device.raw.create_buffer(&info, None) }
-            .map_err(|e| format!("create Vulkan buffer: {e:?}"))?;
-        let mut storage = Storage {
-            #[cfg(target_os = "linux")]
-            oidn: OnceLock::new(),
-            device,
-            buffer,
-            memory: vk::DeviceMemory::null(),
-            size: size as u64,
-            capacity: storage_size as u64,
-            address: 0,
-            mapped: None,
-            exportable,
-            #[cfg(target_os = "linux")]
-            allocation_size: 0,
-        };
-        let requirements = unsafe { storage.device.raw.get_buffer_memory_requirements(buffer) };
-        let flags = if upload {
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
-        } else {
-            vk::MemoryPropertyFlags::DEVICE_LOCAL
-        };
-        let index = storage
-            .device
-            .find_memory_type(requirements.memory_type_bits, flags, true)
-            .ok_or_else(|| format!("Vulkan buffer has no memory type for {flags:?}"))?;
-        let mut addr_flags =
-            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-        let mut export = vk::ExportMemoryAllocateInfo::default()
-            .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
-        let mut alloc = vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(index)
-            .push_next(&mut addr_flags);
-        if exportable {
-            alloc = alloc.push_next(&mut export);
-        }
-        storage.memory = unsafe { storage.device.raw.allocate_memory(&alloc, None) }
-            .map_err(|e| format!("allocate Vulkan memory: {e:?}"))?;
-        #[cfg(target_os = "linux")]
-        {
-            storage.allocation_size = requirements.size as usize;
-        }
-        unsafe { storage.device.raw.bind_buffer_memory(buffer, storage.memory, 0) }
-            .map_err(|e| format!("bind Vulkan memory: {e:?}"))?;
-        storage.address = storage.device.buffer_address(buffer);
-        if storage.address == 0 {
-            return Err("Vulkan buffer device addresses are unavailable".into());
-        }
-        let host_visible = storage.device.memory.memory_types[index as usize]
-            .property_flags
-            .contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT);
-        if upload && host_visible {
-            let pointer = unsafe {
-                storage
-                    .device
-                    .raw
-                    .map_memory(storage.memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+    pub(crate) fn allocate(device: &Arc<Device>, length: usize) -> Result<Self, String> {
+        let size = (length.max(4) as u64).next_multiple_of(4);
+        let raw = device.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Ika GPU buffer"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(Self(Arc::new(Storage {
+            device: device.clone(),
+            raw,
+            len: length,
+            id: Device::next_buffer_id(),
+        })))
+    }
+
+    pub(crate) fn upload(device: &Arc<Device>, bytes: &[u8]) -> Result<Self, String> {
+        let buffer = Self::allocate(device, bytes.len())?;
+        if !bytes.is_empty() {
+            let aligned = bytes.len().next_multiple_of(4);
+            if aligned == bytes.len() {
+                device.queue.write_buffer(&buffer.0.raw, 0, bytes);
+            } else {
+                let mut padded = vec![0u8; aligned];
+                padded[..bytes.len()].copy_from_slice(bytes);
+                device.queue.write_buffer(&buffer.0.raw, 0, &padded);
             }
-            .map_err(|e| format!("map Vulkan host buffer: {e:?}"))?;
-            storage.mapped = Some(pointer.cast::<u8>());
         }
-        Ok(Self(Arc::new(storage)))
+        Ok(buffer)
     }
 
-    pub(crate) fn exportable(&self) -> bool {
-        self.0.exportable
+    pub fn id(&self) -> u64 {
+        self.0.id
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn oidn(
-        &self,
-        device: &Arc<shrimply_denoise_oidn::Device>,
-    ) -> Result<&shrimply_denoise_oidn::SharedBuffer, String> {
-        self.0
-            .oidn
-            .get_or_init(|| {
-                use std::os::fd::{FromRawFd, OwnedFd};
-                if !self.0.exportable {
-                    return Err("Vulkan buffer was not allocated for external GPU access".into());
-                }
-                let loader = ash::khr::external_memory_fd::Device::new(
-                    &self.0.device.instance,
-                    &self.0.device.raw,
-                );
-                let fd = unsafe {
-                    loader.get_memory_fd(
-                        &vk::MemoryGetFdInfoKHR::default()
-                            .memory(self.0.memory)
-                            .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD),
-                    )
-                }
-                .map_err(|e| e.to_string())?;
-                device.import_fd(unsafe { OwnedFd::from_raw_fd(fd) }, self.0.allocation_size)
-            })
-            .as_ref()
-            .map_err(Clone::clone)
+    pub fn raw(&self) -> &wgpu::Buffer {
+        &self.0.raw
     }
 
-    pub fn address(&self) -> u64 {
-        self.0.address
-    }
-    pub(crate) fn unused(&self) -> bool {
-        Arc::strong_count(&self.0) == 1
-    }
     pub fn len(&self) -> usize {
-        self.0.size as usize
+        self.0.len
     }
-    pub(crate) fn capacity(&self) -> usize {
-        self.0.capacity as usize
-    }
-    pub(crate) fn resize_unused(&mut self, length: usize) -> bool {
-        if aligned_storage_size(&self.0.device, length) as u64 > self.0.capacity {
-            return false;
-        }
-        let Some(storage) = Arc::get_mut(&mut self.0) else {
-            return false;
-        };
-        storage.size = length as u64;
-        true
-    }
+
     pub fn is_empty(&self) -> bool {
-        self.0.size == 0
-    }
-    pub(crate) fn raw(&self) -> vk::Buffer {
-        self.0.buffer
-    }
-    pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        let Some(destination) = self.0.mapped else {
-            return Err("Invalid Vulkan upload buffer".into());
-        };
-        if bytes.len() != self.len() {
-            return Err("Invalid Vulkan upload buffer".into());
-        }
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination, bytes.len()) };
-        Ok(())
+        self.0.len == 0
     }
 
-    pub fn copy_bytes(&self) -> Result<Vec<u8>, String> {
-        let Some(pointer) = self.0.mapped else {
-            return Err("Vulkan capture requires a readback buffer".into());
-        };
-        Ok(unsafe { std::slice::from_raw_parts(pointer, self.len()).to_vec() })
-    }
-
-    /// Read back a buffer with a single fence wait and no `vkQueueWaitIdle`.
     pub fn readback(&self) -> Result<Vec<u8>, String> {
-        let device = &self.0.device;
-        let output = Buffer::new(device.clone(), self.len(), true, false)?;
-        device.submit_one_shot(|cmd| unsafe { record_readback(device, cmd, self, &output) })?;
-        output.copy_bytes()
-    }
-}
-
-pub(crate) unsafe fn record_readback(
-    device: &Device,
-    command: vk::CommandBuffer,
-    source: &Buffer,
-    output: &Buffer,
-) {
-    use crate::device::mem_barrier;
-    unsafe {
-        device.cmd_barrier(
-            command,
-            vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::TRANSFER,
-            &mem_barrier(
-                vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::TRANSFER_READ,
-            ),
-            &[],
-            &[],
-        );
-        device.raw.cmd_copy_buffer(
-            command,
-            source.raw(),
-            output.raw(),
-            &[vk::BufferCopy::default().size(source.len() as u64)],
-        );
-        device.cmd_barrier(
-            command,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::HOST,
-            &mem_barrier(vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::HOST_READ),
-            &[],
-            &[],
-        );
-    }
-}
-
-impl Drop for Storage {
-    fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
-        drop(self.oidn.take());
-        unsafe {
-            if self.mapped.is_some() {
-                self.device.raw.unmap_memory(self.memory);
-            }
-            self.device.raw.destroy_buffer(self.buffer, None);
-            self.device.raw.free_memory(self.memory, None);
+        if self.0.len == 0 {
+            return Ok(Vec::new());
         }
+        let size = (self.0.len as u64).next_multiple_of(4);
+        let staging = self.0.device.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Ika GPU readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .0
+            .device
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Ika GPU readback"),
+            });
+        encoder.copy_buffer_to_buffer(&self.0.raw, 0, &staging, 0, size);
+        let submission = self.0.device.queue.submit(Some(encoder.finish()));
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        let _ = self
+            .0
+            .device
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            });
+        rx.recv()
+            .map_err(|_| "GPU readback channel closed".to_string())?
+            .map_err(|error| format!("GPU readback map failed: {error}"))?;
+        let data = slice.get_mapped_range()[..self.0.len].to_vec();
+        staging.unmap();
+        Ok(data)
     }
 }

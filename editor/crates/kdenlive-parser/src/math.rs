@@ -201,16 +201,14 @@ pub fn scalar_pair_animation(
 
 pub fn point_animation(value: &str, fps: Fraction) -> Result<Vec<Keyframe<Vec2>>, String> {
     animation(value, fps, |value| {
-        let values = value.split_whitespace().collect::<Vec<_>>();
-        if values.len() < 2 {
+        let mut values = value.split_whitespace();
+        let (Some(x), Some(y)) = (values.next(), values.next()) else {
             return Err("animated point has fewer than two values".to_owned());
-        }
+        };
         Ok(Vec2::new(
-            values[0]
-                .parse()
+            x.parse()
                 .map_err(|error| format!("invalid animated point: {error}"))?,
-            values[1]
-                .parse()
+            y.parse()
                 .map_err(|error| format!("invalid animated point: {error}"))?,
         ))
     })
@@ -317,17 +315,19 @@ pub fn parse_frame(value: &str, fps: Fraction) -> Result<i64, String> {
             .parse()
             .map_err(|error| format!("invalid animation frame: {error}"));
     }
-    let fields = value.split(':').collect::<Vec<_>>();
-    if fields.len() != 3 {
+    let mut fields = value.split(':');
+    let (Some(h), Some(m), Some(s), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
         return Err("invalid animation timestamp".to_owned());
-    }
-    let hours = fields[0]
+    };
+    let hours = h
         .parse::<u64>()
         .map_err(|error| format!("invalid animation hour: {error}"))?;
-    let minutes = fields[1]
+    let minutes = m
         .parse::<u64>()
         .map_err(|error| format!("invalid animation minute: {error}"))?;
-    let seconds = decimal_fraction(fields[2])?;
+    let seconds = decimal_fraction(s)?;
     let total = Fraction::from(hours * 3600 + minutes * 60) + seconds;
     (total * fps)
         .to_f64()

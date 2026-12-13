@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::edit::MutationResult;
 use crate::protocol::{
-    ClipAddress, GetInspectorRequest, ProjectSettingsRequest, ScopeRef, SetClipPropertiesRequest,
+    ClipAddress, GetInspectorRequest, ProjectSettingsRequest, SetClipPropertiesRequest,
     SetInspectorRequest, TrackAddress,
 };
 
@@ -100,26 +100,62 @@ fn resolve(
     match (item_id, track_id) {
         (None, None) => Ok(Box::new(ProjectTarget)),
         (Some(_), Some(_)) => Err("provide either item_id or track_id".into()),
-        (None, Some(id)) => {
-            let address = crate::query::addresses_for_tracks(project, &[id].into())?
-                .into_iter()
-                .next()
-                .ok_or_else(|| format!("inspector track {id} was not found"))?;
-            Ok(Box::new(address))
-        }
+        (None, Some(id)) => find_track(project, Some(id), None)
+            .map(|addr| Box::new(addr) as Box<dyn Inspector>)
+            .ok_or_else(|| format!("inspector track {id} was not found")),
         (Some(id), None) => {
             // Resolve stored ownership even if a folded clip is outside the visible range.
-            for sequence_path in crate::query::concrete_scope_paths(project) {
-                for track in crate::query::scope_tracks(project, &ScopeRef { sequence_path })? {
-                    let address = track.address.item(id);
-                    if project.item(&address).is_some() {
-                        return Ok(Box::new(address));
-                    }
-                }
-            }
-            Err(format!("inspector clip {id} was not found"))
+            find_track(project, None, Some(id))
+                .map(|addr| Box::new(addr.item(id)) as Box<dyn Inspector>)
+                .ok_or_else(|| format!("inspector clip {id} was not found"))
         }
     }
+}
+
+fn find_track(
+    project: &Project,
+    track_id: Option<Uuid>,
+    item_id: Option<Uuid>,
+) -> Option<TrackAddress> {
+    let matches = |tid: Uuid, mut items: &mut dyn Iterator<Item = Uuid>| {
+        track_id.is_some_and(|id| tid == id)
+            || item_id.is_some_and(|id| (&mut items).any(|i| i == id))
+    };
+    if let Some(t) = project
+        .comment_tracks
+        .iter()
+        .find(|t| matches(t.id, &mut t.items.iter().map(|i| i.id)))
+    {
+        return Some(TrackAddress::Comment { track_id: t.id });
+    }
+    if let Some(t) = project
+        .caption_tracks
+        .iter()
+        .find(|t| matches(t.id, &mut t.items.iter().map(|i| i.id)))
+    {
+        return Some(TrackAddress::Caption { track_id: t.id });
+    }
+    for path in crate::query::concrete_scope_paths(project) {
+        if let Some(t) = project.video_tracks_for_path(&path).and_then(|ts| {
+            ts.iter()
+                .find(|t| matches(t.id, &mut t.items.iter().map(|i| i.id)))
+        }) {
+            return Some(TrackAddress::Video {
+                sequence_path: path,
+                track_id: t.id,
+            });
+        }
+        if let Some(t) = project.audio_tracks_for_path(&path).and_then(|ts| {
+            ts.iter()
+                .find(|t| matches(t.id, &mut t.items.iter().map(|i| i.id)))
+        }) {
+            return Some(TrackAddress::Audio {
+                sequence_path: path,
+                track_id: t.id,
+            });
+        }
+    }
+    None
 }
 
 trait Inspector {

@@ -85,7 +85,10 @@ impl Node {
                     visit(id);
                 }
             }
-            Self::Record { fields } | Self::NativeConfig { arguments: fields, .. } => {
+            Self::Record { fields }
+            | Self::NativeConfig {
+                arguments: fields, ..
+            } => {
                 for &id in fields.values() {
                     visit(id);
                 }
@@ -113,8 +116,16 @@ impl Node {
             (Self::Index { index: a, .. }, Self::Index { index: b, .. }) => a == b,
             (Self::Field { name: a, .. }, Self::Field { name: b, .. }) => a == b,
             (
-                Self::Coerce { expected: a, context: c, .. },
-                Self::Coerce { expected: b, context: d, .. },
+                Self::Coerce {
+                    expected: a,
+                    context: c,
+                    ..
+                },
+                Self::Coerce {
+                    expected: b,
+                    context: d,
+                    ..
+                },
             ) => a == b && c == d,
             (Self::Math { name: a, args: x }, Self::Math { name: b, args: y }) => {
                 a == b && x.len() == y.len()
@@ -122,16 +133,30 @@ impl Node {
             (Self::List { values: a }, Self::List { values: b }) => a.len() == b.len(),
             (Self::Record { fields: a }, Self::Record { fields: b }) => a.keys().eq(b.keys()),
             (
-                Self::NativeConfig { operation: a, arguments: x },
-                Self::NativeConfig { operation: b, arguments: y },
+                Self::NativeConfig {
+                    operation: a,
+                    arguments: x,
+                },
+                Self::NativeConfig {
+                    operation: b,
+                    arguments: y,
+                },
             ) => a == b && x.keys().eq(y.keys()),
             (Self::Template { parts: a }, Self::Template { parts: b }) => {
                 a.len() == b.len()
                     && a.iter().zip(b.iter()).all(|(a, b)| match (a, b) {
                         (Text(a), Text(b)) => a == b,
                         (
-                            Hole { format: x, conversion: u, .. },
-                            Hole { format: y, conversion: v, .. },
+                            Hole {
+                                format: x,
+                                conversion: u,
+                                ..
+                            },
+                            Hole {
+                                format: y,
+                                conversion: v,
+                                ..
+                            },
                         ) => x.is_some() == y.is_some() && u == v,
                         _ => false,
                     })
@@ -921,26 +946,27 @@ impl ReactiveGraph {
         }
         let mut tracks = 0usize;
         let mut state_bytes = 0usize;
-        for cell in self.cells.values() {
-            let schema = state_schema_bytes(&cell.ty)?;
-            let initial = state_value_bytes(&cell.ty, &cell.initial)?;
+        let mut add_state = |amount: usize| -> Result<(), String> {
             state_bytes = state_bytes
-                .checked_add(schema)
-                .and_then(|bytes| bytes.checked_add(initial))
+                .checked_add(amount)
                 .ok_or("retained state size overflow")?;
             if state_bytes > MAX_REACTIVE_BYTES {
                 return Err("retained state exceeds its byte budget".into());
             }
+            Ok(())
+        };
+        for cell in self.cells.values() {
+            add_state(state_schema_bytes(&cell.ty)?)?;
+            add_state(state_value_bytes(&cell.ty, &cell.initial)?)?;
             let mut previous: Option<Fraction> = None;
             let mut previous_value = &cell.initial;
             for track in &cell.tracks {
-                let target = validate_cell_track(&cell.ty, track, previous, previous_value)?;
-                state_bytes = state_bytes
-                    .checked_add(target)
-                    .ok_or("retained state size overflow")?;
-                if state_bytes > MAX_REACTIVE_BYTES {
-                    return Err("retained state exceeds its byte budget".into());
-                }
+                add_state(validate_cell_track(
+                    &cell.ty,
+                    track,
+                    previous,
+                    previous_value,
+                )?)?;
                 previous = Some(track.end);
                 previous_value = &track.to;
                 tracks = tracks
@@ -1037,22 +1063,24 @@ impl ReactiveGraph {
         // binding in the opposite tree (and visiting shared IDs twice).
         let mut old = self.bindings.iter().peekable();
         let mut new = next.bindings.iter().peekable();
-        loop {
+        while old.peek().is_some() || new.peek().is_some() {
             match (old.peek(), new.peek()) {
                 (Some((a, _)), Some((b, _))) if a == b => {
-                    let (id, a) = old.next().expect("peeked binding");
-                    let (_, b) = new.next().expect("peeked binding");
-                    compare(id, Some(a), Some(b));
+                    let (id, a) = old.next().expect("peeked");
+                    compare(id, Some(a), Some(new.next().expect("peeked").1));
                 }
-                (Some((a, _)), b) if b.is_none_or(|(b, _)| a < b) => {
-                    let (id, properties) = old.next().expect("peeked binding");
-                    compare(id, Some(properties), None);
+                (Some((a, _)), Some((b, _))) if a < b => {
+                    let (id, a) = old.next().expect("peeked");
+                    compare(id, Some(a), None);
                 }
-                (_, Some(_)) => {
-                    let (id, properties) = new.next().expect("peeked binding");
-                    compare(id, None, Some(properties));
+                (Some(_), None) => {
+                    let (id, a) = old.next().expect("peeked");
+                    compare(id, Some(a), None);
                 }
-                (None, None) => break,
+                _ => {
+                    let (id, b) = new.next().expect("peeked");
+                    compare(id, None, Some(b));
+                }
             }
         }
     }
@@ -1104,7 +1132,12 @@ impl ReactiveGraph {
                     if a.ty != b.ty || a.initial != b.initial {
                         zero
                     } else {
-                        let common = a.tracks.iter().zip(&b.tracks).take_while(|(a, b)| a == b).count();
+                        let common = a
+                            .tracks
+                            .iter()
+                            .zip(&b.tracks)
+                            .take_while(|(a, b)| a == b)
+                            .count();
                         a.tracks
                             .iter()
                             .skip(common)
@@ -1142,7 +1175,10 @@ fn node_bytes(node: &Node) -> Result<usize, String> {
             Node::Coerce { expected, .. } => state_schema_bytes(expected)?,
             Node::Field { name, .. } => name.len(),
             Node::List { values } => values.len() * std::mem::size_of::<NodeId>(),
-            Node::Record { fields } | Node::NativeConfig { arguments: fields, .. } => fields
+            Node::Record { fields }
+            | Node::NativeConfig {
+                arguments: fields, ..
+            } => fields
                 .keys()
                 .map(|name| name.len() + std::mem::size_of::<(String, NodeId)>())
                 .sum(),
@@ -1332,7 +1368,11 @@ impl Sampler<'_> {
                 fields.get(name).cloned().ok_or_else(|| {
                     format!(
                         "retained field '{name}' is missing; available fields: {}",
-                        fields.keys().map(String::as_str).collect::<Vec<_>>().join(", ")
+                        fields
+                            .keys()
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     )
                 })?
             }
@@ -1372,7 +1412,11 @@ fn check_track_timing(start: Fraction, end: Fraction) -> Result<(), String> {
 }
 fn check_track_midpoint(ty: &Type, track: &Track) -> Result<(), String> {
     if interpolated_type(ty) && track.end > track.start {
-        track.sample(math::lerp(track.start, track.end, Fraction::new(1u64, 2u64))?)?;
+        track.sample(math::lerp(
+            track.start,
+            track.end,
+            Fraction::new(1u64, 2u64),
+        )?)?;
     }
     Ok(())
 }
@@ -1404,7 +1448,9 @@ fn validate_cell_track(
             0
         };
     if &track.from != previous_value {
-        return Err("retained track starting value differs from its chronological predecessor".into());
+        return Err(
+            "retained track starting value differs from its chronological predecessor".into(),
+        );
     }
     check_track_midpoint(ty, track)?;
     Ok(target)
@@ -1493,7 +1539,9 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         return if expected.accepts(ty) {
             Ok(())
         } else {
-            Err(format!("retained {property:?} requires {expected}, found {ty}"))
+            Err(format!(
+                "retained {property:?} requires {expected}, found {ty}"
+            ))
         };
     }
     let valid = if property.is_plot() {

@@ -2,7 +2,8 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::fmt::Display;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,9 +11,11 @@ use std::thread;
 use std::time::Duration;
 
 use panko_core::{Time, fraction_new, time_from_frame};
+use serde::Serialize;
 use serde_json::{Value, json};
 use shrimply_asset::Asset;
 use shrimply_audio_engine::waveform;
+use shrimply_editing_api::imports;
 use shrimply_editing_api::preview::revision as content_revision;
 use shrimply_editing_api::protocol::{
     ActiveScopeSnapshot, AnalyzeTransparentFillRequest, AnalyzeTransparentFillResponse,
@@ -32,11 +35,11 @@ use shrimply_preview_render_metal::transparent_fill_analysis;
 #[cfg(not(target_os = "macos"))]
 use shrimply_preview_render_vulkan::analysis::transparent_fill as transparent_fill_analysis_fn;
 use shrimply_project_document::project::{
-    AudioSource, ItemAddress, ManimParameter, ManimParameterControl, ManimParameterValue, Project,
-    SequenceScopeId, TrackRef, VideoItemContent, caption_languages, fraction_denominator,
-    fraction_numerator,
+    self as document, AudioSource, ItemAddress, ManimParameter, ManimParameterValue, Project,
+    SequenceScopeId, TrackRef, VideoItemContent, caption_languages,
 };
 use shrimply_project_service::ProjectClient;
+use shrimply_resource_pipeline::process;
 use shrimply_rpc::editing::{
     self as editing_rpc,
     editing_service_server::{EditingService, EditingServiceServer},
@@ -52,31 +55,52 @@ use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
 pub mod attached;
+mod ebi;
 #[cfg(target_os = "android")]
 pub mod embedded;
 mod execute;
 mod file_sync;
 mod frames;
 pub mod live_recording;
+mod manim;
 mod peers;
 mod project_history;
 mod remote;
-mod waveforms;
-use shrimply_editing_api::imports;
-mod ebi;
-mod manim;
 mod speech;
-
-use frames::*;
-use manim::*;
-use speech::*;
+mod waveforms;
 
 const EDIT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(29 * 60);
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WORK_QUEUE_CAPACITY: usize = 32;
 const ATTACHED_RECEIPT_LIMIT: usize = 1024;
 const HEADLESS_POLL_INTERVAL: Duration = Duration::from_millis(5);
-const MANIM_ANTI_ALIASING_SAMPLES: [i64; 5] = [0, 2, 4, 8, 16];
+
+pub(crate) fn text(error: impl Display) -> String {
+    error.to_string()
+}
+
+pub(crate) fn to_json(value: &impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(text)
+}
+
+pub(crate) fn active_project_path() -> PathBuf {
+    document::normalized_project_path(&document::active_project_path())
+}
+
+pub(crate) fn full_project_change(project: &Project) -> ProjectChange {
+    ProjectChange {
+        duration: Some(project.duration()),
+        frame_rate: Some(project.fps),
+        audio: true,
+        audio_beats: true,
+        audio_waveforms: true,
+        video: true,
+        live_preview: true,
+        captions: true,
+        inspector: true,
+        ..Default::default()
+    }
+}
 
 struct Work {
     command: BridgeCommand,
@@ -129,8 +153,8 @@ fn start_session(
     remote: Option<remote::OpenProject>,
 ) -> Result<Server, String> {
     let context = glib::MainContext::new();
-    let path = shrimply_project_document::project::active_project_path();
-    if let Err(error) = shrimply_project_service::catalog::register(&path, &project.borrow()) {
+    let raw_path = document::active_project_path();
+    if let Err(error) = shrimply_project_service::catalog::register(&raw_path, &project.borrow()) {
         tracing::warn!(%error, "Could not register project");
     }
     let remote = remote.map(|opened| {
@@ -141,9 +165,9 @@ fn start_session(
             selection_state.clone(),
         )
     });
-    let owner = shrimply_project_document::project::current_project_lock_owner()?;
+    let owner = document::current_project_lock_owner()?;
     let socket_path = shrimply_editing_api::bridge::socket_path(&owner)?;
-    let runtime = shrimply_rpc::client_runtime().map_err(|error| error.to_string())?;
+    let runtime = shrimply_rpc::client_runtime().map_err(text)?;
     let listener = {
         let _runtime = runtime.enter();
         shrimply_local_ipc::rpc::Listener::bind(&socket_path).map_err(|error| {
@@ -154,10 +178,7 @@ fn start_session(
         })?
     };
 
-    let project_path = shrimply_project_document::project::normalized_project_path(
-        &shrimply_project_document::project::active_project_path(),
-    );
-    let project_path = project_path
+    let project_path = active_project_path()
         .to_str()
         .ok_or("active project path is not valid UTF-8")?
         .to_owned();
@@ -171,13 +192,10 @@ fn start_session(
         sender,
         presence_sender,
         waveform_sender,
-        waveform_source: remote
-            .as_ref()
-            .map(|remote| remote.borrow().waveform_source()),
+        waveform_source: remote.as_ref().map(|r| r.borrow().waveform_source()),
         shutdown: shutdown.clone(),
     };
-    let server_stop = stop.clone();
-    let server_shutdown = shutdown.clone();
+    let (server_stop, server_shutdown) = (stop.clone(), shutdown.clone());
     let transport = runtime.spawn(async move {
         let result = tonic::transport::Server::builder()
             .concurrency_limit_per_connection(WORK_QUEUE_CAPACITY * 2)
@@ -193,25 +211,24 @@ fn start_session(
         }
         server_stop.store(true, Ordering::Release);
     });
-    let executor_shutdown = shutdown.clone();
-    let remote_actor = remote.clone();
+
     let peers = Rc::new(RefCell::new(peers::Peers::default()));
-    let actor_peers = peers.clone();
-    let presence_project = project.clone();
-    let presence_remote = remote.clone();
     let waveform_project = project.clone();
     let waveform_task = context.spawn_local(async move {
         while let Ok(request) = waveform_receiver.recv().await {
             if !request.reply.is_closed() {
                 let project = waveform_project.borrow();
-                let item = project.audio_items().find(|item| item.id == request.item);
-                let _ = request.reply.send(
-                    item.filter(|item| waveform::supports(item))
-                        .map(|item| (item.clone(), waveform::chunks_per_second(project.fps))),
-                );
+                let item = project
+                    .audio_items()
+                    .find(|item| item.id == request.item && waveform::supports(item))
+                    .map(|item| (item.clone(), waveform::chunks_per_second(project.fps)));
+                let _ = request.reply.send(item);
             }
         }
     });
+
+    let (actor_peers, presence_project, presence_remote) =
+        (peers.clone(), project.clone(), remote.clone());
     let presence_task = context.spawn_local(async move {
         let epoch = Uuid::new_v4();
         while let Ok(work) = presence_receiver.recv().await {
@@ -245,29 +262,30 @@ fn start_session(
                 if let Some(remote) = &remote {
                     participants.extend_from_slice(remote.participants());
                 }
-                participants.retain(|participant| participant.id != caller);
-                participants.sort_by_key(|participant| participant.id);
-                participants.dedup_by_key(|participant| participant.id);
+                participants.retain(|p| p.id != caller);
+                participants.sort_by_key(|p| p.id);
+                participants.dedup_by_key(|p| p.id);
                 let version = SessionVersion {
                     epoch,
-                    revision: shrimply_project_document::project::history_revision(),
+                    revision: document::history_revision(),
                 };
-                serde_json::to_value(SessionState {
+                to_json(&SessionState {
                     version,
                     project: (known_version != Some(version))
                         .then(|| presence_project.borrow().clone()),
                     participants,
-                    sync_error: remote.as_ref().and_then(|remote| remote.sync_error()),
-                    server_connected: remote.as_ref().map(|remote| remote.connected),
-                    mesh: remote.as_ref().map(|remote| remote.mesh.clone()),
-                    server_version: remote.and_then(|remote| remote.server_version.clone()),
+                    sync_error: remote.as_ref().and_then(|r| r.sync_error()),
+                    server_connected: remote.as_ref().map(|r| r.connected),
+                    mesh: remote.as_ref().map(|r| r.mesh.clone()),
+                    server_version: remote.and_then(|r| r.server_version.clone()),
                 })
-                .map_err(|error| error.to_string())
             };
             let _ = work.response.send(result);
         }
     });
-    let command_peers = peers.clone();
+
+    let (executor_shutdown, remote_actor, command_peers) =
+        (shutdown.clone(), remote.clone(), peers.clone());
     let task = context.spawn_local(async move {
         let mut receipts = HashMap::<_, Value>::new();
         let mut receipt_order = VecDeque::new();
@@ -277,7 +295,7 @@ fn start_session(
                 BridgeCommand::Execute(_) | BridgeCommand::Snapshot
             );
             let result = if work.canceled.load(Ordering::Acquire) {
-                Err("editing API client canceled the request".to_string())
+                Err("editing API client canceled the request".into())
             } else {
                 match work.command {
                     BridgeCommand::ProjectName => Ok(json!(project.borrow().name)),
@@ -325,42 +343,30 @@ fn start_session(
                     BridgeCommand::SessionUpdates(_) => {
                         unreachable!("presence requests have their own queue")
                     }
-                    BridgeCommand::FlushCheckpoint => {
-                        shrimply_project_document::flush_history().map(|()| json!(true))
+                    BridgeCommand::Snapshot => {
+                        snapshot(&project, &player_state, &selection_state).and_then(|s| to_json(&s))
                     }
-                    BridgeCommand::ReloadCheckpoint => reload_checkpoint(
-                        &project_path,
-                        &project,
-                        &player_state,
-                        &selection_state,
-                        remote_actor.is_some(),
-                    )
-                    .map(|changed| json!({"project":changed.then(|| project.borrow().clone())})),
-                    BridgeCommand::Snapshot => snapshot(&project, &player_state, &selection_state)
-                        .and_then(|snapshot| {
-                            serde_json::to_value(snapshot).map_err(|error| error.to_string())
-                        }),
                 }
             };
-            let result = if annotate {
+            let mut result = if annotate {
                 result.and_then(|value| {
                     shrimply_editing_api::preview::with_state(value, &project.borrow(), "headless")
                 })
             } else {
                 result
             };
-            let mut result = result;
             if annotate
                 && let Some(remote) = &remote_actor
                 && let Ok(value) = &mut result
             {
                 remote.borrow().annotate(value);
             }
-            let closing = result.as_ref().is_ok_and(is_closing);
+            let closing = result
+                .as_ref()
+                .is_ok_and(|v| v.get("closing").and_then(Value::as_bool) == Some(true));
             let _ = work.response.send(result);
             if closing {
                 executor_shutdown.cancel();
-                // Reject queued work once close succeeds; the transport finishes the reply.
                 break;
             }
         }
@@ -420,20 +426,15 @@ impl EditingRpc {
         presence: bool,
     ) -> Result<Response<editing_rpc::Reply>, Status> {
         self.verify_path(&request.path)?;
-        let command = shrimply_rpc::decode(&request.msgpack).map_err(|error| {
-            Status::invalid_argument(format!("malformed editing command: {error}"))
-        })?;
+        let command = shrimply_rpc::decode(&request.msgpack)
+            .map_err(|e| Status::invalid_argument(format!("malformed editing command: {e}")))?;
         if matches!(command, BridgeCommand::SessionUpdates(_)) != presence {
-            return Err(Status::invalid_argument(
-                "editing command sent to the wrong RPC",
-            ));
+            return Err(Status::invalid_argument("editing command sent to the wrong RPC"));
         }
-        let result = self
-            .submit(command, presence, EDIT_EXECUTION_TIMEOUT)
-            .await?;
+        let result = self.submit(command, presence, EDIT_EXECUTION_TIMEOUT).await?;
         shrimply_rpc::encode(&result)
             .map(|msgpack| Response::new(editing_rpc::Reply { msgpack }))
-            .map_err(|error| Status::internal(error.to_string()))
+            .map_err(|e| Status::internal(e.to_string()))
     }
 
     async fn submit(
@@ -480,10 +481,6 @@ impl Drop for CancelWork {
     }
 }
 
-fn is_closing(value: &Value) -> bool {
-    value.get("closing").and_then(Value::as_bool) == Some(true)
-}
-
 #[tonic::async_trait]
 impl EditingService for EditingRpc {
     async fn version(
@@ -491,12 +488,12 @@ impl EditingService for EditingRpc {
         request: Request<editing_rpc::Project>,
     ) -> Result<Response<editing_rpc::Build>, Status> {
         self.verify_path(&request.into_inner().path)?;
-        let version = shrimply_editing_api::protocol::BuildVersion::current();
+        let v = shrimply_editing_api::protocol::BuildVersion::current();
         Ok(Response::new(editing_rpc::Build {
-            version: version.version,
-            git_hash: version.git_hash,
-            protocol: version.protocol,
-            source_time: version.source_time,
+            version: v.version,
+            git_hash: v.git_hash,
+            protocol: v.protocol,
+            source_time: v.source_time,
         }))
     }
 
@@ -510,7 +507,7 @@ impl EditingService for EditingRpc {
                 .submit(BridgeCommand::ProjectName, false, Duration::from_secs(1))
                 .await
                 .ok()
-                .and_then(|value| value.as_str().map(str::to_owned));
+                .and_then(|v| v.as_str().map(str::to_owned));
             (Some(self.project_path.to_string()), name)
         } else {
             self.verify_path(&path)?;
@@ -541,11 +538,10 @@ impl EditingService for EditingRpc {
         &self,
         request: Request<editing_rpc::WaveformRequest>,
     ) -> Result<Response<shrimply_rpc::waveform::Peaks>, Status> {
-        let request = request.into_inner();
-        self.verify_path(&request.path)?;
-        let item = Uuid::parse_str(&request.item)
+        let req = request.into_inner();
+        self.verify_path(&req.path)?;
+        let item = Uuid::parse_str(&req.item)
             .map_err(|_| Status::invalid_argument("invalid waveform clip ID"))?;
-        // The attached timeline can draw the edit before its publication reaches this project.
         let (item, density) = tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 let (reply, receive) = oneshot::channel();
@@ -556,7 +552,7 @@ impl EditingService for EditingRpc {
                 if let Some((item, density)) = receive
                     .await
                     .map_err(|_| Status::unavailable("editing service is closing"))?
-                    && waveform::key(&item, density) == request.key
+                    && waveform::key(&item, density) == req.key
                 {
                     return Ok::<_, Status>((item, density));
                 }
@@ -582,25 +578,28 @@ pub fn snapshot(
     let project = project.borrow();
     let player_snapshot = player_state::snapshot(player);
     let active_scope = selection_state::active_scope(selection);
+    let scope_paths = |kind| {
+        project
+            .sequence_paths_for_scope(kind, &active_scope)
+            .into_iter()
+            .map(|sequence_path| ScopeRef { sequence_path })
+            .collect()
+    };
     let asset_revisions = project
         .assets()
         .into_iter()
         .filter_map(|asset| {
-            asset.snapshot().ok().map(|snapshot| {
-                (
-                    asset.path().to_string_lossy().into_owned(),
-                    snapshot.revision(),
-                )
-            })
+            asset
+                .snapshot()
+                .ok()
+                .map(|s| (asset.path().to_string_lossy().into_owned(), s.revision()))
         })
         .collect();
     Ok(LiveSnapshot {
-        project_path: shrimply_project_document::project::normalized_project_path(
-            &shrimply_project_document::project::active_project_path(),
-        )
-        .to_str()
-        .ok_or_else(|| "active project path is not valid UTF-8".to_string())?
-        .to_string(),
+        project_path: active_project_path()
+            .to_str()
+            .ok_or("active project path is not valid UTF-8")?
+            .to_string(),
         project: project.clone(),
         player: PlayerSnapshot {
             position: player_snapshot.position,
@@ -609,31 +608,9 @@ pub fn snapshot(
             revision: player_snapshot.revision,
         },
         active_scope: ActiveScopeSnapshot {
-            instance_path: active_scope
-                .instance_ids()
-                .iter()
-                .map(Uuid::to_string)
-                .collect(),
-            video_paths: project
-                .sequence_paths_for_scope(
-                    shrimply_project_document::project::ItemKind::Video,
-                    &active_scope,
-                )
-                .into_iter()
-                .map(|path| ScopeRef {
-                    sequence_path: path,
-                })
-                .collect(),
-            audio_paths: project
-                .sequence_paths_for_scope(
-                    shrimply_project_document::project::ItemKind::Audio,
-                    &active_scope,
-                )
-                .into_iter()
-                .map(|path| ScopeRef {
-                    sequence_path: path,
-                })
-                .collect(),
+            instance_path: active_scope.instance_ids().iter().map(Uuid::to_string).collect(),
+            video_paths: scope_paths(document::ItemKind::Video),
+            audio_paths: scope_paths(document::ItemKind::Audio),
         },
         focused_item: selection_state::focused_item_address(selection, &project),
         selected_items: selection_state::selected_item_addresses(selection, &project),
@@ -662,17 +639,15 @@ async fn apply_edit(
     } = context;
     let default_visual_duration = preferences::snapshot(preferences).default_visual_duration;
     if canceled.load(Ordering::Acquire) {
-        return Err("editing API client canceled the edit".to_string());
+        return Err("editing API client canceled the edit".into());
     }
-    let project_path = shrimply_project_document::project::normalized_project_path(
-        &shrimply_project_document::project::active_project_path(),
-    );
+    let project_path = active_project_path();
     let project = live.borrow().clone();
     let mut original = content_revision(&project)?;
     let text_base = (allow_rebase
-        && request.operations.iter().all(|operation| {
+        && request.operations.iter().all(|op| {
             matches!(
-                operation,
+                op,
                 EditOperation::WriteProjectFile(_)
                     | EditOperation::MoveProjectFile(_)
                     | EditOperation::RemoveProjectFile(_)
@@ -683,43 +658,19 @@ async fn apply_edit(
     let active_scope = selection_state::active_scope(selection);
     let history_label = request.history_label.clone();
     let worker_path = project_path.clone();
-    let (sender, receiver) = async_channel::bounded(1);
-    thread::Builder::new()
-        .name("shrimply-editing-edit".to_string())
-        .spawn(move || {
-            let result = imports::prepare(
-                project,
-                &request,
-                playhead_frame,
-                active_scope,
-                default_visual_duration,
-                &worker_path,
-            );
-            let _ = sender.send_blocking(result);
-        })
-        .map_err(|error| format!("could not start editing API edit worker: {error}"))?;
-
-    let mut prepared = loop {
-        if canceled.load(Ordering::Acquire) {
-            return Err("editing API client canceled the edit".to_string());
-        }
-        match receiver.try_recv() {
-            Ok(result) => break result?,
-            Err(async_channel::TryRecvError::Empty) => {
-                glib::timeout_future(CANCELLATION_POLL_INTERVAL).await;
-            }
-            Err(async_channel::TryRecvError::Closed) => {
-                return Err("editing API edit worker stopped without a result".to_string());
-            }
-        }
-    };
-    let current_path = shrimply_project_document::project::normalized_project_path(
-        &shrimply_project_document::project::active_project_path(),
-    );
-    if current_path != project_path {
-        return Err(
-            "project path changed while the editing API edit was being prepared".to_string(),
-        );
+    let mut prepared = run_cancellable("editing API edit", &canceled, move || {
+        imports::prepare(
+            project,
+            &request,
+            playhead_frame,
+            active_scope,
+            default_visual_duration,
+            &worker_path,
+        )
+    })
+    .await?;
+    if active_project_path() != project_path {
+        return Err("project path changed while the editing API edit was being prepared".into());
     }
     {
         let current = live.borrow();
@@ -731,35 +682,35 @@ async fn apply_edit(
                         .into(),
                 );
             };
-            let changes = ProjectChanges::between(base, &prepared.project)
-                .map_err(|error| error.to_string())?;
-            prepared.project = changes.apply(&current).map_err(|error| error.to_string())?;
+            let changes = ProjectChanges::between(base, &prepared.project).map_err(text)?;
+            prepared.project = changes.apply(&current).map_err(text)?;
             original = revision;
         }
         prepared.project.copy_view_state_from(&current);
     }
-    let duration = prepared.project.duration();
-    let duration_frame =
-        shrimply_editing_api::query::frame_time_from_time(duration, prepared.project.fps, true);
+    let duration_frame = shrimply_editing_api::query::frame_time_from_time(
+        prepared.project.duration(),
+        prepared.project.fps,
+        true,
+    );
     let results = prepared.results()?;
     prepared.ensure_linked_sources_current()?;
     if content_revision(&prepared.project)? == original {
-        return serde_json::to_value(EditResponse {
+        return to_json(&EditResponse {
             operations: results,
             duration: duration_frame,
             revision: player_state::snapshot(player).revision,
-        })
-        .map_err(|error| error.to_string());
+        });
     }
     if canceled.load(Ordering::Acquire) {
-        return Err("editing API client canceled the edit before commit".to_string());
+        return Err("editing API client canceled the edit before commit".into());
     }
     prepared.promote()?;
     if canceled.load(Ordering::Acquire) {
         prepared.discard_promoted();
-        return Err("editing API client canceled the edit before commit".to_string());
+        return Err("editing API client canceled the edit before commit".into());
     }
-    let result = commit_candidate(
+    match commit_candidate(
         live,
         remote,
         prepared.project.clone(),
@@ -768,8 +719,8 @@ async fn apply_edit(
         None,
         &canceled,
     )
-    .await;
-    match result {
+    .await
+    {
         Ok((candidate, _)) => {
             prepared.project = candidate;
             if remote.is_some() {
@@ -782,12 +733,11 @@ async fn apply_edit(
         }
     }
     replace_live_project(live, player, selection, prepared.project);
-    serde_json::to_value(EditResponse {
+    to_json(&EditResponse {
         operations: results,
         duration: duration_frame,
         revision: player_state::snapshot(player).revision,
     })
-    .map_err(|error| format!("could not serialize editing API edit result: {error}"))
 }
 
 async fn apply_attached_changes(
@@ -827,7 +777,7 @@ async fn apply_attached_changes(
     )
     .await?;
     replace_live_project(live, player, selection, candidate);
-    serde_json::to_value(rewrites).map_err(|error| error.to_string())
+    to_json(&rewrites)
 }
 
 async fn commit_candidate(
@@ -857,13 +807,13 @@ async fn commit_candidate(
             canceled.clone(),
         )
         .await?;
-        shrimply_project_document::project::commit_edit_checked(&published.0, label)?;
+        document::commit_edit_checked(&published.0, label)?;
         return Ok(published);
     }
     if operation_id.is_some() && !cfg!(target_os = "android") {
-        shrimply_project_document::project::commit_edit_checked(&candidate, label)?;
+        document::commit_edit_checked(&candidate, label)?;
     } else {
-        shrimply_project_document::project::commit_edit_saved(&candidate, label)?;
+        document::commit_edit_saved(&candidate, label)?;
     }
     Ok((candidate, MediaRewrites::new()))
 }
@@ -875,64 +825,117 @@ fn replace_live_project(
     project: Project,
 ) {
     let editor_selection = EditorSelection::capture(selection, &live.borrow()).reconcile(&project);
-    let duration = project.duration();
-    let frame_rate = project.fps;
+    let change = full_project_change(&project);
     *live.borrow_mut() = project;
     editor_selection.restore(selection, &live.borrow());
-    player_state::refresh_project(
-        player,
-        ProjectChange {
-            duration: Some(duration),
-            frame_rate: Some(frame_rate),
-            audio: true,
-            audio_beats: true,
-            audio_waveforms: true,
-            video: true,
-            live_preview: true,
-            captions: true,
-            inspector: true,
-            ..Default::default()
-        },
-    );
+    player_state::refresh_project(player, change);
 }
 
-fn reload_checkpoint(
-    path: &str,
-    project: &Rc<RefCell<Project>>,
-    player: &SharedPlayerState,
-    selection: &SharedSelectionState,
-    shared: bool,
-) -> Result<bool, String> {
-    use shrimply_project_document as document;
-    if shared {
-        return Ok(false);
+pub(crate) async fn run_blocking<T: Send + 'static>(
+    label: &str,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    process::spawn(label, move |_| work()).await
+}
+
+pub(crate) async fn run_cancellable<T: Send + 'static>(
+    label: &str,
+    canceled: &Arc<AtomicBool>,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let task = process::spawn(label, move |_| work());
+    loop {
+        if canceled.load(Ordering::Acquire) {
+            task.cancel();
+            return Err(format!("editing API client canceled {label}"));
+        }
+        if let Some(result) = task.try_take() {
+            return result;
+        }
+        glib::timeout_future(CANCELLATION_POLL_INTERVAL).await;
     }
-    let path = std::path::Path::new(path);
-    let observed = document::checkpoint_fingerprint(path)?;
-    let Some((mut candidate, fingerprint)) = document::changed_checkpoint(path, &observed)? else {
-        return Ok(false);
-    };
-    candidate.copy_view_state_from(&project.borrow());
-    document::adopt_project_snapshot(&candidate, &fingerprint)?;
-    replace_live_project(project, player, selection, candidate);
-    Ok(true)
+}
+
+pub(crate) async fn run_with_cancel_hook<T: Send + 'static>(
+    label: &str,
+    canceled: &Arc<AtomicBool>,
+    mut on_cancel: impl FnMut(),
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let task = process::spawn(label, move |_| work());
+    loop {
+        if canceled.load(Ordering::Acquire) {
+            task.cancel();
+            on_cancel();
+        }
+        if let Some(result) = task.try_take() {
+            return result;
+        }
+        glib::timeout_future(CANCELLATION_POLL_INTERVAL).await;
+    }
+}
+
+pub(crate) fn ensure_project_unchanged(
+    live: &RefCell<Project>,
+    expected_path: &Path,
+    expected_revision: &str,
+    canceled: &AtomicBool,
+    action: &str,
+) -> Result<(), String> {
+    if canceled.load(Ordering::Acquire) {
+        return Err(format!("editing API client canceled {action}"));
+    }
+    if active_project_path() != expected_path {
+        return Err(format!("project path changed during {action}"));
+    }
+    if content_revision(&live.borrow())? != expected_revision {
+        return Err(format!("project changed during {action}; retry the request"));
+    }
+    Ok(())
+}
+
+pub(crate) fn single_op_edit_response(
+    project: &Project,
+    player: &SharedPlayerState,
+    operation: &str,
+    item_ids: HashSet<Uuid>,
+    deleted_addresses: Vec<shrimply_editing_api::protocol::ClipAddress>,
+    changed_tracks: Vec<shrimply_editing_api::protocol::TrackAddress>,
+    deleted_presentations: Vec<shrimply_editing_api::protocol::ClipSummary>,
+) -> Result<Value, String> {
+    let mut presentations =
+        shrimply_editing_api::query::presentations_affected_by_items(project, &item_ids)?;
+    let changed_addresses = presentations.iter().map(|c| c.address.clone()).collect();
+    presentations.extend(deleted_presentations);
+    to_json(&EditResponse {
+        operations: vec![EditOperationResult {
+            details: None,
+            index: 0,
+            operation: operation.to_owned(),
+            changed_addresses,
+            deleted_addresses,
+            changed_tracks,
+            presentations,
+        }],
+        duration: shrimply_editing_api::query::frame_time_from_time(
+            project.duration(),
+            project.fps,
+            true,
+        ),
+        revision: player_state::snapshot(player).revision,
+    })
 }
 
 /// Run a project owner without a display server or audio playback device.
-pub fn serve(path: &std::path::Path) -> Result<(), String> {
+pub fn serve(path: &Path) -> Result<(), String> {
     serve_until(path, &AtomicBool::new(false), || {})
 }
 
-fn serve_until(
-    path: &std::path::Path,
-    stop: &AtomicBool,
-    ready: impl FnOnce(),
-) -> Result<(), String> {
-    ffmpeg_next::init().map_err(|error| error.to_string())?;
-    use shrimply_project_document::project as document;
+fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(), String> {
+    ffmpeg_next::init().map_err(text)?;
     let (remote, project) = if let Some((remote, project)) = remote::OpenProject::open(path)? {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            std::fs::create_dir_all(parent).map_err(text)?;
         }
         document::acquire_project_lock(path)
             .map_err(|error| format!("Could not acquire remote project session: {error:?}"))?;
@@ -962,12 +965,12 @@ fn serve_until(
         ready();
         while !stop.load(Ordering::Acquire) && !server.stop.load(Ordering::Acquire) {
             server.poll();
-            shrimply_project_document::project::poll_commit_status();
+            document::poll_commit_status();
             thread::sleep(HEADLESS_POLL_INTERVAL);
         }
         Ok(())
     })();
-    let saved = shrimply_project_document::project::shutdown_history();
-    shrimply_project_document::project::release_project_lock(path);
+    let saved = document::shutdown_history();
+    document::release_project_lock(path);
     result.and(saved)
 }

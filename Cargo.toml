@@ -53,7 +53,6 @@ members = [
     "editor/crates/media/visual/paint/paint-topology",
     "editor/crates/media/visual/paint/perfect-freehand",
     "editor/crates/application/preferences-core",
-    "editor/crates/ui/preferences/settings-ffi",
     "editor/crates/media/visual/pdf",
     "editor/crates/fcpxml-parser",
     "editor/crates/kdenlive-parser",
@@ -86,9 +85,7 @@ members = [
     "editor/crates/ui/keyframe-graph/keyframe-graph-nori",
     "editor/crates/ui/keyframe-graph/discrete-keyframe-graph-nori",
     "editor/crates/ui/inspector/inspector-core",
-    "editor/crates/ui/inspector/inspector-ffi",
     "editor/crates/ui/components/components-core",
-    "editor/crates/ui/components/code-editor-ffi",
     "editor/crates/ui/framegraph/framegraph-nori",
     "editor/crates/ui/application/cross-ui-core",
     "editor/crates/ui/theme/cross-ui-theme",
@@ -176,7 +173,6 @@ shrimply-audio-engine = { path = "editor/crates/media/audio/audio-engine" }
 shrimply-audio-modifiers = { path = "core/crates/media/audio/audio-modifiers" }
 shrimply-background = { path = "core/crates/media/visual/background" }
 shrimply-blender-core = { path = "editor/crates/media/visual/blender/blender-core" }
-shrimply-code-editor-ffi = { path = "editor/crates/ui/components/code-editor-ffi" }
 shrimply-components-core = { path = "editor/crates/ui/components/components-core" }
 shrimply-components-nori = { path = "editor/crates/ui/components/components-nori" }
 shrimply-compute-client = { path = "core/crates/integrations/compute-client" }
@@ -191,7 +187,6 @@ shrimply-export-metal = { path = "editor/crates/render/export/export-metal" }
 shrimply-framegraph-nori = { path = "editor/crates/ui/framegraph/framegraph-nori" }
 shrimply-i18n = { path = "core/crates/i18n" }
 shrimply-inspector-core = { path = "editor/crates/ui/inspector/inspector-core", default-features = false }
-shrimply-inspector-ffi = { path = "editor/crates/ui/inspector/inspector-ffi" }
 shrimply-fcpxml-parser = { path = "editor/crates/fcpxml-parser" }
 shrimply-kdenlive-parser = { path = "editor/crates/kdenlive-parser" }
 shrimply-keyframe-graph-nori = { path = "editor/crates/ui/keyframe-graph/keyframe-graph-nori" }
@@ -224,7 +219,6 @@ shrimply-pdf = { path = "editor/crates/media/visual/pdf" }
 shrimply-perfect-freehand = { path = "editor/crates/media/visual/paint/perfect-freehand" }
 shrimply-playback-performance = { path = "editor/crates/application/playback-performance" }
 shrimply-preferences-core = { path = "editor/crates/application/preferences-core" }
-shrimply-settings-ffi = { path = "editor/crates/ui/preferences/settings-ffi" }
 shrimply-preview-interaction-nori = { path = "editor/crates/ui/preview/preview-interaction-nori" }
 shrimply-preview-provider-nori = { path = "editor/crates/ui/preview/preview-provider-nori" }
 shrimply-preview-render-core = { path = "editor/crates/render/preview/preview-render-core" }

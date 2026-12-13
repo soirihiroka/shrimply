@@ -142,63 +142,53 @@ impl Change {
                     .find(|item| item_id(item) == Some(id)),
             })
             .ok_or_else(conflict)?;
+        let check = |current: Option<&Value>| {
+            let expected = if retry { &self.after } else { &self.before };
+            expected.matches(current).then_some(()).ok_or_else(conflict)
+        };
         match last {
             Segment::Field(key) => {
                 let fields = parent.as_object_mut().ok_or_else(conflict)?;
-                if retry {
-                    return self
-                        .after
-                        .matches(fields.get(key))
-                        .then_some(())
-                        .ok_or_else(conflict);
-                }
-                if !self.before.matches(fields.get(key)) {
-                    return Err(conflict());
-                }
-                match &self.after {
-                    Field::Present(value) => {
-                        fields.insert(key.clone(), value.clone());
-                    }
-                    Field::Missing => {
-                        fields.remove(key);
+                check(fields.get(key))?;
+                if !retry {
+                    match &self.after {
+                        Field::Present(value) => {
+                            fields.insert(key.clone(), value.clone());
+                        }
+                        Field::Missing => {
+                            fields.remove(key);
+                        }
                     }
                 }
             }
             Segment::Item(id) => {
                 let items = parent.as_array_mut().ok_or_else(conflict)?;
                 let index = items.iter().position(|item| item_id(item) == Some(id));
-                if retry {
-                    return self
-                        .after
-                        .matches(index.map(|index| &items[index]))
-                        .then_some(())
-                        .ok_or_else(conflict);
-                }
-                if !self.before.matches(index.map(|index| &items[index])) {
-                    return Err(conflict());
-                }
-                match (&self.after, index) {
-                    (Field::Present(item), Some(index)) if item_id(item) == Some(id) => {
-                        items[index] = item.clone();
-                    }
-                    (Field::Missing, Some(index)) => {
-                        items.remove(index);
-                    }
-                    (Field::Missing, None) => {}
-                    (Field::Present(item), None) if item_id(item) == Some(id) => {
-                        let start = item_start(item).ok_or_else(conflict)?;
-                        let index = items
-                            .iter()
-                            .position(|existing| {
-                                item_start(existing).is_none_or(|time| time >= start)
-                            })
-                            .unwrap_or(items.len());
-                        items.insert(index, item.clone());
-                    }
-                    _ => {
-                        return Err(ChangeError::Invalid(
-                            "an item change must preserve its ID".into(),
-                        ));
+                check(index.map(|i| &items[i]))?;
+                if !retry {
+                    match (&self.after, index) {
+                        (Field::Present(item), Some(index)) if item_id(item) == Some(id) => {
+                            items[index] = item.clone();
+                        }
+                        (Field::Missing, Some(index)) => {
+                            items.remove(index);
+                        }
+                        (Field::Missing, None) => {}
+                        (Field::Present(item), None) if item_id(item) == Some(id) => {
+                            let start = item_start(item).ok_or_else(conflict)?;
+                            let index = items
+                                .iter()
+                                .position(|existing| {
+                                    item_start(existing).is_none_or(|time| time >= start)
+                                })
+                                .unwrap_or(items.len());
+                            items.insert(index, item.clone());
+                        }
+                        _ => {
+                            return Err(ChangeError::Invalid(
+                                "an item change must preserve its ID".into(),
+                            ));
+                        }
                     }
                 }
             }

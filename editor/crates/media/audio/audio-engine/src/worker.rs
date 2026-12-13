@@ -205,8 +205,12 @@ fn fill_play(
     }
     if next_output_frame >= fill_until || next_timeline_frame >= duration_frames {
         match command_rx.recv_timeout(Duration::from_millis(IDLE_WAIT_MS)) {
-            Ok(cmd) if state.handle_command(cmd) => return Ok(ControlFlow::Break(())),
-            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(cmd) => {
+                if state.handle_command(cmd) {
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(ControlFlow::Break(())),
         }
         return Ok(ControlFlow::Continue(state.mode));
@@ -243,7 +247,13 @@ fn fill_play(
         state.tempo = None;
     }
     let delivered = (samples.len() / super::CHANNELS) as u64;
-    store_chunk(state.sample_rate, shared, transport, next_output_frame, samples);
+    store_chunk(
+        state.sample_rate,
+        shared,
+        transport,
+        next_output_frame,
+        samples,
+    );
     Ok(ControlFlow::Continue(FillMode::Play {
         next_output_frame: next_output_frame.saturating_add(delivered),
         next_timeline_frame: next_timeline,

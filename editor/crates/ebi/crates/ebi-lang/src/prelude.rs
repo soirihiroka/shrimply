@@ -32,9 +32,9 @@ pub(crate) fn corner_radius_parameter() -> Parameter {
     )
 }
 pub(crate) fn accepting_methods<'a>(
-    methods: &'a [Builtin],
+    methods: &'static [Builtin],
     receiver: &'a Type,
-) -> impl Iterator<Item = &'a Builtin> + 'a {
+) -> impl Iterator<Item = &'static Builtin> + 'a {
     methods
         .iter()
         .filter(move |method| method.parameters[0].ty.accepts(receiver))
@@ -291,16 +291,29 @@ pub(crate) fn element_parameters() -> Vec<Parameter> {
     ]
 }
 
-fn color_op_builtin(op: ebi_core::math::color::Op) -> Builtin {
-    let (parameters, result) = op.signature();
+pub(crate) fn op_builtin(
+    name: &'static str,
+    documentation: &'static str,
+    (parameters, result): (Vec<(&'static str, Type, bool)>, Type),
+    evaluate: Evaluator,
+) -> Builtin {
     Builtin::pure(
-        op.name(),
-        op.documentation(),
+        name,
+        documentation,
         parameters
             .into_iter()
-            .map(|(name, ty, required)| parameter(name, ty, required))
+            .map(|(n, ty, r)| parameter(n, ty, r))
             .collect(),
         result,
+        evaluate,
+    )
+}
+
+fn color_op_builtin(op: ebi_core::math::color::Op) -> Builtin {
+    op_builtin(
+        op.name(),
+        op.documentation(),
+        op.signature(),
         native::configuration,
     )
 }
@@ -319,16 +332,20 @@ fn build_builtins() -> Vec<Builtin> {
             .map(|op| native::configuration_builtin(ebi_core::code::values::Native::Curve(op))),
     );
     crate::textures::register(&mut out);
-    out.extend(ebi_core::effect::Op::ALL.into_iter().map(|op| {
-        native::configuration_builtin(ebi_core::code::values::Native::Effect(op))
-    }));
+    out.extend(
+        ebi_core::effect::Op::ALL
+            .into_iter()
+            .map(|op| native::configuration_builtin(ebi_core::code::values::Native::Effect(op))),
+    );
     out.extend(
         ebi_core::material::Op::ALL
             .into_iter()
             .filter(|op| *op != ebi_core::material::Op::Shader)
             .map(|op| native::configuration_builtin(ebi_core::code::values::Native::Material(op))),
     );
-    out.push(native::configuration_builtin(ebi_core::code::values::Native::Color));
+    out.push(native::configuration_builtin(
+        ebi_core::code::values::Native::Color,
+    ));
     out.push(Builtin::new(
         "Font",
         "Load a font file or an ordered list of Google/system font families.",
@@ -386,8 +403,14 @@ fn build_builtins() -> Vec<Builtin> {
         .ty = length.clone();
     params.extend([
         opt("closed", Bool),
-        opt("cap", Type::string_choices(StrokeStyle::CAPS.map(|(n, _)| n))),
-        opt("join", Type::string_choices(StrokeStyle::JOINS.map(|(n, _)| n))),
+        opt(
+            "cap",
+            Type::string_choices(StrokeStyle::CAPS.map(|(n, _)| n)),
+        ),
+        opt(
+            "join",
+            Type::string_choices(StrokeStyle::JOINS.map(|(n, _)| n)),
+        ),
     ]);
     out.push(Builtin::pure(
         "Path",
@@ -444,40 +467,150 @@ fn build_builtins() -> Vec<Builtin> {
             ));
         }
     }
-    let assert_params = || vec![req("condition", Unknown), opt("message", String), opt("at", Type::duration())];
+    let assert_params = || {
+        vec![
+            req("condition", Unknown),
+            opt("message", String),
+            opt("at", Type::duration()),
+        ]
+    };
     out.push(Builtin::new("assert", "Validate a Boolean condition or scene predicate and report the supplied message when it fails.", assert_params(), Unit, Execution::Assertion { required: true }).with_check(native_types::assertion));
-    out.push(Builtin::new("check", "Report a nonfatal diagnostic when a Boolean condition or scene predicate fails.", assert_params(), Unit, Execution::Assertion { required: false }).state_effect().with_check(native_types::assertion));
+    out.push(
+        Builtin::new(
+            "check",
+            "Report a nonfatal diagnostic when a Boolean condition or scene predicate fails.",
+            assert_params(),
+            Unit,
+            Execution::Assertion { required: false },
+        )
+        .state_effect()
+        .with_check(native_types::assertion),
+    );
     for (name, documentation) in [
-        ("above", "Build a layout predicate requiring one element to lie above another with the optional gap."),
-        ("below", "Build a layout predicate requiring one element to lie below another with the optional gap."),
-        ("left_of", "Build a layout predicate requiring one element to lie left of another with the optional gap."),
-        ("right_of", "Build a layout predicate requiring one element to lie right of another with the optional gap."),
-        ("overlaps", "Build a layout predicate requiring two elements' bounds to intersect."),
-        ("disjoint", "Build a layout predicate requiring two elements to remain separated."),
-        ("contains", "Build a layout predicate requiring the first element to enclose the second with the optional inset."),
-        ("touches", "Build a layout predicate requiring two bounds to touch within the specified tolerance."),
+        (
+            "above",
+            "Build a layout predicate requiring one element to lie above another with the optional gap.",
+        ),
+        (
+            "below",
+            "Build a layout predicate requiring one element to lie below another with the optional gap.",
+        ),
+        (
+            "left_of",
+            "Build a layout predicate requiring one element to lie left of another with the optional gap.",
+        ),
+        (
+            "right_of",
+            "Build a layout predicate requiring one element to lie right of another with the optional gap.",
+        ),
+        (
+            "overlaps",
+            "Build a layout predicate requiring two elements' bounds to intersect.",
+        ),
+        (
+            "disjoint",
+            "Build a layout predicate requiring two elements to remain separated.",
+        ),
+        (
+            "contains",
+            "Build a layout predicate requiring the first element to enclose the second with the optional inset.",
+        ),
+        (
+            "touches",
+            "Build a layout predicate requiring two bounds to touch within the specified tolerance.",
+        ),
     ] {
-        out.push(Builtin::pure(name, documentation, vec![req("a", Element), req("b", Element), opt("gap", length.clone())], Predicate, native::relationship));
+        out.push(Builtin::pure(
+            name,
+            documentation,
+            vec![
+                req("a", Element),
+                req("b", Element),
+                opt("gap", length.clone()),
+            ],
+            Predicate,
+            native::relationship,
+        ));
     }
-    out.push(Builtin::pure("always", "Require the scene predicate to hold over the animation interval.", vec![req("condition", Predicate)], Predicate, native::always));
-    out.push(Builtin::pure("inside_canvas", "Build a predicate requiring an element to fit within the scene canvas.", vec![req("element", Element)], Predicate, native::relationship));
-    let frame_type = Type::RefinedNumeric(ebi_core::math::domain::NumericDomain::all(Dimension::Number, true));
+    out.push(Builtin::pure(
+        "always",
+        "Require the scene predicate to hold over the animation interval.",
+        vec![req("condition", Predicate)],
+        Predicate,
+        native::always,
+    ));
+    out.push(Builtin::pure(
+        "inside_canvas",
+        "Build a predicate requiring an element to fit within the scene canvas.",
+        vec![req("element", Element)],
+        Predicate,
+        native::relationship,
+    ));
+    let frame_type = Type::RefinedNumeric(ebi_core::math::domain::NumericDomain::all(
+        Dimension::Number,
+        true,
+    ));
     let rate_type = Type::num(Dimension::Rate);
-    out.push(Builtin::pure("frame_index", "Convert elapsed time at the given frame rate into a zero-based frame index.", vec![req("time", Type::duration()), req("fps", rate_type.clone())], frame_type.clone(), native::timecode));
+    out.push(Builtin::pure(
+        "frame_index",
+        "Convert elapsed time at the given frame rate into a zero-based frame index.",
+        vec![req("time", Type::duration()), req("fps", rate_type.clone())],
+        frame_type.clone(),
+        native::timecode,
+    ));
     for (name, documentation, result) in [
-        ("timecode", "Format a frame index as timecode at the given frame rate, with optional drop-frame numbering.", String),
-        ("timecode_parts", "Return the hours, minutes, seconds, and frame fields of a timecode.", Type::record(native::TIMECODE_FIELDS.into_iter().map(|f| (f, frame_type.clone())))),
+        (
+            "timecode",
+            "Format a frame index as timecode at the given frame rate, with optional drop-frame numbering.",
+            String,
+        ),
+        (
+            "timecode_parts",
+            "Return the hours, minutes, seconds, and frame fields of a timecode.",
+            Type::record(
+                native::TIMECODE_FIELDS
+                    .into_iter()
+                    .map(|f| (f, frame_type.clone())),
+            ),
+        ),
     ] {
-        out.push(Builtin::pure(name, documentation, vec![req("frame", num.clone()), req("fps", rate_type.clone()), opt("drop_frame", Bool)], result, native::timecode));
+        out.push(Builtin::pure(
+            name,
+            documentation,
+            vec![
+                req("frame", num.clone()),
+                req("fps", rate_type.clone()),
+                opt("drop_frame", Bool),
+            ],
+            result,
+            native::timecode,
+        ));
     }
-    out.push(Builtin::pure("lerp", "Interpolate from a to b at the requested progress.", vec![req("a", Unknown), req("b", Unknown), req("progress", num.clone())], Unknown, native::lerp).with_check(native_types::lerp));
+    out.push(
+        Builtin::pure(
+            "lerp",
+            "Interpolate from a to b at the requested progress.",
+            vec![
+                req("a", Unknown),
+                req("b", Unknown),
+                req("progress", num.clone()),
+            ],
+            Unknown,
+            native::lerp,
+        )
+        .with_check(native_types::lerp),
+    );
     for function in ebi_core::math::functions::functions() {
         let argument = function.argument_type();
         out.push(
             Builtin::pure(
                 function.name,
                 function.documentation,
-                function.parameters.iter().map(|(n, r)| parameter(n, argument.clone(), *r)).collect(),
+                function
+                    .parameters
+                    .iter()
+                    .map(|(n, r)| parameter(n, argument.clone(), *r))
+                    .collect(),
                 num.clone(),
                 native::math_function,
             )
@@ -519,7 +652,8 @@ fn core_methods() -> &'static [Builtin] {
         let mut out: Vec<Builtin> = ebi_core::curve::native::Op::all()
             .filter(|op| op.is_method())
             .map(|op| {
-                let mut m = native::configuration_builtin(ebi_core::code::values::Native::Curve(op));
+                let mut m =
+                    native::configuration_builtin(ebi_core::code::values::Native::Curve(op));
                 finalize(&mut m);
                 m
             })
@@ -534,12 +668,10 @@ fn core_methods() -> &'static [Builtin] {
             ..color_op_builtin(ebi_core::math::color::Op::Alpha)
         });
         out.extend(ebi_core::math::string::Op::ALL.into_iter().map(|op| {
-            let (parameters, result) = op.signature();
-            Builtin::pure(
+            op_builtin(
                 op.name(),
                 op.documentation(),
-                parameters.into_iter().map(|(n, ty, r)| parameter(n, ty, r)).collect(),
-                result,
+                op.signature(),
                 native::configuration,
             )
         }));
@@ -560,7 +692,11 @@ pub fn all_builtins() -> impl Iterator<Item = &'static Builtin> {
         .chain(crate::charts::methods())
         .chain(crate::textures::methods().iter())
         .chain(core_methods())
-        .chain(crate::list_functions::definitions().iter().map(|d| &d.builtin))
+        .chain(
+            crate::list_functions::definitions()
+                .iter()
+                .map(|d| &d.builtin),
+        )
 }
 
 pub fn builtin(name: &str) -> Option<&'static Builtin> {
@@ -745,32 +881,18 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("Numeric", Bound(ebi_core::TypeBound::Numeric), "A generic constraint for numbers, optionally with a unit."),
             ("Readable", Bound(ebi_core::TypeBound::Readable), "A generic constraint for types that can be decoded from structured data."),
             ("Reflectable", Bound(ebi_core::TypeBound::Reflectable), "A generic constraint for types usable as reflected editor inputs."),
+            ("Object3D", Plain(ebi_core::math::projection::Series::object_type()), "An object in a Scene3D, such as a solid, mesh, or plotted surface."),
+            ("Material", Plain(ebi_core::Material::ty()), "A surface or visual effect drawn on a Box."),
+            ("Effect", Plain(ebi_core::effect::ty().as_ref().clone()), "A GPU filter applied to the resolved pixels of an element."),
+            ("Shader", Plain(Type::Shader), "A shader whose texture resolution is set by the Image that displays it."),
+            ("VertexContext", Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::Vertex)), "The object-space position and normal of a mesh vertex."),
+            ("FragmentContext", Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::Fragment)), "The interpolated object-space position and normal of a mesh fragment, and its approximate pixel footprint as a length."),
+            ("MeshIndex", Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::GenerateVertices)), "The output index and vertex and triangle counts for a GPU mesh generator."),
+            ("MeshVertex", Plain(crate::textures::ShaderTarget::Mesh(ebi_core::math::mesh_shader::Stage::GenerateVertices).result()), "The object-space position and normal produced by a mesh generator."),
+            ("ShaderContext", Plain(crate::textures::context_type()), "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, the width-to-height aspect ratio, and the Ebi viewport DPI."),
         ] {
             out.insert(name, TypeDeclaration::new(definition, documentation));
         }
-        out.insert("Object3D", TypeDeclaration::new(Plain(ebi_core::math::projection::Series::object_type()), "An object in a Scene3D, such as a solid, mesh, or plotted surface."));
-        out.insert("Material", TypeDeclaration::new(Plain(ebi_core::Material::ty()), "A surface or visual effect drawn on a Box."));
-        out.insert("Effect", TypeDeclaration::new(Plain(ebi_core::effect::ty().as_ref().clone()), "A GPU filter applied to the resolved pixels of an element."));
-        out.insert("Shader", TypeDeclaration::new(
-            Plain(Type::Shader),
-            "A shader whose texture resolution is set by the Image that displays it.",
-        ));
-        out.insert("VertexContext", TypeDeclaration::new(
-            Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::Vertex)),
-            "The object-space position and normal of a mesh vertex."));
-        out.insert("FragmentContext", TypeDeclaration::new(
-            Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::Fragment)),
-            "The interpolated object-space position and normal of a mesh fragment, and its approximate pixel footprint as a length."));
-        out.insert("MeshIndex", TypeDeclaration::new(
-            Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::GenerateVertices)),
-            "The output index and vertex and triangle counts for a GPU mesh generator."));
-        out.insert("MeshVertex", TypeDeclaration::new(
-            Plain(crate::textures::ShaderTarget::Mesh(ebi_core::math::mesh_shader::Stage::GenerateVertices).result()),
-            "The object-space position and normal produced by a mesh generator."));
-        out.insert("ShaderContext", TypeDeclaration::new(
-            Plain(crate::textures::context_type()),
-            "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, the width-to-height aspect ratio, and the Ebi viewport DPI.",
-        ));
         out.insert("Align", TypeDeclaration::enumeration::<ebi_core::Align>());
         out.insert("Justify", TypeDeclaration::enumeration::<ebi_core::Justify>());
         for (name, definition) in [

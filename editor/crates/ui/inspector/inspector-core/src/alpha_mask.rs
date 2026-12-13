@@ -1,13 +1,14 @@
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{
-    AlphaMaskShape, ItemAddress, Time, VideoItem, VisualAlphaMask, VisualAlphaMaskTarget,
+    AlphaMaskShape, VideoItem, VisualAlphaMask, VisualAlphaMaskTarget,
 };
-use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue};
+use shrimply_property_model::timeline_value::TimelineValue;
 
 use crate::{
-    ControlKind, InspectorControl, InspectorController, InspectorRuntime, InspectorSection,
-    InspectorTarget, LayeredState, NumberConstraint, NumberSpec,
+    InspectorControl, InspectorController, InspectorRuntime, InspectorSection, InspectorTarget,
+    NumberConstraint, NumberSpec,
     item::{ControlPreviewFocus, PreviewFocusTarget},
+    present::{choice, layered_scalar, layered_vec2, num, toggle},
 };
 
 pub const SHAPE_COMMIT: &str = "alpha-mask-shape";
@@ -39,92 +40,45 @@ pub fn presentation(
         return AlphaMaskPresentation { active, section };
     };
 
-    section.add(
-        InspectorControl::new(ControlKind::Selector, format!("{base}/shape"), "Shape")
-            .value(
-                SHAPE_CHOICES
-                    .iter()
-                    .find_map(|(shape, value, _)| (*shape == mask.shape).then_some(*value))
-                    .expect("current alpha-mask shape must be a declared choice"),
-            )
-            .choices(
-                SHAPE_CHOICES
-                    .iter()
-                    .map(|(_, value, _)| (*value).to_string())
-                    .collect(),
-                SHAPE_CHOICES
-                    .iter()
-                    .map(|(_, _, label)| (*label).to_string())
-                    .collect(),
-            )
-            .immediate_commit(SHAPE_COMMIT),
-    );
-    section.add(
-        InspectorControl::new(ControlKind::Boolean, format!("{base}/invert"), "Invert")
-            .value(mask.invert.to_string())
-            .immediate_commit(INVERT_COMMIT),
-    );
-    section.add(vector_control(
+    let shape_key = SHAPE_CHOICES
+        .iter()
+        .find_map(|(shape, value, _)| (*shape == mask.shape).then_some(*value))
+        .expect("current alpha-mask shape must be a declared choice");
+    let shape_opts: Vec<_> = SHAPE_CHOICES.iter().map(|&(_, v, l)| (v, l)).collect();
+    section.add(choice(format!("{base}/shape"), "Shape", shape_key, &shape_opts, SHAPE_COMMIT));
+    section.add(toggle(format!("{base}/invert"), "Invert", mask.invert, INVERT_COMMIT));
+    let def = NumberSpec::default();
+    section.add(layered_vec2(
         format!("{base}/center"),
         "Center",
         &mask.center,
         runtime,
-        ["X", "Y"],
-        NumberSpec {
-            drag_step: 0.01,
-            digits: 2,
-            unit: "x",
-            ..NumberSpec::default()
-        },
+        num(def.minimum, def.maximum, 0.01, 2, "x"),
+        (["X", "Y"], false),
+        VECTOR_COMMIT,
     ));
-    section.add(vector_control(
+    section.add(layered_vec2(
         format!("{base}/size"),
         "Size",
         &mask.size,
         runtime,
-        ["W", "H"],
-        NumberSpec {
-            minimum: 0.0,
-            drag_step: 0.01,
-            digits: 2,
-            unit: "x",
-            ..NumberSpec::default()
-        },
+        num(0.0, def.maximum, 0.01, 2, "x"),
+        (["W", "H"], false),
+        VECTOR_COMMIT,
     ));
+    let pct = num(0.0, 100.0, 1.0, 1, "%");
     section.add(scalar_control(
         format!("{base}/rotation_degrees"),
         "Rotation",
         &mask.rotation_degrees,
         runtime,
-        NumberSpec {
-            drag_step: 1.0,
-            digits: 1,
-            unit: "°",
-            ..NumberSpec::default()
-        },
+        num(def.minimum, def.maximum, 1.0, 1, "°"),
         1.0,
-        true,
     ));
     if mask.shape == AlphaMaskShape::Rectangle {
-        section.add(scalar_control(
-            format!("{base}/rounding"),
-            "Roundness",
-            &mask.rounding,
-            runtime,
-            percent_spec(),
-            100.0,
-            false,
-        ));
+        section.add(scalar_control(format!("{base}/rounding"), "Roundness", &mask.rounding, runtime, pct, 100.0));
     }
-    section.add(scalar_control(
-        format!("{base}/feather"),
-        "Feather",
-        &mask.feather,
-        runtime,
-        percent_spec(),
-        100.0,
-        false,
-    ));
+    section.add(scalar_control(format!("{base}/feather"), "Feather", &mask.feather, runtime, pct, 100.0));
     if let Some(owner_id) = owner_id {
         section.set_target(owner_id);
     }
@@ -176,7 +130,7 @@ impl InspectorController {
     ) -> Result<(), String> {
         let mut project = self.project.borrow_mut();
         let item = project
-            .video_item_mut(video_address(target)?)
+            .video_item_mut(crate::timeline::video_item_address(target)?)
             .ok_or_else(|| "alpha-mask item is no longer available".to_string())?;
         target_path(item, mask_target)?;
         if enabled {
@@ -248,7 +202,7 @@ impl InspectorController {
     ) -> Result<(), String> {
         let mut project = self.project.borrow_mut();
         let item = project
-            .video_item_mut(video_address(target)?)
+            .video_item_mut(crate::timeline::video_item_address(target)?)
             .ok_or_else(|| "alpha-mask item is no longer available".to_string())?;
         target_path(item, mask_target)?;
         let mask = item
@@ -283,36 +237,6 @@ fn target_path(
     }
 }
 
-fn video_address(target: &InspectorTarget) -> Result<&ItemAddress, String> {
-    let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = target else {
-        return Err("alpha-mask target is not a video item".to_string());
-    };
-    Ok(address)
-}
-
-fn vector_control(
-    path: String,
-    label: &'static str,
-    timeline: &TimelineValue<panko::Vec2>,
-    runtime: InspectorRuntime,
-    prefixes: [&'static str; 2],
-    number: NumberSpec,
-) -> InspectorControl {
-    let value = timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO));
-    InspectorControl::new(ControlKind::LayeredVector2, path.clone(), label)
-        .components(vec![value.x.to_string(), value.y.to_string()])
-        .number(number)
-        .width_characters(7)
-        .prefixes(prefixes)
-        .layered(path, LayeredState::from(timeline))
-        .timeline(
-            timeline.id,
-            crate::transform::vector_speed_graph(timeline, runtime),
-        )
-        .live_commit(VECTOR_COMMIT)
-        .timeline_commits(VECTOR_COMMIT, VECTOR_COMMIT)
-}
-
 fn scalar_control(
     path: String,
     label: &'static str,
@@ -320,53 +244,18 @@ fn scalar_control(
     runtime: InspectorRuntime,
     number: NumberSpec,
     display_multiplier: f64,
-    rotating: bool,
 ) -> InspectorControl {
-    let value = f64::from(timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO)));
-    let graph = matches!(timeline.base, TimelineBase::Keyframes(_)).then(|| {
-        let mut graph = crate::transform::scalar_graph(timeline, value as f32, runtime)
-            .expect("keyframed alpha-mask scalar must have a graph");
-        graph
-            .points
-            .iter_mut()
-            .for_each(|point| point.value *= display_multiplier);
-        graph.segments.iter_mut().for_each(|segment| {
-            segment.start_value *= display_multiplier;
-            segment.end_value *= display_multiplier;
-        });
-        graph
-    });
     let defaults = NumberSpec::default();
     let constraint = NumberConstraint {
-        minimum: (number.minimum != defaults.minimum)
-            .then_some(number.minimum / display_multiplier),
-        maximum: (number.maximum != defaults.maximum)
-            .then_some(number.maximum / display_multiplier),
+        minimum: (number.minimum != defaults.minimum).then_some(number.minimum / display_multiplier),
+        maximum: (number.maximum != defaults.maximum).then_some(number.maximum / display_multiplier),
         ..NumberConstraint::default()
     };
-    let control = InspectorControl::new(ControlKind::LayeredNumber, path.clone(), label)
-        .value((value * display_multiplier).to_string())
-        .number(number)
-        .number_constraint(constraint)
-        .store_multiplier(display_multiplier.recip())
-        .width_characters(8)
-        .layered(path, LayeredState::from(timeline))
-        .timeline(timeline.id, graph)
-        .live_commit(SCALAR_COMMIT)
-        .timeline_commits(SCALAR_COMMIT, SCALAR_COMMIT);
-    if rotating {
-        control.rotating_icon("go-up-symbolic", 0.0)
-    } else {
+    let control = layered_scalar(path, label, timeline, runtime, number, 8, SCALAR_COMMIT)
+        .number_constraint(constraint);
+    if display_multiplier == 1.0 {
         control
-    }
-}
-
-fn percent_spec() -> NumberSpec {
-    NumberSpec {
-        minimum: 0.0,
-        maximum: 100.0,
-        drag_step: 1.0,
-        digits: 1,
-        unit: "%",
+    } else {
+        control.scale_number_display(display_multiplier)
     }
 }

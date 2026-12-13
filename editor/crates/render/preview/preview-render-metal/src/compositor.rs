@@ -226,13 +226,17 @@ impl Backend for Compositor {
         if self.gaussian.is_none() {
             self.gaussian = Some(shrimply_3dgs_metal::Renderer::new(renderer)?);
         }
-        let rendered = self.gaussian.as_mut().expect("Gaussian Metal renderer").render(
-            renderer,
-            &plan.session,
-            plan.width,
-            plan.height,
-            &plan.params,
-        )?;
+        let rendered = self
+            .gaussian
+            .as_mut()
+            .expect("Gaussian Metal renderer")
+            .render(
+                renderer,
+                &plan.session,
+                plan.width,
+                plan.height,
+                &plan.params,
+            )?;
         submissions.push(rendered.submission);
         Ok((rendered.buffer, Some(rendered.row_bytes)))
     }
@@ -273,10 +277,12 @@ impl Backend for Compositor {
             if self.manim.is_none() {
                 self.manim = Some(shrimply_manim_metal::Renderer::new(renderer)?);
             }
-            self.manim
-                .as_mut()
-                .expect("Manim Metal renderer")
-                .render(renderer, slot, &frame.prepared, frame.frame_index)
+            self.manim.as_mut().expect("Manim Metal renderer").render(
+                renderer,
+                slot,
+                &frame.prepared,
+                frame.frame_index,
+            )
         })();
         self.manim_updates
             .push(frame.source.error(rendered.as_ref().err().cloned()));
@@ -398,8 +404,16 @@ impl Backend for Compositor {
             unreachable!("pending Morph states returned before rendering")
         };
         let presentation = flow.presentation(morph.progress);
-        let source_offsets: Vec<_> = presentation.source_offsets.iter().map(|o| o.to_array()).collect();
-        let target_offsets: Vec<_> = presentation.target_offsets.iter().map(|o| o.to_array()).collect();
+        let source_offsets: Vec<_> = presentation
+            .source_offsets
+            .iter()
+            .map(|o| o.to_array())
+            .collect();
+        let target_offsets: Vec<_> = presentation
+            .target_offsets
+            .iter()
+            .map(|o| o.to_array())
+            .collect();
         let renderer = self.compute.as_mut().expect("initialized Metal compositor");
         let (source_output, source_submission) = renderer.mesh_flow(
             source.1.clone(),
@@ -615,7 +629,9 @@ impl Compositor {
                 self.retain_used_sources();
                 return Ok(Some(PreviewSubmission::Clear(plan.audio_analysis)));
             }
-            Ok(self.render_plan(0, plan, true)?.map(PreviewSubmission::Frame))
+            Ok(self
+                .render_plan(0, plan, true)?
+                .map(PreviewSubmission::Frame))
         })
     }
 
@@ -642,7 +658,10 @@ impl Compositor {
                 self.pending = Some(pending);
             }
         }
-        if let Some(plan) = self.scene.prepare(project, time, CompositeAccuracy::FULLY_ACCURATE)? {
+        if let Some(plan) = self
+            .scene
+            .prepare(project, time, CompositeAccuracy::FULLY_ACCURATE)?
+        {
             self.queued = Some((request_id, plan));
         }
         if self.pending.is_some() {
@@ -719,8 +738,7 @@ impl Compositor {
             buffer
         };
         let texture = if display {
-            let (texture, presentation) =
-                compute.presentation_texture(&buffer, size, true)?;
+            let (texture, presentation) = compute.presentation_texture(&buffer, size, true)?;
             effect_submissions.push(presentation);
             Some(texture)
         } else {
@@ -733,7 +751,8 @@ impl Compositor {
             let view = if scope_size == size && std::ptr::eq(&**source.metal(), &**buffer.metal()) {
                 texture.clone().expect("display texture for selected clip")
             } else {
-                let (view, submission) = compute.presentation_texture(&source, scope_size, false)?;
+                let (view, submission) =
+                    compute.presentation_texture(&source, scope_size, false)?;
                 effect_submissions.push(submission);
                 view
             };

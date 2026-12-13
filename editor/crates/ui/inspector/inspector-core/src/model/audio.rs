@@ -1,13 +1,13 @@
 use serde_json::Value;
 use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect};
 use shrimply_editor_state::player_state;
-use shrimply_project_document::project::{ItemAddress, Project, Time};
+use shrimply_project_document::project::{ItemAddress, Time};
 use shrimply_property_model::modifier_model::ModifierModel;
-use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue};
+use shrimply_property_model::timeline_value::TimelineBase;
 
 use super::{
     AudioCacheStatus, AudioModifierKeyframeMove, EditKind, INSPECTOR_EDIT_COMMIT, InspectorCommit,
-    InspectorController, InspectorExpressionOutput, TimelineModeChange, target_value,
+    InspectorController, InspectorExpressionOutput, commit_project, target_value,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::audio_cache::audio_cache_status;
@@ -74,6 +74,28 @@ impl InspectorController {
         self.set_field_with_kind(target, &path, text, EditKind::AudioModifierLive)
     }
 
+    fn edit_audio_modifier_number<R>(
+        &self,
+        target: &InspectorTarget,
+        modifier_id: uuid::Uuid,
+        value_id: uuid::Uuid,
+        commit: InspectorCommit<'_>,
+        edit: impl FnOnce(
+            &mut shrimply_property_model::timeline_value::TimelineValue<f32>,
+        ) -> Result<Option<(R, bool, bool, bool)>, String>,
+        unchanged: R,
+    ) -> Result<R, String> {
+        let mut project = self.project.borrow_mut();
+        let value = audio_modifier_number_mut(&mut project, target, modifier_id, value_id)?;
+        let Some((result, inspector, waveforms, live)) = edit(value)? else {
+            return Ok(unchanged);
+        };
+        commit_project(&project, commit);
+        drop(project);
+        self.refresh_audio_modifier(inspector, waveforms, live);
+        Ok(result)
+    }
+
     pub(crate) fn set_audio_modifier_timeline_base_with_commit(
         &self,
         target: &InspectorTarget,
@@ -82,16 +104,15 @@ impl InspectorController {
         next: f32,
         commit: InspectorCommit<'_>,
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let time = audio_modifier_time(&project, &self.player_state, target)?;
-        let value = audio_modifier_number_mut(&mut project, target, modifier_id, value_id)?;
-        if !crate::keyframe_model::set_scalar_value(value, time, next) {
-            return Ok(());
-        }
-        commit_audio(&project, commit);
-        drop(project);
-        self.refresh_audio_modifier(false, false, true);
-        Ok(())
+        let time = audio_modifier_time(&self.project.borrow(), &self.player_state, target)?;
+        self.edit_audio_modifier_number(
+            target,
+            modifier_id,
+            value_id,
+            commit,
+            |v| Ok(crate::keyframe_model::set_scalar_value(v, time, next).then_some(((), false, false, true))),
+            (),
+        )
     }
 
     pub fn ensure_visual_modifier(
@@ -176,18 +197,27 @@ impl InspectorController {
         value_id: uuid::Uuid,
         enabled: bool,
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let eval = audio_modifier_evaluation_time(&project, &self.player_state, target)?;
-        let time = audio_modifier_time(&project, &self.player_state, target)?;
-        let value = audio_modifier_number_mut(&mut project, target, modifier_id, value_id)?;
-        let current = value.value_at(eval);
-        if !crate::keyframe_model::set_keyframes_enabled(value, time, current, enabled) {
-            return Ok(());
-        }
-        shrimply_project_document::project::commit_edit(&project, "audio-modifier-value");
-        drop(project);
-        self.refresh_audio_modifier(true, true, false);
-        Ok(())
+        let (eval, time) = {
+            let project = self.project.borrow();
+            (
+                audio_modifier_evaluation_time(&project, &self.player_state, target)?,
+                audio_modifier_time(&project, &self.player_state, target)?,
+            )
+        };
+        self.edit_audio_modifier_number(
+            target,
+            modifier_id,
+            value_id,
+            InspectorCommit::Immediate("audio-modifier-value"),
+            |value| {
+                let current = value.value_at(eval);
+                Ok(
+                    crate::keyframe_model::set_keyframes_enabled(value, time, current, enabled)
+                        .then_some(((), true, true, false)),
+                )
+            },
+            (),
+        )
     }
 
     pub fn set_audio_modifier_expression_enabled(
@@ -198,15 +228,11 @@ impl InspectorController {
         enabled: bool,
         default_expression: &str,
     ) -> Result<(), String> {
-        self.set_timeline_mode_with_kind(
+        self.set_expression_enabled(
             target,
             &self.audio_modifier_path(target, modifier_id, path)?,
-            TimelineModeChange {
-                keyframes: false,
-                enabled,
-                current: Value::Null,
-                default_expression,
-            },
+            enabled,
+            default_expression,
             EditKind::AudioModifierStructural,
             InspectorCommit::Immediate(INSPECTOR_EDIT_COMMIT),
         )
@@ -219,7 +245,7 @@ impl InspectorController {
         path: &str,
         source: &str,
     ) -> Result<(), String> {
-        self.set_expression_source_with_kind(
+        self.set_expression_source(
             target,
             &self.audio_modifier_path(target, id, path)?,
             source,
@@ -238,32 +264,43 @@ impl InspectorController {
         if changes.is_empty() {
             return Ok(Vec::new());
         }
-        let mut project = self.project.borrow_mut();
-        let changes = changes
-            .iter()
-            .map(|c| {
-                Ok((
-                    c.old_time,
-                    audio_modifier_keyframe_time(&project, target, c.time)?,
-                    (c.displayed_value * c.store_multiplier) as f32,
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let value = audio_modifier_number_mut(&mut project, target, modifier_id, value_id)?;
-        if !crate::timeline_value::move_stored_scalar_keyframes(
-            value,
-            &changes,
-            crate::NumberConstraint::default(),
-        ) {
-            return Err("audio keyframe move contains invalid values or stale source keys".into());
-        }
-        shrimply_project_document::project::commit_coalesced_edit(
-            &project,
-            "audio-modifier-keyframe",
-        );
-        drop(project);
-        self.refresh_audio_modifier(false, true, true);
-        Ok(changes.iter().map(|c| c.1).collect())
+        let changes = {
+            let project = self.project.borrow();
+            changes
+                .iter()
+                .map(|c| {
+                    Ok((
+                        c.old_time,
+                        audio_modifier_keyframe_time(&project, target, c.time)?,
+                        (c.displayed_value * c.store_multiplier) as f32,
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+        };
+        self.edit_audio_modifier_number(
+            target,
+            modifier_id,
+            value_id,
+            InspectorCommit::Coalesced("audio-modifier-keyframe"),
+            |value| {
+                if !crate::timeline_value::move_stored_scalar_keyframes(
+                    value,
+                    &changes,
+                    crate::NumberConstraint::default(),
+                ) {
+                    return Err(
+                        "audio keyframe move contains invalid values or stale source keys".into(),
+                    );
+                }
+                Ok(Some((
+                    changes.iter().map(|c| c.1).collect(),
+                    false,
+                    true,
+                    true,
+                )))
+            },
+            Vec::new(),
+        )
     }
 
     pub fn delete_audio_modifier_keyframes(
@@ -273,18 +310,22 @@ impl InspectorController {
         value_id: uuid::Uuid,
         times: &[Time],
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let value = audio_modifier_number_mut(&mut project, target, modifier_id, value_id)?;
-        if !crate::keyframe_model::edit_keyframe_selection(value, times, |value, time| {
-            Ok(crate::keyframe_model::delete_scalar_keyframe(value, time))
-        })? {
-            return Ok(());
-        }
-        let disabled = !matches!(value.base, TimelineBase::Keyframes(_));
-        shrimply_project_document::project::commit_edit(&project, "audio-modifier-keyframe");
-        drop(project);
-        self.refresh_audio_modifier(disabled, true, true);
-        Ok(())
+        self.edit_audio_modifier_number(
+            target,
+            modifier_id,
+            value_id,
+            InspectorCommit::Immediate("audio-modifier-keyframe"),
+            |value| {
+                if !crate::keyframe_model::edit_keyframe_selection(value, times, |value, time| {
+                    Ok(crate::keyframe_model::delete_scalar_keyframe(value, time))
+                })? {
+                    return Ok(None);
+                }
+                let disabled = !matches!(value.base, TimelineBase::Keyframes(_));
+                Ok(Some(((), disabled, true, true)))
+            },
+            (),
+        )
     }
 
     pub fn add_audio_modifier_keyframe(
@@ -294,20 +335,24 @@ impl InspectorController {
         value_id: uuid::Uuid,
         time: Time,
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let time = audio_modifier_keyframe_time(&project, target, time)?;
-        let value = audio_modifier_number_mut(&mut project, target, modifier_id, value_id)?;
-        if !shrimply_property_model::timeline_value::add_curve_keyframe(
-            value,
-            time,
-            std::convert::identity,
-        ) {
-            return Ok(());
-        }
-        shrimply_project_document::project::commit_edit(&project, "audio-modifier-keyframe");
-        drop(project);
-        self.refresh_audio_modifier(false, true, true);
-        Ok(())
+        let time = audio_modifier_keyframe_time(&self.project.borrow(), target, time)?;
+        self.edit_audio_modifier_number(
+            target,
+            modifier_id,
+            value_id,
+            InspectorCommit::Immediate("audio-modifier-keyframe"),
+            |value| {
+                Ok(
+                    shrimply_property_model::timeline_value::add_curve_keyframe(
+                        value,
+                        time,
+                        std::convert::identity,
+                    )
+                    .then_some(((), false, true, true)),
+                )
+            },
+            (),
+        )
     }
 
     pub fn set_audio_modifier_keyframe_interpolation(
@@ -319,15 +364,19 @@ impl InspectorController {
         interpolation_index: usize,
     ) -> Result<(), String> {
         let interpolation = crate::keyframe_model::interpolation(interpolation_index)?;
-        let mut project = self.project.borrow_mut();
-        let value = audio_modifier_number_mut(&mut project, target, modifier_id, value_id)?;
-        if !crate::keyframe_model::set_interpolation(value, owner_id, interpolation) {
-            return Ok(());
-        }
-        shrimply_project_document::project::commit_edit(&project, "audio-modifier-keyframe");
-        drop(project);
-        self.refresh_audio_modifier(false, true, true);
-        Ok(())
+        self.edit_audio_modifier_number(
+            target,
+            modifier_id,
+            value_id,
+            InspectorCommit::Immediate("audio-modifier-keyframe"),
+            |value| {
+                Ok(
+                    crate::keyframe_model::set_interpolation(value, owner_id, interpolation)
+                        .then_some(((), false, true, true)),
+                )
+            },
+            (),
+        )
     }
 
     pub fn copy_audio_modifier_keyframes(
@@ -360,15 +409,19 @@ impl InspectorController {
         else {
             return Ok(0);
         };
-        let mut project = self.project.borrow_mut();
-        let value = audio_modifier_number_mut(&mut project, target, modifier_id, value_id)?;
-        let Some(pasted) = crate::keyframe_model::paste_keyframes(value, &clipboard, &times) else {
-            return Ok(0);
-        };
-        shrimply_project_document::project::commit_edit(&project, "audio-modifier-keyframe");
-        drop(project);
-        self.refresh_audio_modifier(true, true, true);
-        Ok(pasted.len())
+        self.edit_audio_modifier_number(
+            target,
+            modifier_id,
+            value_id,
+            InspectorCommit::Immediate("audio-modifier-keyframe"),
+            |value| {
+                Ok(
+                    crate::keyframe_model::paste_keyframes(value, &clipboard, &times)
+                        .map(|pasted| (pasted.len(), true, true, true)),
+                )
+            },
+            0,
+        )
     }
 
     fn audio_modifier_path(
@@ -615,17 +668,5 @@ impl InspectorController {
                 ..Default::default()
             },
         );
-    }
-}
-
-fn commit_audio(project: &Project, commit: InspectorCommit<'_>) {
-    match commit {
-        InspectorCommit::Deferred => {}
-        InspectorCommit::Coalesced(name) => {
-            shrimply_project_document::project::commit_coalesced_edit(project, name);
-        }
-        InspectorCommit::Immediate(name) => {
-            shrimply_project_document::project::commit_edit(project, name);
-        }
     }
 }

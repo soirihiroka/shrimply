@@ -5,7 +5,7 @@ mod selectors;
 mod syntax;
 use crate::{
     native::Context,
-    prelude::{Builtin, Execution, Parameter, opt, parameter, req},
+    prelude::{Builtin, Execution, Parameter, op_builtin, opt, req},
 };
 use ebi_core::{
     args::Args,
@@ -23,15 +23,10 @@ pub(crate) const NAME: &str = "Code";
 
 pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
     for operation in Native::CODE_VALUES {
-        let (parameters, result) = operation.signature();
-        output.push(Builtin::pure(
+        output.push(op_builtin(
             operation.name(),
             operation.documentation(),
-            parameters
-                .into_iter()
-                .map(|(name, ty, required)| parameter(name, ty, required))
-                .collect(),
-            result,
+            operation.signature(),
             execute,
         ));
     }

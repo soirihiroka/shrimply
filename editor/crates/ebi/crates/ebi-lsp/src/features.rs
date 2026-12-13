@@ -17,12 +17,24 @@ mod navigation;
 pub(crate) use ebi_lang::editing::native_signature;
 pub(crate) use navigation::definition;
 
-fn contains(span: Span, offset: usize) -> bool { span.start <= offset && offset < span.end }
-fn contains_end(span: Span, offset: usize) -> bool { span.start <= offset && offset <= span.end }
-fn span_len(span: Span) -> usize { span.end - span.start }
-fn completion_list(items: Vec<Value>) -> Value { json!({"isIncomplete":false,"items":items}) }
-fn location_json(uri: &str, document: &Document, span: Span) -> Value { json!({"uri":uri,"range":document.range(span)}) }
-fn markdown(value: impl AsRef<str>) -> Value { json!({"kind":"markdown","value":value.as_ref()}) }
+fn contains(span: Span, offset: usize) -> bool {
+    span.start <= offset && offset < span.end
+}
+fn contains_end(span: Span, offset: usize) -> bool {
+    span.start <= offset && offset <= span.end
+}
+fn span_len(span: Span) -> usize {
+    span.end - span.start
+}
+fn completion_list(items: Vec<Value>) -> Value {
+    json!({"isIncomplete":false,"items":items})
+}
+fn location_json(uri: &str, document: &Document, span: Span) -> Value {
+    json!({"uri":uri,"range":document.range(span)})
+}
+fn markdown(value: impl AsRef<str>) -> Value {
+    json!({"kind":"markdown","value":value.as_ref()})
+}
 
 pub(crate) fn binding_prefix(kind: BindingKind) -> &'static str {
     match kind {
@@ -56,10 +68,19 @@ fn join_docs(sections: impl Iterator<Item = String>) -> Option<String> {
 }
 
 fn candidate_docs(candidates: &[(Signature, docs::Docs)]) -> Option<String> {
-    join_docs(candidates.iter().filter_map(|(_, docs)| docs.markdown(true)))
+    join_docs(
+        candidates
+            .iter()
+            .filter_map(|(_, docs)| docs.markdown(true)),
+    )
 }
 
-fn static_value_items(document: &Document, span: Span, expected: &Type, color_constructor: bool) -> Option<Value> {
+fn static_value_items(
+    document: &Document,
+    span: Span,
+    expected: &Type,
+    color_constructor: bool,
+) -> Option<Value> {
     let values = ebi_lang::editing::static_values(expected, color_constructor);
     (!values.is_empty()).then(|| {
         completion_list(
@@ -74,10 +95,16 @@ fn static_value_items(document: &Document, span: Span, expected: &Type, color_co
     })
 }
 
-pub(crate) fn formatting(workspace: &Workspace, uri: &str, options: &Value) -> Result<Value, String> {
+pub(crate) fn formatting(
+    workspace: &Workspace,
+    uri: &str,
+    options: &Value,
+) -> Result<Value, String> {
     let document = &workspace.open_doc(uri)?.document;
     let defaults = ebi_lang::formatter::FormatOptions::default();
-    let tab_size = options["tabSize"].as_u64().unwrap_or(defaults.indent_width as u64);
+    let tab_size = options["tabSize"]
+        .as_u64()
+        .unwrap_or(defaults.indent_width as u64);
     let options = ebi_lang::formatter::FormatOptions {
         indent_width: usize::try_from(tab_size).map_err(|_| "tabSize exceeds platform limits")?,
         use_tabs: options["insertSpaces"].as_bool() == Some(false),
@@ -93,14 +120,25 @@ pub(crate) fn formatting(workspace: &Workspace, uri: &str, options: &Value) -> R
     if formatted == document.text {
         return Ok(json!([]));
     }
-    Ok(json!([{"range":document.range(Span {start:0,end:document.text.len(),..Default::default()}),"newText":formatted}]))
+    Ok(
+        json!([{"range":document.range(Span {start:0,end:document.text.len(),..Default::default()}),"newText":formatted}]),
+    )
 }
 
-fn find_symbol(module: &AnalyzedModule, length: usize, name: &str, offset: usize) -> Option<Symbol> {
+fn find_symbol(
+    module: &AnalyzedModule,
+    length: usize,
+    name: &str,
+    offset: usize,
+) -> Option<Symbol> {
     select_symbol(symbols(module, length), name, offset)
 }
 
-fn select_symbol<T: Borrow<Symbol>>(symbols: impl IntoIterator<Item = T>, name: &str, offset: usize) -> Option<T> {
+fn select_symbol<T: Borrow<Symbol>>(
+    symbols: impl IntoIterator<Item = T>,
+    name: &str,
+    offset: usize,
+) -> Option<T> {
     symbols
         .into_iter()
         .filter(|s| s.borrow().name == name && visible(s.borrow(), offset))
@@ -117,13 +155,19 @@ fn expressions(module: &Module, visitor: &mut impl FnMut(&Expr)) {
     }
 }
 
-fn smallest_expr(module: &Module, offset: usize, mut predicate: impl FnMut(&Expr) -> bool) -> Option<Expr> {
+fn smallest_expr(
+    module: &Module,
+    offset: usize,
+    mut predicate: impl FnMut(&Expr) -> bool,
+) -> Option<Expr> {
     let mut best: Option<Expr> = None;
     expressions(module, &mut |expr| {
         if expr.span.end > expr.span.start
             && contains_end(expr.span, offset)
             && predicate(expr)
-            && best.as_ref().is_none_or(|b| span_len(expr.span) < span_len(b.span))
+            && best
+                .as_ref()
+                .is_none_or(|b| span_len(expr.span) < span_len(b.span))
         {
             best = Some(expr.clone());
         }
@@ -138,19 +182,34 @@ fn expression_at(module: &Module, offset: usize) -> Option<Expr> {
     })
 }
 
-fn native_method(module: &AnalyzedModule, length: usize, callee: &Expr, offset: usize) -> Option<&'static prelude::Builtin> {
-    if let Some(canonical) = module.checked.native_methods.get(&(callee.span.start, callee.span.end)) {
+fn native_method(
+    module: &AnalyzedModule,
+    length: usize,
+    callee: &Expr,
+    offset: usize,
+) -> Option<&'static prelude::Builtin> {
+    if let Some(canonical) = module
+        .checked
+        .native_methods
+        .get(&(callee.span.start, callee.span.end))
+    {
         return prelude::builtin(&canonical.name);
     }
     if let ExprKind::Member(base, name) = &callee.kind
         && let Some(receiver) = argument_type(module, length, base, offset)
     {
-        return prelude::methods_for(&receiver).find(|b| b.name.rsplit('.').next() == Some(name.as_str()));
+        return prelude::methods_for(&receiver)
+            .find(|b| b.name.rsplit('.').next() == Some(name.as_str()));
     }
     None
 }
 
-fn resolve_native(module: &AnalyzedModule, length: usize, callee: &Expr, offset: usize) -> Option<(&'static prelude::Builtin, bool)> {
+fn resolve_native(
+    module: &AnalyzedModule,
+    length: usize,
+    callee: &Expr,
+    offset: usize,
+) -> Option<(&'static prelude::Builtin, bool)> {
     match &callee.kind {
         ExprKind::Name(name) => prelude::builtin(name).map(|b| (b, false)),
         _ => native_method(module, length, callee, offset).map(|b| (b, true)),
@@ -163,12 +222,21 @@ fn ty(module: &AnalyzedModule, length: usize, name: &str, offset: usize) -> Opti
         .or_else(|| prelude::values().get(name).map(|v| v.value.ty()))
 }
 
-fn callable_type(module: &AnalyzedModule, length: usize, callee: &Expr, offset: usize) -> Option<(String, Type)> {
+fn callable_type(
+    module: &AnalyzedModule,
+    length: usize,
+    callee: &Expr,
+    offset: usize,
+) -> Option<(String, Type)> {
     match &callee.kind {
         ExprKind::Name(name) => Some((name.clone(), ty(module, length, name, offset)?)),
         ExprKind::Member(base, name) => {
-            let ExprKind::Name(base) = &base.kind else { return None; };
-            let Type::Record(mut fields) = ty(module, length, base, offset)? else { return None; };
+            let ExprKind::Name(base) = &base.kind else {
+                return None;
+            };
+            let Type::Record(mut fields) = ty(module, length, base, offset)? else {
+                return None;
+            };
             Some((format!("{base}.{name}"), fields.remove(name)?))
         }
         _ => None,
@@ -184,7 +252,9 @@ fn argument_value(expr: &Expr) -> Option<ebi_lang::core::Value> {
         ExprKind::Template(parts) => {
             let mut text = String::new();
             for part in parts {
-                let TemplatePart::Text(v) = part else { return None; };
+                let TemplatePart::Text(v) = part else {
+                    return None;
+                };
                 text.push_str(v);
             }
             Some(Value::String(text.into()))
@@ -193,7 +263,12 @@ fn argument_value(expr: &Expr) -> Option<ebi_lang::core::Value> {
     }
 }
 
-fn argument_type(module: &AnalyzedModule, length: usize, expr: &Expr, offset: usize) -> Option<Type> {
+fn argument_type(
+    module: &AnalyzedModule,
+    length: usize,
+    expr: &Expr,
+    offset: usize,
+) -> Option<Type> {
     module
         .checked
         .result_types
@@ -240,7 +315,9 @@ fn signature_cost(
                 }
             }
             None => {
-                let Some(actual) = argument_type(module, length, value, offset) else { continue; };
+                let Some(actual) = argument_type(module, length, value, offset) else {
+                    continue;
+                };
                 if expected.overlaps(&actual) {
                     continue;
                 }
@@ -253,8 +330,17 @@ fn signature_cost(
     Some(cost)
 }
 
-fn literal_completion(workspace: &Workspace, uri: &str, offset: usize, syntax: &crate::workspace::Syntax) -> Option<Value> {
-    if syntax.highlights.iter().any(|s| s.kind.as_ref() == "comment" && s.start <= offset && offset < s.end) {
+fn literal_completion(
+    workspace: &Workspace,
+    uri: &str,
+    offset: usize,
+    syntax: &crate::workspace::Syntax,
+) -> Option<Value> {
+    if syntax
+        .highlights
+        .iter()
+        .any(|s| s.kind.as_ref() == "comment" && s.start <= offset && offset < s.end)
+    {
         return None;
     }
     let document = &workspace.documents.get(uri)?.document;
@@ -263,14 +349,22 @@ fn literal_completion(workspace: &Workspace, uri: &str, offset: usize, syntax: &
         .iter()
         .rev()
         .find_map(|opening| {
-            let attr = opening.attributes.iter().find(|a| a.value.is_some_and(|s| contains_end(s, offset)))?;
-            let param = prelude::builtin(&opening.name)?.parameters.iter().find(|p| p.name == attr.name)?;
+            let attr = opening
+                .attributes
+                .iter()
+                .find(|a| a.value.is_some_and(|s| contains_end(s, offset)))?;
+            let param = prelude::builtin(&opening.name)?
+                .parameters
+                .iter()
+                .find(|p| p.name == attr.name)?;
             Some(((param.ty.clone(), false), attr.value?))
         })
         .or_else(|| {
             let (analysis, module) = workspace.module(uri)?;
             let call = call_position(analysis, module, offset)?;
-            let expected = if let Some((native, receiver)) = resolve_native(module, document.text.len(), &call.callee, offset) {
+            let expected = if let Some((native, receiver)) =
+                resolve_native(module, document.text.len(), &call.callee, offset)
+            {
                 let mut params = native.parameters.iter().skip(usize::from(receiver));
                 let param = match call.named.as_deref() {
                     Some(name) => params.find(|p| p.name == name),
@@ -278,12 +372,16 @@ fn literal_completion(workspace: &Workspace, uri: &str, offset: usize, syntax: &
                 }?;
                 (param.ty.clone(), native.name == "Color")
             } else {
-                let (_, callable) = callable_type(module, document.text.len(), &call.callee, offset)?;
+                let (_, callable) =
+                    callable_type(module, document.text.len(), &call.callee, offset)?;
                 let ty = Type::union(
                     callable
                         .signatures()
                         .iter()
-                        .filter(|sig| signature_cost(module, document.text.len(), &call, sig, offset, true).is_some())
+                        .filter(|sig| {
+                            signature_cost(module, document.text.len(), &call, sig, offset, true)
+                                .is_some()
+                        })
                         .filter_map(|sig| {
                             match &call.named {
                                 Some(name) => sig.parameters.iter().find(|p| p.name == *name),
@@ -295,14 +393,26 @@ fn literal_completion(workspace: &Workspace, uri: &str, offset: usize, syntax: &
                 .ok()?;
                 (ty, false)
             };
-            Some((expected, call.value.unwrap_or(Span { start: offset, end: offset, ..Default::default() })))
+            Some((
+                expected,
+                call.value.unwrap_or(Span {
+                    start: offset,
+                    end: offset,
+                    ..Default::default()
+                }),
+            ))
         })?;
     contains_end(span, offset)
         .then(|| static_value_items(document, span, &expected, color_constructor))
         .flatten()
 }
 
-pub(crate) fn completion(workspace: &Workspace, uri: &str, position: &Value, trigger: Option<&str>) -> Result<Value, String> {
+pub(crate) fn completion(
+    workspace: &Workspace,
+    uri: &str,
+    position: &Value,
+    trigger: Option<&str>,
+) -> Result<Value, String> {
     let (opened, offset) = workspace.doc_at(uri, position)?;
     let document = &opened.document;
     let syntax = opened.syntax();
@@ -317,25 +427,40 @@ pub(crate) fn completion(workspace: &Workspace, uri: &str, position: &Value, tri
     let mut items = BTreeMap::new();
     if let Some((analysis, module)) = workspace.module(uri) {
         let mut locals = BTreeMap::<_, Vec<_>>::new();
-        for symbol in symbols(module, document.text.len()).into_iter().filter(|s| visible(s, offset)) {
+        for symbol in symbols(module, document.text.len())
+            .into_iter()
+            .filter(|s| visible(s, offset))
+        {
             locals.entry(symbol.name.clone()).or_default().push(symbol);
         }
         for (name, decls) in locals {
-            let sym = decls.iter().min_by_key(|s| symbol_precedence(s)).expect("nonempty declarations");
+            let sym = decls
+                .iter()
+                .min_by_key(|s| symbol_precedence(s))
+                .expect("nonempty declarations");
             let docs = join_docs(
                 decls
                     .iter()
                     .filter(|d| d.kind == sym.kind && d.scope == sym.scope)
-                    .filter_map(|d| docs::declaration(&module.ast, &document.text, d)?.markdown(true)),
+                    .filter_map(|d| {
+                        docs::declaration(&module.ast, &document.text, d)?.markdown(true)
+                    }),
             );
-            let detail = sym.ty.as_ref().map(ToString::to_string).unwrap_or_else(|| "declared in this scope".into());
+            let detail = sym
+                .ty
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "declared in this scope".into());
             items.insert(
                 name.clone(),
                 with_docs(json!({"label":name,"kind":if sym.kind == SymbolKind::Function {3} else {6},"detail":detail}), docs),
             );
         }
         let prefix = &document.text[..offset];
-        let ident_start = |s: &str| s.rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_')).map_or(0, |i| i + 1);
+        let ident_start = |s: &str| {
+            s.rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .map_or(0, |i| i + 1)
+        };
         let start = ident_start(prefix);
         if prefix[..start].ends_with('.') {
             let end = start - 1;
@@ -347,7 +472,9 @@ pub(crate) fn completion(workspace: &Workspace, uri: &str, position: &Value, tri
                 if let Type::Record(fields) = &receiver {
                     let imported = find_symbol(module, document.text.len(), base, offset)
                         .filter(|s| s.kind == SymbolKind::Module)
-                        .and_then(|_| navigation::imported_source(workspace, analysis, module, base));
+                        .and_then(|_| {
+                            navigation::imported_source(workspace, analysis, module, base)
+                        });
                     members.extend(fields.iter().map(|(name, ty)| {
                         let docs = match &imported {
                             Some((m, _, src)) => candidate_docs(&docs::clauses(m, src, name, src.len())),
@@ -365,18 +492,31 @@ pub(crate) fn completion(workspace: &Workspace, uri: &str, position: &Value, tri
     }
     for b in prelude::builtins() {
         items.entry(b.name.into()).or_insert_with(|| {
-            with_docs(json!({"label":b.name,"kind":3,"detail":native_signature(b,false).0}), docs::markdown(b.documentation))
+            with_docs(
+                json!({"label":b.name,"kind":3,"detail":native_signature(b,false).0}),
+                docs::markdown(b.documentation),
+            )
         });
     }
     for (name, def) in prelude::types() {
         items.entry((*name).into()).or_insert_with(|| {
-            let detail = def.definition.instantiate(vec![]).map(|ty| ty.to_string()).unwrap_or_else(|_| format!("type {name}"));
-            with_docs(json!({"label":name,"kind":7,"detail":detail}), docs::markdown(def.documentation))
+            let detail = def
+                .definition
+                .instantiate(vec![])
+                .map(|ty| ty.to_string())
+                .unwrap_or_else(|_| format!("type {name}"));
+            with_docs(
+                json!({"label":name,"kind":7,"detail":detail}),
+                docs::markdown(def.documentation),
+            )
         });
     }
     for (name, val) in prelude::values() {
         items.entry((*name).into()).or_insert_with(|| {
-            with_docs(json!({"label":name,"kind":21,"detail":val.value.ty().to_string()}), docs::markdown(val.documentation))
+            with_docs(
+                json!({"label":name,"kind":21,"detail":val.value.ty().to_string()}),
+                docs::markdown(val.documentation),
+            )
         });
     }
     Ok(completion_list(items.into_values().collect()))
@@ -404,7 +544,9 @@ pub(crate) fn reflected_at(
         .find(|input| {
             contains(input.span, offset)
                 || symbol.as_ref().is_some_and(|s| {
-                    s.name == input.name && s.span.start <= input.span.start && input.span.end <= s.span.end
+                    s.name == input.name
+                        && s.span.start <= input.span.start
+                        && input.span.end <= s.span.end
                 })
         })
         .cloned()
@@ -427,7 +569,11 @@ impl AnimationLocation {
     }
 }
 
-pub(crate) fn animation_at(workspace: &Workspace, uri: &str, position: &Value) -> Option<AnimationLocation> {
+pub(crate) fn animation_at(
+    workspace: &Workspace,
+    uri: &str,
+    position: &Value,
+) -> Option<AnimationLocation> {
     let (opened, offset) = workspace.doc_at(uri, position).ok()?;
     let len = opened.document.text.len();
     let (_, module) = workspace.module(uri)?;
@@ -435,7 +581,10 @@ pub(crate) fn animation_at(workspace: &Workspace, uri: &str, position: &Value) -
         .into_iter()
         .find(|s| contains(s.selection, offset) && s.ty == Some(Type::Animation))
     {
-        return Some(AnimationLocation { span: s.span, binding: Some(s.name) });
+        return Some(AnimationLocation {
+            span: s.span,
+            binding: Some(s.name),
+        });
     }
     let expr = smallest_expr(&module.ast, offset, |e| {
         let selected = match &e.kind {
@@ -443,24 +592,40 @@ pub(crate) fn animation_at(workspace: &Workspace, uri: &str, position: &Value) -
             ExprKind::Name(_) => contains(e.span, offset),
             _ => false,
         };
-        selected && module.checked.result_types.get(&(e.span.start, e.span.end)) == Some(&Type::Animation)
+        selected
+            && module.checked.result_types.get(&(e.span.start, e.span.end))
+                == Some(&Type::Animation)
     })?;
     if let ExprKind::Name(name) = &expr.kind
         && let Some(sym) = find_symbol(module, len, name, offset)
     {
-        Some(AnimationLocation { span: sym.span, binding: Some(name.clone()) })
+        Some(AnimationLocation {
+            span: sym.span,
+            binding: Some(name.clone()),
+        })
     } else {
-        Some(AnimationLocation { span: expr.span, binding: None })
+        Some(AnimationLocation {
+            span: expr.span,
+            binding: None,
+        })
     }
 }
 
-pub(crate) fn animation_sizes<'a>(receipts: impl Iterator<Item = &'a ebi_lang::core::plan::Receipt>) -> Vec<String> {
+pub(crate) fn animation_sizes<'a>(
+    receipts: impl Iterator<Item = &'a ebi_lang::core::plan::Receipt>,
+) -> Vec<String> {
     const MAX_CONTEXTS: usize = 16;
     let mut sizes = BTreeMap::<String, usize>::new();
     for receipt in receipts {
-        let mut summary = format!("Duration: **{}**; sizing: `{}`", receipt.resolved, receipt.requested);
+        let mut summary = format!(
+            "Duration: **{}**; sizing: `{}`",
+            receipt.resolved, receipt.requested
+        );
         if let Some(parent) = receipt.parent {
-            summary.push_str(&format!("; parent: **{}**", ebi_lang::core::plan::Extent::Finite(parent)));
+            summary.push_str(&format!(
+                "; parent: **{}**",
+                ebi_lang::core::plan::Extent::Finite(parent)
+            ));
         }
         *sizes.entry(summary).or_default() += 1;
     }
@@ -468,27 +633,52 @@ pub(crate) fn animation_sizes<'a>(receipts: impl Iterator<Item = &'a ebi_lang::c
     let mut descriptions: Vec<_> = sizes
         .into_iter()
         .take(MAX_CONTEXTS)
-        .map(|(summary, n)| if n > 1 { format!("{summary} ({n} placements)") } else { summary })
+        .map(|(summary, n)| {
+            if n > 1 {
+                format!("{summary} ({n} placements)")
+            } else {
+                summary
+            }
+        })
         .collect();
     if count > MAX_CONTEXTS {
-        descriptions.push(format!("{} additional sizing contexts", count - MAX_CONTEXTS));
+        descriptions.push(format!(
+            "{} additional sizing contexts",
+            count - MAX_CONTEXTS
+        ));
     }
     descriptions
 }
 
-pub(crate) fn animation_hover(workspace: &mut Workspace, uri: &str, position: &Value, hover: &mut Value) {
-    let Some(location) = animation_at(workspace, uri, position) else { return; };
+pub(crate) fn animation_hover(
+    workspace: &mut Workspace,
+    uri: &str,
+    position: &Value,
+    hover: &mut Value,
+) {
+    let Some(location) = animation_at(workspace, uri, position) else {
+        return;
+    };
     let source = workspace.module(uri).map(|(a, _)| a.entry.clone());
-    let Some(layout) = workspace.animation_layout(uri) else { return; };
+    let Some(layout) = workspace.animation_layout(uri) else {
+        return;
+    };
     let descriptions = animation_sizes(layout.receipts.iter().filter(|r| {
-        r.origin.as_ref().is_some_and(|o| source.as_deref() == Some(o.location.source.as_ref()) && location.matches(o))
+        r.origin.as_ref().is_some_and(|o| {
+            source.as_deref() == Some(o.location.source.as_ref()) && location.matches(o)
+        })
     }));
     let detail = if descriptions.is_empty() {
         layout.constraint.unwrap_or_default().to_owned()
     } else {
         descriptions.join("\n\n")
     };
-    append_hover(hover, &workspace.documents[uri].document, location.span, detail);
+    append_hover(
+        hover,
+        &workspace.documents[uri].document,
+        location.span,
+        detail,
+    );
 }
 
 pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Result<Value, String> {
@@ -499,10 +689,15 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
         && let Some(docs) = docs::markdown(builtin.documentation)
     {
         let label = native_signature(builtin, false).0;
-        return Ok(json!({"contents":markdown(format!("```ebi\n{label}\n```\n\n{docs}")),"range":document.range(span)}));
+        return Ok(
+            json!({"contents":markdown(format!("```ebi\n{label}\n```\n\n{docs}")),"range":document.range(span)}),
+        );
     }
     if let Some((opening, span)) = markup::attribute_position(&syntax, offset)
-        && let Some(attr) = opening.attributes.iter().find(|a| a.utility && a.span == span)
+        && let Some(attr) = opening
+            .attributes
+            .iter()
+            .find(|a| a.utility && a.span == span)
     {
         let value = ebi_lang::utilities::describe(&opening.name, &attr.name)
             .map(|u| u.markdown())
@@ -514,22 +709,35 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
     };
     let len = document.text.len();
     let declaration = symbols(module, len).into_iter().find(|s| {
-        contains(s.selection, offset) && document.text.get(s.selection.start..s.selection.end) == Some(s.name.as_str())
+        contains(s.selection, offset)
+            && document.text.get(s.selection.start..s.selection.end) == Some(s.name.as_str())
     });
     let (label, documentation, range) = if let Some(sym) = declaration {
-        let docs = docs::declaration(&module.ast, &document.text, &sym).and_then(|d| d.markdown(true));
+        let docs =
+            docs::declaration(&module.ast, &document.text, &sym).and_then(|d| d.markdown(true));
         let display_type = (sym.kind == SymbolKind::Function)
             .then(|| declaration_signature(module, &sym.name, sym.span))
             .flatten()
             .map(|sig| Type::Function(sig.clone()))
             .or(sym.ty);
-        let label = display_type.map(|ty| format!("{}: {ty}", sym.name)).unwrap_or(sym.name);
+        let label = display_type
+            .map(|ty| format!("{}: {ty}", sym.name))
+            .unwrap_or(sym.name);
         (Some(label), docs, sym.selection)
     } else if let Some(expr) = expression_at(&module.ast, offset) {
         let (label, docs) = if let Some(b) = native_method(module, len, &expr, offset) {
-            (Some(native_signature(b, true).0), docs::markdown(b.documentation))
+            (
+                Some(native_signature(b, true).0),
+                docs::markdown(b.documentation),
+            )
         } else {
-            let docs = candidate_docs(&docs::callable(workspace, analysis, module, &document.text, &expr));
+            let docs = candidate_docs(&docs::callable(
+                workspace,
+                analysis,
+                module,
+                &document.text,
+                &expr,
+            ));
             let callable = callable_type(module, len, &expr, offset);
             let (native_label, native_docs) = match &expr.kind {
                 ExprKind::Name(name) if find_symbol(module, len, name, offset).is_none() => (
@@ -550,14 +758,23 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
             )
         };
         (label, docs, expr.span)
-    } else if let Some(r) = syntax.type_references.iter().find(|r| contains(r.span, offset))
+    } else if let Some(r) = syntax
+        .type_references
+        .iter()
+        .find(|r| contains(r.span, offset))
         && find_symbol(module, len, &r.name, offset).is_none()
     {
-        (Some(r.name.clone()), prelude::documentation(&r.name).and_then(docs::markdown), r.span)
+        (
+            Some(r.name.clone()),
+            prelude::documentation(&r.name).and_then(docs::markdown),
+            r.span,
+        )
     } else {
         return Ok(Value::Null);
     };
-    let mut contents = label.map(|l| format!("```ebi\n{l}\n```")).unwrap_or_default();
+    let mut contents = label
+        .map(|l| format!("```ebi\n{l}\n```"))
+        .unwrap_or_default();
     if let Some(docs) = documentation {
         if !contents.is_empty() {
             contents.push_str("\n\n");
@@ -611,11 +828,24 @@ struct CallPosition {
     value: Option<Span>,
 }
 
-fn call_position(analysis: &crate::workspace::Analysis, module: &AnalyzedModule, offset: usize) -> Option<CallPosition> {
-    if let Some(Expr { kind: ExprKind::Call { callee, args, .. }, span, .. }) = smallest_expr(&module.ast, offset, |e| {
-        matches!(&e.kind, ExprKind::Call { callee, .. } if callee.span.end > callee.span.start)
-    }) {
-        let index = args.iter().position(|(_, v)| offset <= v.span.end).unwrap_or(args.len());
+fn call_position(
+    analysis: &crate::workspace::Analysis,
+    module: &AnalyzedModule,
+    offset: usize,
+) -> Option<CallPosition> {
+    if let Some(Expr {
+        kind: ExprKind::Call { callee, args, .. },
+        span,
+        ..
+    }) = smallest_expr(
+        &module.ast,
+        offset,
+        |e| matches!(&e.kind, ExprKind::Call { callee, .. } if callee.span.end > callee.span.start),
+    ) {
+        let index = args
+            .iter()
+            .position(|(_, v)| offset <= v.span.end)
+            .unwrap_or(args.len());
         Some(CallPosition {
             callee: *callee,
             index,
@@ -641,17 +871,30 @@ fn call_position(analysis: &crate::workspace::Analysis, module: &AnalyzedModule,
     }
 }
 
-pub(crate) fn signature(workspace: &Workspace, uri: &str, position: &Value) -> Result<Value, String> {
+pub(crate) fn signature(
+    workspace: &Workspace,
+    uri: &str,
+    position: &Value,
+) -> Result<Value, String> {
     let (opened, offset) = workspace.doc_at(uri, position)?;
     let document = &opened.document;
-    let Some((analysis, module)) = workspace.module(uri) else { return Ok(Value::Null); };
-    let Some(call) = call_position(analysis, module, offset) else { return Ok(Value::Null); };
+    let Some((analysis, module)) = workspace.module(uri) else {
+        return Ok(Value::Null);
+    };
+    let Some(call) = call_position(analysis, module, offset) else {
+        return Ok(Value::Null);
+    };
     let len = document.text.len();
     let mut active_signature = 0;
-    let entries = if let Some((builtin, receiver)) = resolve_native(module, len, &call.callee, offset) {
+    let entries = if let Some((builtin, receiver)) =
+        resolve_native(module, len, &call.callee, offset)
+    {
         let documentation = docs::Docs::parse(builtin.documentation);
         let (_, mut parameters) = native_signature(builtin, receiver);
-        let bindings = module.checked.call_types.get(&(call.span.start, call.span.end));
+        let bindings = module
+            .checked
+            .call_types
+            .get(&(call.span.start, call.span.end));
         for (index, (name, label)) in parameters.iter_mut().enumerate() {
             if builtin.parameters[index + usize::from(receiver)].ty != Type::Unknown {
                 continue;
@@ -660,7 +903,12 @@ pub(crate) fn signature(workspace: &Workspace, uri: &str, position: &Value) -> R
                 .arguments
                 .iter()
                 .find(|(key, _)| key.as_ref() == Some(name))
-                .or_else(|| call.arguments.iter().filter(|(k, _)| k.is_none()).nth(index));
+                .or_else(|| {
+                    call.arguments
+                        .iter()
+                        .filter(|(k, _)| k.is_none())
+                        .nth(index)
+                });
             if let Some((_, arg)) = arg
                 && let Some(mut actual) = argument_type(module, len, arg, offset)
             {
@@ -676,7 +924,11 @@ pub(crate) fn signature(workspace: &Workspace, uri: &str, position: &Value) -> R
                 *label = format!("{name}: {actual}");
             }
         }
-        let name = if receiver { builtin.name.rsplit('.').next().unwrap_or(builtin.name) } else { builtin.name };
+        let name = if receiver {
+            builtin.name.rsplit('.').next().unwrap_or(builtin.name)
+        } else {
+            builtin.name
+        };
         let result = module
             .checked
             .result_types
@@ -684,10 +936,20 @@ pub(crate) fn signature(workspace: &Workspace, uri: &str, position: &Value) -> R
             .or_else(|| (builtin.result != Type::Unknown).then_some(&builtin.result));
         let label = format!(
             "{name}({}){}",
-            parameters.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join(", "),
+            parameters
+                .iter()
+                .map(|(_, l)| l.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
             result.map(|ty| format!(" -> {ty}")).unwrap_or_default()
         );
-        vec![signature_information(label, &parameters, call.index, call.named.as_deref(), Some(&documentation))]
+        vec![signature_information(
+            label,
+            &parameters,
+            call.index,
+            call.named.as_deref(),
+            Some(&documentation),
+        )]
     } else {
         let Some((name, callable)) = callable_type(module, len, &call.callee, offset) else {
             return Ok(Value::Null);
@@ -698,7 +960,9 @@ pub(crate) fn signature(workspace: &Workspace, uri: &str, position: &Value) -> R
             .signatures()
             .iter()
             .enumerate()
-            .filter_map(|(i, sig)| Some((i, signature_cost(module, len, &call, sig, offset, false)?)))
+            .filter_map(|(i, sig)| {
+                Some((i, signature_cost(module, len, &call, sig, offset, false)?))
+            })
             .min_by_key(|(_, cost)| *cost)
             .map_or(0, |(i, _)| i);
         callable
@@ -708,7 +972,12 @@ pub(crate) fn signature(workspace: &Workspace, uri: &str, position: &Value) -> R
                 let parameters: Vec<_> = sig
                     .parameters
                     .iter()
-                    .map(|p| (p.name.clone(), format!("{}{}: {}", binding_prefix(p.kind), p.name, p.ty)))
+                    .map(|p| {
+                        (
+                            p.name.clone(),
+                            format!("{}{}: {}", binding_prefix(p.kind), p.name, p.ty),
+                        )
+                    })
                     .collect();
                 let docs = documented.iter().find(|(d, _)| d == sig).map(|(_, d)| d);
                 signature_information(
@@ -743,12 +1012,22 @@ fn signature_information(
         .iter()
         .map(|(n, l)| with_docs(json!({"label":l}), docs.and_then(|d| d.parameter(n))))
         .collect();
-    with_docs(json!({"label":label,"parameters":params,"activeParameter":active}), docs.and_then(|d| d.markdown(false)))
+    with_docs(
+        json!({"label":label,"parameters":params,"activeParameter":active}),
+        docs.and_then(|d| d.markdown(false)),
+    )
 }
 
-pub(crate) fn inlay_hints(workspace: &mut Workspace, uri: &str, range: &Value) -> Result<Value, String> {
+pub(crate) fn inlay_hints(
+    workspace: &mut Workspace,
+    uri: &str,
+    range: &Value,
+) -> Result<Value, String> {
     let document = &workspace.open_doc(uri)?.document;
-    let (start, end) = (document.offset(&range["start"])?, document.offset(&range["end"])?);
+    let (start, end) = (
+        document.offset(&range["start"])?,
+        document.offset(&range["end"])?,
+    );
     if end < start {
         return Err("inlay hint range ends before it starts".into());
     }
@@ -768,7 +1047,8 @@ pub(crate) fn inlay_hints(workspace: &mut Workspace, uri: &str, range: &Value) -
             "tooltip":markdown(crate::type_display::tooltip(module,ty))
         });
         if let Some(annotation) = crate::type_display::annotation(module, ty) {
-            hint["textEdits"] = json!([{"range":{"start":pos,"end":pos},"newText":format!(": {annotation}")}]);
+            hint["textEdits"] =
+                json!([{"range":{"start":pos,"end":pos},"newText":format!(": {annotation}")}]);
         }
         hints.insert((span.end, 0), hint);
     }
@@ -780,7 +1060,15 @@ pub(crate) fn inlay_hints(workspace: &mut Workspace, uri: &str, range: &Value) -
         && let Some(layout) = workspace.animation_layout(uri)
     {
         let size = layout.duration.map(|d| d.to_string()).unwrap_or_else(|| {
-            if layout.constraint.is_some_and(|c| c.contains("match_parent")) { "match_parent" } else { "unresolved" }.into()
+            if layout
+                .constraint
+                .is_some_and(|c| c.contains("match_parent"))
+            {
+                "match_parent"
+            } else {
+                "unresolved"
+            }
+            .into()
         });
         hints.insert(
             (program_end, 1),
@@ -791,7 +1079,17 @@ pub(crate) fn inlay_hints(workspace: &mut Workspace, uri: &str, range: &Value) -
 }
 
 pub(crate) const TOKEN_TYPES: &[&str] = &[
-    "namespace", "type", "function", "variable", "parameter", "property", "string", "number", "keyword", "comment", "operator",
+    "namespace",
+    "type",
+    "function",
+    "variable",
+    "parameter",
+    "property",
+    "string",
+    "number",
+    "keyword",
+    "comment",
+    "operator",
 ];
 
 pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value, String> {
@@ -828,13 +1126,26 @@ pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value,
     }
     let (mut data, mut covered, mut line, mut character) = (Vec::new(), 0, 0u64, 0u64);
     for ((start, end), (kind, modifiers)) in tokens {
-        if start < covered || end <= start || !document.text.is_char_boundary(start) || !document.text.is_char_boundary(end) {
+        if start < covered
+            || end <= start
+            || !document.text.is_char_boundary(start)
+            || !document.text.is_char_boundary(end)
+        {
             continue;
         }
         for (offset, text) in document.span_lines(start, end) {
             let pos = document.position(offset);
-            let (nl, nc) = (pos["line"].as_u64().unwrap(), pos["character"].as_u64().unwrap());
-            data.extend([nl - line, if nl == line { nc - character } else { nc }, text.encode_utf16().count() as u64, kind as u64, u64::from(modifiers)]);
+            let (nl, nc) = (
+                pos["line"].as_u64().unwrap(),
+                pos["character"].as_u64().unwrap(),
+            );
+            data.extend([
+                nl - line,
+                if nl == line { nc - character } else { nc },
+                text.encode_utf16().count() as u64,
+                kind as u64,
+                u64::from(modifiers),
+            ]);
             (line, character) = (nl, nc);
         }
         covered = end;

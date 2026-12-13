@@ -19,6 +19,7 @@ use web_sys::Storage as Connection;
 pub mod cli;
 mod editor_layout;
 pub mod remote;
+pub mod settings;
 pub mod shortcuts;
 mod ui;
 pub use editor_layout::{EditorLayout, update_editor_layout};
@@ -28,7 +29,6 @@ const KEY_DEFAULT_TEXT_FONT_FAMILY: &str = "text_font_family";
 const KEY_COMPUTE_SERVER_URLS: &str = "compute_server_urls";
 const KEY_PROJECT_SERVER_URLS: &str = "project_server_urls";
 const KEY_PREVIEW_IMAGE_FOLDER: &str = "preview_image_folder";
-const KEY_ACCELERATION_DEVICE: &str = "acceleration_device";
 
 const MIN_CAPTION_FONT_SIZE: f32 = 8.0;
 const MAX_CAPTION_FONT_SIZE: f32 = 240.0;
@@ -227,8 +227,6 @@ define_preferences! {
             }
             => "gpu_host_memory_gib", |v| v.to_string(),
             set_gpu_host_memory_gib(size_gib: Fraction) => Some(clamp_fraction(size_gib, physical_system_memory_gib()));
-        acceleration_device: String,
-            |conn| read_str(conn, KEY_ACCELERATION_DEVICE, "", |_| true);
         blender_binary: Option<PathBuf>,
             |conn| {
                 let default = if cfg!(target_os = "macos") { "/Applications/Blender.app/Contents/MacOS/Blender" } else { "" };
@@ -278,7 +276,10 @@ pub fn open() -> SharedPreferences {
     let conn = match Connection::open(&path) {
         Ok(conn) => conn,
         Err(error) => {
-            tracing::warn!("Could not open preferences DB at {}: {error}", path.display());
+            tracing::warn!(
+                "Could not open preferences DB at {}: {error}",
+                path.display()
+            );
             return Rc::new(RefCell::new(PreferencesStore::new_with_conn(None)));
         }
     };
@@ -297,7 +298,11 @@ pub fn open() -> SharedPreferences {
     if let Err(error) = conn.execute(
         "INSERT OR IGNORE INTO key_values (key, value)
          SELECT ?1, value FROM key_values WHERE key = ?2 AND value != ?3",
-        params![KEY_DEFAULT_TEXT_FONT_FAMILY, "default_text_font_family", "google_fonts\tGeomini"],
+        params![
+            KEY_DEFAULT_TEXT_FONT_FAMILY,
+            "default_text_font_family",
+            "google_fonts\tGeomini"
+        ],
     ) {
         tracing::warn!("Could not migrate the default text font preference: {error}");
     }
@@ -311,7 +316,10 @@ pub fn open_with_defaults() -> SharedPreferences {
         .parent()
         .expect("settings database should have a parent directory");
     if let Err(error) = fs::create_dir_all(directory) {
-        tracing::warn!("Could not create preferences dir {}: {error}", directory.display());
+        tracing::warn!(
+            "Could not create preferences dir {}: {error}",
+            directory.display()
+        );
     }
     open()
 }
@@ -427,24 +435,13 @@ pub fn set_nori_appearance(
     Ok(())
 }
 
-pub fn set_acceleration_device(store: &SharedPreferences, device: &str) -> Result<(), String> {
-    let mut state = store.borrow_mut();
-    if state.snapshot.acceleration_device == device {
-        return Ok(());
-    }
-    let conn = state
-        .conn
-        .as_ref()
-        .ok_or("Preferences database is unavailable")?;
-    write_string(conn, KEY_ACCELERATION_DEVICE, device).map_err(|error| error.to_string())?;
-    state.snapshot.acceleration_device = device.to_owned();
-    notify_listeners(state);
-    Ok(())
-}
-
 fn unique_server_urls<'a>(urls: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut normalized = Vec::new();
-    for url in urls.into_iter().map(str::trim).filter(|url| !url.is_empty()) {
+    for url in urls
+        .into_iter()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    {
         if !normalized.iter().any(|saved| saved == url) {
             normalized.push(url.to_owned());
         }
@@ -620,8 +617,12 @@ fn decode_font_family(value: &str) -> Option<FontFamily> {
         return None;
     }
     match source {
-        "local" => Some(FontFamily::Local { name: name.to_string() }),
-        "google_fonts" => Some(FontFamily::GoogleFonts { name: name.to_string() }),
+        "local" => Some(FontFamily::Local {
+            name: name.to_string(),
+        }),
+        "google_fonts" => Some(FontFamily::GoogleFonts {
+            name: name.to_string(),
+        }),
         _ => None,
     }
 }
@@ -633,23 +634,38 @@ fn read_parsed<T>(
     encode: impl FnOnce(&T) -> String,
     parse: impl Fn(&str) -> Option<T>,
 ) -> T {
-    conn.map_or(default, |conn| {
-        let default_str = encode(&default);
-        let raw = read_string_or_default(conn, key, &default_str, |value| parse(value).is_some());
-        parse(&raw).unwrap_or(default)
-    })
+    let Some(conn) = conn else {
+        return default;
+    };
+    let default_str = encode(&default);
+    let raw = read_string_or_default(conn, key, &default_str, |value| parse(value).is_some());
+    parse(&raw).unwrap_or(default)
 }
 
-fn read_str(conn: Option<&Connection>, key: &str, default: &str, valid: impl Fn(&str) -> bool) -> String {
-    conn.map_or_else(|| default.to_owned(), |c| read_string_or_default(c, key, default, valid))
+fn read_str(
+    conn: Option<&Connection>,
+    key: &str,
+    default: &str,
+    valid: impl Fn(&str) -> bool,
+) -> String {
+    conn.map_or_else(
+        || default.to_owned(),
+        |c| read_string_or_default(c, key, default, valid),
+    )
 }
 
 fn read_bool(conn: Option<&Connection>, key: &str, default: bool) -> bool {
-    read_parsed(conn, key, default, |&v| bool_str(v).to_owned(), |s| match s {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    })
+    read_parsed(
+        conn,
+        key,
+        default,
+        |&v| bool_str(v).to_owned(),
+        |s| match s {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+    )
 }
 
 fn read_f32(conn: Option<&Connection>, key: &str, default: f32, min: f32, max: f32) -> f32 {
@@ -665,14 +681,24 @@ fn read_u32(conn: Option<&Connection>, key: &str, default: u32, min: u32, max: u
 }
 
 fn read_color(conn: Option<&Connection>, key: &str, default: Color<u8>) -> Color<u8> {
-    read_parsed(conn, key, default, |c| c.to_rgba_u32().to_string(), |s| {
-        parse_u32(s).map(Color::from)
-    })
+    read_parsed(
+        conn,
+        key,
+        default,
+        |c| c.to_rgba_u32().to_string(),
+        |s| parse_u32(s).map(Color::from),
+    )
 }
 
 fn clamp_fraction(value: Fraction, maximum: Fraction) -> Fraction {
     let zero = Fraction::from(0_u8);
-    if value < zero { zero } else if value > maximum { maximum } else { value }
+    if value < zero {
+        zero
+    } else if value > maximum {
+        maximum
+    } else {
+        value
+    }
 }
 
 pub fn physical_system_memory_gib() -> Fraction {

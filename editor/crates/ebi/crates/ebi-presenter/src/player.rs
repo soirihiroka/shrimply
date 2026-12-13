@@ -23,37 +23,72 @@ pub struct Player {
 
 impl Player {
     pub fn open(path: &Path) -> Result<(&str, Self), String> {
-        let name = path.file_name().and_then(|n| n.to_str()).ok_or("Ebi filename must be UTF-8")?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Ebi filename must be UTF-8")?;
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let sources = FileSources::new(path.parent().ok_or("Ebi source directory is missing")?)?;
         let mut engine = Engine::default();
         engine.preparation = Preparation::Demand;
-        let deck = engine.prepare(name, &sources, &BTreeMap::new()).and_then(|p| p.presentation()).map_err(|e| e.to_string())?;
+        let deck = engine
+            .prepare(name, &sources, &BTreeMap::new())
+            .and_then(|p| p.presentation())
+            .map_err(|e| e.to_string())?;
         let mut renderer = Renderer::default();
         let scene = renderer.prepare(deck.animation)?;
         renderer.validate_geometry(&scene)?;
         let options = Options::for_animation(scene.animation());
-        Ok((name, Self { renderer, scene, options, stops: deck.stops, reached: None, playback: None, position: 0.into(), displayed: None }))
+        Ok((
+            name,
+            Self {
+                renderer,
+                scene,
+                options,
+                stops: deck.stops,
+                reached: None,
+                playback: None,
+                position: 0.into(),
+                displayed: None,
+            },
+        ))
     }
 
-    pub fn playing(&self) -> bool { self.playback.is_some() }
-    pub fn needs_frames(&self) -> bool { self.playing() || self.renderer.video_pending() || self.renderer.video_changed() }
+    pub fn playing(&self) -> bool {
+        self.playback.is_some()
+    }
+    pub fn needs_frames(&self) -> bool {
+        self.playing() || self.renderer.video_pending() || self.renderer.video_changed()
+    }
 
     #[cfg(target_os = "macos")]
     pub fn frame_period(&self) -> Result<std::time::Duration, String> {
-        Ok(Time { seconds: self.scene.animation().frame_time(1)? }.as_nonnegative_duration_ceil())
+        Ok(Time {
+            seconds: self.scene.animation().frame_time(1)?,
+        }
+        .as_nonnegative_duration_ceil())
     }
 
     pub fn next(&mut self, now: Instant) {
         let next_stop = self.reached.map_or(0, |i| i + 1);
-        if self.playing() || next_stop >= self.stops.len() { return; }
+        if self.playing() || next_stop >= self.stops.len() {
+            return;
+        }
         let from = self.reached.map_or(self.position, |i| self.stops[i].resume);
-        self.playback = Some(Playback { started: now, from, next_stop });
+        self.playback = Some(Playback {
+            started: now,
+            from,
+            next_stop,
+        });
     }
 
     pub fn previous(&mut self) {
         if let Some(index) = self.reached {
-            let previous = if self.playback.take().is_some() { index } else { index.saturating_sub(1) };
+            let previous = if self.playback.take().is_some() {
+                index
+            } else {
+                index.saturating_sub(1)
+            };
             self.reached = Some(previous);
             self.position = self.stops[previous].at;
         }
@@ -69,20 +104,35 @@ impl Player {
                 self.playback = None;
             } else {
                 let animation = self.scene.animation();
-                let frame = nonnegative_frame_index(elapsed, animation.rate).ok_or("Ebi playback frame is out of range")?;
+                let frame = nonnegative_frame_index(elapsed, animation.rate)
+                    .ok_or("Ebi playback frame is out of range")?;
                 self.position = math::temporal::end(playback.from, animation.frame_time(frame)?)?;
             }
         }
         if !self.renderer.video_pending()
             && !self.renderer.video_changed()
-            && self.displayed.as_ref().is_some_and(|(t, _)| *t == self.position)
+            && self
+                .displayed
+                .as_ref()
+                .is_some_and(|(t, _)| *t == self.position)
         {
             return Ok(None);
         }
-        let mode = if self.playing() { VideoMode::Playback } else { VideoMode::Scrub };
-        let recording = self.renderer.record_gpu_video(&self.scene, self.position, &self.options, mode)?;
-        let unchanged = self.displayed.as_ref().is_some_and(|(_, prev)| Arc::ptr_eq(prev, &recording));
-        let frame = (!unchanged).then(|| recording.rasterize_opaque().map(Arc::new)).transpose()?;
+        let mode = if self.playing() {
+            VideoMode::Playback
+        } else {
+            VideoMode::Scrub
+        };
+        let recording =
+            self.renderer
+                .record_gpu_video(&self.scene, self.position, &self.options, mode)?;
+        let unchanged = self
+            .displayed
+            .as_ref()
+            .is_some_and(|(_, prev)| Arc::ptr_eq(prev, &recording));
+        let frame = (!unchanged)
+            .then(|| recording.rasterize_opaque().map(Arc::new))
+            .transpose()?;
         self.displayed = Some((self.position, recording));
         Ok(frame)
     }

@@ -458,12 +458,14 @@ fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTit
                 ("action", shrimply_i18n::text(action).into_owned()),
             ],
         ),
-        project::CommitStatus::SavePending => {
-            shrimply_i18n::text_args("%{project} — Unsaved", &[("project", project_name.to_owned())])
-        }
-        project::CommitStatus::Saving => {
-            shrimply_i18n::text_args("%{project} — Saving", &[("project", project_name.to_owned())])
-        }
+        project::CommitStatus::SavePending => shrimply_i18n::text_args(
+            "%{project} — Unsaved",
+            &[("project", project_name.to_owned())],
+        ),
+        project::CommitStatus::Saving => shrimply_i18n::text_args(
+            "%{project} — Saving",
+            &[("project", project_name.to_owned())],
+        ),
         project::CommitStatus::SaveFailed(_) => shrimply_i18n::text_args(
             "%{project} — Unsaved — Save failed",
             &[("project", project_name.to_owned())],

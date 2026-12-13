@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use shrimply_asset::{Asset, AssetSnapshot};
 use uuid::Uuid;
 
-use crate::ProjectLink;
+use crate::{ProjectLink, remove_if_exists, text, write_atomic};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Resolution {
@@ -105,12 +105,9 @@ impl Store {
         };
         let mut ids = Vec::new();
         for entry in entries {
-            let entry = entry.map_err(text)?;
-            let path = entry.path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-                && let Some(id) = path.file_stem().and_then(|stem| stem.to_str())
+            let path = entry.map_err(text)?.path();
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Some(id) = path.file_stem().and_then(|s| s.to_str())
                 && let Ok(id) = Uuid::parse_str(id)
             {
                 ids.push(id);
@@ -120,7 +117,7 @@ impl Store {
     }
 
     pub fn read(&self, id: Uuid) -> Result<Option<Binding>, String> {
-        read(&self.path(id))
+        read_binding(&self.path(id))
     }
 
     pub fn lock(&self, id: Uuid) -> Result<LockedBinding, String> {
@@ -150,9 +147,7 @@ impl Store {
         let parent = path.parent().ok_or("Choose a folder for this file")?;
         let path = parent.canonicalize().map_err(text)?.join(filename);
         let (root, _locations, slot) = self.lock_with_locations(id)?;
-        // File pickers can return an existing destination. Keep it until it has
-        // been compared with the server version or explicitly chosen in a conflict.
-        if slot.read()?.is_some_and(|binding| binding.path == path) {
+        if slot.read()?.is_some_and(|b| b.path == path) {
             return Ok(());
         }
         if self.location_in_use(id, &path, &root)? {
@@ -168,19 +163,16 @@ impl Store {
                 continue;
             }
             for entry in fs::read_dir(server.path()).map_err(text)? {
-                let directory = entry.map_err(text)?.path();
-                if directory
-                    .extension()
-                    .is_none_or(|extension| extension != "asset-sync")
-                {
+                let dir = entry.map_err(text)?.path();
+                if dir.extension().is_none_or(|ext| ext != "asset-sync") {
                     continue;
                 }
-                let store = Self(directory);
+                let store = Self(dir);
                 for other in store.ids()? {
                     if (store.0 != self.0 || other != id)
                         && store
                             .read(other)
-                            .is_ok_and(|entry| entry.is_some_and(|entry| entry.path == path))
+                            .is_ok_and(|b| b.is_some_and(|b| b.path == path))
                     {
                         return Ok(true);
                     }
@@ -191,12 +183,7 @@ impl Store {
     }
 
     pub fn stop(&self, id: Uuid) -> Result<(), String> {
-        let slot = self.lock(id)?;
-        match fs::remove_file(slot.path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.to_string()),
-        }
+        remove_if_exists(&self.lock(id)?.path).map_err(text)
     }
 
     pub fn resolve(
@@ -229,20 +216,18 @@ fn try_lock(path: &Path) -> Result<File, String> {
 
 impl LockedBinding {
     pub fn read(&self) -> Result<Option<Binding>, String> {
-        read(&self.path)
+        read_binding(&self.path)
     }
 
     pub fn write(&self, binding: &Binding) -> Result<(), String> {
-        let parent = self.path.parent().expect("sync state has a parent");
-        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(text)?;
-        serde_json::to_writer(file.as_file_mut(), binding).map_err(text)?;
-        file.as_file().sync_all().map_err(text)?;
-        file.persist(&self.path).map_err(text)?;
-        Ok(())
+        write_atomic(&self.path, true, |file| {
+            serde_json::to_writer(file, binding).map_err(io::Error::other)
+        })
+        .map_err(text)
     }
 }
 
-fn read(path: &Path) -> Result<Option<Binding>, String> {
+fn read_binding(path: &Path) -> Result<Option<Binding>, String> {
     match File::open(path) {
         Ok(file) => serde_json::from_reader(file).map(Some).map_err(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -260,11 +245,8 @@ pub fn local_snapshot(path: &Path) -> Result<Option<AssetSnapshot>, String> {
 }
 
 pub fn same_extension(left: &Path, right: &Path) -> bool {
-    let extension = |path: &Path| {
-        path.extension()
-            .map(|extension| extension.to_ascii_lowercase())
-    };
-    extension(left) == extension(right)
+    let ext = |p: &Path| p.extension().map(|e| e.to_ascii_lowercase());
+    ext(left) == ext(right)
 }
 
 pub fn write_local_copy(
@@ -274,32 +256,25 @@ pub fn write_local_copy(
     expected: Option<&AssetSnapshot>,
 ) -> Result<(), String> {
     let parent = path.parent().ok_or("The local sync file needs a folder")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(text)?;
-    let (_, copied) = asset.snapshot()?.copy_verified(temporary.as_file_mut())?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(text)?;
+    let (_, copied) = asset.snapshot()?.copy_verified(temp.as_file_mut())?;
     if digest != copied {
         return Err("Downloaded media did not match the server version".into());
     }
-    temporary.flush().map_err(text)?;
+    temp.flush().map_err(text)?;
     if expected.is_some() {
-        let metadata = fs::symlink_metadata(path).map_err(text)?;
-        if !metadata.is_file() {
+        let meta = fs::symlink_metadata(path).map_err(text)?;
+        if !meta.is_file() {
             return Err("The local sync location is no longer a regular file".into());
         }
-        temporary
-            .as_file()
-            .set_permissions(metadata.permissions())
-            .map_err(text)?;
+        temp.as_file().set_permissions(meta.permissions()).map_err(text)?;
     }
-    temporary.as_file().sync_all().map_err(text)?;
+    temp.as_file().sync_all().map_err(text)?;
     if let Some(snapshot) = expected {
         snapshot.verify_current()?;
-        temporary.persist(path).map_err(text)?;
+        temp.persist(path).map_err(text)?;
     } else {
-        temporary.persist_noclobber(path).map_err(text)?;
+        temp.persist_noclobber(path).map_err(text)?;
     }
     Ok(())
-}
-
-fn text(error: impl std::fmt::Display) -> String {
-    error.to_string()
 }

@@ -157,11 +157,7 @@ impl PreparedProvider {
         extensions: &mut HashMap<PreviewExtensionKey, Box<dyn Any>>,
         expression_cache: &RefCell<TransformExpressionCache>,
         invalidate_sam2: bool,
-        run: impl FnOnce(
-            &mut dyn PreviewProvider,
-            &BuildContext<'_>,
-            &mut Edits<'_>,
-        ) -> PreviewResponse,
+        run: impl FnOnce(&mut dyn PreviewProvider, &BuildContext<'_>, &mut Edits<'_>) -> PreviewResponse,
     ) -> PreviewResponse {
         let context = self.context.context(expression_cache, None);
         let mut edits = Edits {

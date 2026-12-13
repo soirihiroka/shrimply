@@ -130,7 +130,12 @@ impl Index {
                         .and_modify(|old| *old = (*old).max(key(entry, index)))
                         .or_insert(key(entry, index));
                 } else {
-                    push_span(&mut groups[group].1, entry.start, Some(end), key(entry, index));
+                    push_span(
+                        &mut groups[group].1,
+                        entry.start,
+                        Some(end),
+                        key(entry, index),
+                    );
                 }
             } else {
                 add(&mut base, entry, rate, index)?;

@@ -87,7 +87,13 @@ fn retained_bytes<'a>(
         &mut shared,
     )?;
     for value in extra_values {
-        value_budget::charge_with_budget(&value, &mut bytes, &mut items, MAX_CACHE_DEPTH, &mut shared)?;
+        value_budget::charge_with_budget(
+            &value,
+            &mut bytes,
+            &mut items,
+            MAX_CACHE_DEPTH,
+            &mut shared,
+        )?;
     }
     bytes = bytes
         .checked_sub(metadata)
@@ -241,7 +247,12 @@ impl GlyphBuilder<'_> {
         let position = placement.origin;
         let advance = placement.advance.unwrap_or(shaped.advance);
         let key: Arc<str> = format!("{tag}:{}", digest_json(&(word, style))?).into();
-        let fill = || style.fill.clone().unwrap_or_else(|| self.default_fill.clone());
+        let fill = || {
+            style
+                .fill
+                .clone()
+                .unwrap_or_else(|| self.default_fill.clone())
+        };
         let opacity = style.opacity.unwrap_or(1.into());
         let identity = format!("{}/@live/{line}:{column}:{key}", self.id);
         let simple = style.background.is_none()
@@ -276,8 +287,16 @@ impl GlyphBuilder<'_> {
                 1.into(),
             ));
             for (enabled, suffix, y) in [
-                (style.underline.unwrap_or(false), "underline", self.font_size * 0.12),
-                (style.strike.unwrap_or(false), "strike", -self.font_size * 0.3),
+                (
+                    style.underline.unwrap_or(false),
+                    "underline",
+                    self.font_size * 0.12,
+                ),
+                (
+                    style.strike.unwrap_or(false),
+                    "strike",
+                    -self.font_size * 0.3,
+                ),
             ] {
                 if enabled {
                     let geometry = Arc::new(Geometry::Line {
@@ -452,7 +471,11 @@ fn prepare_with_cursors(
                         let highlight = &document.highlights[index];
                         toggle(
                             &mut active_highlights,
-                            (highlight.end - highlight.start, std::cmp::Reverse(index), index),
+                            (
+                                highlight.end - highlight.start,
+                                std::cmp::Reverse(index),
+                                index,
+                            ),
                             enter,
                         );
                     }
@@ -544,7 +567,14 @@ fn prepare_with_cursors(
             content_end < end && !active_selection.is_empty(),
         )?;
     }
-    let flow = prepare_flow(&commands, document, folded, recipe.white_space, &gutter, &glyph)?;
+    let flow = prepare_flow(
+        &commands,
+        document,
+        folded,
+        recipe.white_space,
+        &gutter,
+        &glyph,
+    )?;
     let flow = resolver::flow(&flow_key, Some(flow))?.expect("stored source flow");
     draw_flow(&flow, recipe, &gutter, cursors, &glyph)
 }

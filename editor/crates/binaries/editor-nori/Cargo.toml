@@ -21,13 +21,14 @@ web-time = "1"
 shrimply-preview-interaction-nori.workspace = true
 nori-winit.workspace = true
 winit.workspace = true
-shrimply-inspector-ffi.workspace = true
+ebi-editor = { workspace = true, features = ["surface"] }
 shrimply-inspector-core.workspace = true
 shrimply-cross-ui-core.workspace = true
 shrimply-framegraph-nori.workspace = true
 shrimply-editor-state.workspace = true
 panko.workspace = true
-shrimply-settings-ffi.workspace = true
+shrimply-preferences-core.workspace = true
+shrimply-project-service.workspace = true
 shrimply-preview-render-core.workspace = true
 panko-core.workspace = true
 panko-interpolation.workspace = true
@@ -70,12 +71,10 @@ gio.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ika = { workspace = true, features=["video"] }
-shrimply-project-service.workspace = true
 shrimply-project-evaluation.workspace = true
 shrimply-editing-api.workspace = true
 shrimply-timeline-edit.workspace = true
 shrimply-player-core.workspace = true
-shrimply-preferences-core.workspace = true
 shrimply-property-transfer.workspace = true
 shrimply-asset.workspace = true
 shrimply-background.workspace = true
@@ -84,7 +83,6 @@ shrimply-visual-core.workspace = true
 shrimply-visual-modifiers.workspace = true
 panko-media.workspace = true
 shrimply-media-import.workspace = true
-shrimply-code-editor-ffi = {workspace=true,features=["nori-field"]}
 js-sys="0.3"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 uuid = { workspace = true, features = ["js"] }
@@ -99,7 +97,8 @@ chrono = "0.4"
 pollster = "1"
 ffmpeg-next.workspace = true
 nori-sys.workspace = true
-shrimply-code-editor-ffi = { workspace = true, features = ["nori"] }
+shrimply-components-core = { workspace = true, features = ["copilot"] }
+shrimply-project-evaluation.workspace = true
 shrimply-export-core.workspace = true
 shrimply-audio-engine.workspace = true
 shrimply-preview-provider-nori.workspace = true

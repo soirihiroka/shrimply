@@ -207,17 +207,17 @@ pub mod geometry;
 mod import_placement;
 pub mod items;
 pub mod metrics;
-mod paint;
+mod rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod performance;
-pub use paint::ruler;
+pub use drawing::ruler;
 pub mod timeline_operation;
 pub mod track_controls;
 pub mod view;
 use draw_state::*;
 #[cfg(not(target_arch = "wasm32"))]
-use drawing::row_screen_y;
-use drawing::row_y;
+use math::row_screen_y;
+use math::row_y;
 use geometry::*;
 use items::{
     DragIndicator, DragPreviewStatus, DraggedGroup, ItemKey, ResizeDrag, TrackKind,

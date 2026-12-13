@@ -6,7 +6,6 @@ build = "build.rs"
 
 [dependencies]
 ika = { workspace = true, features = ["media"] }
-serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }
 panko = { workspace = true }
 shrimply-render-core = { workspace = true }
@@ -14,5 +13,4 @@ shrimply-scene-3d = { workspace = true }
 shrimply-transform-3d = { workspace = true }
 
 [build-dependencies]
-serde_json.workspace = true
 shrimply-slang-build = { workspace = true }

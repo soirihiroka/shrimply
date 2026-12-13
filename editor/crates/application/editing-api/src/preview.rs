@@ -4,12 +4,30 @@ use sha2::{Digest, Sha256};
 use shrimply_project_document::project::Project;
 use std::collections::BTreeMap;
 
+struct Sha256Writer(Sha256);
+
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub fn revision(project: &Project) -> Result<String, String> {
-    let mut project = project.clone();
-    project.clear_view_state();
-    let value = serde_json::to_value(project).map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
-    Ok(Sha256::digest(bytes)
+    let mut value = serde_json::to_value(project).map_err(|error| error.to_string())?;
+    if let Some(map) = value.as_object_mut() {
+        map.insert("cursor_position".into(), Value::Null);
+        map.insert("timeline_zoom".into(), Value::Null);
+        map.insert("expanded_sequence_paths".into(), Value::Array(Vec::new()));
+    }
+    let mut writer = Sha256Writer(Sha256::new());
+    serde_json::to_writer(&mut writer, &value).map_err(|error| error.to_string())?;
+    Ok(writer
+        .0
+        .finalize()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
