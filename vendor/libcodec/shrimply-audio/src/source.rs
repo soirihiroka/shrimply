@@ -15,7 +15,8 @@ pub trait ReadSeek: Read + Seek + Send {}
 impl<T: Read + Seek + Send> ReadSeek for T {}
 
 enum Backing {
-    Memory(Arc<[u8]>),
+    Shared(Arc<[u8]>),
+    Owned(Vec<u8>),
     #[cfg(unix)]
     File {
         file: File,
@@ -37,7 +38,7 @@ pub struct MediaSource {
 impl MediaSource {
     pub fn from_bytes(bytes: impl Into<Arc<[u8]>>) -> Self {
         Self {
-            backing: Backing::Memory(bytes.into()),
+            backing: Backing::Shared(bytes.into()),
             scratch: Vec::new(),
         }
     }
@@ -48,7 +49,10 @@ impl MediaSource {
         if len <= IN_MEMORY_THRESHOLD {
             let mut bytes = Vec::with_capacity(len as usize);
             file.read_to_end(&mut bytes)?;
-            return Ok(Self::from_bytes(bytes));
+            return Ok(Self {
+                backing: Backing::Owned(bytes),
+                scratch: Vec::new(),
+            });
         }
         #[cfg(unix)]
         {
@@ -76,7 +80,10 @@ impl MediaSource {
         if len <= IN_MEMORY_THRESHOLD {
             let mut bytes = Vec::with_capacity(len as usize);
             reader.read_to_end(&mut bytes)?;
-            return Ok(Self::from_bytes(bytes));
+            return Ok(Self {
+                backing: Backing::Owned(bytes),
+                scratch: Vec::new(),
+            });
         }
         Ok(Self {
             backing: Backing::Reader {
@@ -91,7 +98,8 @@ impl MediaSource {
     #[inline]
     pub fn len(&self) -> u64 {
         match &self.backing {
-            Backing::Memory(bytes) => bytes.len() as u64,
+            Backing::Shared(bytes) => bytes.len() as u64,
+            Backing::Owned(bytes) => bytes.len() as u64,
             #[cfg(unix)]
             Backing::File { len, .. } => *len,
             Backing::Reader { len, .. } => *len,
@@ -107,7 +115,8 @@ impl MediaSource {
     #[inline]
     pub fn as_slice(&self) -> Option<&[u8]> {
         match &self.backing {
-            Backing::Memory(bytes) => Some(bytes),
+            Backing::Shared(bytes) => Some(bytes),
+            Backing::Owned(bytes) => Some(bytes),
             _ => None,
         }
     }
@@ -124,7 +133,12 @@ impl MediaSource {
             ));
         }
         match &mut self.backing {
-            Backing::Memory(bytes) => {
+            Backing::Shared(bytes) => {
+                let start = offset as usize;
+                buf.copy_from_slice(&bytes[start..start + buf.len()]);
+                Ok(())
+            }
+            Backing::Owned(bytes) => {
                 let start = offset as usize;
                 buf.copy_from_slice(&bytes[start..start + buf.len()]);
                 Ok(())
@@ -171,7 +185,11 @@ impl MediaSource {
             ));
         }
         match &mut self.backing {
-            Backing::Memory(bytes) => {
+            Backing::Shared(bytes) => {
+                let start = offset as usize;
+                Ok(&bytes[start..start + len])
+            }
+            Backing::Owned(bytes) => {
                 let start = offset as usize;
                 Ok(&bytes[start..start + len])
             }

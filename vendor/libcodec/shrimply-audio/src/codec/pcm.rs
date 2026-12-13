@@ -4,7 +4,7 @@
 
 use crate::codec::PacketDecoder;
 use crate::container::{PcmFormat, Result};
-use crate::math::{pcm_i16le_to_f32, sanitize_sample};
+use crate::math::{pcm_f32le_to_f32, pcm_i16le_to_f32, sanitize_sample};
 
 const INV_I8: f32 = 1.0 / 128.0;
 const INV_I16: f32 = 1.0 / 32768.0;
@@ -62,9 +62,7 @@ impl PcmDecoder {
                     return frames;
                 }
                 PcmFormat::F32Le => {
-                    for (chunk, slot) in data.as_chunks::<4>().0.iter().zip(dst.iter_mut()) {
-                        *slot = sanitize_sample(f32::from_le_bytes(*chunk));
-                    }
+                    pcm_f32le_to_f32(data, dst);
                     return frames;
                 }
                 PcmFormat::F32Be => {

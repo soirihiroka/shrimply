@@ -365,8 +365,11 @@ impl CeltDecoder {
                         self.imdct_in[k] = self.block[ch].coeffs[k * self.blocks + blk];
                     }
                 }
-                self.imdct[tx_idx]
-                    .process(&self.imdct_in[..self.blocksize], &mut self.imdct_out[..n]);
+                self.imdct[tx_idx].process_celt(
+                    &self.imdct_in[..self.blocksize],
+                    &mut self.imdct_out[..n],
+                    CELT_OVERLAP / 2,
+                );
 
                 // Overlap-add into `block.buf[1024 + blk * blocksize ..]`.
                 let dst_base = 1024 + blk * self.blocksize;
@@ -1146,16 +1149,14 @@ impl CeltDecoder {
             blocks = (blocks + 1) >> 1;
         }
 
-        // Prepare effective lowband copy if needed so we can mutably borrow `lowband_scratch` below.
-        let mut lb_copy = [0.0f32; CELT_MAX_BAND_SIZE];
-        let has_lb = if use_scratch_lb {
-            lb_copy[..lb_slice_len].copy_from_slice(&lowband_scratch[..lb_slice_len]);
-            true
-        } else if let Some(lb) = lowband_in {
-            lb_copy[..lb.len()].copy_from_slice(lb);
-            true
+        // Effective lowband slice without stack copies:
+        // - If `use_scratch_lb` (only possible when `!stereo && level == 0`), children run at
+        //   `next_level >= 1` and never write to `lowband_scratch`, so borrowing it immutably is free.
+        // - Otherwise `lowband_in` is already independent of `lowband_scratch`.
+        let (eff_lb, child_scratch): (Option<&[f32]>, &mut [f32]) = if use_scratch_lb {
+            (Some(&lowband_scratch[..lb_slice_len]), &mut [])
         } else {
-            false
+            (lowband_in, lowband_scratch)
         };
 
         if split {
@@ -1232,12 +1233,12 @@ impl CeltDecoder {
                     None,
                     mbits,
                     blocks,
-                    has_lb.then_some(&lb_copy[..n]),
+                    eff_lb.map(|s| &s[..n]),
                     duration,
                     lowband_out.as_deref_mut(),
                     level,
                     gain,
-                    lowband_scratch,
+                    child_scratch,
                     orig_fill,
                 );
                 y2[0] = -sign * x2[1];
@@ -1266,8 +1267,12 @@ impl CeltDecoder {
                 let mut sbits = b - mbits;
                 self.remaining2 -= qalloc;
 
-                let lb1 = has_lb.then(|| &lb_copy[..n]);
-                let lb2 = (has_lb && !stereo).then(|| &lb_copy[n..2 * n]);
+                let lb1 = eff_lb.map(|s| &s[..n]);
+                let lb2 = if !stereo {
+                    eff_lb.map(|s| &s[n..2 * n])
+                } else {
+                    None
+                };
                 let next_level = if stereo { 0 } else { level + 1 };
                 let cm_shift = if stereo { 0 } else { b0 >> 1 };
 
@@ -1276,7 +1281,11 @@ impl CeltDecoder {
                                    lbo_stereo: Option<&mut [f32]>|
                  -> u32 {
                     let mut rebalance = self.remaining2;
-                    let mut dummy_scratch = [0.0f32; CELT_MAX_BAND_SIZE];
+                    let scratch_slice = if child_scratch.len() >= n {
+                        &mut child_scratch[..n]
+                    } else {
+                        &mut []
+                    };
                     if mbits >= sbits {
                         let cm1 = self.pvq_decode_band(
                             rc,
@@ -1290,7 +1299,7 @@ impl CeltDecoder {
                             lbo_stereo,
                             next_level,
                             if stereo { 1.0 } else { gain * mid },
-                            &mut dummy_scratch[..n],
+                            scratch_slice,
                             fill,
                         );
                         rebalance = mbits - (rebalance - self.remaining2);
@@ -1309,7 +1318,7 @@ impl CeltDecoder {
                             None,
                             next_level,
                             gain * side,
-                            &mut dummy_scratch[..n],
+                            scratch_slice,
                             fill >> blocks,
                         );
                         cm1 | (cm2 << cm_shift)
@@ -1326,7 +1335,7 @@ impl CeltDecoder {
                             None,
                             next_level,
                             gain * side,
-                            &mut dummy_scratch[..n],
+                            scratch_slice,
                             fill >> blocks,
                         );
                         cm_acc <<= cm_shift;
@@ -1347,7 +1356,7 @@ impl CeltDecoder {
                                 lbo_stereo,
                                 next_level,
                                 if stereo { 1.0 } else { gain * mid },
-                                &mut dummy_scratch[..n],
+                                scratch_slice,
                                 fill,
                             )
                     }
@@ -1391,21 +1400,21 @@ impl CeltDecoder {
                 let cm_mask = (1u32 << blocks) - 1;
                 fill &= cm_mask;
                 if fill != 0 {
-                    if !has_lb {
-                        for slot in x[..n].iter_mut() {
-                            *slot = ((self.rng() as i32) >> 20) as f32;
-                        }
-                        cm = cm_mask;
-                    } else {
-                        for i in 0..n {
+                    if let Some(lb) = eff_lb {
+                        for (dst, &src) in x[..n].iter_mut().zip(lb[..n].iter()) {
                             let dither = if (self.rng() & 0x8000) != 0 {
                                 1.0 / 256.0
                             } else {
                                 -1.0 / 256.0
                             };
-                            x[i] = lb_copy[i] + dither;
+                            *dst = src + dither;
                         }
                         cm = fill;
+                    } else {
+                        for slot in x[..n].iter_mut() {
+                            *slot = ((self.rng() as i32) >> 20) as f32;
+                        }
+                        cm = cm_mask;
                     }
                     celt_renormalize_vector(&mut x[..n], gain);
                 } else {

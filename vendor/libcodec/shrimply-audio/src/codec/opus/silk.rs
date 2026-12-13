@@ -339,15 +339,20 @@ impl SilkDecoder {
         }
 
         let frame = &mut self.frame[channel];
+        let mut lpc_rev = [0.0f32; 16];
         for i in 0..self.subframes {
             let lpc_coeff = if i < 2 && has_lpc_leadin {
                 &lpc_leadin[..order]
             } else {
                 &lpc_body[..order]
             };
+            for (dst, &src) in lpc_rev[..order].iter_mut().zip(lpc_coeff.iter().rev()) {
+                *dst = src;
+            }
             let dst_base = SILK_HISTORY + i * self.sflength;
             let res_base = SILK_MAX_LAG + i * self.sflength;
             let lpc_base = SILK_HISTORY + i * self.sflength;
+            let gain = sf_gain[i];
 
             if voiced {
                 let (out_end, scale) = if i < 2 || self.nlsf_interp_factor == 4 {
@@ -355,43 +360,61 @@ impl SilkDecoder {
                 } else {
                     (-((i - 2) as isize * self.sflength as isize), 1.0f32)
                 };
+                let inv_gain = scale / gain;
                 let start_j = -(sf_pitchlag[i] as isize) - (LTP_ORDER as isize / 2);
                 for j in start_j..out_end {
                     let dj = (dst_base as isize + j) as usize;
+                    let hist = &frame.output[dj - order..dj];
                     let mut sum = frame.output[dj];
                     for k in 0..order {
-                        sum -= lpc_coeff[k] * frame.output[dj - k - 1];
+                        sum -= lpc_rev[k] * hist[k];
                     }
                     let rj = (res_base as isize + j) as usize;
-                    residual[rj] = sum.clamp(-1.0, 1.0) * scale / sf_gain[i];
+                    residual[rj] = sum.clamp(-1.0, 1.0) * inv_gain;
                 }
                 if out_end != 0 {
-                    let rescale = sf_gain[i - 1] / sf_gain[i];
-                    for j in out_end..0 {
-                        let rj = (res_base as isize + j) as usize;
-                        residual[rj] *= rescale;
+                    let rescale = sf_gain[i - 1] / gain;
+                    let r_start = (res_base as isize + out_end) as usize;
+                    for slot in &mut residual[r_start..res_base] {
+                        *slot *= rescale;
                     }
                 }
+                let lag = sf_pitchlag[i];
+                let [t0, t1, t2, t3, t4] = sf_ltptaps[i];
                 for j in 0..self.sflength {
                     let rj = res_base + j;
-                    let mut sum = residual[rj];
-                    let lag_base = rj + LTP_ORDER / 2 - sf_pitchlag[i];
-                    for k in 0..LTP_ORDER {
-                        sum += sf_ltptaps[i][k] * residual[lag_base - k];
-                    }
-                    residual[rj] = sum;
+                    let lb = rj + LTP_ORDER / 2 - lag;
+                    residual[rj] += t0 * residual[lb]
+                        + t1 * residual[lb - 1]
+                        + t2 * residual[lb - 2]
+                        + t3 * residual[lb - 3]
+                        + t4 * residual[lb - 4];
                 }
             }
 
-            // LPC synthesis
-            for j in 0..self.sflength {
-                let mut sum = residual[res_base + j] * sf_gain[i];
-                let lj = lpc_base + j;
-                for k in 1..=order {
-                    sum += lpc_coeff[k - 1] * frame.lpc_history[lj - k];
+            // LPC synthesis (forward-indexed reversed coefficients for vectorizable dot products).
+            if order == 16 {
+                let c: &[f32; 16] = &lpc_rev;
+                for j in 0..self.sflength {
+                    let lj = lpc_base + j;
+                    let hist: &[f32; 16] = frame.lpc_history[lj - 16..lj].try_into().unwrap();
+                    let sum = residual[res_base + j] * gain + crate::math::dot_f32_16(hist, c);
+                    frame.lpc_history[lj] = sum;
+                    frame.output[dst_base + j] = sum.clamp(-1.0, 1.0);
                 }
-                frame.lpc_history[lj] = sum;
-                frame.output[dst_base + j] = sum.clamp(-1.0, 1.0);
+            } else {
+                let c = &lpc_rev[..order];
+                for j in 0..self.sflength {
+                    let lj = lpc_base + j;
+                    let hist = &frame.lpc_history[lj - order..lj];
+                    let mut acc = 0.0f32;
+                    for k in 0..order {
+                        acc += hist[k] * c[k];
+                    }
+                    let sum = residual[res_base + j] * gain + acc;
+                    frame.lpc_history[lj] = sum;
+                    frame.output[dst_base + j] = sum.clamp(-1.0, 1.0);
+                }
             }
         }
 

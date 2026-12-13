@@ -246,6 +246,138 @@ impl<'a> BitReader<'a> {
             self.bits -= rem;
         }
     }
+
+    /// Decode an entire FLAC Rice partition directly from register-cached bit state.
+    #[inline]
+    pub fn read_rice_partition(&mut self, dst: &mut [i32], param: u32) -> bool {
+        let data = self.data;
+        let len = data.len();
+        let mut byte_pos = self.byte_pos;
+        let mut buf = self.buf;
+        let mut bits = self.bits;
+        let shift_rem = 64 - param;
+
+        for slot in dst.iter_mut() {
+            if bits <= 32 {
+                if byte_pos + 4 <= len {
+                    let word = u32::from_be_bytes([
+                        data[byte_pos],
+                        data[byte_pos + 1],
+                        data[byte_pos + 2],
+                        data[byte_pos + 3],
+                    ]) as u64;
+                    buf |= word << (32 - bits);
+                    bits += 32;
+                    byte_pos += 4;
+                } else {
+                    while bits <= 56 && byte_pos < len {
+                        bits += 8;
+                        buf |= (data[byte_pos] as u64) << (64 - bits);
+                        byte_pos += 1;
+                    }
+                }
+            }
+
+            let lz = buf.leading_zeros();
+            let folded = if param > 0 && lz + 1 + param < bits {
+                // Fast path (>99% of FLAC samples): unary + stop bit + `param` LSBs all in `buf`.
+                let rem = ((buf << (lz + 1)) >> shift_rem) as u32;
+                let consume = lz + 1 + param;
+                buf <<= consume;
+                bits -= consume;
+                (lz << param) | rem
+            } else {
+                let q = if lz < bits {
+                    let consume = lz + 1;
+                    if consume == 64 {
+                        buf = 0;
+                        bits = 0;
+                    } else {
+                        buf <<= consume;
+                        bits -= consume;
+                    }
+                    lz
+                } else {
+                    let mut count = bits;
+                    buf = 0;
+                    bits = 0;
+                    loop {
+                        if byte_pos + 4 <= len {
+                            let word = u32::from_be_bytes([
+                                data[byte_pos],
+                                data[byte_pos + 1],
+                                data[byte_pos + 2],
+                                data[byte_pos + 3],
+                            ]) as u64;
+                            buf = word << 32;
+                            bits = 32;
+                            byte_pos += 4;
+                        } else {
+                            while bits <= 56 && byte_pos < len {
+                                bits += 8;
+                                buf |= (data[byte_pos] as u64) << (64 - bits);
+                                byte_pos += 1;
+                            }
+                            if bits == 0 {
+                                self.byte_pos = byte_pos;
+                                self.buf = 0;
+                                self.bits = 0;
+                                return false;
+                            }
+                        }
+                        let lz2 = buf.leading_zeros();
+                        if lz2 < bits {
+                            let consume = lz2 + 1;
+                            if consume == 64 {
+                                buf = 0;
+                                bits = 0;
+                            } else {
+                                buf <<= consume;
+                                bits -= consume;
+                            }
+                            break count + lz2;
+                        }
+                        count += bits;
+                        buf = 0;
+                        bits = 0;
+                    }
+                };
+                if param == 0 {
+                    q
+                } else {
+                    if bits < param {
+                        if bits <= 32 && byte_pos + 4 <= len {
+                            let word = u32::from_be_bytes([
+                                data[byte_pos],
+                                data[byte_pos + 1],
+                                data[byte_pos + 2],
+                                data[byte_pos + 3],
+                            ]) as u64;
+                            buf |= word << (32 - bits);
+                            bits += 32;
+                            byte_pos += 4;
+                        } else {
+                            while bits <= 56 && byte_pos < len {
+                                bits += 8;
+                                buf |= (data[byte_pos] as u64) << (64 - bits);
+                                byte_pos += 1;
+                            }
+                        }
+                    }
+                    let rem = (buf >> shift_rem) as u32;
+                    buf <<= param;
+                    bits = bits.saturating_sub(param);
+                    (q << param) | rem
+                }
+            };
+            *slot = crate::math::unzigzag_i32(folded);
+        }
+
+        self.byte_pos = byte_pos;
+        self.buf = buf;
+        self.bits = bits;
+        true
+    }
 }
 
 /// Fast LSB-first bit reader (Ogg Vorbis I).
@@ -320,6 +452,27 @@ impl<'a> LsbBitReader<'a> {
         }
         self.buf >>= n;
         self.bits = self.bits.saturating_sub(n);
+    }
+
+    #[inline(always)]
+    pub fn bits_buffered(&self) -> u32 {
+        self.bits
+    }
+
+    #[inline(always)]
+    pub fn peek_buffered(&mut self, n: u32) -> u32 {
+        debug_assert!(n > 0 && n <= 32);
+        if self.bits < n {
+            self.refill();
+        }
+        (self.buf as u32) & ((1u32 << n) - 1)
+    }
+
+    #[inline(always)]
+    pub fn consume_buffered(&mut self, n: u32) {
+        debug_assert!(n <= self.bits && n < 64);
+        self.buf >>= n;
+        self.bits -= n;
     }
 
     #[inline(always)]

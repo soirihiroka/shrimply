@@ -145,6 +145,18 @@ impl Imdct {
         }
     }
 
+    /// Run IMDCT mirroring only `half_overlap` samples into the outer quarters (Opus CELT).
+    pub fn process_celt(&mut self, spec: &[f32], out: &mut [f32], half_overlap: usize) {
+        self.process_middle(spec, out);
+        let n4 = self.n4;
+        let n34 = 3 * n4;
+        let m = half_overlap.min(n4);
+        for j in 0..m {
+            out[n4 - 1 - j] = -out[n4 + j];
+            out[n34 + j] = out[n34 - 1 - j];
+        }
+    }
+
     /// Fused IMDCT + windowing + overlap-add for symmetric long blocks (AAC `ONLY_LONG_SEQ`),
     /// eliminating the intermediate `N`-sample buffer write/read and outer-quarter mirror pass!
     /// `w_prev` is `[0..N/2)` rising window; `w_cur_rev` is `[0..N/2)` falling window (`w_cur[N/2 - 1 - i]`).
@@ -613,22 +625,19 @@ pub fn dual_dot_f32_32(hl: &[f32; 32], hr: &[f32; 32], w: &[f32; 32]) -> (f32, f
 
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
-        let (mut l0, mut l1, mut l2, mut l3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        let (mut r0, mut r1, mut r2, mut r3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        let mut t = 0usize;
-        while t < 32 {
-            let (w0, w1, w2, w3) = (w[t], w[t + 1], w[t + 2], w[t + 3]);
-            l0 += hl[t] * w0;
-            l1 += hl[t + 1] * w1;
-            l2 += hl[t + 2] * w2;
-            l3 += hl[t + 3] * w3;
-            r0 += hr[t] * w0;
-            r1 += hr[t + 1] * w1;
-            r2 += hr[t + 2] * w2;
-            r3 += hr[t + 3] * w3;
-            t += 4;
+        let mut al = [0.0f32; 8];
+        let mut ar = [0.0f32; 8];
+        for c in 0..4 {
+            let base = c * 8;
+            for k in 0..8 {
+                let wk = w[base + k];
+                al[k] += hl[base + k] * wk;
+                ar[k] += hr[base + k] * wk;
+            }
         }
-        ((l0 + l1) + (l2 + l3), (r0 + r1) + (r2 + r3))
+        let sl = ((al[0] + al[4]) + (al[1] + al[5])) + ((al[2] + al[6]) + (al[3] + al[7]));
+        let sr = ((ar[0] + ar[4]) + (ar[1] + ar[5])) + ((ar[2] + ar[6]) + (ar[3] + ar[7]));
+        (sl, sr)
     }
 }
 
@@ -661,16 +670,14 @@ pub fn dot_f32_16(h: &[f32; 16], w: &[f32; 16]) -> f32 {
 
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
-        let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        let mut t = 0usize;
-        while t < 16 {
-            s0 += h[t] * w[t];
-            s1 += h[t + 1] * w[t + 1];
-            s2 += h[t + 2] * w[t + 2];
-            s3 += h[t + 3] * w[t + 3];
-            t += 4;
+        let mut a = [0.0f32; 8];
+        for c in 0..2 {
+            let base = c * 8;
+            for k in 0..8 {
+                a[k] += h[base + k] * w[base + k];
+            }
         }
-        (s0 + s1) + (s2 + s3)
+        ((a[0] + a[4]) + (a[1] + a[5])) + ((a[2] + a[6]) + (a[3] + a[7]))
     }
 }
 
@@ -853,6 +860,68 @@ pub fn pcm_i16le_to_f32(raw: &[u8], out: &mut [f32]) {
         .zip(&mut out[..count])
     {
         *slot = i16::from_le_bytes(*chunk) as f32 * INV_I16;
+    }
+}
+
+/// Convert packed little-endian `f32` samples with branchless NaN/Inf sanitization.
+#[inline]
+pub fn pcm_f32le_to_f32(raw: &[u8], out: &mut [f32]) {
+    const EXP_MASK: u32 = 0x7F80_0000;
+    let count = (raw.len() / 4).min(out.len());
+    let dst = &mut out[..count];
+    #[cfg(target_endian = "little")]
+    // SAFETY: `count * 4 <= raw.len()`, `count <= out.len()`, `raw` and `out` do not overlap,
+    // and every 32-bit pattern is a valid `f32` value (non-finite values are sanitized below).
+    unsafe {
+        core::ptr::copy_nonoverlapping(raw.as_ptr(), dst.as_mut_ptr() as *mut u8, count * 4);
+    }
+    #[cfg(target_endian = "big")]
+    for (chunk, slot) in raw[..count * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.iter_mut())
+    {
+        *slot = f32::from_le_bytes(*chunk);
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let has_nonfinite = {
+        use core::arch::wasm32::*;
+        let mask = u32x4_splat(EXP_MASK);
+        let mut any = u32x4_splat(0);
+        let ptr = dst.as_ptr();
+        let mut i = 0usize;
+        // SAFETY: `i + 4 <= count == dst.len()`.
+        unsafe {
+            while i + 4 <= count {
+                let v = v128_load(ptr.add(i) as *const v128);
+                any = v128_or(any, u32x4_eq(v128_and(v, mask), mask));
+                i += 4;
+            }
+        }
+        let mut bad = v128_any_true(any);
+        while i < count {
+            bad |= (dst[i].to_bits() & EXP_MASK) == EXP_MASK;
+            i += 1;
+        }
+        bad
+    };
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    let has_nonfinite = {
+        let mut any = 0u32;
+        for &v in dst.iter() {
+            any |= u32::from((v.to_bits() & EXP_MASK) == EXP_MASK);
+        }
+        any != 0
+    };
+
+    if has_nonfinite {
+        for v in dst.iter_mut() {
+            if !v.is_finite() {
+                *v = 0.0;
+            }
+        }
     }
 }
 

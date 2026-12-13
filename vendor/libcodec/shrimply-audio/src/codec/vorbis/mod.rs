@@ -471,22 +471,20 @@ impl Codebook {
         let mut base = 0usize;
         let mut bits = self.root_bits;
         loop {
-            let idx = r.peek(bits) as usize;
+            let idx = r.peek_buffered(bits) as usize;
             let e = self.table[base + idx];
             if e.bits > 0 {
-                if r.bits_left() < e.bits as usize {
+                let need = e.bits as u32;
+                if r.bits_buffered() < need {
                     return None;
                 }
-                r.consume(e.bits as u32);
+                r.consume_buffered(need);
                 return Some(e.sym as usize);
             }
-            if e.bits == 0 {
+            if e.bits == 0 || r.bits_buffered() < bits {
                 return None;
             }
-            if r.bits_left() < bits as usize {
-                return None;
-            }
-            r.consume(bits);
+            r.consume_buffered(bits);
             base = e.sym as usize;
             bits = (-e.bits) as u32;
         }
@@ -1242,17 +1240,42 @@ impl PacketDecoder for VorbisDecoder {
             None => 0,
             Some(prev) => (prev + bs) / 4,
         };
+        let bs_idx = usize::from(blockflag);
+        let can_fuse = self.prev_bs == Some(bs) && (!blockflag || (prev_win_flag && next_win_flag));
 
         for ch in 0..ch_count {
             let floor = &mut self.floor_buf[ch][..n2];
             let res = &self.res_buf[ch][..n2];
+
+            if can_fuse {
+                let out = &mut self.planes[ch][..n2];
+                let prev_buf = &mut self.prev_right[ch][..n2];
+                if no_residue[ch] {
+                    out.copy_from_slice(prev_buf);
+                    prev_buf.fill(0.0);
+                } else {
+                    for (f, &rv) in floor.iter_mut().zip(res.iter()) {
+                        *f *= rv;
+                    }
+                    let w = &self.win[bs_idx];
+                    self.imdct[bs_idx].process_windowed_overlap(
+                        floor,
+                        prev_buf,
+                        Some(out),
+                        &w[..n2],
+                        &w[n2..bs],
+                    );
+                }
+                continue;
+            }
+
             if no_residue[ch] {
                 self.imdct_tmp[..bs].fill(0.0);
             } else {
-                for k in 0..n2 {
-                    floor[k] *= res[k];
+                for (f, &rv) in floor.iter_mut().zip(res.iter()) {
+                    *f *= rv;
                 }
-                self.imdct[usize::from(blockflag)].process(floor, &mut self.imdct_tmp[..bs]);
+                self.imdct[bs_idx].process(floor, &mut self.imdct_tmp[..bs]);
             }
 
             // Apply left window slope onto `imdct_tmp[0..n2]`.

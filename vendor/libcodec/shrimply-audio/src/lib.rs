@@ -294,11 +294,11 @@ impl AudioDecoder {
             return Ok(frames);
         }
 
-        // Resampling path: pull chunks of source stereo frames into `resampler` until we fill `out`.
+        // Resampling path: pull chunks of source stereo frames into `resampler`, writing directly to `out`.
         let mut written = 0usize;
         let mut tmp_src = std::mem::take(&mut self.resample_src_tmp);
-        if tmp_src.len() < 2048 * 2 {
-            tmp_src.resize(2048 * 2, 0.0);
+        if tmp_src.len() < 4096 * 2 {
+            tmp_src.resize(4096 * 2, 0.0);
         }
         let res = (|| -> Result<usize> {
             while written < requested_frames {
@@ -315,7 +315,7 @@ impl AudioDecoder {
                     as usize
                     + RESAMPLE_LOOKBEHIND_FRAMES
                     + 4)
-                .clamp(32, 2048);
+                .clamp(32, 4096);
                 let got = self.read_source_stereo_into(&mut tmp_src[..need_src * 2])?;
                 if got == 0 {
                     if !self.resampler_flushed {
@@ -326,8 +326,13 @@ impl AudioDecoder {
                         .drain_resample_buf(&mut out[written * 2..], requested_frames - written);
                     break;
                 }
-                self.resampler
-                    .process(&tmp_src[..got * 2], &mut self.resample_buf);
+                self.resample_buf.clear();
+                self.resample_read = 0;
+                written += self.resampler.process_to_slice(
+                    &tmp_src[..got * 2],
+                    &mut out[written * 2..requested_frames * 2],
+                    &mut self.resample_buf,
+                );
             }
             Ok(written)
         })();

@@ -6,7 +6,6 @@ use crate::bits::BitReader;
 use crate::codec::PacketDecoder;
 use crate::container::flac::read_utf8_u64;
 use crate::container::{Error, Result};
-use crate::math::unzigzag_i32;
 
 pub struct FlacDecoder {
     stream_bps: u8,
@@ -308,21 +307,8 @@ fn decode_residual(r: &mut BitReader<'_>, out: &mut [i32], order: usize) -> Resu
                     *slot = r.read_signed(raw_bits);
                 }
             }
-        } else if param == 0 {
-            for slot in dst.iter_mut() {
-                let q = r
-                    .read_unary_zeros()
-                    .ok_or_else(|| Error::InvalidData("truncated FLAC Rice".into()))?;
-                *slot = unzigzag_i32(q);
-            }
-        } else {
-            for slot in dst.iter_mut() {
-                let q = r
-                    .read_unary_zeros()
-                    .ok_or_else(|| Error::InvalidData("truncated FLAC Rice".into()))?;
-                let rem = r.read(param);
-                *slot = unzigzag_i32((q << param) | rem);
-            }
+        } else if !r.read_rice_partition(dst, param) {
+            return Err(Error::InvalidData("truncated FLAC Rice".into()));
         }
         pos += count;
     }
@@ -382,31 +368,63 @@ fn restore_fixed(out: &mut [i32], order: usize) {
 
 #[inline(always)]
 fn restore_lpc_i32_fixed<const ORDER: usize>(out: &mut [i32], coeffs: &[i32], shift: u32) {
-    let mut c = [0i32; ORDER];
-    c.copy_from_slice(&coeffs[..ORDER]);
-    for i in ORDER..out.len() {
+    let mut c_rev = [0i32; ORDER];
+    for j in 0..ORDER {
+        c_rev[j] = coeffs[ORDER - 1 - j];
+    }
+    let n = out.len();
+    let mut i = ORDER;
+    while i + 1 < n {
         let hist = &out[i - ORDER..i];
-        let mut sum = 0i32;
-        for j in 0..ORDER {
-            sum = sum.wrapping_add(hist[ORDER - 1 - j].wrapping_mul(c[j]));
+        let mut s0 = hist[0].wrapping_mul(c_rev[0]);
+        let mut s1 = 0i32;
+        for j in 1..ORDER {
+            let h = hist[j];
+            s0 = s0.wrapping_add(h.wrapping_mul(c_rev[j]));
+            s1 = s1.wrapping_add(h.wrapping_mul(c_rev[j - 1]));
         }
-        out[i] = out[i].wrapping_add(sum >> shift);
+        let y0 = out[i].wrapping_add(s0 >> shift);
+        out[i] = y0;
+        s1 = s1.wrapping_add(y0.wrapping_mul(c_rev[ORDER - 1]));
+        out[i + 1] = out[i + 1].wrapping_add(s1 >> shift);
+        i += 2;
+    }
+    if i < n {
+        let hist = &out[i - ORDER..i];
+        let mut s0 = 0i32;
+        for j in 0..ORDER {
+            s0 = s0.wrapping_add(hist[j].wrapping_mul(c_rev[j]));
+        }
+        out[i] = out[i].wrapping_add(s0 >> shift);
     }
 }
 
 #[inline]
 fn restore_lpc_i32(out: &mut [i32], coeffs: &[i32], shift: u32) {
     match coeffs.len() {
+        1 => restore_lpc_i32_fixed::<1>(out, coeffs, shift),
+        2 => restore_lpc_i32_fixed::<2>(out, coeffs, shift),
+        3 => restore_lpc_i32_fixed::<3>(out, coeffs, shift),
         4 => restore_lpc_i32_fixed::<4>(out, coeffs, shift),
+        5 => restore_lpc_i32_fixed::<5>(out, coeffs, shift),
         6 => restore_lpc_i32_fixed::<6>(out, coeffs, shift),
+        7 => restore_lpc_i32_fixed::<7>(out, coeffs, shift),
         8 => restore_lpc_i32_fixed::<8>(out, coeffs, shift),
+        9 => restore_lpc_i32_fixed::<9>(out, coeffs, shift),
         10 => restore_lpc_i32_fixed::<10>(out, coeffs, shift),
+        11 => restore_lpc_i32_fixed::<11>(out, coeffs, shift),
         12 => restore_lpc_i32_fixed::<12>(out, coeffs, shift),
         order => {
+            let mut c_rev = [0i32; 32];
+            for j in 0..order {
+                c_rev[j] = coeffs[order - 1 - j];
+            }
+            let c_slice = &c_rev[..order];
             for i in order..out.len() {
+                let hist = &out[i - order..i];
                 let mut sum = 0i32;
-                for (j, &cj) in coeffs.iter().enumerate() {
-                    sum = sum.wrapping_add(out[i - 1 - j].wrapping_mul(cj));
+                for j in 0..order {
+                    sum = sum.wrapping_add(hist[j].wrapping_mul(c_slice[j]));
                 }
                 out[i] = out[i].wrapping_add(sum >> shift);
             }
@@ -417,10 +435,16 @@ fn restore_lpc_i32(out: &mut [i32], coeffs: &[i32], shift: u32) {
 #[inline]
 fn restore_lpc_i64(out: &mut [i32], coeffs: &[i32], shift: u32) {
     let order = coeffs.len();
+    let mut c_rev = [0i64; 32];
+    for j in 0..order {
+        c_rev[j] = coeffs[order - 1 - j] as i64;
+    }
+    let c_slice = &c_rev[..order];
     for i in order..out.len() {
+        let hist = &out[i - order..i];
         let mut sum = 0i64;
-        for (j, &cj) in coeffs.iter().enumerate() {
-            sum += (out[i - 1 - j] as i64) * (cj as i64);
+        for j in 0..order {
+            sum += (hist[j] as i64) * c_slice[j];
         }
         out[i] = out[i].wrapping_add((sum >> shift) as i32);
     }

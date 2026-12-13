@@ -211,14 +211,25 @@ impl StereoResampler {
         }
     }
 
-    /// Resample interleaved stereo `input` and append stereo frames into `out`.
-    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+    /// Resample interleaved stereo `input`, writing directly into `direct_out` first and appending
+    /// any remaining frames into `overflow`. Returns the number of stereo frames written to `direct_out`.
+    pub fn process_to_slice(
+        &mut self,
+        input: &[f32],
+        direct_out: &mut [f32],
+        overflow: &mut Vec<f32>,
+    ) -> usize {
         if self.is_passthrough() {
-            out.extend_from_slice(input);
-            return;
+            let frames = input.len() / 2;
+            let direct_frames = frames.min(direct_out.len() / 2);
+            direct_out[..direct_frames * 2].copy_from_slice(&input[..direct_frames * 2]);
+            if frames > direct_frames {
+                overflow.extend_from_slice(&input[direct_frames * 2..frames * 2]);
+            }
+            return direct_frames;
         }
         if input.is_empty() {
-            return;
+            return 0;
         }
         let in_frames = input.len() / 2;
         self.hist_l.reserve(in_frames);
@@ -230,44 +241,106 @@ impl StereoResampler {
         let avail_frames = self.hist_l.len();
         let half = SINC_TAPS / 2;
         let limit = avail_frames.saturating_sub(half + 1);
+        let direct_pairs = direct_out.as_chunks_mut::<2>().0;
+        let mut direct_written = 0usize;
 
         if self.exact_up > 0 {
             let up = self.exact_up;
             let down = self.exact_down;
-            let est_out = ((limit.saturating_sub(self.src_idx) * up) / down.max(1)) + 4;
-            out.reserve(est_out * 2);
-            while self.src_idx < limit {
-                let row: &[f32; SINC_TAPS] = self.table
-                    [self.phase_idx * SINC_TAPS..(self.phase_idx + 1) * SINC_TAPS]
-                    .try_into()
-                    .unwrap();
-                let base = self.src_idx + 1 - half;
-                let hl: &[f32; SINC_TAPS] = self.hist_l[base..base + SINC_TAPS].try_into().unwrap();
-                let hr: &[f32; SINC_TAPS] = self.hist_r[base..base + SINC_TAPS].try_into().unwrap();
-                let (l, r) = dual_dot_f32_32(hl, hr, row);
-                out.push(l);
-                out.push(r);
+            let hist_l = &self.hist_l[..avail_frames];
+            let hist_r = &self.hist_r[..avail_frames];
+            let table = &self.table;
+            let mut src_idx = self.src_idx;
+            let mut phase_idx = self.phase_idx;
 
-                let next_p = self.phase_idx + down;
-                if down < up {
-                    if next_p >= up {
-                        self.src_idx += 1;
-                        self.phase_idx = next_p - up;
-                    } else {
-                        self.phase_idx = next_p;
+            if down < up {
+                // Fast upsampling path (e.g. 44.1k -> 48k): zero division, direct slice writes.
+                for pair in direct_pairs.iter_mut() {
+                    if src_idx >= limit {
+                        break;
                     }
-                } else {
-                    self.src_idx += next_p / up;
-                    self.phase_idx = next_p % up;
+                    let row: &[f32; SINC_TAPS] = table
+                        [phase_idx * SINC_TAPS..(phase_idx + 1) * SINC_TAPS]
+                        .try_into()
+                        .unwrap();
+                    let base = src_idx + 1 - half;
+                    let hl: &[f32; SINC_TAPS] = hist_l[base..base + SINC_TAPS].try_into().unwrap();
+                    let hr: &[f32; SINC_TAPS] = hist_r[base..base + SINC_TAPS].try_into().unwrap();
+                    let (l, r) = dual_dot_f32_32(hl, hr, row);
+                    *pair = [l, r];
+                    direct_written += 1;
+                    let next_p = phase_idx + down;
+                    if next_p >= up {
+                        src_idx += 1;
+                        phase_idx = next_p - up;
+                    } else {
+                        phase_idx = next_p;
+                    }
+                }
+                while src_idx < limit {
+                    let row: &[f32; SINC_TAPS] = table
+                        [phase_idx * SINC_TAPS..(phase_idx + 1) * SINC_TAPS]
+                        .try_into()
+                        .unwrap();
+                    let base = src_idx + 1 - half;
+                    let hl: &[f32; SINC_TAPS] = hist_l[base..base + SINC_TAPS].try_into().unwrap();
+                    let hr: &[f32; SINC_TAPS] = hist_r[base..base + SINC_TAPS].try_into().unwrap();
+                    let (l, r) = dual_dot_f32_32(hl, hr, row);
+                    overflow.push(l);
+                    overflow.push(r);
+                    let next_p = phase_idx + down;
+                    if next_p >= up {
+                        src_idx += 1;
+                        phase_idx = next_p - up;
+                    } else {
+                        phase_idx = next_p;
+                    }
+                }
+            } else {
+                for pair in direct_pairs.iter_mut() {
+                    if src_idx >= limit {
+                        break;
+                    }
+                    let row: &[f32; SINC_TAPS] = table
+                        [phase_idx * SINC_TAPS..(phase_idx + 1) * SINC_TAPS]
+                        .try_into()
+                        .unwrap();
+                    let base = src_idx + 1 - half;
+                    let hl: &[f32; SINC_TAPS] = hist_l[base..base + SINC_TAPS].try_into().unwrap();
+                    let hr: &[f32; SINC_TAPS] = hist_r[base..base + SINC_TAPS].try_into().unwrap();
+                    let (l, r) = dual_dot_f32_32(hl, hr, row);
+                    *pair = [l, r];
+                    direct_written += 1;
+                    let next_p = phase_idx + down;
+                    src_idx += next_p / up;
+                    phase_idx = next_p % up;
+                }
+                while src_idx < limit {
+                    let row: &[f32; SINC_TAPS] = table
+                        [phase_idx * SINC_TAPS..(phase_idx + 1) * SINC_TAPS]
+                        .try_into()
+                        .unwrap();
+                    let base = src_idx + 1 - half;
+                    let hl: &[f32; SINC_TAPS] = hist_l[base..base + SINC_TAPS].try_into().unwrap();
+                    let hr: &[f32; SINC_TAPS] = hist_r[base..base + SINC_TAPS].try_into().unwrap();
+                    let (l, r) = dual_dot_f32_32(hl, hr, row);
+                    overflow.push(l);
+                    overflow.push(r);
+                    let next_p = phase_idx + down;
+                    src_idx += next_p / up;
+                    phase_idx = next_p % up;
                 }
             }
+
+            self.src_idx = src_idx;
+            self.phase_idx = phase_idx;
             let consumed = self.src_idx.saturating_sub(half);
             if consumed > 0 {
                 self.hist_l.drain(..consumed);
                 self.hist_r.drain(..consumed);
                 self.src_idx -= consumed;
             }
-            return;
+            return direct_written;
         }
 
         let max_pos = limit as f64;
@@ -290,8 +363,15 @@ impl StereoResampler {
 
             let (l0, r0) = dual_dot_f32_32(hl, hr, row0);
             let (l1, r1) = dual_dot_f32_32(hl, hr, row1);
-            out.push(l0 + (l1 - l0) * alpha);
-            out.push(r0 + (r1 - r0) * alpha);
+            let l = l0 + (l1 - l0) * alpha;
+            let r = r0 + (r1 - r0) * alpha;
+            if direct_written < direct_pairs.len() {
+                direct_pairs[direct_written] = [l, r];
+                direct_written += 1;
+            } else {
+                overflow.push(l);
+                overflow.push(r);
+            }
             self.phase_pos += self.step;
         }
 
@@ -301,6 +381,7 @@ impl StereoResampler {
             self.hist_r.drain(..consumed);
             self.phase_pos -= consumed as f64;
         }
+        direct_written
     }
 
     /// Flush remaining buffered frames at EOF.
@@ -308,7 +389,7 @@ impl StereoResampler {
         if self.is_passthrough() {
             return;
         }
-        let pad = vec![0.0f32; (SINC_TAPS / 2 + 1) * 2];
-        self.process(&pad, out);
+        let pad = [0.0f32; (SINC_TAPS / 2 + 1) * 2];
+        let _ = self.process_to_slice(&pad, &mut [], out);
     }
 }

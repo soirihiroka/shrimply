@@ -14,7 +14,8 @@ pub fn opus_ilog(v: u32) -> u32 {
 
 pub struct RangeDecoder<'a> {
     data: &'a [u8],
-    fwd_bit_pos: usize,
+    fwd_byte_pos: usize,
+    prev_byte: u8,
     /// Backward raw-bit reader state (CELT raw bits at end of frame).
     raw_pos: usize,
     raw_bytes_left: usize,
@@ -27,19 +28,23 @@ pub struct RangeDecoder<'a> {
 
 impl<'a> RangeDecoder<'a> {
     pub fn new(data: &'a [u8]) -> Self {
+        let (b0, fwd_byte_pos) = if let Some(&first) = data.first() {
+            (first, 1usize)
+        } else {
+            (0u8, 0usize)
+        };
         let mut rc = Self {
             data,
-            fwd_bit_pos: 0,
+            fwd_byte_pos,
+            prev_byte: b0,
             raw_pos: data.len(),
             raw_bytes_left: data.len(),
             raw_cache_val: 0,
             raw_cache_len: 0,
             range: 128,
-            value: 0,
+            value: 127 - ((b0 >> 1) as u32),
             total_bits: 9,
         };
-        let init7 = rc.read_fwd_bits(7);
-        rc.value = 127 - init7;
         rc.normalize();
         rc
     }
@@ -53,46 +58,17 @@ impl<'a> RangeDecoder<'a> {
     }
 
     #[inline(always)]
-    fn read_fwd_bits(&mut self, count: u32) -> u32 {
-        let mut out = 0u32;
-        for _ in 0..count {
-            let byte_idx = self.fwd_bit_pos >> 3;
-            let bit_in_byte = 7 - (self.fwd_bit_pos & 7);
-            let b = if byte_idx < self.data.len() {
-                ((self.data[byte_idx] >> bit_in_byte) & 1) as u32
+    fn normalize(&mut self) {
+        while self.range <= RC_BOT {
+            let next = if self.fwd_byte_pos < self.data.len() {
+                let b = self.data[self.fwd_byte_pos];
+                self.fwd_byte_pos += 1;
+                b
             } else {
                 0
             };
-            out = (out << 1) | b;
-            self.fwd_bit_pos += 1;
-        }
-        out
-    }
-
-    #[inline(always)]
-    fn read_fwd_byte_unaligned(&mut self) -> u32 {
-        let byte_idx = self.fwd_bit_pos >> 3;
-        let bit_off = self.fwd_bit_pos & 7;
-        self.fwd_bit_pos += 8;
-        if byte_idx >= self.data.len() {
-            return 0;
-        }
-        if bit_off == 0 {
-            return self.data[byte_idx] as u32;
-        }
-        let hi = (self.data[byte_idx] as u32) << bit_off;
-        let lo = if byte_idx + 1 < self.data.len() {
-            (self.data[byte_idx + 1] as u32) >> (8 - bit_off)
-        } else {
-            0
-        };
-        (hi | lo) & 0xFF
-    }
-
-    #[inline(always)]
-    fn normalize(&mut self) {
-        while self.range <= RC_BOT {
-            let sym = self.read_fwd_byte_unaligned() ^ RC_CEIL;
+            let sym = ((((self.prev_byte as u32) << 7) | ((next as u32) >> 1)) & 0xFF) ^ RC_CEIL;
+            self.prev_byte = next;
             self.value = ((self.value << RC_SYM) | sym) & (RC_TOP - 1);
             self.range <<= RC_SYM;
             self.total_bits += RC_SYM;
@@ -101,11 +77,12 @@ impl<'a> RangeDecoder<'a> {
 
     #[inline(always)]
     fn update(&mut self, scale: u32, low: u32, high: u32, total: u32) {
-        self.value = self.value.wrapping_sub(scale.wrapping_mul(total - high));
+        let s_hi = scale.wrapping_mul(total - high);
+        self.value = self.value.wrapping_sub(s_hi);
         self.range = if low != 0 {
             scale.wrapping_mul(high - low)
         } else {
-            self.range.wrapping_sub(scale.wrapping_mul(total - high))
+            self.range.wrapping_sub(s_hi)
         };
         self.normalize();
     }

@@ -253,7 +253,8 @@ struct SilkUpsampler {
     taps: usize,
     buf_len: usize,
     coeffs: Vec<f32>, // [phase][tap]
-    hist: [[f32; 32]; 2],
+    /// Contiguous history + input work buffer `[ch][hist_keep + max_superframe]`.
+    hist: [Vec<f32>; 2],
 }
 
 impl SilkUpsampler {
@@ -263,13 +264,14 @@ impl SilkUpsampler {
             taps: 16,
             buf_len: 16,
             coeffs: Vec::new(),
-            hist: [[0.0; 32]; 2],
+            hist: [vec![0.0; 32 + 960], vec![0.0; 32 + 960]],
         }
     }
 
     fn reset(&mut self) {
         self.ratio = 0;
-        self.hist = [[0.0; 32]; 2];
+        self.hist[0][..32].fill(0.0);
+        self.hist[1][..32].fill(0.0);
     }
 
     fn init(&mut self, silk_rate: usize, bandwidth: usize) {
@@ -291,40 +293,70 @@ impl SilkUpsampler {
             let row = &mut self.coeffs[p * taps..(p + 1) * taps];
             fill_kaiser_sinc_row(row, frac, 1.0, beta, denom);
         }
-        self.hist = [[0.0; 32]; 2];
+        self.hist[0][..self.buf_len].fill(0.0);
+        self.hist[1][..self.buf_len].fill(0.0);
     }
 
     fn process(&mut self, in_ch: &[&[f32]], out_ch: &mut [&mut [f32]], in_samples: usize) -> usize {
         let ratio = self.ratio;
         let taps = self.taps;
-        let buf_len = self.buf_len;
+        let hist_keep = self.buf_len - 1;
         let mut out_pos = 0usize;
 
         for ch in 0..in_ch.len() {
-            let mut o = 0usize;
             let h = &mut self.hist[ch];
+            if h.len() < hist_keep + in_samples {
+                h.resize(hist_keep + in_samples, 0.0);
+            }
+            h[hist_keep..hist_keep + in_samples].copy_from_slice(&in_ch[ch][..in_samples]);
             let dst = &mut out_ch[ch];
-            for &s in &in_ch[ch][..in_samples] {
-                h.copy_within(1..buf_len, 0);
-                h[buf_len - 1] = s;
-                for p in 0..ratio {
-                    let row = &self.coeffs[p * taps..(p + 1) * taps];
-                    let acc = if taps == 16 {
-                        dot_f32_16(h[..16].try_into().unwrap(), row.try_into().unwrap())
-                    } else {
-                        let mut sum = 0.0f32;
-                        for t in 0..taps {
-                            sum += h[t] * row[t];
-                        }
-                        sum
-                    };
-                    if o < dst.len() {
-                        dst[o] = acc;
+            let max_in = in_samples.min(dst.len() / ratio);
+
+            if taps == 16 && ratio == 3 {
+                // Fast path for 16 kHz WB SILK/Hybrid (3x upsampling, zero per-sample memmove).
+                let r0: &[f32; 16] = self.coeffs[0..16].try_into().unwrap();
+                let r1: &[f32; 16] = self.coeffs[16..32].try_into().unwrap();
+                let r2: &[f32; 16] = self.coeffs[32..48].try_into().unwrap();
+                for (i, triple) in dst[..max_in * 3]
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let win: &[f32; 16] = h[i..i + 16].try_into().unwrap();
+                    triple[0] = dot_f32_16(win, r0);
+                    triple[1] = dot_f32_16(win, r1);
+                    triple[2] = dot_f32_16(win, r2);
+                }
+                out_pos = max_in * 3;
+            } else if taps == 16 {
+                let mut o = 0usize;
+                for i in 0..max_in {
+                    let win: &[f32; 16] = h[i..i + 16].try_into().unwrap();
+                    for p in 0..ratio {
+                        let row: &[f32; 16] = self.coeffs[p * 16..(p + 1) * 16].try_into().unwrap();
+                        dst[o] = dot_f32_16(win, row);
                         o += 1;
                     }
                 }
+                out_pos = o;
+            } else {
+                let mut o = 0usize;
+                for i in 0..max_in {
+                    let win = &h[i..i + taps];
+                    for p in 0..ratio {
+                        let row = &self.coeffs[p * taps..(p + 1) * taps];
+                        let mut sum = 0.0f32;
+                        for (hv, rv) in win.iter().zip(row.iter()) {
+                            sum += hv * rv;
+                        }
+                        dst[o] = sum;
+                        o += 1;
+                    }
+                }
+                out_pos = o;
             }
-            out_pos = o;
+            h.copy_within(in_samples..in_samples + hist_keep, 0);
         }
         out_pos
     }
