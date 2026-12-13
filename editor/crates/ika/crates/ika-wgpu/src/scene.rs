@@ -95,6 +95,11 @@ struct Draw {
 }
 
 enum DrawKind {
+    #[cfg(target_arch = "wasm32")]
+    External {
+        image: wgpu::BindGroup,
+        pipeline: wgpu::RenderPipeline,
+    },
     Geometry {
         texture: Arc<wgpu::BindGroup>,
         coverage: Coverage,
@@ -116,6 +121,8 @@ enum DrawKind {
 impl Draw {
     fn coverage(&self) -> Coverage {
         match &self.kind {
+            #[cfg(target_arch = "wasm32")]
+            DrawKind::External { .. } => Coverage::Opaque,
             DrawKind::Geometry { coverage, .. } => *coverage,
             DrawKind::Stroke { .. } => Coverage::Opaque,
             DrawKind::Mesh(mesh) => mesh.coverage(),
@@ -134,6 +141,8 @@ impl Draw {
 
     fn reads_backdrop(&self) -> bool {
         match &self.kind {
+            #[cfg(target_arch = "wasm32")]
+            DrawKind::External { .. } => false,
             DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => false,
             DrawKind::Material(material) => material.backdrop,
             DrawKind::BackdropLayer { .. } => true,
@@ -247,7 +256,7 @@ struct RetainedLayer {
 #[derive(Default)]
 struct FrameData {
     #[cfg(target_arch = "wasm32")]
-    video_images: HashMap<(u32, ImageSampling), Arc<wgpu::BindGroup>>,
+    video_images: HashMap<u32, std::rc::Rc<CachedImage>>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
     tiles: HashMap<TileKey, Arc<wgpu::BindGroup>>,
     tile_pixels: usize,
@@ -279,12 +288,6 @@ impl FrameData {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-struct VideoUpload {
-    texture: wgpu::Texture,
-    binding: Arc<wgpu::BindGroup>,
-}
-
 struct CachedImage {
     view: wgpu::TextureView,
     bindings: [std::sync::OnceLock<Arc<wgpu::BindGroup>>; 4],
@@ -305,7 +308,7 @@ impl Image<'_> {
         match self {
             Self::Bitmap { .. } => true,
             #[cfg(target_arch = "wasm32")]
-            Self::WebVideo { .. } => true,
+            Self::WebVideo { .. } | Self::ExternalVideo(..) => true,
             Self::Texture { view, .. } => {
                 matches!(
                     view.texture().format(),
@@ -346,7 +349,9 @@ pub struct GpuRenderer {
     retained_layers: Cache<TileKey, RetainedLayer>,
     input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
-    video_uploads: Cache<(u32, ImageSampling), VideoUpload, std::rc::Rc<VideoUpload>>,
+    external_pipeline: std::cell::OnceCell<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
+    #[cfg(target_arch = "wasm32")]
+    video_uploads: Cache<u32, CachedImage, std::rc::Rc<CachedImage>>,
     strokes: Cache<usize, CachedStroke>,
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
@@ -373,48 +378,21 @@ impl GpuRenderer {
                 count: None,
             }),
         });
-        let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Ika image layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: geometry_bindings::IMAGE_BINDING,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: geometry_bindings::IMAGE_SAMPLER_BINDING,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Ika WebGPU layout"),
-            bind_group_layouts: &[Some(&scene_layout), Some(&image_layout)],
-            immediate_size: 0,
-        });
         let geometry_shader = slang_shader(
             &device,
             "Ika geometry",
             include_str!(concat!(env!("OUT_DIR"), "/geometry.wgsl")),
         );
-        let pipeline = geometry_pipeline(
+        let (image_layout, layout, pipeline) = image_pipeline(
             &device,
-            &layout,
+            &scene_layout,
             &geometry_shader,
-            (
-                geometry_bindings::VERTEX_ENTRY,
-                geometry_bindings::FRAGMENT_ENTRY,
-            ),
-            Vertex::LAYOUT,
-            None,
-            &[Some(color_target(format))],
+            format,
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -471,6 +449,8 @@ impl GpuRenderer {
             // view generates a new display list on every frame.
             retained_layers: Cache::new(64 * 1024 * 1024, 512),
             input_textures: HashMap::new(),
+            #[cfg(target_arch = "wasm32")]
+            external_pipeline: Default::default(),
             #[cfg(target_arch = "wasm32")]
             video_uploads: Cache::new(128 * 1024 * 1024, 16),
             strokes: Cache::new(32 * 1024 * 1024, 128),
@@ -593,10 +573,19 @@ impl GpuRenderer {
         &mut self,
         encoder: wgpu::CommandEncoder,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
-        crate::submit(&self.queue, encoder).inspect_err(|_| self.discard_encoded_resources())
+        let result = crate::submit(&self.queue, encoder);
+        if result.is_err() {
+            self.discard_encoded_resources();
+        } else {
+            #[cfg(target_arch = "wasm32")]
+            self.scratch.release_retired();
+        }
+        result
     }
 
     fn discard_encoded_resources(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        self.scratch.release_retired();
         self.shader_targets.clear();
         self.sampled_tiles.clear();
         self.retained_layers.clear();
@@ -973,6 +962,7 @@ impl GpuRenderer {
                 return Err(error);
             }
         };
+        drop(target);
         let submission = self.submit(encoder)?;
         Ok((readback, submission))
     }
@@ -1035,7 +1025,56 @@ impl GpuRenderer {
                     projection,
                     image,
                 } => {
+                    let push = |frame: &mut FrameData, mode, uv| -> Result<_, String> {
+                        let indices = frame.push(geometry, projection, region, mode, uv)?;
+                        if let Some((red, green, blue, opacity)) = mixer {
+                            let paint = frame.paints.last_mut().expect("textured quad paint");
+                            paint.image[3] = 1;
+                            for axis in 0..3 {
+                                paint.projection[axis] = [red[axis], green[axis], blue[axis], 0.];
+                            }
+                            // The fourth row's w remains zero for flat geometry.
+                            paint.projection[3][0] = opacity;
+                        }
+                        Ok(indices)
+                    };
                     let (image, mode, uv) = match image {
+                        #[cfg(target_arch = "wasm32")]
+                        Some(Image::ExternalVideo(video, sampling)) => {
+                            let (layout, pipeline) = self.external_pipeline.get_or_init(|| {
+                                let module = slang_shader(
+                                    &self.device,
+                                    "Ika WebGPU video",
+                                    include_str!(concat!(
+                                        env!("OUT_DIR"),
+                                        "/geometry_external.wgsl"
+                                    )),
+                                );
+                                let (image_layout, _, pipeline) = image_pipeline(
+                                    &self.device,
+                                    &self.scene_layout,
+                                    &module,
+                                    self.format,
+                                    wgpu::BindingType::ExternalTexture,
+                                );
+                                (image_layout, pipeline)
+                            });
+                            let image = bind_resource(
+                                &self.device,
+                                layout,
+                                self.image_sampler(sampling),
+                                wgpu::BindingResource::ExternalTexture(video),
+                            );
+                            let indices = push(frame, sampling.mode(), None)?;
+                            draws.push(Draw {
+                                indices,
+                                kind: DrawKind::External {
+                                    image,
+                                    pipeline: pipeline.clone(),
+                                },
+                            });
+                            continue;
+                        }
                         None => (self.white.clone(), 0, None),
                         Some(Image::Bitmap {
                             revision,
@@ -1103,16 +1142,7 @@ impl GpuRenderer {
                             (group, 1, None)
                         }
                     };
-                    let indices = frame.push(geometry, projection, region, mode, uv)?;
-                    if let Some((red, green, blue, opacity)) = mixer {
-                        let paint = frame.paints.last_mut().expect("textured quad paint");
-                        paint.image[3] = 1;
-                        for axis in 0..3 {
-                            paint.projection[axis] = [red[axis], green[axis], blue[axis], 0.];
-                        }
-                        // The fourth row's w remains zero for flat geometry.
-                        paint.projection[3][0] = opacity;
-                    }
+                    let indices = push(frame, mode, uv)?;
                     let coverage = if mode == 3 && geometry.depth.is_some() {
                         Coverage::Mixed
                     } else {
@@ -1204,7 +1234,9 @@ impl GpuRenderer {
                     let key = (identity, sampling);
                     let retained = matches!(
                         sampling,
-                        TileSampling::Retained | TileSampling::RetainedLinear
+                        TileSampling::Retained
+                            | TileSampling::RetainedMask
+                            | TileSampling::RetainedLinear
                     );
                     let image = if let Some(image) = frame.tiles.get(&key) {
                         image.clone()
@@ -1270,7 +1302,9 @@ impl GpuRenderer {
                         )?;
                         let binding = || {
                             let sampler = match sampling {
-                                TileSampling::Retained => &self.sampler,
+                                TileSampling::Retained | TileSampling::RetainedMask => {
+                                    &self.sampler
+                                }
                                 TileSampling::Repeat => &self.repeat_sampler,
                                 _ => &self.linear_sampler,
                             };
@@ -1307,6 +1341,7 @@ impl GpuRenderer {
                         TileSampling::Retained => ImageSampling::Nearest.mode() | (1 << 8),
                         TileSampling::RetainedLinear => ImageSampling::Linear.mode() | (1 << 8),
                         TileSampling::CachedMask4x => 7,
+                        TileSampling::RetainedMask => 8,
                         TileSampling::Resolve4x | TileSampling::CachedResolve4x => 6,
                         TileSampling::Repeat | TileSampling::Resolve2x => 2,
                     };
@@ -1450,6 +1485,14 @@ impl GpuRenderer {
         {
             return Err("programmable meshes and retained strokes require a depth layer".into());
         }
+        #[cfg(target_arch = "wasm32")]
+        if depth.is_some()
+            && draws
+                .iter()
+                .any(|draw| matches!(draw.kind, DrawKind::External { .. }))
+        {
+            return Err("external video requires a 2D layer".into());
+        }
         if depth.is_some() && (inherited || draws.iter().any(|draw| draw.material().is_some())) {
             return Err("surface materials require a 2D layer".into());
         }
@@ -1497,51 +1540,59 @@ impl GpuRenderer {
         }
     }
 
+    /// Sample an already uploaded frame before the next scene submission,
+    /// which can recycle its texture for a newer frame.
+    #[cfg(target_arch = "wasm32")]
+    pub fn video_view(&self, id: u32) -> Option<wgpu::TextureView> {
+        self.video_uploads
+            .peek(&id)
+            .map(|upload| upload.view.clone())
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn web_video(
         &mut self,
         frame: &wgpu::ExternalImageSource,
         id: u32,
         sampling: ImageSampling,
-        images: &mut HashMap<(u32, ImageSampling), Arc<wgpu::BindGroup>>,
+        images: &mut HashMap<u32, std::rc::Rc<CachedImage>>,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
-        let key = (id, sampling);
-        if let Some(binding) = images.get(&key) {
-            return Ok(binding.clone());
-        }
-        // The same decoded frame can occur at different draw indices in
-        // preview, Inspect and scopes. Recycle only after submission, when
-        // queue ordering protects every earlier read of the texture.
-        let upload = if let Some(upload) = self.video_uploads.get(&key) {
-            upload
+        // All samplers and views of a frame share one texture. Only recycle
+        // after submission, when queue ordering protects the earlier reads.
+        let image = if let Some(image) = images.get(&id) {
+            image
         } else {
-            let size = [frame.width(), frame.height()];
-            let reusable = self
-                .video_uploads
-                .take_oldest_matching(|candidate, upload| {
-                    candidate.1 == sampling
-                        && !images.contains_key(candidate)
-                        && [upload.texture.width(), upload.texture.height()] == size
-                });
-            let upload = if let Some(upload) = reusable {
-                crate::update_external_rgba(&self.queue, &upload.texture, frame);
+            let upload = if let Some(upload) = self.video_uploads.get(&id) {
                 upload
             } else {
-                let texture = crate::copy_external_rgba(&self.device, &self.queue, frame)?;
-                let binding = Arc::new(bind_image(
-                    &self.device,
-                    &self.image_layout,
-                    self.image_sampler(sampling),
-                    &texture.create_view(&Default::default()),
-                ));
-                std::rc::Rc::new(VideoUpload { texture, binding })
+                let size = [frame.width(), frame.height()];
+                let reusable = self
+                    .video_uploads
+                    .take_oldest_matching(|candidate, upload| {
+                        let texture = upload.view.texture();
+                        !images.contains_key(candidate)
+                            && [texture.width(), texture.height()] == size
+                    });
+                let upload = if let Some(upload) = reusable {
+                    crate::update_external_rgba(&self.queue, upload.view.texture(), frame);
+                    upload
+                } else {
+                    let texture = crate::copy_external_rgba(&self.device, &self.queue, frame)?;
+                    std::rc::Rc::new(CachedImage {
+                        view: texture.create_view(&Default::default()),
+                        bindings: Default::default(),
+                    })
+                };
+                self.video_uploads.insert(
+                    id,
+                    upload.clone(),
+                    size[0] as usize * size[1] as usize * 4,
+                );
+                upload
             };
-            self.video_uploads
-                .insert(key, upload.clone(), size[0] as usize * size[1] as usize * 4);
-            upload
+            images.entry(id).or_insert(upload)
         };
-        images.insert(key, upload.binding.clone());
-        Ok(upload.binding.clone())
+        Ok(self.image_binding(image, false, sampling))
     }
 
     fn image(
@@ -1558,6 +1609,15 @@ impl GpuRenderer {
             RGBA
         };
         let image = self.cached_image(revision, size, pixels, format)?;
+        Ok(self.image_binding(&image, repeat, sampling))
+    }
+
+    fn image_binding(
+        &self,
+        image: &CachedImage,
+        repeat: bool,
+        sampling: ImageSampling,
+    ) -> Arc<wgpu::BindGroup> {
         let binding = image.bindings[sampling as usize].get_or_init(|| {
             Arc::new(bind_image(
                 &self.device,
@@ -1570,7 +1630,7 @@ impl GpuRenderer {
                 &image.view,
             ))
         });
-        Ok(binding.clone())
+        binding.clone()
     }
 
     fn cached_image(
@@ -1593,7 +1653,7 @@ impl GpuRenderer {
         }
         let image = Arc::new(CachedImage {
             view: image_view(&self.device, &self.queue, size, pixels, format),
-            bindings: std::array::from_fn(|_| std::sync::OnceLock::new()),
+            bindings: Default::default(),
         });
         self.images.insert(key, image.clone(), pixels.len());
         Ok(image)
@@ -1721,6 +1781,10 @@ struct FrameBuffers<'a> {
 impl FrameBuffers<'_> {
     fn bind(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
         pass.set_pipeline(pipeline);
+        self.bind_buffers(pass);
+    }
+
+    fn bind_buffers(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(geometry_bindings::DRAWS_GROUP, self.bindings, &[]);
         pass.set_vertex_buffer(0, self.vertex.slice(..));
         pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
@@ -1734,16 +1798,29 @@ impl FrameBuffers<'_> {
         stroke: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>,
         translucent: bool,
     ) {
-        self.bind(pass, pipeline);
+        self.bind_buffers(pass);
         let mut stroke_bound = false;
-        let mut mesh_bound = false;
+        let mut geometry_bound = false;
         for draw in draws {
+            if stroke_bound && !matches!(draw.kind, DrawKind::Stroke { .. }) {
+                pass.set_vertex_buffer(0, self.vertex.slice(..));
+                stroke_bound = false;
+            }
             match &draw.kind {
+                #[cfg(target_arch = "wasm32")]
+                DrawKind::External {
+                    image,
+                    pipeline: video,
+                } => {
+                    pass.set_pipeline(video);
+                    pass.set_bind_group(geometry_bindings::IMAGE_GROUP, image, &[]);
+                    pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+                    geometry_bound = false;
+                }
                 DrawKind::Geometry { texture, .. } => {
-                    if stroke_bound || mesh_bound {
-                        self.bind(pass, pipeline);
-                        stroke_bound = false;
-                        mesh_bound = false;
+                    if !geometry_bound {
+                        pass.set_pipeline(pipeline);
+                        geometry_bound = true;
                     }
                     pass.set_bind_group(geometry_bindings::IMAGE_GROUP, &**texture, &[]);
                     pass.draw_indexed(draw.indices.clone(), 0, 0..1);
@@ -1755,16 +1832,12 @@ impl FrameBuffers<'_> {
                         pass.set_pipeline(pipeline);
                         pass.set_bind_group(geometry_bindings::IMAGE_GROUP, white, &[]);
                         stroke_bound = true;
-                        mesh_bound = false;
+                        geometry_bound = false;
                     }
                     pass.set_vertex_buffer(0, path.segments.slice(..));
                     pass.draw(draw.indices.clone(), 0..*points);
                 }
                 DrawKind::Mesh(mesh) => {
-                    if stroke_bound {
-                        pass.set_vertex_buffer(0, self.vertex.slice(..));
-                        stroke_bound = false;
-                    }
                     mesh.bind(pass, translucent);
                     if let Some(generated) = &mesh.generated {
                         pass.set_vertex_buffer(0, generated.vertices.slice(..));
@@ -1778,7 +1851,7 @@ impl FrameBuffers<'_> {
                     } else {
                         pass.draw_indexed(draw.indices.clone(), 0, 0..1);
                     }
-                    mesh_bound = true;
+                    geometry_bound = false;
                 }
                 _ => unreachable!("material must bind its own pipeline"),
             }
@@ -1808,6 +1881,54 @@ fn append_draw(
             kind: DrawKind::Geometry { texture, coverage },
         });
     }
+}
+
+fn image_pipeline(
+    device: &wgpu::Device,
+    scene_layout: &wgpu::BindGroupLayout,
+    geometry_shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    image_type: wgpu::BindingType,
+) -> (
+    wgpu::BindGroupLayout,
+    wgpu::PipelineLayout,
+    wgpu::RenderPipeline,
+) {
+    let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Ika image layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: geometry_bindings::IMAGE_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: image_type,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: geometry_bindings::IMAGE_SAMPLER_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Ika WebGPU layout"),
+        bind_group_layouts: &[Some(scene_layout), Some(&image_layout)],
+        immediate_size: 0,
+    });
+    let pipeline = geometry_pipeline(
+        device,
+        &layout,
+        geometry_shader,
+        (
+            geometry_bindings::VERTEX_ENTRY,
+            geometry_bindings::FRAGMENT_ENTRY,
+        ),
+        Vertex::LAYOUT,
+        None,
+        &[Some(color_target(format))],
+    );
+    (image_layout, layout, pipeline)
 }
 
 fn geometry_pipeline(
@@ -2141,13 +2262,27 @@ fn bind_image(
     sampler: &wgpu::Sampler,
     view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
+    bind_resource(
+        device,
+        layout,
+        sampler,
+        wgpu::BindingResource::TextureView(view),
+    )
+}
+
+fn bind_resource(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    resource: wgpu::BindingResource<'_>,
+) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Ika image"),
         layout,
         entries: &[
             wgpu::BindGroupEntry {
                 binding: geometry_bindings::IMAGE_BINDING,
-                resource: wgpu::BindingResource::TextureView(view),
+                resource,
             },
             wgpu::BindGroupEntry {
                 binding: geometry_bindings::IMAGE_SAMPLER_BINDING,

@@ -52,6 +52,10 @@ impl<K: Eq + Hash + Clone, V, R: Clone> Cache<K, V, R> {
                 .bytes;
         }
     }
+    /// Inspect a cached value without changing its eviction order.
+    pub fn peek(&self, key: &K) -> Option<&R> {
+        self.entries.get(key).map(|entry| &entry.value)
+    }
     pub fn get(&mut self, key: &K) -> Option<R> {
         let entry = self.entries.get_mut(key)?;
         self.ages.remove(&entry.used);

@@ -11,7 +11,7 @@ pub use ika_compositing::{
     ColorGradingGamut, ColorGradingSpec, ColorGradingTransfer, CubeLut, VideoSampleMethod,
     load_lut_cached, read_braw_grading_lut,
 };
-#[cfg(feature = "shaders")]
+#[cfg(feature = "background")]
 include!(concat!(env!("OUT_DIR"), "/background.rs"));
 #[cfg(feature = "webgpu")]
 pub use ika_compositing as webgpu;

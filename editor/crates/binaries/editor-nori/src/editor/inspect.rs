@@ -4,9 +4,10 @@ use super::*;
 use crate::gpu::VideoStream;
 use panko_core::Time;
 use shrimply_inspector_core::InspectorTarget;
-use shrimply_inspector_core::preview::{self, Preview};
+use shrimply_inspector_core::preview;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::CaptureTarget;
+use shrimply_project_document::project::ItemRef;
 
 #[cfg(target_os = "macos")]
 use shrimply_preview_render_metal::{spawn_inspection_worker, spawn_snapshot_worker};
@@ -26,6 +27,43 @@ use super::browser::Video;
 pub struct Inspection {
     pub target: InspectorTarget,
     pub video: Option<Video>,
+    revision: Option<u64>,
+    pub range: Option<[Time; 2]>,
+    pub audio: Option<uuid::Uuid>,
+    pub text: Option<String>,
+}
+
+impl Inspection {
+    // Resolve a track once per edit. Seeking through a cut must not replace
+    // the audio clip or its slider range in the middle of the gesture.
+    fn refresh(&mut self, session: &EditorSession) {
+        let state = player_state::snapshot(&session.player_state);
+        if self.revision == Some(state.revision) {
+            return;
+        }
+        self.revision = Some(state.revision);
+        let project = session.project.borrow();
+        if self.video.is_some() {
+            self.range = preview::playback_range(&project, &self.target, state.position);
+            return;
+        }
+        self.audio = None;
+        self.range = None;
+        self.text = None;
+        if let Some((item, (start, end))) =
+            preview::preview_item(&project, &self.target, state.position)
+        {
+            match item {
+                ItemRef::Audio(audio) => {
+                    self.range = Some([start, end]);
+                    if shrimply_timeline_nori::audio::waveform::supports(audio) {
+                        self.audio = Some(audio.id);
+                    }
+                }
+                item => self.text = preview::text(item).map(str::to_owned),
+            }
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -130,16 +168,17 @@ impl Editor {
 
     pub fn inspect(&mut self, visible: bool) {
         if self.inspection.as_ref().map(|i| &i.target) == visible.then_some(&self.document.target) {
+            if let Some(inspection) = &mut self.inspection {
+                inspection.refresh(&self.session);
+            }
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(old) = self.inspection.take() {
-            self.inspector.set_preview_visible(&old.target, false);
-            if let Some(video) = old.video
-                && !video.media.poll_stopped()
-            {
-                self.retiring.push(video.media);
-            }
+        if let Some(old) = self.inspection.take()
+            && let Some(video) = old.video
+            && !video.media.poll_stopped()
+        {
+            self.retiring.push(video.media);
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -154,29 +193,18 @@ impl Editor {
             #[cfg(not(target_arch = "wasm32"))]
             let video =
                 preview::capture_target(&target).map(|capture| Video::new(&self.session, capture));
-            #[cfg(not(target_arch = "wasm32"))]
-            if video.is_none() {
-                self.inspector.set_preview_visible(&target, true);
-                self.reload_document();
-            }
-            self.inspection = Some(Inspection { target, video });
+            let mut inspection = Inspection {
+                target,
+                video,
+                revision: None,
+                range: None,
+                audio: None,
+                text: None,
+            };
+            inspection.refresh(&self.session);
+            self.inspection = Some(inspection);
         }
         self.layers.inspector.invalidate();
-    }
-
-    pub fn playback_range(&self, player: Player) -> Option<[Time; 2]> {
-        if player == Player::Main {
-            return None;
-        }
-        if let Some(Preview::Waveform { range, .. }) = &self.document.preview {
-            return Some(*range);
-        }
-        let position = player_state::snapshot(&self.session.player_state).position;
-        preview::playback_range(
-            &self.session.project.borrow(),
-            &self.document.target,
-            position,
-        )
     }
 }
 

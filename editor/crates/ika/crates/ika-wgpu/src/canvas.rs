@@ -206,6 +206,8 @@ pub(crate) enum Item {
     Geometry(Geometry),
     Image(Geometry, Bitmap, ImageSampling),
     #[cfg(target_arch = "wasm32")]
+    ExternalVideo(Geometry, wgpu::ExternalTexture, ImageSampling),
+    #[cfg(target_arch = "wasm32")]
     WebVideo(Geometry, Box<wgpu::ExternalImageSource>, u32, ImageSampling),
     Texture(
         Geometry,
@@ -229,7 +231,7 @@ impl Item {
             | Self::Tile(geometry, ..)
             | Self::Material(geometry, _) => Some(geometry),
             #[cfg(target_arch = "wasm32")]
-            Self::WebVideo(geometry, ..) => Some(geometry),
+            Self::WebVideo(geometry, ..) | Self::ExternalVideo(geometry, ..) => Some(geometry),
             Self::Layer(..) => None,
         }
     }
@@ -347,6 +349,12 @@ impl DrawCommand for Item {
                     sampling: *sampling,
                     premultiplied: bitmap.premultiplied,
                 }),
+            },
+            #[cfg(target_arch = "wasm32")]
+            Self::ExternalVideo(geometry, frame, sampling) => Command::Draw {
+                geometry,
+                projection: None,
+                image: Some(Image::ExternalVideo(frame, *sampling)),
             },
             #[cfg(target_arch = "wasm32")]
             Self::WebVideo(geometry, frame, id, sampling) => Command::Draw {
@@ -923,6 +931,15 @@ impl Canvas {
         }
     }
 
+    /// Composite the alpha of a retained, pixel-aligned recording with a live brush.
+    pub fn mask_tile(&self, bounds: Rect, tile: &VectorTile, brush: Brush) {
+        if self.record_tile(tile) {
+            self.draw_box(bounds, Corners::Round(0.), brush, |geometry| {
+                Item::Tile(geometry, tile.clone(), None, TileSampling::RetainedMask)
+            });
+        }
+    }
+
     /// Draw a supersampled coverage tile with a color supplied at composition time.
     pub fn tint_tile(&self, bounds: Rect, tile: &VectorTile, color: Color) -> bool {
         let area = tile.list.size[0] as usize * tile.list.size[1] as usize;
@@ -1244,6 +1261,20 @@ impl Canvas {
     ) {
         self.image_quad(bounds, opacity, |geometry| {
             Item::WebVideo(geometry, Box::new(frame.clone()), id, sampling)
+        });
+    }
+
+    /// The decoded frame must stay open through submission of this canvas.
+    #[cfg(target_arch = "wasm32")]
+    pub fn external_video(
+        &self,
+        bounds: Rect,
+        frame: &wgpu::ExternalTexture,
+        opacity: f32,
+        sampling: ImageSampling,
+    ) {
+        self.image_quad(bounds, opacity, |geometry| {
+            Item::ExternalVideo(geometry, frame.clone(), sampling)
         });
     }
 

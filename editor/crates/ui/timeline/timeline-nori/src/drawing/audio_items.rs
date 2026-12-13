@@ -32,16 +32,13 @@ pub(in crate::drawing) fn draw_audio_item_into(
     detailed: bool,
 ) {
     let waveform = if waveform::supports(item) {
-        match draw.waveforms.get(&item.id) {
-            Some(value) => WaveformState::Loaded(value.as_ref()),
-            None if cfg!(target_arch = "wasm32") => WaveformState::Loaded(None),
-            None => {
-                if let Some(visible) = draw.waveform_demand {
-                    visible.borrow_mut().insert(item.id);
-                }
-                WaveformState::Loading
-            }
+        let state = WaveformState::lookup(draw.waveforms, item.id);
+        if matches!(state, WaveformState::Loading)
+            && let Some(visible) = draw.waveform_demand
+        {
+            visible.borrow_mut().insert(item.id);
         }
+        state
     } else {
         WaveformState::Loaded(None)
     };

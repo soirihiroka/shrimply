@@ -12,6 +12,7 @@ use shrimply_project_document::project::{AudioItem, AudioSource};
 use shrimply_resource_pipeline::fingerprint;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_rpc::waveform::MAX_BINS;
+use std::sync::Arc;
 
 use super::CHANNELS;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,9 +24,9 @@ pub type WaveformMap = HashMap<uuid::Uuid, Option<Waveform>>;
 
 #[derive(Clone, Debug)]
 pub struct Waveform {
-    pub peaks: Vec<u8>,
+    pub peaks: Arc<[u8]>,
     pub max_peak: u8,
-    peak_pyramid: Vec<Vec<u8>>,
+    peak_pyramid: Arc<[Vec<u8>]>,
 }
 
 pub fn chunks_per_second(fps: Fraction) -> u32 {
@@ -196,8 +197,8 @@ impl Waveform {
     pub fn new(peaks: Vec<u8>) -> Self {
         Self {
             max_peak: peaks.iter().copied().max().unwrap_or(0),
-            peak_pyramid: math::peak_pyramid(&peaks),
-            peaks,
+            peak_pyramid: math::peak_pyramid(&peaks).into(),
+            peaks: peaks.into(),
         }
     }
 

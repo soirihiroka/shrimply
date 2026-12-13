@@ -138,7 +138,7 @@ impl Drop for Source {
 
 #[derive(Default)]
 pub struct Media {
-    pub sources: HashMap<PathBuf, Source>,
+    pub sources: Rc<std::cell::RefCell<HashMap<PathBuf, Source>>>,
     pub video: Video,
     playing: HashMap<project::ItemAddress, audio::Voice>,
     output: Option<audio::Output>,

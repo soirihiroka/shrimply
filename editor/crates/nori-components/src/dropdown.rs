@@ -4,9 +4,12 @@ use crate::{
     canvas::{FontId, Rect, Stroke, StrokeKind, Vec2, ika_rect, vec2},
     icon,
 };
+mod navigation;
+pub use navigation::DropdownKey;
+use nori_input::MenuItem;
 use nori_theme::{DropdownIndicator, DropdownPlacement, DropdownStyle};
 use panko::{Affine2, Color};
-use std::{hash::Hash, time::Duration};
+use std::{hash::Hash, rc::Rc, time::Duration};
 
 /// A native popup shares the parent's logical coordinates. Its backdrop
 /// is the portion of the parent drawable intersecting the popup, on the GPU.
@@ -75,50 +78,40 @@ pub struct DropdownOption<'a, A> {
 /// command payloads in place even for very large selectors.
 pub struct DropdownItems<T> {
     items: Vec<T>,
-    matches: Option<Vec<usize>>,
+    rows: nori::virtual_list::RowFilter,
 }
 
 impl<T> From<Vec<T>> for DropdownItems<T> {
     fn from(items: Vec<T>) -> Self {
         Self {
             items,
-            matches: None,
+            rows: Default::default(),
         }
     }
 }
 
 impl<T> DropdownItems<T> {
     pub fn filter(&mut self, matches: impl Fn(&T) -> bool) {
-        let indices = self.matches.get_or_insert_with(Vec::new);
-        indices.clear();
-        indices.extend(
-            self.items
-                .iter()
-                .enumerate()
-                .filter_map(|(i, item)| matches(item).then_some(i)),
-        );
+        self.rows.filter(&self.items, matches);
     }
 
     pub fn reset(&mut self) {
-        self.matches = None;
+        self.rows.reset();
     }
 
     pub fn get(&self, index: usize) -> Option<&T> {
-        let source = match &self.matches {
-            Some(indices) => *indices.get(index)?,
-            None => index,
-        };
-        self.items.get(source)
+        self.iter().nth(index)
     }
 
     pub fn len(&self) -> usize {
-        self.matches.as_ref().map_or(self.items.len(), Vec::len)
+        self.iter().len()
     }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    pub fn iter(&self) -> impl Iterator<Item = &T> {
-        (0..self.len()).map(|i| &self[i])
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &T> {
+        self.rows.indices(self.items.len()).map(|i| &self.items[i])
     }
 }
 
@@ -129,6 +122,14 @@ impl<T> std::ops::Index<usize> for DropdownItems<T> {
     }
 }
 
+#[derive(Default, PartialEq)]
+struct MenuColumns {
+    indicator: f32,
+    leading: bool,
+    checks: bool,
+    semibold: bool,
+}
+
 #[derive(Default)]
 pub struct DropdownState {
     pub highlighted: Option<usize>,
@@ -136,10 +137,11 @@ pub struct DropdownState {
     pub bounds: Option<Rect>,
     text: Option<crate::canvas::TextEnvironment>,
     label_width: f32,
+    measured: std::ops::Range<usize>,
+    columns: MenuColumns,
     surface_height: f32,
     // Preserve the initial anchor even if filtering removes the selected choice.
     anchor_index: Option<usize>,
-    checks: bool,
     pub list: crate::VirtualList,
     row_height: f32,
     rows: usize,
@@ -147,8 +149,9 @@ pub struct DropdownState {
     viewport: f32,
     separator_height: f32,
     sections: Vec<usize>,
-    submenus: Vec<usize>,
-    accelerators: std::collections::BTreeMap<usize, String>,
+    items: std::collections::BTreeMap<usize, Rc<MenuItem>>,
+    commands: bool,
+    keyboard: bool,
     back: bool,
 }
 
@@ -163,14 +166,44 @@ impl DropdownState {
         }
     }
 
+    fn item(&mut self, index: usize) -> &mut MenuItem {
+        self.measured = 0..0;
+        Rc::make_mut(self.items.entry(index).or_default())
+    }
+
     /// A trailing accelerator is presentation only. Key dispatch belongs to
     /// the command's keymap, and the accessible menu label stays unchanged.
     pub fn accelerator(&mut self, index: usize, label: String) {
-        self.accelerators.insert(index, label);
+        self.item(index).shortcut = Some(label);
     }
 
     pub fn submenu(&mut self, index: usize) {
-        self.submenus.push(index);
+        self.item(index).submenu = true;
+    }
+
+    pub fn checkable(&mut self, index: usize) {
+        self.item(index).check_role = Some(crate::Role::MenuItemCheckBox);
+    }
+
+    pub fn radio(&mut self, index: usize) {
+        self.item(index).check_role = Some(crate::Role::MenuItemRadio);
+    }
+
+    /// Command menus cycle focus and expose menu items. Selectors retain
+    /// listbox semantics and leave Tab available for dismissing the popup.
+    pub fn command_menu(&mut self) {
+        self.commands = true;
+    }
+
+    pub fn is_command_menu(&self) -> bool {
+        self.commands
+    }
+
+    pub fn pointer_moved(&mut self, hovered: Option<usize>) {
+        self.keyboard = false;
+        if self.commands && hovered.is_some() {
+            self.highlighted = hovered;
+        }
     }
 
     /// Keep the native allocation across menu pages, even if the transition
@@ -185,8 +218,20 @@ impl DropdownState {
         self.surface_height = self.surface_height.max(previous.surface_height);
     }
 
-    pub fn back_row(&mut self) {
-        self.back = true;
+    /// Preserve the parent row and input modality across a page slide.
+    pub fn submenu_page(&mut self, index: usize) -> Self {
+        self.highlighted = Some(index);
+        self.reveal(index);
+        let mut child = Self {
+            commands: true,
+            keyboard: self.keyboard,
+            back: true,
+            highlighted: Some(1),
+            ..Self::default()
+        };
+        child.inherit_surface(self);
+        child.section_before(1);
+        child
     }
 
     fn top(&self, index: usize) -> f32 {
@@ -203,11 +248,14 @@ impl DropdownState {
     }
 
     pub fn reset_results(&mut self) {
+        self.measured = 0..0;
         self.list.reset();
+        self.keyboard = false;
         self.highlighted = None;
     }
 
     pub fn highlight(&mut self, index: usize) {
+        self.keyboard = true;
         self.highlighted = Some(index);
         self.reveal(index);
     }
@@ -245,6 +293,7 @@ pub struct Dropdown<'a, A> {
     anchor: Rect,
     arrow: Option<Rect>,
     context: bool,
+    stable_labels: bool,
     elapsed: Duration,
     exit_elapsed: Option<Duration>,
     search: Option<(&'a str, A, A)>,
@@ -280,10 +329,18 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             anchor,
             arrow: None,
             context: false,
+            stable_labels: false,
             elapsed: Duration::MAX,
             exit_elapsed: None,
             search: None,
         }
+    }
+
+    /// Reuse measured pages while the labels are stable. Call
+    /// DropdownState::reset_results when replacing or filtering the model.
+    pub fn stable_labels(mut self) -> Self {
+        self.stable_labels = true;
+        self
     }
 
     /// Anchor a command menu at the pointer and prefer a side that fits the whole list.
@@ -356,6 +413,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         if state.text.as_ref() != Some(&text) {
             state.text = Some(text);
             state.label_width = 0.;
+            state.measured = 0..0;
             state.surface_height = 0.;
             // Re-reveal the current selection even if the viewport stays
             // capped while the number of visible rows changes.
@@ -366,6 +424,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         style.row_height = style.row_height.max(line + style.row_gap);
         style.search_height = style.search_height.max(line);
         if self.context {
+            state.command_menu();
             style.placement = DropdownPlacement::BelowStart;
             style.gap = 0.;
             if matches!(style.indicator, DropdownIndicator::AfterLabel) {
@@ -393,7 +452,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             return Ok(());
         }
         let overlay = matches!(style.placement, DropdownPlacement::OverSelected);
-        let font = if self.search.is_some() && !overlay {
+        let semibold = self.search.is_some() && !overlay;
+        let font = if semibold {
             FontId::body().semibold()
         } else {
             FontId::body()
@@ -403,10 +463,22 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             Options::Indexed(get) => get(index),
         };
         let option = |index| get(self.options, index);
-        if state.search.is_none() {
-            state.checks = self.selected.is_some();
+        let columns = MenuColumns {
+            indicator: style.indicator_size + style.indicator_gap,
+            leading: matches!(style.indicator, DropdownIndicator::Leading),
+            checks: if state.search.is_some() {
+                state.columns.checks
+            } else {
+                self.selected.is_some()
+                    || state.items.values().any(|item| item.check_role.is_some())
+            },
+            semibold,
+        };
+        if state.columns != columns || !self.stable_labels {
+            state.measured = 0..0;
         }
-        if overlay && state.search.is_none() {
+        state.columns = columns;
+        if overlay && !state.commands && state.search.is_none() {
             state.anchor_index = self.selected;
         }
         let selected = state.anchor_index;
@@ -450,16 +522,15 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             && previous_viewport != state.viewport
             && let Some(index) = state
                 .highlighted
-                .or(self.selected.filter(|_| !self.context))
+                .or(self.selected.filter(|_| !state.commands))
         {
             // Scrolling to the current choice must leave focus in the search
             // entry until the user explicitly navigates into the results.
             let index = index.min(self.count - 1);
-            if self.search.is_some() && state.highlighted.is_none() {
-                state.reveal(index);
-            } else {
-                state.highlight(index);
+            if self.search.is_none() || state.highlighted.is_some() {
+                state.highlighted = Some(index);
             }
+            state.reveal(index);
         }
         let mut first = (state.list.offset / style.row_height).floor() as usize;
         while first > 0 && state.top(first) > state.list.offset {
@@ -483,9 +554,13 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         // moving past a long label does not shrink the popup under the pointer.
         let start = visible.start.saturating_sub(state.rows);
         let end = (visible.end + state.rows).min(self.count);
-        state.label_width = (start..end)
+        // Keep just one interval. A thumb jump never visits skipped pages.
+        let unseen =
+            (start..end.min(state.measured.start)).chain(start.max(state.measured.end)..end);
+        state.label_width = unseen
             .map(|index| MenuRow::new(&style, state, index, font).width(option(index).label))
             .fold(state.label_width, f32::max);
+        state.measured = start..end;
         // GtkPopoverMenu's stack is homogeneous horizontally. Keep the native
         // surface stable during the slide and interpolate only the painted panel.
         if let Some(slide) = self.slide {
@@ -656,12 +731,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                                     viewport.width(),
                                     style.row_height,
                                 );
-                                MenuRow::new(&style, state, row_index, font).draw(
-                                    frame,
-                                    slot,
-                                    item,
-                                    self.context,
-                                );
+                                MenuRow::new(&style, state, row_index, font)
+                                    .draw(frame, slot, item);
                             }
                         };
                     let mut x = 0.;
@@ -709,7 +780,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
 }
 
 /// One column plan drives intrinsic measurement, separators and painting.
-/// Only menus with a checked item need a shared leading check column.
+/// Checkable commands share a column even when none are checked.
 struct MenuRow<'a> {
     style: &'a DropdownStyle,
     font: FontId,
@@ -720,28 +791,29 @@ struct MenuRow<'a> {
     back: bool,
     separator: bool,
     highlighted: bool,
-    searching: bool,
+    metadata: Option<&'a Rc<MenuItem>>,
+    commands: bool,
+    keyboard: bool,
 }
 
 impl<'a> MenuRow<'a> {
     fn new(style: &'a DropdownStyle, state: &'a DropdownState, index: usize, font: FontId) -> Self {
-        let submenu = state.submenus.contains(&index);
+        let metadata = state.items.get(&index);
+        let submenu = metadata.is_some_and(|item| item.submenu);
         let back = state.back && index == 0;
-        let shortcut = state
-            .accelerators
-            .get(&index)
-            .map(|keys| (keys.as_str(), font.width(keys).ceil()));
-        let column = style.indicator_size + style.indicator_gap;
-        let leading = matches!(style.indicator, DropdownIndicator::Leading);
-        let start = if back || leading && state.checks {
-            column
+        let shortcut = metadata
+            .and_then(|item| item.shortcut.as_deref())
+            .map(|keys| (keys, font.width(keys).ceil()));
+        let columns = &state.columns;
+        let start = if back || columns.leading && columns.checks {
+            columns.indicator
         } else {
             0.
         };
         let end = if let Some((_, width)) = shortcut {
-            width + column
-        } else if submenu || state.checks && !leading {
-            column
+            width + columns.indicator
+        } else if submenu || columns.checks && !columns.leading {
+            columns.indicator
         } else {
             0.
         };
@@ -755,7 +827,9 @@ impl<'a> MenuRow<'a> {
             back,
             separator: state.sections.binary_search(&index).is_ok(),
             highlighted: state.highlighted == Some(index),
-            searching: state.search.is_some() && state.highlighted.is_some(),
+            metadata,
+            commands: state.commands,
+            keyboard: state.keyboard,
         }
     }
 
@@ -768,7 +842,6 @@ impl<'a> MenuRow<'a> {
         frame: &mut Frame<'_, A, T>,
         slot: Rect,
         item: DropdownOption<'_, A>,
-        context: bool,
     ) {
         let style = self.style;
         let content = slot.outset(vec2(-style.row_padding.min(slot.width() / 2.), 0.));
@@ -795,34 +868,40 @@ impl<'a> MenuRow<'a> {
                 frame.colors().border,
             );
         }
-        let role = crate::Role::ListBoxOption;
-        let state = frame.control_state(item.action, slot, item.selected, item.disabled);
+        let role = if self.commands {
+            self.metadata
+                .and_then(|m| m.check_role)
+                .unwrap_or(crate::Role::MenuItem)
+        } else {
+            crate::Role::ListBoxOption
+        };
+        let mut state = frame.control_state(item.action, slot, item.selected, item.disabled);
+        frame.register_control(item.action, item.label, slot, state, role);
+        if let Some(target) = frame.last_target(item.action) {
+            target.menu = self.metadata.cloned();
+        }
+        // A check mark reports the value. Only the current input device
+        // controls the active row, even if the pointer is still over a peer.
+        state.focused = false;
+        if self.keyboard {
+            state.hovered = self.highlighted;
+        }
+        state.selected = !self.commands && !self.keyboard && item.selected;
         let mut foreground = style.foreground;
-        if context && item.selected {
-            frame.register_control(item.action, item.label, slot, state, role);
-        } else if let Some((bg, fg)) = style.hover_fill {
-            if !item.disabled && (state.hovered || state.focused && self.highlighted) {
+        if let Some((bg, fg)) = style.hover_fill {
+            if !item.disabled && state.hovered {
                 frame.painter.rect_filled(slot, style.row_radius, bg);
                 foreground = fg;
             }
-            frame.register_control(item.action, item.label, slot, state, role);
         } else {
-            frame.paint_button(
-                Button::new(item.label, item.action)
-                    .role(role)
-                    .selected(if self.searching {
-                        self.highlighted
-                    } else {
-                        item.selected
-                    })
-                    .disabled(item.disabled)
+            frame.button_surface(
+                &Button::new(item.label, item.action)
                     .radius(Radius::Fixed(style.row_radius))
                     .inset(vec2(0., style.row_gap * 0.5)),
                 slot,
+                state,
+                1.,
             );
-            if let Some(target) = frame.last_target(item.action) {
-                target.selected = item.selected;
-            }
         }
         if item.disabled {
             foreground = foreground.alpha_multiply(0.5);

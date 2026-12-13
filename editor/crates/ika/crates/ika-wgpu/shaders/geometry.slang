@@ -130,6 +130,8 @@ float4 shade(Vertex input) {
     color = float4(color.rgb * illumination, color.a * opacity);
     if (draw.image.x == 3u) {
         color.a *= image.SampleLevel(image_sampler, input.uv, 0.0).r;
+    } else if (mode == 8u) {
+        color.a *= image.SampleLevel(image_sampler, input.uv, 0.0).a;
     }
     return float4(color.rgb * color.a, color.a);
 }

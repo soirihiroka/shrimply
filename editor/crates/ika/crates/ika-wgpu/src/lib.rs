@@ -80,7 +80,9 @@ pub fn copy_external_rgba(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn update_external_rgba(
+/// Replace a same-sized RGBA texture created by [`copy_external_rgba`]
+/// once all reads of the previous frame have been submitted.
+pub fn update_external_rgba(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     source: &wgpu::ExternalImageSource,

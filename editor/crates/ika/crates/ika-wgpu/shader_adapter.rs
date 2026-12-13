@@ -87,6 +87,60 @@ pub fn write_mesh(output: &Path) {
     std::fs::write(output.join("mesh_adapter.wgsl"), source).expect("write generated mesh adapter");
 }
 
+// Slang emits texture_2d for the shared video input. Specialize that input
+// for WebGPU VideoFrames, which have one mip and clamp-to-edge sampling.
+pub fn write_external(output: &Path, name: &str) {
+    use naga::{Expression, ImageClass, SampleLevel, TypeInner};
+    let mut module = read_module(output, name);
+    let mut inputs = module.global_variables.iter().filter_map(|(_, var)| {
+        matches!(
+            module.types[var.ty].inner,
+            TypeInner::Image {
+                class: ImageClass::Sampled { .. },
+                ..
+            }
+        )
+        .then_some(var.ty)
+    });
+    let image = inputs.next().expect("video input");
+    assert!(
+        inputs.next().is_none(),
+        "expected a single sampled video input"
+    );
+    let mut external = module.types[image].clone();
+    let TypeInner::Image { class, .. } = &mut external.inner else {
+        unreachable!()
+    };
+    *class = ImageClass::External;
+    module.types.replace(image, external);
+    for function in module.functions.iter_mut().map(|(_, f)| f).chain(
+        module
+            .entry_points
+            .iter_mut()
+            .map(|entry| &mut entry.function),
+    ) {
+        for (_, expr) in function.expressions.iter_mut() {
+            match expr {
+                Expression::ImageLoad { level, .. } => *level = None,
+                Expression::ImageSample {
+                    level,
+                    clamp_to_edge,
+                    ..
+                } => {
+                    *level = SampleLevel::Zero;
+                    *clamp_to_edge = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    std::fs::write(
+        output.join(format!("{name}_external.wgsl")),
+        stable_source(&module),
+    )
+    .expect("write WebGPU video shader");
+}
+
 fn read_module(output: &Path, name: &str) -> naga::Module {
     let generated = std::fs::read_to_string(output.join(format!("{name}.wgsl")))
         .unwrap_or_else(|error| panic!("read Slang {name} adapter: {error}"));
@@ -113,10 +167,11 @@ fn preserve_functions<const N: usize>(module: &mut naga::Module, names: [&str; N
 fn stable_source(module: &naga::Module) -> String {
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::LINEAR_INTERPOLATION,
+        naga::valid::Capabilities::LINEAR_INTERPOLATION
+            | naga::valid::Capabilities::TEXTURE_EXTERNAL,
     )
     .validate(module)
-    .expect("validate Slang surface ABI");
+    .expect("validate Slang shader ABI");
     naga::back::wgsl::write_string(module, &info, naga::back::wgsl::WriterFlags::empty())
         .expect("write stable shader ABI")
 }

@@ -8,6 +8,7 @@ use shrimply_preview_interaction_nori::surface::{
     Modifiers as PreviewModifiers, PointerButton as PreviewButton, PointerEvent, PointerInput,
     PointerSample,
 };
+use shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK;
 use shrimply_timeline_nori::{
     scene::{Event as TimelineEvent, KeyAction, PointerButton, TimelineModifiers},
     view::{TimelineCursor, TimelineScrollEvent, TimelineScrollInput},
@@ -187,6 +188,34 @@ impl App {
             // A modal may have received the release while this pane was covered.
             list.end_drag();
         }
+        if let Some(scroll) = &mut self.ui.auto_scroll {
+            scroll.motion(position);
+            self.window().set_cursor(CursorIcon::AllScroll);
+            return;
+        }
+        if self.popup_active() {
+            if self.ui.controls.captured() == Some(Action::PaintSize) {
+                self.drag_paint_size(position);
+                return;
+            }
+            if previous != Some(position)
+                && let Some(popup) = &mut self.ui.dropdown
+            {
+                popup
+                    .state
+                    .pointer_moved(match self.ui.controls.hit(position) {
+                        Some(Action::DropdownOption(index)) => Some(index),
+                        _ => None,
+                    });
+            }
+            let cursor = if self.text_motion(position) {
+                CursorIcon::Text
+            } else {
+                CursorIcon::Default
+            };
+            self.window().set_cursor(cursor);
+            return;
+        }
         let layout = self.layout();
         if self.ui.preview_capture.is_none()
             && self.ui.dialog.is_none()
@@ -206,10 +235,6 @@ impl App {
         {
             return;
         }
-        if self.ui.controls.captured() == Some(Action::PaintSize) {
-            self.drag_paint_size(position);
-            return;
-        }
         if self.drag_picker(position) {
             return;
         }
@@ -226,20 +251,6 @@ impl App {
             return;
         }
         if self.is_revision() {
-            return;
-        }
-        if let Some(scroll) = &mut self.ui.auto_scroll {
-            scroll.motion(position);
-            self.window().set_cursor(CursorIcon::AllScroll);
-            return;
-        }
-        if self.popup_active() {
-            let cursor = if self.text_motion(position) {
-                CursorIcon::Text
-            } else {
-                CursorIcon::Default
-            };
-            self.window().set_cursor(cursor);
             return;
         }
         if self.ui.divider.is_none()
@@ -730,20 +741,23 @@ impl App {
                 let can_capture = editor.frame.is_some() && self.can_capture();
                 #[cfg(target_arch = "wasm32")]
                 let can_capture = self.can_capture();
+                let mut state = nori_ui::DropdownState::default();
                 let choices = toolbar::context_menu(&editor.session.preferences, true)
                     .into_iter()
-                    .map(|item| Choice {
-                        selected: item.checked.unwrap_or(false),
-                        enabled: item.checked.is_some() || can_capture,
-                        ..Choice::new(item.label, super::Command::Preview(item.action))
-                            .selector(item.action.id())
+                    .enumerate()
+                    .map(|(index, item)| {
+                        if item.checked.is_some() {
+                            state.checkable(index);
+                        }
+                        Choice {
+                            selected: item.checked.unwrap_or(false),
+                            enabled: item.checked.is_some() || can_capture,
+                            ..Choice::new(item.label, super::Command::Preview(item.action))
+                                .selector(item.action.id())
+                        }
                     })
                     .collect();
-                self.command_menu(
-                    MenuAnchor::Context(position, None),
-                    choices,
-                    Default::default(),
-                );
+                self.command_menu(MenuAnchor::Context(position, None), choices, state);
                 return;
             }
             if !layout.overlay
@@ -826,13 +840,9 @@ impl App {
                                     self.ui.drag.arm(file.path.clone(), position);
                                 }
                             }
-                            Some(action @ (Action::Previous(player) | Action::Next(player))) => {
-                                let delta = if action == Action::Next(player) {
-                                    1
-                                } else {
-                                    -1
-                                };
-                                self.ui.step_repeat=Some((player,delta,Instant::now()+shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK));
+                            Some(action @ (Action::Previous(_) | Action::Next(_))) => {
+                                self.ui.step_repeat =
+                                    Some((action, Instant::now() + STEP_REPEAT_TICK));
                                 self.activate(action, event_loop);
                             }
                             Some(Action::Seek(player)) => {
@@ -1624,6 +1634,8 @@ impl App {
                             | NamedKey::Tab
                             | NamedKey::ArrowUp
                             | NamedKey::ArrowDown
+                            | NamedKey::PageUp
+                            | NamedKey::PageDown
                             | NamedKey::Enter
                     )
                 )
@@ -2255,7 +2267,14 @@ impl App {
         {
             return;
         }
-        if matches!(key, Key::Named(NamedKey::Escape | NamedKey::Tab)) {
+        if matches!(key, Key::Named(NamedKey::Escape))
+            || matches!(key, Key::Named(NamedKey::Tab))
+                && !self
+                    .ui
+                    .dropdown
+                    .as_ref()
+                    .is_some_and(|p| p.state.is_command_menu())
+        {
             self.close_dropdown();
             return;
         }
@@ -2276,58 +2295,30 @@ impl App {
             self.set_paint_size(value);
             return;
         }
-        let popup = self.ui.dropdown.as_mut().expect("open dropdown");
-        if popup.choices.is_empty() {
-            return;
-        }
-        let count = popup.choices.len();
-        let current = popup.state.highlighted.unwrap_or(0);
-        if *key == Key::Named(NamedKey::ArrowRight)
-            && matches!(
-                popup.choices[current].action,
-                ChoiceAction::Run(super::Command::Submenu(_))
-            )
-        {
-            self.activate(Action::DropdownOption(current), event_loop);
-            return;
-        }
-        let enabled = |index: &usize| popup.choices[*index].enabled;
-        let next = match key {
-            Key::Named(NamedKey::ArrowDown) => {
-                (popup.state.highlighted.map_or(0, |i| i + 1)..count).find(enabled)
-            }
-            Key::Named(NamedKey::ArrowUp) => (0..popup.state.highlighted.unwrap_or(count))
-                .rev()
-                .find(enabled),
-            Key::Named(NamedKey::Home) => (0..count).find(enabled),
-            Key::Named(NamedKey::End) => (0..count).rev().find(enabled),
-            Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                if let Some(index) = popup
-                    .state
-                    .highlighted
-                    .or(popup.selected.filter(enabled))
-                    .or_else(|| (0..count).find(enabled))
-                {
-                    self.activate(Action::DropdownOption(index), event_loop);
-                }
-                return;
-            }
-            Key::Character(prefix) => {
-                let prefix = prefix.to_lowercase();
-                (current + 1..count)
-                    .chain(0..=current)
-                    .filter(enabled)
-                    .find(|&index| {
-                        popup.choices[index]
-                            .label
-                            .to_lowercase()
-                            .starts_with(&prefix)
-                    })
-            }
-            _ => None,
+        use nori_ui::dropdown::DropdownKey as Move;
+        let movement = match key {
+            Key::Named(NamedKey::Tab) if self.ui.modifiers.shift_key() => Move::Previous,
+            Key::Named(NamedKey::ArrowDown | NamedKey::Tab) => Move::Next,
+            Key::Named(NamedKey::ArrowUp) => Move::Previous,
+            Key::Named(NamedKey::PageUp) => Move::PageUp,
+            Key::Named(NamedKey::PageDown) => Move::PageDown,
+            Key::Named(NamedKey::Home) => Move::First,
+            Key::Named(NamedKey::End) => Move::Last,
+            Key::Named(NamedKey::Enter | NamedKey::Space) => Move::Activate,
+            Key::Named(NamedKey::ArrowRight) => Move::OpenSubmenu,
+            Key::Character(prefix) => Move::Prefix(prefix),
+            _ => return,
         };
-        if let Some(index) = next {
-            popup.state.highlight(index);
+        let popup = self.ui.dropdown.as_mut().expect("open dropdown");
+        if let Some(index) =
+            popup
+                .state
+                .navigate(movement, popup.choices.len(), popup.selected, |i| {
+                    let choice = &popup.choices[i];
+                    choice.enabled.then_some(&choice.label)
+                })
+        {
+            self.activate(Action::DropdownOption(index), event_loop);
         }
     }
 }
@@ -2384,7 +2375,10 @@ impl App {
         };
         Some(Transport {
             state: &editor.session.player_state,
-            range: editor.playback_range(player),
+            range: match player {
+                Player::Main => None,
+                Player::Inspect | Player::Waveform => Some(editor.inspection.as_ref()?.range?),
+            },
         })
     }
 
@@ -2395,25 +2389,20 @@ impl App {
         }
     }
 
-    pub(super) fn repeat_step(&mut self) -> bool {
-        let Some((player, delta, next)) = self.ui.step_repeat else {
+    pub(super) fn repeat_step(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        let Some((action, next)) = self.ui.step_repeat else {
             return false;
         };
-        let now = Instant::now();
-        if now >= next
-            && let Some(transport) = self.transport(player)
-        {
-            shrimply_preview_render_core::playback::step_in_range(
-                transport.state,
-                delta,
-                transport.range,
-            );
-            self.ui.step_repeat = Some((
-                player,
-                delta,
-                now + shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK,
-            ));
+        if self.ui.controls.captured() != Some(action) {
+            self.ui.step_repeat = None;
+            return false;
         }
+        let now = Instant::now();
+        if now < next {
+            return false;
+        }
+        self.ui.step_repeat = Some((action, now + STEP_REPEAT_TICK));
+        self.activate(action, event_loop);
         true
     }
 
@@ -2421,25 +2410,11 @@ impl App {
         let Some(seek) = &mut self.ui.seeking else {
             return;
         };
-        let fraction = if seek.player == Player::Waveform {
-            let Some(target) = self
-                .ui
-                .controls
-                .targets()
-                .iter()
-                .find(|t| t.action == Action::Seek(seek.player))
-            else {
-                return;
-            };
-            let bounds = target.bounds;
-            ((position.x - bounds.left()) / bounds.width().max(1.)).clamp(0., 1.)
-        } else if let Some(value) =
+        let Some(fraction) =
             self.ui
                 .controls
                 .drag_slider(position, self.ui.modifiers.shift_key(), seek.page)
-        {
-            value
-        } else {
+        else {
             return;
         };
         seek.pending = Some((fraction * seek.end as f32).round() as u64);

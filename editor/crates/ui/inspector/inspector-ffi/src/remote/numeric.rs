@@ -314,9 +314,10 @@ impl Interaction {
         controller: &InspectorController,
         target: &shrimply_inspector_core::InspectorTarget,
     ) {
-        controller.set_preview_visible(
+        controller.set_preview_output(
             target,
-            self.list.active_category(target) == Some(shrimply_inspector_core::preview::CATEGORY),
+            (self.list.active_category(target) == Some(shrimply_inspector_core::preview::CATEGORY))
+                .then_some(shrimply_inspector_core::preview::PreviewOutput::File),
         );
     }
 

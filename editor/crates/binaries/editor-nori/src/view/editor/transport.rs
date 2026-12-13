@@ -1,13 +1,14 @@
 use super::*;
 use crate::editor::{Layout, Player, layout::GAP};
-use shrimply_components_core::layout::{TRANSPORT_TIME_COLUMNS, transport_stacked};
+use shrimply_components_core::layout::TRANSPORT_TIME_COLUMNS;
 use shrimply_preview_interaction_nori::surface::{paint_toolbar, selected_paint};
 use toolbar::{RailSlot, SideRail};
 
 pub(crate) struct PlaybackControls {
+    pub(super) inspect: Playbar,
     rail: View<Action, Theme, Rail>,
     pub(crate) scroll: nori_ui::VirtualList,
-    transport: View<Action, Theme, Transport>,
+    transport: Playbar,
 }
 
 impl PlaybackControls {
@@ -15,18 +16,41 @@ impl PlaybackControls {
         Self {
             rail: rail(mount, prefs, guides),
             scroll: Default::default(),
-            transport: mount.component(|_| playback),
+            transport: Playbar::new(mount),
+            inspect: Playbar::new(mount),
         }
     }
 
-    fn draw_rail(&mut self, ui: &mut Ui<'_>, bounds: Rect, mut props: Rail) {
+    fn draw_rail(
+        &mut self,
+        ui: &mut Ui<'_>,
+        bounds: Rect,
+        bar: toolbar::Presentation,
+        tools: Option<Tools>,
+    ) {
+        let props = Rail {
+            loading: bar.loading,
+            speed: bar.speed,
+            guides: bar.guides,
+            tools,
+        };
+        let height = props.height();
         nori_ui::ScrollView::new(bounds).show(
             ui,
             &mut self.scroll,
-            props.height(),
+            height,
             |ui, bounds, offset| {
-                props.offset = offset;
-                self.rail.draw(ui, bounds, &props);
+                let area =
+                    Rect::from_xywh(bounds.left(), bounds.top() - offset, bounds.width(), height);
+                // The live FPS changes on almost every rendered frame.
+                if let Some(tools) = &props.tools
+                    && let Some((_, rect)) = props
+                        .layout(area)
+                        .find(|(s, _)| matches!(s, Slot::Main(RailSlot::FrameRate)))
+                {
+                    frame_rate(ui, rect, &bar.frame_rate, tools.performance);
+                }
+                self.rail.draw(ui, area, &props);
             },
         );
     }
@@ -41,13 +65,12 @@ impl PlaybackControls {
     ) -> Rect {
         let transport = crate::editor::layout::transport_bounds(bounds);
         let player = player_state::snapshot(&playback.state);
-        self.transport.draw(ui, transport, &(player, None));
+        self.transport.draw(ui, transport, player, Mode::Revision);
         let mut preview = bounds;
         preview.max.y = transport.top();
         if visible {
             let rail = crate::editor::layout::rail_bounds(preview);
-            let props = Rail::new(playback.video.media.toolbar());
-            self.draw_rail(ui, rail, props);
+            self.draw_rail(ui, rail, playback.video.media.toolbar(), None);
             preview.min.x = rail.right();
         } else {
             self.scroll.detach();
@@ -78,13 +101,15 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout) {
             player.position,
         )
         .map(|(_, paint, time)| editor.surface.paint_toolbar(paint, time));
-        let props = Rail {
+        let tools = Tools {
             paint: editor.paint.clone(),
             ocr,
-            performance: Some(performance),
-            ..Rail::new(bar)
+            performance,
         };
-        editor.layers.playback.draw_rail(ui, bounds, props);
+        editor
+            .layers
+            .playback
+            .draw_rail(ui, bounds, bar, Some(tools));
     } else {
         editor.layers.playback.scroll.detach();
         editor.paint = None;
@@ -92,23 +117,29 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout) {
     if editor.fullscreen && editor.fullscreen_until.is_none() {
         return;
     }
-    editor
-        .layers
-        .playback
-        .transport
-        .draw(ui, layout.transport, &(player, Some(editor.fullscreen)));
+    editor.layers.playback.transport.draw(
+        ui,
+        layout.transport,
+        player,
+        Mode::Editor {
+            fullscreen: editor.fullscreen,
+        },
+    );
 }
 
 #[derive(Clone, PartialEq)]
 struct Rail {
     loading: bool,
-    frame_rate: String,
     speed: String,
     guides: String,
+    tools: Option<Tools>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Tools {
     ocr: toolbar::TextSelection,
-    performance: Option<bool>,
+    performance: bool,
     paint: Option<Rc<paint_toolbar::Presentation>>,
-    offset: f32,
 }
 
 enum Slot<'a> {
@@ -118,30 +149,32 @@ enum Slot<'a> {
 }
 
 impl Rail {
-    fn new(bar: toolbar::Presentation) -> Self {
-        Self {
-            loading: bar.loading,
-            frame_rate: bar.frame_rate,
-            speed: bar.speed,
-            guides: bar.guides,
-            ocr: Default::default(),
-            performance: None,
-            paint: None,
-            offset: 0.,
-        }
+    fn layout(&self, bounds: Rect) -> impl Iterator<Item = (Slot<'_>, Rect)> {
+        let metrics = SideRail::GTK;
+        let side = metrics.slot_size as f32;
+        let mut y = bounds.top() + metrics.padding as f32;
+        self.slots().map(move |(slot, height)| {
+            let rect = Rect::from_xywh(bounds.center().x - side / 2., y, side, height);
+            y += height + metrics.spacing as f32;
+            (slot, rect)
+        })
     }
 
     fn slots(&self) -> impl Iterator<Item = (Slot<'_>, f32)> {
         let metrics = SideRail::GTK;
         let main = metrics.slots.into_iter().filter_map(|slot| match slot {
-            RailSlot::TextSelection if !self.ocr.available => None,
-            RailSlot::FrameRate if self.performance.is_none() => None,
+            RailSlot::TextSelection if !self.tools.as_ref().is_some_and(|t| t.ocr.available) => {
+                None
+            }
+            RailSlot::FrameRate if self.tools.is_none() => None,
             RailSlot::Divider => Some(Slot::Divider),
             _ => Some(Slot::Main(slot)),
         });
         let paint = self
-            .paint
-            .iter()
+            .tools
+            .as_ref()
+            .and_then(|t| t.paint.as_ref())
+            .into_iter()
             .flat_map(|model| &model.buttons)
             .flat_map(|button| {
                 button
@@ -170,6 +203,21 @@ impl Rail {
     }
 }
 
+fn frame_rate(ui: &mut Ui<'_>, rect: Rect, rate: &str, selected: bool) {
+    Button::new("Performance", Action::Performance)
+        .style(ButtonStyle::TEXT)
+        .selected(selected)
+        .draw_with(ui, rect, |p, r, color| {
+            p.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                rate,
+                FontId::proportional(SideRail::GTK.fps_font_size as f32).semibold(),
+                color,
+            )
+        });
+}
+
 fn rail(
     mount: &Mount,
     prefs: SharedPreferences,
@@ -178,13 +226,9 @@ fn rail(
     mount.component(move |_| {
         let started = web_time::Instant::now();
         move |ui: &mut Ui<'_>, bounds: Rect, props: &Rail| {
-            let ocr = props.ocr;
+            let ocr = props.tools.as_ref().map(|t| t.ocr).unwrap_or_default();
             let metrics = SideRail::GTK;
-            let side = metrics.slot_size as f32;
-            let mut y = bounds.top() + metrics.padding as f32 - props.offset;
-            for (slot, height) in props.slots() {
-                let rect = Rect::from_xywh(bounds.center().x - side / 2.0, y, side, height);
-                y += height + metrics.spacing as f32;
+            for (slot, rect) in props.layout(bounds) {
                 let foreground = ui.theme.colors.window_fg;
                 let busy = |ui: &mut Ui<'_>| {
                     spinner::draw(
@@ -246,18 +290,7 @@ fn rail(
                         metrics.icon_size as f32,
                         foreground,
                     ),
-                    RailSlot::FrameRate => Button::new("Performance", Action::Performance)
-                        .style(ButtonStyle::TEXT)
-                        .selected(props.performance == Some(true))
-                        .draw_with(ui, rect, |p, r, color| {
-                            p.text(
-                                r.center(),
-                                Align2::CENTER_CENTER,
-                                &props.frame_rate,
-                                FontId::proportional(metrics.fps_font_size as f32).semibold(),
-                                color,
-                            )
-                        }),
+                    RailSlot::FrameRate => continue,
                     RailSlot::Speed => ui.painter.text(
                         rect.center(),
                         Align2::CENTER_CENTER,
@@ -304,140 +337,235 @@ fn rail(
     })
 }
 
-type Transport = (player_state::Snapshot, Option<bool>);
-fn playback(ui: &mut Ui<'_>, bounds: Rect, &(player, fullscreen): &Transport) {
-    let draw = |ui: &mut Ui<'_>| controls(ui, bounds, player, Player::Main, None, fullscreen);
-    if fullscreen == Some(true) {
-        // preview-gtk/fullscreen.rs wraps the playbar in an .osd with
-        // 8px outer margins, 4px/8px padding and circular buttons.
-        let overlay = ui.theme.on_screen_display();
-        ui.painter.rect_filled(
-            bounds.outset(Vec2::splat(-GAP)),
-            22.,
-            overlay.colors.window_bg,
-        );
-        ui.with_theme(overlay, draw);
-    } else {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Editor {
+        fullscreen: bool,
+    },
+    Inspect(Option<[panko_core::Time; 2]>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Revision,
+}
+
+pub(super) struct Playbar {
+    steps: Layer<Action, (Player, bool, bool, bool)>,
+    trailing: Layer<Action, (ActionIcon, bool)>,
+}
+
+// A lens samples the actual scene underneath the button. An isolated
+// transparent texture cannot supply that backdrop.
+fn actions<K: Copy + PartialEq>(
+    layer: &mut Layer<Action, K>,
+    ui: &mut Ui<'_>,
+    bounds: Rect,
+    key: K,
+    draw: impl FnOnce(&mut Ui<'_>),
+) {
+    if ui.theme.header_style().glass_actions {
         draw(ui);
+    } else {
+        layer.draw(ui, bounds.outset(Vec2::splat(GAP / 2.)), &key, |ui, _| {
+            draw(ui)
+        });
     }
 }
 
-pub(super) fn controls(
+type ActionIcon = (Action, &'static str, &'static str);
+const INFO: ActionIcon = (Action::InspectInfo, "Info", "info-outline-symbolic");
+
+fn action_button(
     ui: &mut Ui<'_>,
-    bounds: Rect,
-    player: player_state::Snapshot,
-    source: Player,
-    range: Option<[panko_core::Time; 2]>,
-    fullscreen: Option<bool>,
+    rect: Rect,
+    (action, label, name): ActionIcon,
+    overlay: bool,
+    disabled: bool,
 ) {
-    let inspect = source == Player::Inspect;
-    let stacked = inspect || transport_stacked(bounds.width());
-    let overlay = fullscreen == Some(true);
-    let row = bounds.outset(if overlay {
-        vec2(-GAP - 8., -GAP - 4.)
-    } else {
-        Vec2::splat(-GAP)
-    });
-    let y = row.bottom() - BUTTON;
-    let square = |x, y| Rect::from_xywh(x, y, BUTTON, BUTTON);
-    let start = row.left() + 3.0 * (BUTTON + GAP);
-    let radius = if overlay {
-        nori_ui::button::Radius::Full
-    } else {
-        nori_ui::button::Radius::Style
-    };
-    let play = if player.playing {
-        ("Pause", toolbar::PAUSE_ICON)
-    } else {
-        ("Play", toolbar::PLAY_ICON)
-    };
-    for (i, (action, label, name)) in [
-        (
-            Action::Previous(source),
-            "Step back one frame",
-            toolbar::STEP_BACK_ICON,
-        ),
-        (Action::Play(source), play.0, play.1),
-        (
-            Action::Next(source),
-            "Step forward one frame",
-            toolbar::STEP_FORWARD_ICON,
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        ui.draw(
-            Button::new(&shrimply_i18n::text(label), action)
-                .radius(radius)
-                .style(ButtonStyle::ACTION)
-                .child(Icon::new(name)),
-            square(row.left() + i as f32 * (BUTTON + GAP), y),
-        );
+    use nori_ui::button::Radius;
+    let label = shrimply_i18n::text(label);
+    ui.draw(
+        Button::new(&label, action)
+            .tooltip(&label)
+            .disabled(disabled)
+            .radius(if overlay { Radius::Full } else { Radius::Style })
+            .style(ButtonStyle::ACTION)
+            .child(Icon::new(name)),
+        rect,
+    );
+}
+
+impl Playbar {
+    pub(super) fn info(&mut self, ui: &mut Ui<'_>, rect: Rect) {
+        Self::trailing(&mut self.trailing, ui, rect, INFO, false);
     }
-    let end = if fullscreen.is_some() {
-        row.right() - BUTTON - GAP
-    } else {
-        row.right()
-    };
-    let (position, duration) = shrimply_preview_render_core::playback::visible_times(player, range);
-    let mut readout = time_format::playback_readout(position, duration, stacked);
-    let width = if stacked {
-        row.right() - start
-    } else {
-        // Keep one button of travel on each side of the midpoint, even
-        // when text scaling consumes the time label's spare columns.
-        let min_seek = 2. * (BUTTON + ui.theme.scale_style(0., 0.).inset);
-        let cell = FontId::monospace().width("0");
-        let width = (TRANSPORT_TIME_COLUMNS as f32 * cell).min(end - start - GAP - min_seek);
-        if readout.len() as f32 * cell > width {
-            readout = time_format::playback_readout(position, duration, true);
+
+    fn trailing(
+        layer: &mut Layer<Action, (ActionIcon, bool)>,
+        ui: &mut Ui<'_>,
+        rect: Rect,
+        icon: ActionIcon,
+        overlay: bool,
+    ) {
+        actions(layer, ui, rect, (icon, overlay), |ui| {
+            action_button(ui, rect, icon, overlay, false)
+        });
+    }
+
+    fn new(mount: &Mount) -> Self {
+        Self {
+            steps: mount.layer(),
+            trailing: mount.layer(),
         }
-        width
-    };
-    let time = Rect::from_xywh(if stacked { start } else { end - width }, y, width, BUTTON);
-    let seek_start = if stacked { row.left() } else { start };
-    let seek_end = if stacked { end } else { time.left() - GAP };
-    let seek = Rect::from_xywh(
-        seek_start,
-        row.top(),
-        (seek_end - seek_start).max(0.0),
-        BUTTON,
-    );
-    let fraction = position.as_nonnegative_nanos() as f32
-        / duration.max(position).as_nonnegative_nanos().max(1) as f32;
-    ui.draw(
-        nori_ui::scale::Scale {
-            label: "Playback",
-            axis: Axis::Horizontal,
-            action: Action::Seek(source),
-            fraction,
-        },
-        seek,
-    );
-    ui.draw(
-        nori_ui::Readout {
-            text: &readout,
-            trailing: stacked,
-        },
-        time,
-    );
-    let Some(fullscreen) = fullscreen else {
-        return;
-    };
-    let end_button = if inspect {
-        Button::new("Info", Action::InspectInfo)
-            .style(ButtonStyle::ACTION)
-            .child(Icon::new("info-outline-symbolic"))
-    } else {
-        Button::new("Fullscreen preview", Action::Fullscreen)
-            .radius(radius)
-            .style(ButtonStyle::ACTION)
-            .child(Icon::new(if fullscreen {
-                toolbar::RESTORE_ICON
-            } else {
-                toolbar::FULLSCREEN_ICON
-            }))
-    };
-    ui.draw(end_button, square(row.right() - BUTTON, row.top()));
+    }
+
+    pub(super) fn draw(
+        &mut self,
+        ui: &mut Ui<'_>,
+        bounds: Rect,
+        player: player_state::Snapshot,
+        mode: Mode,
+    ) {
+        if matches!(mode, Mode::Editor { fullscreen: true }) {
+            // preview-gtk/fullscreen.rs wraps the playbar in an .osd.
+            let overlay = ui.theme.on_screen_display();
+            ui.painter.rect_filled(
+                bounds.outset(Vec2::splat(-GAP)),
+                22.,
+                overlay.colors.window_bg,
+            );
+            ui.with_theme(overlay, |ui| self.controls(ui, bounds, player, mode));
+        } else {
+            self.controls(ui, bounds, player, mode);
+        }
+    }
+
+    fn controls(
+        &mut self,
+        ui: &mut Ui<'_>,
+        bounds: Rect,
+        player: player_state::Snapshot,
+        mode: Mode,
+    ) {
+        let (source, range, trailing) = match mode {
+            Mode::Editor { fullscreen: false } => (
+                Player::Main,
+                None,
+                Some((
+                    Action::Fullscreen,
+                    "Fullscreen preview",
+                    toolbar::FULLSCREEN_ICON,
+                )),
+            ),
+            Mode::Editor { fullscreen: true } => (
+                Player::Main,
+                None,
+                Some((Action::Fullscreen, "Restore preview", toolbar::RESTORE_ICON)),
+            ),
+            Mode::Inspect(range) => (Player::Inspect, range, Some(INFO)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Mode::Revision => (Player::Main, None, None),
+        };
+        let disabled = matches!(mode, Mode::Inspect(None));
+        let overlay = matches!(mode, Mode::Editor { fullscreen: true });
+        let stacked = crate::editor::layout::stacked_transport(bounds.width());
+        let row = bounds.outset(if overlay {
+            vec2(-GAP - 8., -GAP - 4.)
+        } else {
+            Vec2::splat(-GAP)
+        });
+        let y = row.bottom() - BUTTON;
+        let start = row.left() + 3. * (BUTTON + GAP);
+        let buttons = Rect::from_xywh(row.left(), y, start - row.left() - GAP, BUTTON);
+        let mut steps = |ui: &mut Ui<'_>| {
+            let key = (source, player.playing, overlay, disabled);
+            actions(&mut self.steps, ui, buttons, key, |ui| {
+                let play = if player.playing {
+                    ("Pause", toolbar::PAUSE_ICON)
+                } else {
+                    ("Play", toolbar::PLAY_ICON)
+                };
+                for (i, spec) in [
+                    (
+                        Action::Previous(source),
+                        "Step back one frame",
+                        toolbar::STEP_BACK_ICON,
+                    ),
+                    (Action::Play(source), play.0, play.1),
+                    (
+                        Action::Next(source),
+                        "Step forward one frame",
+                        toolbar::STEP_FORWARD_ICON,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let rect =
+                        Rect::from_xywh(row.left() + i as f32 * (BUTTON + GAP), y, BUTTON, BUTTON);
+                    action_button(ui, rect, spec, overlay, disabled);
+                }
+            })
+        };
+        // Register targets in GTK reading order in both orientations.
+        if !stacked {
+            steps(ui);
+        }
+        let end = if trailing.is_some() {
+            row.right() - BUTTON - GAP
+        } else {
+            row.right()
+        };
+        let (position, duration) = if disabled {
+            (panko_core::Time::ZERO, panko_core::Time::ZERO)
+        } else {
+            shrimply_preview_render_core::playback::visible_times(player, range)
+        };
+        let mut readout = time_format::playback_readout(position, duration, stacked);
+        let width = if stacked {
+            row.right() - start
+        } else {
+            // Keep one button of travel on each side of the midpoint, even
+            // when text scaling consumes the time label's spare columns.
+            let min_seek = 2. * (BUTTON + ui.theme.scale_style(0., 0.).inset);
+            let cell = FontId::monospace().width("0");
+            let width = (TRANSPORT_TIME_COLUMNS as f32 * cell).min(end - start - GAP - min_seek);
+            if readout.len() as f32 * cell > width {
+                readout = time_format::playback_readout(position, duration, true);
+            }
+            width
+        };
+        let time = Rect::from_xywh(if stacked { start } else { end - width }, y, width, BUTTON);
+        let seek_start = if stacked { row.left() } else { start };
+        let seek_end = if stacked { end } else { time.left() - GAP };
+        let seek = Rect::from_xywh(
+            seek_start,
+            row.top(),
+            (seek_end - seek_start).max(0.0),
+            BUTTON,
+        );
+        let fraction = position.as_nonnegative_nanos() as f32
+            / duration.max(position).as_nonnegative_nanos().max(1) as f32;
+        ui.draw(
+            nori_ui::scale::Scale::new(
+                &shrimply_i18n::text("Playback"),
+                Action::Seek(source),
+                fraction,
+            )
+            .disabled(disabled),
+            seek,
+        );
+        ui.draw(
+            nori_ui::Readout {
+                text: &readout,
+                trailing: stacked,
+            },
+            time,
+        );
+        if let Some(trailing) = trailing {
+            let rect = Rect::from_xywh(row.right() - BUTTON, row.top(), BUTTON, BUTTON);
+            Self::trailing(&mut self.trailing, ui, rect, trailing, overlay);
+        }
+        if stacked {
+            steps(ui);
+        }
+    }
 }

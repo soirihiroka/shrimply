@@ -649,6 +649,29 @@ fn filtering_to_an_empty_menu_preserves_the_search_entry_and_its_modal_scope() {
 }
 
 #[test]
+fn filtering_keeps_source_indices_across_scroll_and_selection() {
+    let items = (0..10_000).collect::<Vec<_>>();
+    let mut rows = nori::virtual_list::RowFilter::default();
+    let visits = Cell::new(0);
+    rows.filter(&items, |item| {
+        visits.set(visits.get() + 1);
+        item % 2 == 1
+    });
+    for start in [0, 4200, 37, 4999] {
+        let mut indices = rows.indices(items.len());
+        assert_eq!(indices.len(), 5000);
+        assert_eq!(indices.nth(start), Some(start * 2 + 1));
+        assert_eq!(rows.position(start * 2), None);
+        assert_eq!(rows.position(start * 2 + 1), Some(start));
+    }
+    assert_eq!(visits.get(), items.len());
+    rows.filter(&items, |_| false);
+    assert_eq!(rows.indices(items.len()).len(), 0);
+    rows.reset();
+    assert!(rows.indices(items.len()).eq(0..items.len()));
+}
+
+#[test]
 fn indexed_dropdown_only_requests_rows_near_the_selected_page() {
     use nori_ui::{Dropdown, DropdownOption, DropdownState};
     const COUNT: usize = 10_000;
@@ -675,6 +698,7 @@ fn indexed_dropdown_only_requests_rows_near_the_selected_page() {
                         Rect::from_xywh(80., 112., 120., 32.),
                         &item,
                     )
+                    .stable_labels()
                     .show(ui, bounds, &mut state);
                 }
             });
@@ -965,28 +989,13 @@ fn progress_and_tooltips_survive_retained_replay() {
 }
 
 fn scale_tree() -> Tree<u8, Theme, f32> {
-    use nori::split::Axis;
     use nori_ui::scale::Scale;
 
     let runtime = Runtime::new(|| {});
     Tree::new(
         &runtime,
         || {},
-        |mount| {
-            mount.component(|_| {
-                |ui, bounds, fraction: &f32| {
-                    ui.draw(
-                        Scale {
-                            action: 1,
-                            label: "Playback",
-                            axis: Axis::Horizontal,
-                            fraction: *fraction,
-                        },
-                        bounds,
-                    );
-                }
-            })
-        },
+        |mount| mount.bind(|fraction: &f32| Scale::new("Playback", 1, *fraction)),
     )
 }
 
@@ -1240,7 +1249,6 @@ fn scoped_request_invalidates_a_loading_leaf_and_drops_on_unmount() {
 
 #[test]
 fn shape_only_theme_changes_reach_clipped_leaves_and_share_one_props_snapshot() {
-    use nori::split::Axis;
     use nori_ui::scale::Scale;
     #[derive(Clone, Copy, PartialEq)]
     struct Thumb(f32);
@@ -1264,12 +1272,7 @@ fn shape_only_theme_changes_reach_clipped_leaves_and_share_one_props_snapshot() 
         |mount| {
             let rows = (0..2)
                 .map(|action| {
-                    mount.bind(move |value: &Rc<f32>| Scale {
-                        action,
-                        label: "Position",
-                        axis: Axis::Horizontal,
-                        fraction: **value,
-                    })
+                    mount.bind(move |value: &Rc<f32>| Scale::new("Position", action, **value))
                 })
                 .collect();
             mount.group(rows, move |_, slots| {
@@ -1569,5 +1572,132 @@ fn material_sheet_actions_share_the_circular_corner_centers() {
             close.center(),
             Vec2::new(panel.right() - radius, back.center().y)
         );
+    }
+}
+
+#[test]
+fn command_menu_navigation_and_accessibility_use_the_same_items() {
+    use nori_ui::{
+        Dropdown, DropdownOption, DropdownState,
+        accesskit::{HasPopup, Role, Toggled},
+        dropdown::DropdownKey as Key,
+    };
+    let runtime = Runtime::new(|| {});
+    let mut tree: Tree<usize, Theme> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            mount.component(|_| {
+                let mut state = DropdownState::default();
+                state.command_menu();
+                state.accelerator(0, "Ctrl+O".into());
+                state.submenu(2);
+                state.checkable(3);
+                move |ui, bounds, _: &()| {
+                    let choices = ["Open", "Undo", "Add track", "Show tools"];
+                    let item = |index: usize| DropdownOption {
+                        action: index,
+                        label: choices[index],
+                        selected: false,
+                        disabled: index == 1,
+                    };
+                    let label = |index| (!item(index).disabled).then_some(item(index).label);
+                    state.highlight(0);
+                    for (key, expected) in [(Key::Previous, 3), (Key::Next, 0), (Key::Next, 2)] {
+                        assert_eq!(state.navigate(key, choices.len(), None, label), None);
+                        assert_eq!(state.highlighted, Some(expected));
+                    }
+                    assert_eq!(
+                        state.navigate(Key::OpenSubmenu, choices.len(), None, label),
+                        Some(2)
+                    );
+                    state.pointer_moved(Some(3));
+                    assert_eq!(
+                        state.navigate(Key::Activate, choices.len(), None, label),
+                        Some(3)
+                    );
+                    Dropdown::indexed(
+                        choices.len(),
+                        None,
+                        Rect::from_xywh(24., 12., 80., 34.),
+                        &item,
+                    )
+                    .show(ui, bounds, &mut state);
+                }
+            })
+        },
+    );
+    for style in Style::ALL {
+        tree.render(
+            &Canvas::new([420, 420]),
+            Rect::from_xywh(0., 0., 420., 420.),
+            activate(style, true),
+            &(),
+        );
+        let items: Vec<_> = tree
+            .controls()
+            .targets()
+            .iter()
+            .map(|t| t.accessible_node())
+            .collect();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].role(), Role::MenuItem);
+        assert_eq!(items[0].keyboard_shortcut(), Some("Ctrl+O"));
+        assert!(items[1].is_disabled());
+        assert_eq!(items[2].has_popup(), Some(HasPopup::Menu));
+        assert_eq!(items[3].role(), Role::MenuItemCheckBox);
+        assert_eq!(items[3].toggled(), Some(Toggled::False));
+    }
+}
+
+#[test]
+fn retained_dropdown_measures_only_new_pages_and_changed_results() {
+    use nori_ui::{Dropdown, DropdownOption, DropdownState};
+    let runtime = Runtime::new(|| {});
+    let calls = Rc::new(Cell::new(0));
+    let mut tree: Tree<usize, Theme, usize> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            let requested = calls.clone();
+            mount.component(move |_| {
+                let mut state = DropdownState::default();
+                move |ui, bounds, &step: &usize| {
+                    if step == 2 {
+                        state.reset_results();
+                    }
+
+                    let choice = |index| {
+                        requested.set(requested.get() + 1);
+                        DropdownOption {
+                            action: index,
+                            label: "Value",
+                            selected: false,
+                            disabled: false,
+                        }
+                    };
+                    Dropdown::indexed(10000, None, Rect::from_xywh(24., 12., 80., 34.), &choice)
+                        .stable_labels()
+                        .show(ui, bounds, &mut state);
+                }
+            })
+        },
+    );
+    for step in 0..3 {
+        calls.set(0);
+        tree.render(
+            &Canvas::new([420, 420]),
+            Rect::from_xywh(0., 0., 420., 420.),
+            activate(Style::Adwaita, true),
+            &step,
+        );
+        let count = tree.controls().targets().iter().count();
+        assert!(count > 1);
+        if step == 1 {
+            // One enabled check and one request per painted row.
+            assert_eq!(calls.get(), count + 1);
+        } else {
+            assert!(calls.get() > count + 1);
+        }
     }
 }

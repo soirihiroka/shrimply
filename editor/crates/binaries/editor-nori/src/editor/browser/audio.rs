@@ -16,10 +16,19 @@ pub(super) async fn decode(data: JsValue) -> Result<web_sys::AudioBuffer, String
 pub(super) struct Soundtrack {
     path: PathBuf,
     url: String,
+    available: u64,
     result: Rc<std::cell::Cell<Option<Result<web_sys::AudioBuffer, String>>>>,
 }
 
+fn pcm_bytes(buffer: &web_sys::AudioBuffer) -> u64 {
+    u64::from(buffer.length()) * u64::from(buffer.number_of_channels()) * 4
+}
+
 impl Media {
+    pub fn analysis_pending(&self) -> bool {
+        self.decoding.is_some()
+    }
+
     // decodeAudioData needs the entire container. Never block video import on
     // analysis, or buffer a large movie just to paint its waveform.
     fn request_soundtrack(&mut self, project: &Project) {
@@ -28,22 +37,22 @@ impl Media {
         }
         const MAX_CONTAINER: u64 = 64 * 1024 * 1024;
         const PCM_BUDGET: u64 = 128 * 1024 * 1024;
-        let used: u64 = self
-            .sources
+        let mut sources = self.sources.borrow_mut();
+        let used: u64 = sources
             .values()
             .filter(|s| s.video.is_some())
             .filter_map(|s| s.audio.as_ref())
-            .map(|buffer| u64::from(buffer.length()) * u64::from(buffer.number_of_channels()) * 4)
+            .map(pcm_bytes)
             .sum();
         let Ok(context) = AUDIO.with(Clone::clone) else {
             return;
         };
         for item in project.audio_items().filter(|i| i.uses_file_asset()) {
             let path = item.file.path();
-            let Some(source) = self.sources.get_mut(path) else {
+            let Some(source) = sources.get_mut(path) else {
                 continue;
             };
-            let Some(file) = source.soundtrack.take() else {
+            let Some(file) = source.soundtrack.as_ref() else {
                 continue;
             };
             let duration = source
@@ -56,9 +65,11 @@ impl Media {
             if file.size() > MAX_CONTAINER as f64 || frames > PCM_BUDGET.saturating_sub(used) / 8 {
                 continue;
             }
+            let file = source.soundtrack.take().unwrap();
             let result = Rc::new(std::cell::Cell::new(None));
             self.decoding = Some(Soundtrack {
                 path: path.into(),
+                available: PCM_BUDGET.saturating_sub(used),
                 url: source.stream.clone().expect("soundtrack URL"),
                 result: result.clone(),
             });
@@ -208,19 +219,19 @@ impl Editor {
             .decoding
             .as_ref()
             .and_then(|job| job.result.take());
-        let Some(waves) = self
-            .timeline
-            .refresh_waveforms(attached || decoded.is_some())
-        else {
+        let Some(waves) = self.timeline.refresh_waveforms(attached, decoded.is_some()) else {
             return Ok(false);
         };
         if let Some(result) = decoded {
             let job = self.media.decoding.take().unwrap();
-            if let Some(source) = self.media.sources.get_mut(&job.path)
+            if let Some(source) = self.media.sources.borrow_mut().get_mut(&job.path)
                 && source.stream.as_ref() == Some(&job.url)
             {
                 match result {
-                    Ok(buffer) => source.audio = Some(buffer),
+                    Ok(buffer) if pcm_bytes(&buffer) <= job.available => {
+                        source.audio = Some(buffer)
+                    }
+                    Ok(_) => tracing::warn!("Soundtrack exceeds the analysis memory budget"),
                     Err(e) => tracing::warn!(%e, "Could not decode soundtrack for analysis"),
                 }
             }
@@ -233,10 +244,13 @@ impl Editor {
         let project = self.session.project.borrow();
         self.media.request_soundtrack(&project);
         let density = waveform::chunks_per_second(project.fps);
-        waves.clear();
+        let mut sources = self.media.sources.borrow_mut();
         for track in project.all_audio_tracks() {
             for item in track.items.iter().filter(|i| i.uses_file_asset()) {
-                let Some(source) = self.media.sources.get_mut(item.file.path()) else {
+                if waves.contains_key(&item.id) {
+                    continue;
+                }
+                let Some(source) = sources.get_mut(item.file.path()) else {
                     continue;
                 };
                 let Some(wave) = source.waveform(density)? else {
@@ -266,7 +280,6 @@ impl Editor {
                 waves.insert(item.id, Some(waveform::Waveform::new(peaks)));
             }
         }
-        self.layers.inspector.invalidate();
         Ok(true)
     }
 }
@@ -371,18 +384,38 @@ impl<'a> AudioClip<'a> {
     }
 
     fn speed(&self) -> panko_core::Fraction {
+        self.item.playback_speed * self.parent_speed()
+    }
+
+    fn parent_speed(&self) -> panko_core::Fraction {
         self.parents
             .iter()
-            .fold(self.item.playback_speed, |speed, (_, parent)| {
+            .fold(panko_core::Fraction::from(1), |speed, (_, parent)| {
                 speed * parent.playback_speed
             })
+    }
+
+    // The same source can appear at different offsets and rates in folded
+    // sequences. Only adjusted PCM needs a per-instance export cache key.
+    fn tempo_key(&self) -> Option<JsValue> {
+        (self.item.speed_method == project::AudioSpeedMethod::PreservePitch
+            && self.item.playback_speed != panko_core::Fraction::from(1))
+        .then(|| {
+            JsValue::from_str(&serde_json::to_string(&self.address).expect("audio item address"))
+        })
     }
 
     fn sample(&self, mut time: Time) -> Option<(Time, f32)> {
         let mut volume = 1.;
         for &(track, parent) in &self.parents {
+            if !(parent.start..parent.end).contains(&time) {
+                return None;
+            }
             volume *= audio_volume(track, parent, time);
             time = project::audio_source_time_at(parent, time)?;
+        }
+        if !(self.item.start..self.item.end).contains(&time) {
+            return None;
         }
         Some((
             project::audio_source_time_at(self.item, time)?,
@@ -392,6 +425,15 @@ impl<'a> AudioClip<'a> {
 }
 
 impl Media {
+    pub fn inspector_sampler(
+        &self,
+    ) -> impl Fn(&Project, Time) -> shrimply_project_evaluation::FrameAudioAnalysis + use<> {
+        let sources = self.sources.clone();
+        move |project, time| {
+            analysis(project, &sources.borrow(), time, None).expect("validated audio timeline")
+        }
+    }
+
     pub fn audio_peaks(&mut self) -> [f32; 2] {
         let Some(output) = self.output.as_mut().filter(|_| !self.playing.is_empty()) else {
             return [0.; 2];
@@ -412,14 +454,14 @@ impl Media {
 
     pub fn export_audio(&self, project: &Project) -> Result<js_sys::Array, String> {
         use js_sys::Array;
+        let sources = self.sources.borrow();
         let tracks = Array::new();
         for audio in AudioClip::collect(project, None)? {
             let item = audio.item;
             let Some((start, end)) = project.projected_item_times(&audio.address) else {
                 continue;
             };
-            let data = self
-                .sources
+            let data = sources
                 .get(item.file.path())
                 .and_then(|source| {
                     source
@@ -435,7 +477,8 @@ impl Media {
                     )
                 })?;
             let (offset, _) = audio.sample(start).ok_or("Audio has no source time")?;
-            let speed = panko_core::fraction_as_f64(audio.speed());
+            let rate = audio.speed();
+            let speed = panko_core::fraction_as_f64(rate);
             if speed <= 0. {
                 return Err("Audio export requires positive speed".into());
             }
@@ -461,6 +504,15 @@ impl Media {
             if item.repeat_strategy == project::RepeatStrategy::Repeat {
                 clip.push(&item.source_duration.as_secs_f64().into());
             }
+            if let Some(key) = audio.tempo_key() {
+                // Native resamples folded parents after the leaf's tempo filter.
+                let parent_rate = panko_core::fraction_as_f64(audio.parent_speed());
+                let spec = shrimply_timeline_nori::audio::atempo_spec(item.playback_speed);
+                clip.set(
+                    7,
+                    Array::of3(&spec.into(), &parent_rate.into(), &key).into(),
+                );
+            }
             tracks.push(&clip);
         }
         Ok(tracks)
@@ -483,10 +535,11 @@ impl Media {
             return Ok(());
         }
         let time = state.position;
+        let sources = self.sources.borrow();
         let mut active = Vec::new();
         for audio in AudioClip::collect(project, Some(time))? {
             let item = audio.item;
-            let Some(source) = self.sources.get(item.file.path()) else {
+            let Some(source) = sources.get(item.file.path()) else {
                 continue;
             };
             let Some((offset, volume)) = audio.sample(time) else {
@@ -497,7 +550,9 @@ impl Media {
             if speed <= 0. {
                 continue;
             }
-            let preserve = item.speed_method == project::AudioSpeedMethod::PreservePitch;
+            let preserve = item.speed_method == project::AudioSpeedMethod::PreservePitch
+                && (item.playback_speed != panko_core::Fraction::from(1)
+                    || state.playback_speed != panko_core::Fraction::from(1));
             let buffer = source.audio.as_ref().filter(|_| speed == 1. || !preserve);
             let context = AUDIO.with(Clone::clone)?;
             let now = context.current_time();
@@ -606,18 +661,50 @@ pub(super) fn analysis(
     project: &Project,
     sources: &HashMap<PathBuf, Source>,
     position: Time,
+    decoded: Option<&js_sys::Map>,
 ) -> Result<shrimply_project_evaluation::FrameAudioAnalysis, String> {
     let count = project.audio_tracks.len();
+    let frames = panko_media::timeline_sample_frame_spans(
+        position,
+        project.fps,
+        spectrogram::SAMPLE_RATE,
+        1,
+    )
+    .map_or(0, |spans| (spans[0].1 - spans[0].0) as usize);
     let mut inputs = Vec::new();
     for clip in AudioClip::collect(project, Some(position))? {
-        let Some(buffer) = sources
-            .get(clip.item.file.path())
-            .and_then(|source| source.audio.as_ref())
-        else {
-            continue;
-        };
-        let Some((offset, gain)) = clip.sample(position) else {
-            continue;
+        let adjusted = decoded
+            .and_then(|map| clip.tempo_key().map(|key| map.get(&key)))
+            .filter(|value| !value.is_undefined());
+        let (buffer, spans) = if let Some(buffer) = adjusted {
+            let Some((start, _)) = project.projected_item_times(&clip.address) else {
+                continue;
+            };
+            let rate = clip.parent_speed();
+            let spans = math::spans(position, frames, rate, |time| {
+                let (_, gain) = clip.sample(time)?;
+                Some((
+                    project::scaled_time_delta(time.saturating_sub(start), rate),
+                    gain,
+                ))
+            });
+            (buffer.unchecked_into(), spans)
+        } else {
+            let Some(buffer) = sources.get(clip.item.file.path()).and_then(|source| {
+                if let (Some(map), Some(url)) = (decoded, &source.stream) {
+                    let value = map.get(&JsValue::from_str(url));
+                    if !value.is_undefined() {
+                        return Some(value.unchecked_into());
+                    }
+                }
+                source.audio.clone()
+            }) else {
+                continue;
+            };
+            (
+                buffer,
+                math::spans(position, frames, clip.speed(), |time| clip.sample(time)),
+            )
         };
         let root = clip.parents.first().map_or(clip.track, |(track, _)| *track);
         let index = project
@@ -625,20 +712,13 @@ pub(super) fn analysis(
             .iter()
             .position(|t| t.id == root.id)
             .expect("audio root track");
-        inputs.push((index, buffer.clone(), offset, gain, clip.speed()));
+        inputs.push((index, buffer, spans));
     }
-    let fps = project.fps;
     let volume = panko_media::FrameVolumeMixer::resolving(count, move |indices| {
-        let Some(spans) =
-            panko_media::timeline_sample_frame_spans(position, fps, spectrogram::SAMPLE_RATE, 1)
-        else {
-            return 0.;
-        };
-        let (start, end) = spans[0];
-        let mut mix = vec![[0.; 2]; (end - start) as usize];
-        for (index, buffer, offset, gain, speed) in &inputs {
+        let mut mix = vec![[0.; 2]; frames];
+        for (index, buffer, spans) in &inputs {
             if indices.contains(index) {
-                math::mix_window(&mut mix, buffer, *offset, *speed, *gain);
+                math::mix_window(&mut mix, buffer, spans);
             }
         }
         panko_media::peak_amplitude(mix.as_flattened())
@@ -655,101 +735,140 @@ impl Media {
         item: &project::AudioItem,
         window: spectrogram::Window,
     ) -> spectrogram::Samples {
-        let Some(source) = self.sources.get(item.file.path()) else {
+        let sources = self.sources.borrow();
+        let Some(source) = sources.get(item.file.path()) else {
             return Ok(None);
         };
         let Some(buffer) = &source.audio else {
             return Ok(None);
         };
         let start = item.start.saturating_add(window.start);
-        let Some(offset) = project::audio_source_time_at(item, start) else {
-            return Ok(None);
-        };
-        let frames = window
-            .end
-            .saturating_sub(window.start)
-            .as_sample_frame(spectrogram::SAMPLE_RATE);
+        let rate = spectrogram::SAMPLE_RATE;
+        let frames = item
+            .start
+            .saturating_add(window.end)
+            .as_sample_frame(rate)
+            .saturating_sub(start.as_sample_frame(rate)) as usize;
         if frames == 0 {
             return Ok(None);
         }
-        let mut samples = vec![[0.; 2]; frames as usize];
-        math::mix_window(
-            &mut samples,
-            buffer,
-            offset,
-            item.playback_speed,
-            item_gain(item, start),
-        );
+        let spans = math::spans(start, frames, item.playback_speed, |time| {
+            Some((
+                project::audio_source_time_at(item, time)?,
+                item_gain(item, time),
+            ))
+        });
+        let mut samples = vec![[0.; 2]; frames];
+        math::mix_window(&mut samples, buffer, &spans);
         Ok(Some(samples.into()))
     }
 }
 
 mod math {
     use super::*;
+    use std::ops::Range;
 
-    pub(super) fn mix_window(
-        mix: &mut [[f32; 2]],
-        buffer: &web_sys::AudioBuffer,
+    pub(super) struct Span {
+        range: Range<usize>,
         offset: Time,
-        speed: panko_core::Fraction,
+        speed: f64,
         gain: f32,
-    ) {
-        if mix.is_empty() || buffer.length() == 0 {
-            return;
-        }
-        let start = offset.as_sample_frame(buffer.sample_rate() as u32);
-        let step = panko_core::fraction_as_f64(speed) * f64::from(buffer.sample_rate())
-            / f64::from(spectrogram::SAMPLE_RATE);
-        // A short plot at a high playback rate can span minutes of input.
-        // Subdivide before allocating scratch space, retaining the original phase.
-        let chunk = ((f64::from(buffer.sample_rate()) / step.abs()) as usize).max(1);
-
-        for (i, part) in mix.chunks_mut(chunk).enumerate() {
-            mix_range(
-                part,
-                buffer,
-                start as f64 + (i * chunk) as f64 * step,
-                step,
-                gain,
-            );
-        }
+        delta: f32,
     }
 
-    fn mix_range(
-        mix: &mut [[f32; 2]],
-        buffer: &web_sys::AudioBuffer,
-        start: f64,
-        step: f64,
-        gain: f32,
-    ) {
-        let last = start + (mix.len() - 1) as f64 * step;
-        let first = start.min(last).floor() as u64;
-        let end = (start.max(last).ceil() as u64)
-            .saturating_add(1)
-            .min(u64::from(buffer.length()));
-        if end <= first {
-            return;
-        }
-        let mut channel = vec![0.; (end - first) as usize];
-        for side in 0..2 {
-            if side == 0 || buffer.number_of_channels() > 1 {
-                buffer
-                    .copy_from_channel_with_start_in_channel(
-                        &mut channel,
-                        side as i32,
-                        first as u32,
-                    )
-                    .expect("valid Web Audio channel and sample range");
-            }
-            for (frame, stereo) in mix.iter_mut().enumerate() {
-                let index = (start - first as f64) + frame as f64 * step;
-                if !(0. ..channel.len() as f64).contains(&index) {
-                    continue;
+    // Split on loop boundaries, direction changes and fades. Straight runs
+    // need only two source-time queries and one contiguous read per channel.
+    pub(super) fn spans(
+        start: Time,
+        frames: usize,
+        speed: panko_core::Fraction,
+        sample: impl Fn(Time) -> Option<(Time, f32)>,
+    ) -> Vec<Span> {
+        let rate = spectrogram::SAMPLE_RATE;
+        let at =
+            |i: usize| sample(start.saturating_add(Time::from_fraction(i as i64, i64::from(rate))));
+        let mut result = Vec::new();
+        let mut first = 0;
+        while first < frames {
+            let mut len = frames - first;
+            let begin = at(first);
+            loop {
+                let last = at(first + len - 1);
+                if let (Some((offset, gain)), Some((end, final_gain))) = (begin, last) {
+                    let steps = len - 1;
+                    let elapsed = end.signed_sub(offset);
+                    let expected = project::scaled_time_delta(
+                        Time::from_fraction(steps as i64, i64::from(rate)),
+                        speed,
+                    );
+                    // Keep each scratch buffer within a second of source audio.
+                    let continuous = (elapsed == expected || elapsed.seconds == -expected.seconds)
+                        && elapsed.as_secs_f64().abs() <= 1.;
+                    if len == 1 || continuous && (gain == final_gain || len <= 128) {
+                        result.push(Span {
+                            range: first..first + len,
+                            offset,
+                            speed: if elapsed < Time::ZERO {
+                                -panko_core::fraction_as_f64(speed).abs()
+                            } else {
+                                panko_core::fraction_as_f64(speed).abs()
+                            },
+                            gain,
+                            delta: (final_gain - gain) / steps.max(1) as f32,
+                        });
+                        break;
+                    }
+                } else if len == 1 || begin.is_none() && last.is_none() {
+                    break;
                 }
-                let i = index as usize;
-                let a = channel[i];
-                let b = channel.get(i + 1).copied().unwrap_or(a);
-                stereo[side] += (a + (b - a) * index.fract() as f32) * gain;
+                len /= 2;
+            }
+            first += len;
+        }
+        result
+    }
+
+    pub(super) fn mix_window(
+        output: &mut [[f32; 2]],
+        buffer: &web_sys::AudioBuffer,
+        spans: &[Span],
+    ) {
+        let rate = buffer.sample_rate();
+        let mut channel = Vec::new();
+        for span in spans {
+            let mix = &mut output[span.range.clone()];
+            let start = span.offset.as_secs_f64() * f64::from(rate);
+            let step = span.speed * f64::from(rate) / f64::from(spectrogram::SAMPLE_RATE);
+            let last = start + (mix.len() - 1) as f64 * step;
+            let first = start.min(last).floor() as u64;
+            let end = (start.max(last).ceil() as u64)
+                .saturating_add(1)
+                .min(u64::from(buffer.length()));
+            if end <= first {
+                continue;
+            }
+            channel.resize((end - first) as usize, 0.);
+            for side in 0..2 {
+                if side == 0 || buffer.number_of_channels() > 1 {
+                    buffer
+                        .copy_from_channel_with_start_in_channel(
+                            &mut channel,
+                            side as i32,
+                            first as u32,
+                        )
+                        .expect("valid Web Audio channel and sample range");
+                }
+                for (frame, stereo) in mix.iter_mut().enumerate() {
+                    let index = (start - first as f64) + frame as f64 * step;
+                    if !(0. ..channel.len() as f64).contains(&index) {
+                        continue;
+                    }
+                    let i = index as usize;
+                    let a = channel[i];
+                    let b = channel.get(i + 1).copied().unwrap_or(a);
+                    stereo[side] += (a + (b - a) * index.fract() as f32)
+                        * (span.gain + frame as f32 * span.delta);
+                }
             }
         }
     }

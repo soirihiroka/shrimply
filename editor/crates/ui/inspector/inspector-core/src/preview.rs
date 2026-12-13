@@ -1,20 +1,22 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
+use crate::{InspectorTarget, info::metadata::Thumbnail};
+use shrimply_project_document::project::{ItemKind, ItemRef, Project, Time};
+use std::sync::Arc;
 
-use shrimply_audio_engine::waveform;
-use shrimply_editor_state::{player_state, preferences};
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_preview_render_core::CaptureTarget;
-use shrimply_project_document::project::{
-    AudioItem, ItemAddress, ItemRef, Project, Time, history_revision,
+use {
+    crate::InspectorController,
+    shrimply_audio_engine::waveform,
+    shrimply_editor_state::{player_state, preferences},
+    shrimply_preview_render_core::CaptureTarget,
+    shrimply_project_document::project::{AudioItem, history_revision},
+    std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
 };
-
-use crate::{InspectorController, InspectorTarget, info::metadata::Thumbnail};
 
 pub const CATEGORY: &str = "preview";
+#[cfg(not(target_arch = "wasm32"))]
 const THUMBNAIL_MAX_EDGE: u32 = 480;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -23,7 +25,6 @@ pub enum Preview {
     Loading,
     Image(Arc<Thumbnail>),
     Waveform {
-        image: Arc<Thumbnail>,
         bars: Arc<[u8]>,
         range: [Time; 2],
     },
@@ -46,8 +47,17 @@ impl Drop for Job {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum PreviewOutput {
+    #[default]
+    Inline,
+    File,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct State {
+    output: PreviewOutput,
     target: Option<InspectorTarget>,
     revision: Option<u64>,
     job: Option<Job>,
@@ -80,11 +90,14 @@ impl State {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl InspectorController {
-    pub fn set_preview_visible(&self, target: &InspectorTarget, visible: bool) {
+    pub fn set_preview_output(&self, target: &InspectorTarget, output: Option<PreviewOutput>) {
         let mut state = self.preview.borrow_mut();
-        if visible && self.target() == *target {
-            if state.target.as_ref() != Some(target) {
+        if let Some(output) = output
+            && self.target() == *target
+        {
+            if state.target.as_ref() != Some(target) || state.output != output {
                 *state = State {
+                    output,
                     target: Some(target.clone()),
                     ..Default::default()
                 };
@@ -114,10 +127,15 @@ impl InspectorController {
                     let (sender, receiver) = mpsc::channel();
                     let cancelled = Arc::new(AtomicBool::new(false));
                     let worker_cancelled = cancelled.clone();
+                    let output = state.output;
                     match std::thread::Builder::new()
                         .name("inspector-preview".into())
                         .spawn(move || {
-                            let _ = sender.send(source.render(maximum_decoders, worker_cancelled));
+                            let _ = sender.send(source.render(
+                                maximum_decoders,
+                                worker_cancelled,
+                                output,
+                            ));
                         }) {
                         Ok(_) => {
                             state.preview = Preview::Loading;
@@ -135,9 +153,7 @@ impl InspectorController {
     }
 }
 
-pub fn media_kind(
-    target: &InspectorTarget,
-) -> Option<shrimply_project_document::project::ItemKind> {
+pub fn media_kind(target: &InspectorTarget) -> Option<ItemKind> {
     match target {
         InspectorTarget::Item(item) => Some(item.kind()),
         InspectorTarget::Track(track) => Some(track.kind()),
@@ -147,7 +163,6 @@ pub fn media_kind(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn capture_target(target: &InspectorTarget) -> Option<CaptureTarget> {
-    use shrimply_project_document::project::ItemKind;
     if media_kind(target) != Some(ItemKind::Video) {
         return None;
     }
@@ -158,13 +173,20 @@ pub fn capture_target(target: &InspectorTarget) -> Option<CaptureTarget> {
     }
 }
 
-pub fn waveform_bars(bars: &[u8], width: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
-    let columns = ((width / 4.0) as usize).clamp(1, bars.len().max(1));
-    (0..columns).filter_map(move |column| {
-        let start = column * bars.len() / columns;
-        let end = (column + 1) * bars.len() / columns;
-        let peak = bars[start..end].iter().copied().max()?;
+pub fn waveform_columns(
+    len: usize,
+    width: f64,
+) -> impl Iterator<Item = (f64, std::ops::Range<usize>)> {
+    let columns = ((width / 4.) as usize).max(1).min(len);
+    (0..columns).map(move |column| {
         let x = (column as f64 + 0.5) * width / columns as f64;
+        (x, column * len / columns..(column + 1) * len / columns)
+    })
+}
+
+pub fn waveform_bars(bars: &[u8], width: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+    waveform_columns(bars.len(), width).filter_map(move |(x, span)| {
+        let peak = bars[span].iter().copied().max()?;
         Some((x, f64::from(peak) / f64::from(u8::MAX)))
     })
 }
@@ -174,38 +196,38 @@ pub fn playback_range(
     target: &InspectorTarget,
     position: Time,
 ) -> Option<[Time; 2]> {
-    if let InspectorTarget::Track(track) = target
-        && media_kind(target) == Some(shrimply_project_document::project::ItemKind::Video)
-    {
-        return project
-            .track(track)?
-            .items()
-            .filter_map(|item| project.projected_item_times(&track.item(item.id())))
-            .filter(|(start, end)| start < end)
-            .map(|(start, end)| [start, end])
-            .reduce(|[start, end], [next_start, next_end]| {
-                [start.min(next_start), end.max(next_end)]
-            });
-    }
-    let address = preview_address(project, target, position)?;
-    let (start, end) = project.projected_item_times(&address)?;
-    (start < end).then_some([start, end])
+    let (start, end) = match target {
+        InspectorTarget::Track(track) if track.kind() == ItemKind::Video => project
+            .projected_track_items(track)?
+            .map(|(_, times)| times)
+            .reduce(|(start, end), (next_start, next_end)| {
+                (start.min(next_start), end.max(next_end))
+            })?,
+        InspectorTarget::Track(_) => preview_item(project, target, position)?.1,
+        InspectorTarget::Item(address) => project.projected_item_times(address)?,
+        _ => return None,
+    };
+    Some([start, end])
 }
 
-pub fn preview_address(
-    project: &Project,
+pub fn preview_item<'a>(
+    project: &'a Project,
     target: &InspectorTarget,
     position: Time,
-) -> Option<ItemAddress> {
+) -> Option<(ItemRef<'a>, (Time, Time))> {
     match target {
-        InspectorTarget::Item(address) => Some(address.clone()),
+        // A text selection can still be read even if it has zero duration.
+        InspectorTarget::Item(address)
+            if matches!(address.kind(), ItemKind::Comment | ItemKind::Caption) =>
+        {
+            let item = project.item(address)?;
+            let times = item.times();
+            Some((item, times))
+        }
+        InspectorTarget::Item(address) => project.projected_item(address),
         InspectorTarget::Track(track) => project
-            .track(track)?
-            .items()
-            .map(|item| track.item(item.id()))
-            .filter_map(|address| Some((project.projected_item_times(&address)?, address)))
-            .min_by_key(|((start, end), _)| (!(position >= *start && position < *end), *start))
-            .map(|(_, address)| address),
+            .projected_track_items(track)?
+            .min_by_key(|(_, (start, end))| (!(position >= *start && position < *end), *start)),
         _ => None,
     }
 }
@@ -229,39 +251,25 @@ enum Source {
 #[cfg(not(target_arch = "wasm32"))]
 impl Source {
     fn select(project: &Project, target: &InspectorTarget, position: Time) -> Self {
-        let Some(address) = preview_address(project, target, position) else {
+        let Some((item, (start, end))) = preview_item(project, target, position) else {
             return Self::Ready(Preview::Empty);
         };
-        match project.item(&address) {
-            Some(ItemRef::Video(_)) => {
-                let Some((start, end)) = project.projected_item_times(&address) else {
-                    return Self::Ready(Preview::Empty);
-                };
+        match item {
+            ItemRef::Video(_) => {
                 let position = if position >= start && position < end {
                     position
                 } else {
                     start
                 };
-                let capture = match target {
-                    InspectorTarget::Track(track) => CaptureTarget::Track(track.clone()),
-                    _ => CaptureTarget::Item(address),
-                };
+                let capture = capture_target(target).expect("video preview target");
                 Self::Visual(Box::new(project.clone()), position, capture)
             }
-            Some(ItemRef::Audio(item)) if waveform::supports(item) => {
-                let Some((start, end)) = project.projected_item_times(&address) else {
-                    return Self::Ready(Preview::Empty);
-                };
-                Self::Audio(
-                    Box::new(item.clone()),
-                    waveform::chunks_per_second(project.fps),
-                    [start, end],
-                )
-            }
-            Some(item) => {
-                Self::Ready(text(item).map_or(Preview::Empty, |s| Preview::Text(s.to_owned())))
-            }
-            _ => Self::Ready(Preview::Empty),
+            ItemRef::Audio(item) if waveform::supports(item) => Self::Audio(
+                Box::new(item.clone()),
+                waveform::chunks_per_second(project.fps),
+                [start, end],
+            ),
+            item => Self::Ready(text(item).map_or(Preview::Empty, |s| Preview::Text(s.to_owned()))),
         }
     }
 
@@ -269,6 +277,7 @@ impl Source {
         self,
         maximum_decoders: usize,
         cancelled: Arc<AtomicBool>,
+        output: PreviewOutput,
     ) -> Result<Preview, String> {
         match self {
             Self::Ready(_) => unreachable!("ready inspector preview"),
@@ -298,17 +307,24 @@ impl Source {
                     waveform::load(&item, density, move || cancelled.load(Ordering::Acquire))?;
                 const SIZE: [usize; 2] = [320, 96];
                 let bars = math::waveform_bars(peaks, SIZE[0]);
-                let pixels = math::waveform_rgba(&bars, SIZE);
-                Ok(Preview::Waveform {
-                    image: Thumbnail::new(SIZE[0] as u32, SIZE[1] as u32, &pixels)?,
-                    bars: bars.into(),
-                    range,
-                })
+                match output {
+                    PreviewOutput::Inline => Ok(Preview::Waveform {
+                        bars: bars.into(),
+                        range,
+                    }),
+                    PreviewOutput::File => Thumbnail::new(
+                        SIZE[0] as u32,
+                        SIZE[1] as u32,
+                        &math::waveform_rgba(&bars, SIZE),
+                    )
+                    .map(Preview::Image),
+                }
             }
         }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod math {
     pub(super) fn waveform_bars(peaks: Vec<u8>, width: usize) -> Vec<u8> {
         let waveform = super::waveform::Waveform::new(peaks);

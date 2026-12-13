@@ -13,9 +13,10 @@ ARCHIVES := libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswsc
 
 # Nori muxes browser-encoded packets. Keep the player-only worker small.
 ifeq ($(WEBM_EXPORT),1)
-WEBM_FLAGS := --enable-muxer=webm
+WEBM_FLAGS := --enable-muxer=webm --enable-avfilter --enable-swresample --enable-filter=atempo,abuffer,abuffersink,aformat,aresample
+ARCHIVES := libavfilter/libavfilter.a libswresample/libswresample.a $(ARCHIVES)
 WEBM_ENV := web,
-WEBM_SOURCE := $(dir $(LIBCODEC_WEB))web_mux.c
+WEBM_SOURCE := $(addprefix $(dir $(LIBCODEC_WEB)),web_mux.c web_tempo.c)
 endif
 
 .DELETE_ON_ERROR:

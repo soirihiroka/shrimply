@@ -361,12 +361,12 @@ pub fn draw(
                     ui.popover_surface(panel, None);
                     popup.state.bounds = Some(panel);
                     ui.draw(
-                        nori_ui::scale::Scale {
-                            label: &size.label,
-                            action: Action::PaintSize,
-                            axis: Axis::Vertical,
-                            fraction: (size.value - size.minimum) / (size.maximum - size.minimum),
-                        },
+                        nori_ui::scale::Scale::new(
+                            &size.label,
+                            Action::PaintSize,
+                            (size.value - size.minimum) / (size.maximum - size.minimum),
+                        )
+                        .axis(Axis::Vertical),
                         panel,
                     );
                     popup_focus = Some(Action::PaintSize);
@@ -410,6 +410,7 @@ pub fn draw(
                 let option = options(choices, appearance);
                 let mut menu =
                     nori_ui::Dropdown::indexed(choices.len(), selected, trigger, &option)
+                        .stable_labels()
                         .arrow_anchor(arrow)
                         .opening_elapsed(opened)
                         .exit_elapsed(exit);

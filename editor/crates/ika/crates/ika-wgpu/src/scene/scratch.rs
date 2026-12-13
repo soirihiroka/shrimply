@@ -4,6 +4,11 @@ use super::{Cache, DEPTH, RGBA, SAMPLES, texture_2d};
 use std::{cell::RefCell, sync::Arc};
 use wgpu::{TextureFormat, TextureUsages};
 
+// Browser WebGPU has no transient attachments. One UHD 4x color target
+// alone consumes 126.6 MiB, so it must fit alongside the UI attachments.
+#[cfg(target_arch = "wasm32")]
+const MAX_RETAINED_BYTES: usize = 256 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_RETAINED_BYTES: usize = 128 * 1024 * 1024;
 const MAX_RETAINED_TEXTURES: usize = 96;
 
@@ -33,20 +38,55 @@ struct Key {
 pub(super) struct Target {
     pub(super) texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
+    #[cfg(target_arch = "wasm32")]
+    retired: Retired,
 }
 
-pub(super) struct Scratch(RefCell<Cache<Key, Target>>);
+// WebGPU can retain dropped textures until JavaScript GC. Evictions can
+// happen while earlier passes in the same command buffer still refer to a
+// view, so defer explicit destruction until the queue has taken ownership.
+#[cfg(target_arch = "wasm32")]
+type Retired = std::rc::Rc<RefCell<Vec<wgpu::Texture>>>;
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Target {
+    fn drop(&mut self) {
+        self.retired.borrow_mut().push(self.texture.clone());
+    }
+}
+
+pub(super) struct Scratch {
+    cache: RefCell<Cache<Key, Target>>,
+    #[cfg(target_arch = "wasm32")]
+    retired: Retired,
+}
 
 impl Default for Scratch {
     fn default() -> Self {
-        Self(RefCell::new(Cache::new(
-            MAX_RETAINED_BYTES,
-            MAX_RETAINED_TEXTURES,
-        )))
+        Self {
+            cache: RefCell::new(Cache::new(MAX_RETAINED_BYTES, MAX_RETAINED_TEXTURES)),
+            #[cfg(target_arch = "wasm32")]
+            retired: Default::default(),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        self.cache.get_mut().clear();
+        self.release_retired();
     }
 }
 
 impl Scratch {
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn release_retired(&self) {
+        for texture in self.retired.borrow_mut().drain(..) {
+            texture.destroy();
+        }
+    }
+
     pub(super) fn target(
         &self,
         device: &wgpu::Device,
@@ -55,8 +95,16 @@ impl Scratch {
         size: [u32; 2],
         slot: usize,
     ) -> Arc<Target> {
+        // WebGPU uses identical attachment descriptors for both lifetimes.
+        // The slot still separates nested passes that need both views alive.
+        #[cfg(target_arch = "wasm32")]
+        let kind = match kind {
+            Kind::TransientMultisample => Kind::Multisample,
+            Kind::TransientDepth => Kind::Depth,
+            other => other,
+        };
         let key = Key { kind, size, slot };
-        let mut cache = self.0.borrow_mut();
+        let mut cache = self.cache.borrow_mut();
         if let Some(target) = cache.get(&key) {
             return target;
         }
@@ -103,6 +151,8 @@ impl Scratch {
         };
         let texture = texture_2d(device, label, size, format, samples, usage);
         let target = Arc::new(Target {
+            #[cfg(target_arch = "wasm32")]
+            retired: self.retired.clone(),
             view: texture.create_view(&Default::default()),
             texture,
         });

@@ -1,6 +1,8 @@
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_arch = "wasm32")]
+mod gpu;
 mod uniforms;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_arch = "wasm32")]
+pub use gpu::Generator;
 pub use uniforms::{solid, uniforms};
 
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};

@@ -606,13 +606,23 @@ impl Scene {
         self.default_text_font_family = preferences.default_text_font_family.clone();
     }
     #[cfg(target_arch = "wasm32")]
-    pub fn refresh_waveforms(&mut self, attached: bool) -> Option<&mut WaveformMap> {
+    pub fn refresh_waveforms(&mut self, attached: bool, decoded: bool) -> Option<&mut WaveformMap> {
         if self.media_refresh.waveforms.replace(false) || attached {
-            self.media_refresh.redraw.set(true);
-            Some(&mut self.waveforms)
-        } else {
-            None
+            self.waveforms.clear();
+        } else if !decoded {
+            return None;
         }
+        self.media_refresh.redraw.set(true);
+        Some(&mut self.waveforms)
+    }
+
+    /// Inspect shares the timeline cache even when the clip is offscreen.
+    pub fn waveform(&mut self, id: uuid::Uuid) -> WaveformState<'_> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let waves = self.demand_waveforms(std::iter::once(id));
+        #[cfg(target_arch = "wasm32")]
+        let waves = &self.waveforms;
+        WaveformState::lookup(waves, id)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -628,7 +638,9 @@ impl Scene {
         &mut self,
         items: impl Iterator<Item = uuid::Uuid>,
     ) -> &WaveformMap {
-        self.sync_waveforms();
+        if self.sync_waveforms() {
+            self.media_refresh.redraw.set(true);
+        }
         self.waveforms
             .explicit
             .extend(items.filter(|id| !self.waveforms.values.contains_key(id)));

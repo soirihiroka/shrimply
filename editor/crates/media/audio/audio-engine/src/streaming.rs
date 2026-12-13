@@ -1558,7 +1558,7 @@ impl TempoFilter {
 
         let filter_spec = format!(
             "{},aformat=sample_fmts={}:sample_rates={sample_rate}:channel_layouts=stereo",
-            atempo_spec(playback_speed),
+            super::atempo_spec(playback_speed),
             format.name()
         );
         graph
@@ -1638,21 +1638,6 @@ impl TempoFilter {
         }
         Ok(output)
     }
-}
-
-fn atempo_spec(playback_speed: Fraction) -> String {
-    let mut speed = fraction_as_f64(playback_speed_or_default(playback_speed)).max(f64::EPSILON);
-    let mut parts = Vec::new();
-    while speed > 2.0 {
-        parts.push("atempo=2".to_string());
-        speed /= 2.0;
-    }
-    while speed < 0.5 {
-        parts.push("atempo=0.5".to_string());
-        speed /= 0.5;
-    }
-    parts.push(format!("atempo={speed:.6}"));
-    parts.join(",")
 }
 
 fn append_frame_samples(frame: &ffmpeg::frame::Audio, samples: &mut Vec<f32>) {

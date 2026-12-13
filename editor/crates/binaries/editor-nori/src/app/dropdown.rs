@@ -83,13 +83,19 @@ impl Popup {
         self.state.reset_results();
     }
 
-    fn mark_submenus(&mut self) {
+    fn mark_commands(&mut self) {
         for (i, choice) in self.choices.iter().enumerate() {
-            if matches!(choice.action, ChoiceAction::Run(Command::Submenu(_))) {
-                self.state.submenu(i);
+            match choice.action {
+                ChoiceAction::Run(Command::Submenu(_)) => self.state.submenu(i),
+                ChoiceAction::Run(
+                    Command::Scope(_)
+                    | Command::Graph(_, _, graph::Menu::Interpolation(..) | graph::Menu::Text(..)),
+                ) => self.state.radio(i),
+                _ => {}
             }
         }
     }
+
     pub(super) fn back(&mut self) -> bool {
         if let Some((choices, mut state)) = self.pages.parents.pop() {
             state.inherit_surface(&self.state);
@@ -178,14 +184,17 @@ impl App {
         }
         self.open_dropdown(anchor, choices, None);
         let popup = self.ui.dropdown.as_mut().unwrap();
+        state.command_menu();
         popup.state = state;
-        popup.mark_submenus();
+        popup.mark_commands();
     }
 
     pub(super) fn context_menu(&mut self, owner: Action, point: Vec2, choices: Vec<Choice>) {
-        if !choices.is_empty() {
-            self.open_dropdown(Anchor::Context(point, Some(owner)), choices, None);
-        }
+        self.command_menu(
+            Anchor::Context(point, Some(owner)),
+            choices,
+            Default::default(),
+        );
     }
 
     pub(super) fn present_scale(&mut self, anchor: Action) {
@@ -268,19 +277,14 @@ impl App {
         let popup = self.ui.dropdown.as_mut()?;
         match action {
             ChoiceAction::Run(Command::Submenu(children)) => {
-                popup.state.highlight(index);
+                let child = popup.state.submenu_page(index);
                 popup.pages.switched = Some(Instant::now());
                 popup.pages.leaving = None;
-                let mut child = nori_ui::DropdownState::default();
-                child.inherit_surface(&popup.state);
                 popup.pages.parents.push((
                     std::mem::replace(&mut popup.choices, children.into()),
                     std::mem::replace(&mut popup.state, child),
                 ));
-                popup.state.back_row();
-                popup.state.section_before(1);
-                popup.state.highlight(1);
-                popup.mark_submenus();
+                popup.mark_commands();
                 None
             }
             ChoiceAction::Run(Command::MenuBack) => {

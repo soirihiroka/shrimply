@@ -34,11 +34,17 @@ pub struct Options {
 }
 
 pub struct Waveform {
-    pipeline: wgpu::ComputePipeline,
-    layout: wgpu::BindGroupLayout,
+    pipeline: Pipeline,
+    #[cfg(target_arch = "wasm32")]
+    external: std::cell::OnceCell<Pipeline>,
     options: wgpu::Buffer,
     empty: wgpu::TextureView,
     output: wgpu::TextureView,
+}
+
+struct Pipeline {
+    compute: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
 }
 
 impl Waveform {
@@ -47,12 +53,8 @@ impl Waveform {
     const COLUMNS: u32 = 768;
     const LEVELS: u32 = 256;
 
-    pub fn new(device: &wgpu::Device) -> Self {
-        let shader = crate::scene::slang_shader(
-            device,
-            "Ika RGB waveform",
-            include_str!(concat!(env!("OUT_DIR"), "/waveform.wgsl")),
-        );
+    fn pipeline(device: &wgpu::Device, source: &'static str, input: wgpu::BindingType) -> Pipeline {
+        let shader = crate::scene::slang_shader(device, "Ika RGB waveform", source);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Ika waveform bindings"),
@@ -60,11 +62,7 @@ impl Waveform {
                 wgpu::BindGroupLayoutEntry {
                     binding: bindings::IMAGE_BINDING,
                     visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
+                    ty: input,
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
@@ -102,6 +100,23 @@ impl Waveform {
             compilation_options: Default::default(),
             cache: None,
         });
+        Pipeline {
+            compute: pipeline,
+            layout,
+        }
+    }
+
+    pub fn new(device: &wgpu::Device) -> Self {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let pipeline = Self::pipeline(
+            device,
+            include_str!(concat!(env!("OUT_DIR"), "/waveform.wgsl")),
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+        );
         let options = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Ika waveform options"),
             size: bindings::PARAMETERS_SIZE as u64,
@@ -126,7 +141,8 @@ impl Waveform {
         );
         Self {
             pipeline,
-            layout,
+            #[cfg(target_arch = "wasm32")]
+            external: Default::default(),
             options,
             empty: empty.create_view(&Default::default()),
             output: output.create_view(&Default::default()),
@@ -143,16 +159,60 @@ impl Waveform {
         input: Option<&wgpu::TextureView>,
         options: Options,
     ) -> Result<(), String> {
+        self.dispatch(
+            device,
+            queue,
+            &self.pipeline,
+            wgpu::BindingResource::TextureView(input.unwrap_or(&self.empty)),
+            options,
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn update_external(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        input: &wgpu::ExternalTexture,
+        mode: Mode,
+    ) -> Result<(), String> {
+        let pipeline = self.external.get_or_init(|| {
+            Self::pipeline(
+                device,
+                include_str!(concat!(env!("OUT_DIR"), "/waveform_external.wgsl")),
+                wgpu::BindingType::ExternalTexture,
+            )
+        });
+        self.dispatch(
+            device,
+            queue,
+            pipeline,
+            wgpu::BindingResource::ExternalTexture(input),
+            Options {
+                mode,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn dispatch(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: &Pipeline,
+        resource: wgpu::BindingResource<'_>,
+        options: Options,
+    ) -> Result<(), String> {
         let flags = u32::from(options.mode == Mode::Parade)
             | (u32::from(matches!(options.encoding, Encoding::Linear)) << 1)
             | (u32::from(options.premultiplied) << 2);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ika waveform input and output"),
-            layout: &self.layout,
+            layout: &pipeline.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: bindings::IMAGE_BINDING,
-                    resource: wgpu::BindingResource::TextureView(input.unwrap_or(&self.empty)),
+                    resource,
                 },
                 wgpu::BindGroupEntry {
                     binding: bindings::PLOT_BINDING,
@@ -167,7 +227,7 @@ impl Waveform {
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&pipeline.compute);
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(Self::COLUMNS, 1, 1);
         }

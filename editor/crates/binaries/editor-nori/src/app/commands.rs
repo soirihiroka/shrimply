@@ -268,7 +268,7 @@ impl App {
                         .enabled(model.enabled)
                     })
                     .collect();
-                self.present_dropdown(action, choices);
+                self.command_menu(MenuAnchor::Control(action), choices, Default::default());
             }
             Action::SaveError => {
                 let error = self
@@ -464,6 +464,16 @@ impl App {
                     return result;
                 }
                 let options = match &choice.action {
+                    ChoiceAction::Run(Command::Submenu(items)) => {
+                        let items = items.clone();
+                        self.ui.dialog = Some(dialog);
+                        self.command_menu(
+                            MenuAnchor::Control(Action::Choice(index)),
+                            items,
+                            Default::default(),
+                        );
+                        return Ok(());
+                    }
                     ChoiceAction::Run(Command::Options(items)) => Some(items.clone()),
                     ChoiceAction::Run(Command::SettingsChoices(_, values))
                         if dialog.panel.is_some() =>
@@ -1508,6 +1518,9 @@ impl App {
                                 item.action,
                                 ContextMenuAction::CopyFrame | ContextMenuAction::SaveFrame
                             ) || can_capture);
+                        if item.checked.is_some() {
+                            state.checkable(choices.len());
+                        }
                         choices.push(Choice {
                             selected: item.checked.unwrap_or(false),
                             ..Choice::new(menu.label(item), Command::Timeline(item.action))

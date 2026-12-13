@@ -6,6 +6,7 @@
 #include <libavutil/common.h>
 #include <libavutil/display.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/log.h>
 #include <libavutil/mem.h>
 #include <libswscale/swscale.h>
 #include <errno.h>
@@ -102,6 +103,8 @@ static int is_braw_tag(uint32_t tag) {
 }
 
 EMSCRIPTEN_KEEPALIVE IkaVideo *ika_video_open(int source, double length) {
+    // Browser stderr reports even informational custom I/O notices as errors.
+    av_log_set_level(AV_LOG_WARNING);
     const int io_bytes = 64 * 1024;
     IkaVideo *video = av_mallocz(sizeof(*video));
     if (!video)

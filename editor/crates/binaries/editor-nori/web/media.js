@@ -94,34 +94,93 @@ export function stopCapture(){
 }
 
 
-// Only compressed packets cross into libavformat. The WebGPU surface feeds WebCodecs directly.
-async function mix(tracks, duration, signal) {
+// Web Audio's offline buffer sources always change pitch with playbackRate.
+// Use the same FFmpeg tempo chain as native for pitch-preserving cuts.
+async function stretch(codec, source, spec, offset, rate, duration, loopEnd, signal) {
+    const hz = source.sampleRate
+    if (source.numberOfChannels > 2) {
+        const stereo = new OfflineAudioContext(2, source.length, hz)
+        const input = stereo.createBufferSource()
+        input.buffer = source
+        input.connect(stereo.destination)
+        input.start()
+        source = await stereo.startRendering()
+    }
+    const output = new AudioBuffer({numberOfChannels:2, sampleRate:hz, length:Math.ceil(duration * hz)})
+    const limit = loopEnd ? Math.min(source.length, Math.round(loopEnd * hz)) : source.length
+    let pos = Math.round(offset * hz), written = 0
+    let remaining = Math.ceil(duration * rate * hz)
+    const filter = codec.ccall("ika_tempo_open", "number", ["number","string"], [hz, spec])
+    if (!filter) throw new Error("Could not initialize pitch-preserving audio")
+    try {
+        codec.ikaReadAudio = (left, right) => {
+            source.copyFromChannel(left, 0, pos)
+            if (source.numberOfChannels === 1) right.set(left)
+            else source.copyFromChannel(right, 1, pos)
+        }
+        codec.ikaWriteAudio = (left, right) => {
+            if (written >= output.length) return
+            output.copyToChannel(left, 0, written)
+            output.copyToChannel(right, 1, written)
+            written += left.length
+        }
+        let yieldAt = performance.now() + 8
+        while (true) {
+            signal.throwIfAborted()
+            if (loopEnd && limit) pos %= limit
+            const count = Math.max(0, Math.min(8192, remaining, limit - pos))
+            if (codec._ika_tempo_process(filter, count) < 0) throw new Error("Audio tempo filter failed")
+            if (!count || written >= output.length) break
+            pos += count
+            remaining -= count
+            if (performance.now() >= yieldAt) {
+                await new Promise(resolve => setTimeout(resolve, 0))
+                yieldAt = performance.now() + 8
+            }
+        }
+        // Like the native mixer, use ordinary resampling for clips shorter
+        // than the filter's first window if flushing emitted no samples.
+        return written ? output : null
+    } finally {
+        codec._ika_tempo_close(filter)
+        delete codec.ikaReadAudio
+        delete codec.ikaWriteAudio
+    }
+}
+
+async function mix(codec, tracks, decoded, duration, signal) {
     const context = new OfflineAudioContext(2, Math.ceil(duration * 48000), 48000)
-    const decoded = new Map()
-    for (const [source, start, end, offset, rate, levels, loopEnd] of tracks) {
+    for (const [source, start, end, offset, rate, levels, loopEnd, tempo] of tracks) {
         signal.throwIfAborted()
         const node = context.createBufferSource()
         if (typeof source === "string" && !decoded.has(source)) {
             const response = await fetch(source, {signal})
             decoded.set(source, await context.decodeAudioData(await response.arrayBuffer()))
         }
-        node.buffer = decoded.get(source) ?? source
-        if (loopEnd) {
+        const buffer = decoded.get(source) ?? source
+        let adjusted
+        if (tempo) {
+            const [spec, parentRate, key] = tempo
+            adjusted = await stretch(codec, buffer, spec, offset, rate / parentRate, (end - start) * parentRate, loopEnd, signal)
+            if (adjusted) decoded.set(key, adjusted)
+        }
+        node.buffer = adjusted ?? buffer
+        if (loopEnd && !adjusted) {
             node.loop = true
             node.loopEnd = loopEnd
         }
-        node.playbackRate.value = rate
+        node.playbackRate.value = adjusted ? tempo[1] : rate
         const gain = context.createGain()
         for (const [time, value] of levels) gain.gain.setValueAtTime(value, time)
         node.connect(gain).connect(context.destination)
-        node.start(start, offset)
+        node.start(start, adjusted ? 0 : offset)
         node.stop(end)
     }
     signal.throwIfAborted()
     return context.startRendering()
 }
 
-export async function encode(handle, size, fps, bitrate, tracks, duration) {
+export async function encode(handle, size, fps, bitrate, tracks, decoded, duration) {
     const {default: load} = await import(new URL("ika-ffmpeg.js", document.baseURI))
     const codec = await load()
     const job = {codec, cursor:0, pending:0, frames:0, packets:0}
@@ -162,7 +221,7 @@ export async function encode(handle, size, fps, bitrate, tracks, duration) {
         if (!job.mux) throw new Error("Could not open the WebM muxer")
         if (job.audio) {
             job.mixer = new AbortController()
-            mix(tracks, duration, job.mixer.signal).then(buffer => { job.buffer = buffer }, fail)
+            mix(codec, tracks, decoded, duration, job.mixer.signal).then(buffer => { job.buffer = buffer }, fail)
         }
         return job
     } catch (error) {

@@ -721,6 +721,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         if !self.controls.passive && hit.width() > 0.0 && (hit.height() > 0.0 || reveal_y != 0.) {
             let bounds = hit;
             let target = Target {
+                menu: None,
                 progress: None,
                 tooltip: None,
                 hover_bounds,

@@ -10,6 +10,43 @@ use nori_theme::{ScrollBehavior, Theme};
 use panko::Affine2;
 use std::ops::Range;
 
+/// Retains source indices between layout passes. Refilter after replacing
+/// the source or changing the query. An unfiltered list needs no allocation.
+#[derive(Default)]
+pub struct RowFilter(Option<Vec<usize>>);
+
+impl RowFilter {
+    pub fn filter<T>(&mut self, items: &[T], matches: impl Fn(&T) -> bool) {
+        let indices = self.0.get_or_insert_with(Vec::new);
+        indices.clear();
+        indices.extend(
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| matches(item).then_some(i)),
+        );
+    }
+
+    pub fn reset(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn position(&self, source: usize) -> Option<usize> {
+        self.0
+            .as_ref()
+            .map_or(Some(source), |v| v.binary_search(&source).ok())
+    }
+
+    pub fn source(&self, row: usize) -> usize {
+        self.0.as_ref().map_or(row, |v| v[row])
+    }
+
+    /// Range and slice indexing keep both count and skip constant time.
+    pub fn indices(&self, count: usize) -> impl ExactSizeIterator<Item = usize> + Clone + '_ {
+        (0..self.0.as_ref().map_or(count, Vec::len)).map(|i| self.source(i))
+    }
+}
+
 #[derive(Default)]
 pub struct VirtualList {
     pub offset: f32,

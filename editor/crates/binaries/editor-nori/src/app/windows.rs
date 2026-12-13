@@ -14,7 +14,11 @@ impl WindowState {
             .is_some_and(|dialog| dialog.picker.is_some())
     }
     pub(super) fn deadline(&self) -> Option<Instant> {
-        self.controls.next_redraw()
+        self.controls
+            .next_redraw()
+            .into_iter()
+            .chain(self.step_repeat.map(|(_, at)| at))
+            .min()
     }
 }
 

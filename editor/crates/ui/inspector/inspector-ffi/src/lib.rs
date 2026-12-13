@@ -148,26 +148,40 @@ pub struct MediaBinSelection {
 
 impl MediaBinSelection {
     pub fn select(&mut self, path: &str, visible: &[&str], extend: bool, additive: bool) {
-        let Some(index) = visible.iter().position(|row| *row == path) else {
+        if let Some(index) = visible.iter().position(|row| *row == path) {
+            self.select_index(index, visible.iter().copied(), extend, additive);
+        }
+    }
+
+    pub fn select_index<'a>(
+        &mut self,
+        index: usize,
+        visible: impl Iterator<Item = &'a str> + Clone,
+        extend: bool,
+        additive: bool,
+    ) {
+        let Some(path) = visible.clone().nth(index) else {
             return;
         };
-        if extend {
-            let anchor_index = self
-                .anchor
-                .as_deref()
-                .and_then(|anchor| visible.iter().position(|row| *row == anchor))
-                .unwrap_or(index);
-            self.anchor = Some(visible[anchor_index].to_owned());
-            if !additive {
-                self.paths.clear();
-            }
-            let range = anchor_index.min(index)..=anchor_index.max(index);
-            self.paths
-                .extend(visible[range].iter().map(|row| (*row).to_owned()));
-            return;
-        }
         if !additive {
             self.paths.clear();
+        }
+        if extend {
+            let anchor = self
+                .anchor
+                .as_deref()
+                .and_then(|a| visible.clone().position(|row| row == a))
+                .unwrap_or(index);
+            if anchor == index {
+                self.anchor = Some(path.to_owned());
+            }
+            self.paths.extend(
+                visible
+                    .skip(anchor.min(index))
+                    .take(anchor.abs_diff(index) + 1)
+                    .map(str::to_owned),
+            );
+            return;
         }
         if !additive || !self.paths.remove(path) {
             self.paths.insert(path.to_owned());

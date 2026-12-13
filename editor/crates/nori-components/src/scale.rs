@@ -8,10 +8,33 @@ use std::hash::Hash;
 
 /// A normalized range, increasing rightward or downward. The host owns capture and the value's unit.
 pub struct Scale<'a, A> {
-    pub label: &'a str,
-    pub action: A,
-    pub fraction: f32,
-    pub axis: Axis,
+    label: &'a str,
+    action: A,
+    fraction: f32,
+    axis: Axis,
+    disabled: bool,
+}
+
+impl<'a, A> Scale<'a, A> {
+    pub fn new(label: &'a str, action: A, fraction: f32) -> Self {
+        Self {
+            label,
+            action,
+            fraction,
+            axis: Axis::Horizontal,
+            disabled: false,
+        }
+    }
+
+    pub fn axis(mut self, axis: Axis) -> Self {
+        self.axis = axis;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 }
 
 /// Place a vertical popover beside the trigger, keeping the track on screen.
@@ -108,7 +131,94 @@ impl<A: Copy + Eq + Hash> Controls<A> {
 
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Scale<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        let state = frame.control_state(self.action, bounds, false, false);
+        self.render(frame, bounds, Self::paint);
+    }
+}
+
+impl<A: Copy + Eq + Hash> Scale<'_, A> {
+    /// A full-bleed track such as a waveform. The host supplies the paint,
+    /// while the scale owns focus, capture, scrolling and accessible range data.
+    pub fn draw_with<T: Theme>(
+        self,
+        frame: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        paint: impl FnOnce(&mut Frame<'_, A, T>, Rect, f32),
+    ) {
+        self.render(frame, bounds, |scale, frame, bounds, state| {
+            paint(frame, bounds, scale.fraction);
+            if state.focused {
+                frame.painter.rect_stroke(
+                    bounds,
+                    0.,
+                    Stroke::new(2., frame.theme.scale_style(0., 0.).focus),
+                    StrokeKind::Inside,
+                );
+            }
+            None
+        });
+    }
+
+    fn render<T: Theme>(
+        mut self,
+        frame: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        paint: impl FnOnce(
+            &Self,
+            &mut Frame<'_, A, T>,
+            Rect,
+            nori_theme::ButtonState,
+        ) -> Option<(Rect, nori_theme::ScaleStyle)>,
+    ) {
+        if bounds.size().min_element() <= 0. {
+            return;
+        }
+        let state = frame.control_state(self.action, bounds, false, self.disabled);
+        if self.disabled {
+            frame.painter.canvas().save_layer(0.5);
+        } else if frame.controls.captured() == Some(self.action)
+            && let Some(value) = frame.controls.slider.and_then(|drag| drag.live_fraction)
+        {
+            self.fraction = value;
+        }
+        self.fraction = self.fraction.clamp(0., 1.);
+        let handle = paint(&self, frame, bounds, state);
+        if self.disabled {
+            frame.painter.canvas().restore();
+        }
+        frame.register_control(self.action, self.label, bounds, state, crate::Role::Slider);
+        let axis = self.axis;
+        let length = axis.coordinate(bounds.size());
+        let surface = frame.surface_bounds(bounds);
+        let scale = axis.coordinate(surface.size()) / length;
+        let (thumb, inset, track_inset, follow_pointer) = match handle {
+            Some((thumb, style)) => (
+                frame.surface_bounds(thumb),
+                style.inset.min(length * 0.5),
+                style.track_inset,
+                matches!(style.detail, ThumbDetail::Glass(_)),
+            ),
+            None => (Rect::from_min_size(surface.min, Vec2::ZERO), 0., 0., true),
+        };
+        if let Some(target) = frame.last_target(self.action) {
+            target.tooltip = Some(target.label.clone());
+            target.slider = Some(nori_input::Slider {
+                fraction: self.fraction,
+                thumb,
+                track_length: ((length - 2. * track_inset) * scale).max(1.),
+                start: axis.coordinate(surface.min) + inset * scale,
+                travel: ((length - 2. * inset) * scale).max(1.),
+                vertical: axis == Axis::Vertical,
+                follow_pointer,
+            });
+        }
+    }
+
+    fn paint<T: Theme>(
+        &self,
+        frame: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        state: nori_theme::ButtonState,
+    ) -> Option<(Rect, nori_theme::ScaleStyle)> {
         let (_, press, hover) = frame.control_motion(
             self.action,
             self.label,
@@ -128,22 +238,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Scale<'_, A> {
             }
         };
         let length = axis.coordinate(bounds.size());
-        if length <= 0. {
-            return;
-        }
         let inset = style.inset.min(length * 0.5);
-        // The transport rounds seeks to whole frames. While captured keep
-        // the exact pointer fraction so the lens and fill glide continuously.
-        let drag = frame
-            .controls
-            .slider
-            .filter(|_| frame.controls.captured() == Some(self.action));
-        let fraction = drag
-            .and_then(|s| s.live_fraction)
-            .unwrap_or(self.fraction)
-            .clamp(0., 1.);
         let at = |distance| bounds.center() + orient(distance - length * 0.5, 0.);
-        let value = (length - 2. * inset) * fraction;
+        let value = (length - 2. * inset) * self.fraction;
         let (extent, center) = if let ThumbDetail::Glass(glass) = style.detail {
             let split = inset + value;
             let limit = (glass.expanded.x * 0.5).min(length * 0.5);
@@ -152,13 +249,14 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Scale<'_, A> {
             let extent = inset + value.floor();
             (extent, at(extent))
         };
-        let fine = state.pressed && drag.is_some_and(|s| s.fine());
+        let fine = state.pressed && frame.controls.slider.is_some_and(|s| s.fine());
         let thickness = if fine {
             style.fine_thickness
         } else {
             style.thickness
         };
         let painter = &frame.painter;
+        let canvas = painter.canvas();
         let bar = |from: f32, to: f32, ink| {
             if to > from {
                 painter.rect_filled(
@@ -183,7 +281,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Scale<'_, A> {
         let size = orient(style.size.x, style.size.y).min(bounds.size());
         let thumb = Rect::from_center_size(center, size);
         let radius = size.min_element() * 0.5;
-        let canvas = painter.canvas();
         if let ThumbDetail::Glass(glass) = style.detail {
             crate::GlassHandle::new(glass, style.thumb, press, state.pressed)
                 .paint(canvas, thumb, 1.);
@@ -200,20 +297,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Scale<'_, A> {
                 StrokeKind::Inside,
             );
         }
-        frame.register_control(self.action, self.label, bounds, state, crate::Role::Slider);
-        let thumb = frame.surface_bounds(thumb);
-        let surface = frame.surface_bounds(bounds);
-        let scale = axis.coordinate(surface.size()) / length;
-        if let Some(target) = frame.last_target(self.action) {
-            target.slider = Some(nori_input::Slider {
-                fraction,
-                thumb,
-                track_length: ((length - 2. * style.track_inset) * scale).max(1.),
-                start: axis.coordinate(surface.min) + inset * scale,
-                travel: ((length - 2. * inset) * scale).max(1.),
-                vertical,
-                follow_pointer: matches!(style.detail, ThumbDetail::Glass(_)),
-            });
-        }
+        Some((thumb, style))
     }
 }

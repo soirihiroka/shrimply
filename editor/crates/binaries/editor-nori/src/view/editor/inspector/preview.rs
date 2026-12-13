@@ -4,33 +4,32 @@ use panko_core::Time;
 use shrimply_cross_ui_core::editor::EditorSession;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_editor_state::preferences;
-use shrimply_inspector_core::preview::{Preview, media_kind, waveform_bars};
+use shrimply_inspector_core::preview::{media_kind, waveform_columns};
 use shrimply_project_document::project::ItemKind;
+use shrimply_timeline_nori::{audio::waveform::Waveform, draw_state::WaveformState, scene::Scene};
 use std::time::Duration;
 
 pub(super) struct Clip<'a> {
     pub inspection: &'a mut Inspection,
-    pub model: Option<&'a Preview>,
+    pub timeline: &'a mut Scene,
+    pub mask: &'a mut Layer<Action, Arc<[u8]>>,
     pub session: &'a EditorSession,
     #[cfg(target_arch = "wasm32")]
     pub media: &'a mut crate::editor::browser::Media,
-    #[cfg(target_arch = "wasm32")]
-    pub waves: &'a shrimply_timeline_nori::audio::waveform::WaveformMap,
     #[cfg(not(target_arch = "wasm32"))]
     pub prefs: &'a preferences::PreferencesSnapshot,
     pub gpu: &'a mut Gpu,
     pub scale: f32,
     pub elapsed: Duration,
     pub player: player_state::Snapshot,
-    pub range: Option<[Time; 2]>,
 }
 
 impl Clip<'_> {
-    pub fn draw(mut self, ui: &mut Ui<'_>, bounds: Rect) -> f32 {
+    pub fn draw(mut self, ui: &mut Ui<'_>, bounds: Rect, playbar: &mut transport::Playbar) -> f32 {
         let kind = media_kind(&self.inspection.target);
         let transport = matches!(kind, Some(ItemKind::Audio | ItemKind::Video));
         let bar_height = if transport {
-            2. * (BUTTON + GAP)
+            crate::editor::layout::transport_bounds(bounds).height()
         } else {
             BUTTON
         };
@@ -61,19 +60,15 @@ impl Clip<'_> {
         }
         let bar = Rect::from_xywh(bounds.left(), bounds.top() + height, width, bar_height);
         if transport {
-            transport::controls(
+            playbar.draw(
                 ui,
                 bar,
                 self.player,
-                Player::Inspect,
-                self.range,
-                Some(false),
+                transport::Mode::Inspect(self.inspection.range),
             );
         } else {
-            ui.draw(
-                Button::new("Info", Action::InspectInfo)
-                    .style(ButtonStyle::TEXT)
-                    .child(Icon::new("info-outline-symbolic")),
+            playbar.info(
+                ui,
                 Rect::from_xywh(bar.right() - BUTTON - GAP, bar.top(), BUTTON, BUTTON),
             );
         }
@@ -85,7 +80,7 @@ impl Clip<'_> {
             #[cfg(target_arch = "wasm32")]
             {
                 let mut state = self.player;
-                if let Some([start, end]) = self.range
+                if let Some([start, end]) = self.inspection.range
                     && !(start..end).contains(&state.position)
                 {
                     state.position = start;
@@ -100,7 +95,7 @@ impl Clip<'_> {
                     Ok(view)
                 } else {
                     video.preview(
-                        &mut self.media.sources,
+                        &mut self.media.sources.borrow_mut(),
                         &project,
                         state,
                         &mut self.gpu.renderer,
@@ -138,39 +133,22 @@ impl Clip<'_> {
                     return;
                 }
             }
+        } else if let Some(text) = &self.inspection.text {
+            return ui.label(bounds, text, 13.);
         } else {
-            #[cfg(target_arch = "wasm32")]
-            {
-                use shrimply_inspector_core::preview;
-                let project = self.session.project.borrow();
-                if let Some(address) = preview::preview_address(
-                    &project,
-                    &self.inspection.target,
-                    self.player.position,
-                ) {
-                    if let Some(text) = project.item(&address).and_then(preview::text) {
-                        return ui.label(bounds, text, 13.);
-                    }
-                    if let (Some(Some(wave)), Some(range)) =
-                        (self.waves.get(&address.item_id()), self.range)
-                    {
-                        return waveform(ui, bounds, self.player, &wave.peaks, range);
-                    }
+            match self.inspection.audio.map(|id| self.timeline.waveform(id)) {
+                Some(WaveformState::Loaded(Some(wave))) => {
+                    return waveform(
+                        ui,
+                        bounds,
+                        self.player,
+                        wave,
+                        self.inspection.range.expect("audio range"),
+                        self.mask,
+                    );
                 }
-            }
-            match self.model {
-                Some(Preview::Text(text) | Preview::Failed(text)) => {
-                    return ui.label(bounds, text, 13.);
-                }
-                Some(Preview::Waveform { bars, range, .. }) => {
-                    return waveform(ui, bounds, self.player, bars, *range);
-                }
-                Some(Preview::Empty) | None => {
-                    return ui.label(bounds, "No preview available", 13.);
-                }
-                Some(Preview::Loading) => {}
-                // Video targets use the scoped compositor and never request CPU thumbnails.
-                Some(Preview::Image(_)) => unreachable!("unexpected non-video preview"),
+                Some(WaveformState::Loading) => {}
+                _ => return ui.label(bounds, &shrimply_i18n::text("No preview available"), 13.),
             }
         }
         spinner::draw(
@@ -187,37 +165,49 @@ fn waveform(
     ui: &mut Ui<'_>,
     bounds: Rect,
     player: player_state::Snapshot,
-    bars: &[u8],
+    wave: &Waveform,
     range: [Time; 2],
+    mask: &mut Layer<Action, Arc<[u8]>>,
 ) {
     use shrimply_preview_render_core::playback::visible_times;
     let (position, duration) = visible_times(player, Some(range));
-    let head = bounds.width() * panko_core::time_ratio_f64(position, duration) as f32;
-    let accent = ui.theme.colors.accent_bg;
-    for (x, peak) in waveform_bars(bars, bounds.width().into()) {
-        let color = if x as f32 <= head {
-            accent
-        } else {
-            ui.theme.colors.view_fg.alpha_multiply(0.5)
-        };
-        let radius = ((bounds.height() / 2. - 3.) * peak as f32).max(1.);
-        let center = vec2(bounds.left() + x as f32, bounds.center().y);
-        ui.painter.rect_filled(
-            Rect::from_center_size(center, vec2(2., radius * 2.)),
-            1.,
-            color,
-        );
-    }
-    ui.painter.rect_filled(
-        Rect::from_xywh(bounds.left() + head, bounds.top(), 1., bounds.height()),
-        0.,
-        accent,
-    );
-    ui.register_control(
+    let fraction = panko_core::time_ratio_f64(position, duration) as f32;
+    nori_ui::scale::Scale::new(
+        &shrimply_i18n::text("Waveform"),
         Action::Seek(Player::Waveform),
-        "Waveform",
-        bounds,
-        Default::default(),
-        nori_ui::Role::Slider,
-    );
+        fraction,
+    )
+    .draw_with(ui, bounds, |ui, bounds, fraction| {
+        let head = bounds.left() + bounds.width() * fraction;
+        let accent = ui.theme.colors.accent_bg;
+        let stops = [accent, ui.theme.colors.view_fg.alpha_multiply(0.5)].map(|color| {
+            let [r, g, b, a] = color.to_array();
+            [r, g, b, a, 0.]
+        });
+        let brush =
+            ika::gpu::scene::Brush::linear(stops.into(), [1., 0., -head], Default::default());
+        mask.draw_with(ui, bounds, &wave.peaks, Some(brush), |ui, bounds| {
+            for (x, span) in waveform_columns(wave.peaks.len(), bounds.width().into()) {
+                let peak = wave.range(span.start as f64, (span.end - 1) as f64) as f32
+                    / f32::from(u8::MAX);
+                let radius = ((bounds.height() / 2. - 3.) * peak).max(1.);
+                let center = vec2(bounds.left() + x as f32, bounds.center().y);
+                ui.painter.rect_filled(
+                    Rect::from_center_size(center, vec2(2., radius * 2.)),
+                    1.,
+                    Color::WHITE,
+                );
+            }
+        });
+        ui.painter.rect_filled(
+            Rect::from_xywh(
+                (head - 0.5).clamp(bounds.left(), (bounds.right() - 1.).max(bounds.left())),
+                bounds.top(),
+                1.,
+                bounds.height(),
+            ),
+            0.,
+            accent,
+        );
+    });
 }

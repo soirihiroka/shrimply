@@ -10,6 +10,8 @@ use web_time::Instant;
 pub(super) struct FileSession {
     handle: FileSystemFileHandle,
     pending: Option<(Instant, Arc<Project>)>,
+    view: Option<view::View>,
+    view_changed: Option<Instant>,
     stored_media: std::collections::HashSet<PathBuf>,
     writing: bool,
     failed: bool,
@@ -111,6 +113,8 @@ pub(super) fn start(project: &Project, handle: FileSystemFileHandle, fingerprint
         file: FileSession {
             handle,
             pending: None,
+            view: None,
+            view_changed: None,
             stored_media: Default::default(),
             writing: false,
             failed: false,
@@ -125,19 +129,28 @@ pub(super) fn queue_project(project: Arc<Project>, message: &str) {
     ACTIVE_SESSION.with_borrow_mut(|slot| {
         let file = &mut slot.as_mut().expect("no active project").file;
         file.pending = Some((Instant::now(), project));
+        file.view = None;
+        file.view_changed = None;
     });
     status::set_save(SaveStatus::Pending);
     finish_commit_status();
 }
 
 pub fn save_view_state(project: &Project) {
-    queue_project(Arc::new(project.clone()), "Save view");
+    // Playback updates the cursor every frame. Keep only the view here so
+    // moving the playhead never clones the project or postpones a real edit.
+    ACTIVE_SESSION.with_borrow_mut(|slot| {
+        let file = &mut slot.as_mut().expect("no active project").file;
+        file.view = Some(view::View::capture(project));
+        file.view_changed = Some(Instant::now());
+    });
 }
 
 pub fn has_unpublished_edits() -> bool {
     ACTIVE_SESSION.with_borrow(|slot| {
-        slot.as_ref()
-            .is_some_and(|s| s.file.pending.is_some() || s.file.writing)
+        slot.as_ref().is_some_and(|s| {
+            s.file.pending.is_some() || s.file.view_changed.is_some() || s.file.writing
+        })
     })
 }
 
@@ -162,11 +175,15 @@ impl FileSession {
 pub fn poll_autosave() {
     if ACTIVE_SESSION.with_borrow(|slot| {
         slot.as_ref().is_some_and(|s| {
-            !s.file.writing
-                && !s.file.failed
-                && s.file.pending.as_ref().is_some_and(|(at, doc)| {
-                    at.elapsed() >= HISTORY_SAVE_DEBOUNCE && s.file.media_ready(doc)
-                })
+            let file = &s.file;
+            let pending = file.pending.as_ref();
+            !file.writing
+                && !file.failed
+                && pending
+                    .map(|(at, _)| *at)
+                    .or(file.view_changed)
+                    .is_some_and(|at| at.elapsed() >= HISTORY_SAVE_DEBOUNCE)
+                && file.media_ready(pending.map_or_else(|| s.document.current(), |(_, doc)| doc))
         })
     }) {
         spawn_local(async {
@@ -201,7 +218,15 @@ pub async fn save_to<T>(
         if !file.media_ready(doc) {
             return Err("Audio has not been stored yet. Retry Save before closing the project.");
         }
-        let project = doc.clone();
+        let mut project = doc.clone();
+        if let Some(view) = &file.view {
+            view.clone().apply(Arc::make_mut(&mut project));
+        } else {
+            // Undo/redo applies the live view to the queued document without
+            // mutating the retained history entry. Keep it for later Save As.
+            file.view = Some(view::View::capture(&project));
+        }
+        file.view_changed = None;
         file.writing = true;
         file.pending = None;
         Ok((file.handle.clone(), project, session.fingerprint.clone()))

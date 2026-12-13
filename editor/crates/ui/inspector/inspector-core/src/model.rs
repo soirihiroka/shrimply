@@ -244,6 +244,9 @@ impl InspectorAnalysisBackend {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+type BrowserSampler = dyn Fn(&Project, Time) -> shrimply_project_evaluation::FrameAudioAnalysis;
+
 #[derive(Clone)]
 pub struct InspectorController {
     pub(crate) project: Rc<RefCell<Project>>,
@@ -256,6 +259,8 @@ pub struct InspectorController {
     pub(crate) property_clipboard: shrimply_property_transfer::SharedClipboard,
     pub(crate) keyframe_clipboard: Rc<crate::keyframe_model::KeyframeClipboardCache>,
     pub(crate) expression_cache: Rc<RefCell<shrimply_project_evaluation::TransformExpressionCache>>,
+    #[cfg(target_arch = "wasm32")]
+    audio_sampler: Option<Rc<BrowserSampler>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) audio_sampler: Rc<RefCell<shrimply_audio_engine::streaming::FrameAudioSampler>>,
     pub(crate) analysis_transitions: Rc<RefCell<HashMap<AnalysisTransitionKey, u64>>>,
@@ -338,6 +343,8 @@ impl InspectorController {
                     shrimply_audio_engine::streaming::EXPRESSION_SAMPLE_RATE_HZ,
                 ),
             )),
+            #[cfg(target_arch = "wasm32")]
+            audio_sampler: None,
             analysis_transitions: Rc::new(RefCell::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
             transparent_fill_statuses: Rc::new(RefCell::new(HashMap::new())),
@@ -420,6 +427,15 @@ impl InspectorController {
         self.audio_sampler.clone()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn with_audio_sampler(
+        mut self,
+        sampler: impl Fn(&Project, Time) -> shrimply_project_evaluation::FrameAudioAnalysis + 'static,
+    ) -> Self {
+        self.audio_sampler = Some(Rc::new(sampler));
+        self
+    }
+
     pub fn audio_analysis_at(
         &self,
         position: Time,
@@ -442,7 +458,15 @@ impl InspectorController {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            shrimply_project_evaluation::FrameAudioAnalysis::silent(project.audio_tracks.len())
+            let _ = revision;
+            self.audio_sampler.as_ref().map_or_else(
+                || {
+                    shrimply_project_evaluation::FrameAudioAnalysis::silent(
+                        project.audio_tracks.len(),
+                    )
+                },
+                |sample| sample(project, position),
+            )
         }
     }
 

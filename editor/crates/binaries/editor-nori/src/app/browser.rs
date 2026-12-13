@@ -221,7 +221,7 @@ impl App {
         let missing: Vec<_> = doc
             .asset_files
             .iter()
-            .filter(|(_, asset)| !editor.media.sources.contains_key(asset.path()))
+            .filter(|(_, asset)| !editor.media.sources.borrow().contains_key(asset.path()))
             .map(|(name, _)| name.as_str())
             .collect();
         if !missing.is_empty() {
@@ -544,7 +544,7 @@ impl Editor {
             if info.source.has_bound_reader() {
                 project::media_stored(&path);
             }
-            self.media.sources.insert(path.clone(), source);
+            self.media.sources.borrow_mut().insert(path.clone(), source);
             self.timeline.media_info.insert(path, info);
         }
         if let Err(error) = self.sync_browser_waveforms(true) {
@@ -561,7 +561,8 @@ impl App {
         let project = editor.session.project.borrow();
         let mut pending = Vec::new();
         for (name, asset) in project.asset_files.iter() {
-            if asset.has_bound_reader() && !editor.media.sources.contains_key(asset.path()) {
+            if asset.has_bound_reader() && !editor.media.sources.borrow().contains_key(asset.path())
+            {
                 let bytes = asset.read()?;
                 let options = web_sys::FilePropertyBag::new();
                 if let Some(mime) = &asset.browser_mime {

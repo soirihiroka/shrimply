@@ -594,7 +594,7 @@ pub(crate) struct WindowState {
     pub(crate) presenter: Option<ika::gpu::scene::SurfacePresenter>,
     closed: bool,
     seeking: Option<crate::editor::inspect::SeekDrag>,
-    step_repeat: Option<(Player, i32, Instant)>,
+    step_repeat: Option<(Action, Instant)>,
     #[cfg(not(target_arch = "wasm32"))]
     access_adapter: Option<access::Adapter>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1216,7 +1216,8 @@ impl App {
         {
             redraw |= self.poll_catalog();
         }
-        redraw |= self.repeat_step() || self.ui.controls.animating || self.ui.retry_present;
+        redraw |=
+            self.repeat_step(event_loop) || self.ui.controls.animating || self.ui.retry_present;
         if let Screen::Launcher(launcher) = &mut self.screen
             && launcher.poll_search()
         {
@@ -1321,18 +1322,18 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         for index in 0..self.children.len() {
             self.in_child(index, |app| {
-                let next = app.ui.deadline();
-                child_deadline = child_deadline.into_iter().chain(next).min();
                 let revision = if let Screen::Revision(view) = &mut app.screen {
                     view.poll(app.ui.window.as_ref().unwrap().native())
                 } else {
                     false
                 };
                 let mut active = app.advance_scroll();
-                active |= app.repeat_step()
+                active |= app.repeat_step(event_loop)
                     || revision
                     || app.ui.controls.animating
                     || app.ui.retry_present;
+                let next = app.ui.deadline();
+                child_deadline = child_deadline.into_iter().chain(next).min();
                 child_active |= active;
                 if active || next.is_some_and(|at| now >= at) {
                     app.window().request_redraw();
@@ -1363,7 +1364,6 @@ impl App {
 
         let interval = if child_active
             || self.ui.controls.animating
-            || self.ui.step_repeat.is_some()
             || self.ui.auto_scroll.is_some()
             || self.ui.touch_scroll.animating()
         {

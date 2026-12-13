@@ -1247,32 +1247,14 @@ impl Project {
         }
     }
 
-    pub fn sequence_time_to_timeline(&self, track: &TrackAddress, mut time: Time) -> Option<Time> {
+    pub fn sequence_time_to_timeline(&self, track: &TrackAddress, time: Time) -> Option<Time> {
         self.track(track)?;
-        let hosts = self.sequence_hosts(track)?;
-        for host in hosts.iter().rev() {
-            if playback_speed_is_zero(host.speed) {
-                return None;
-            }
-            time = host.start.saturating_add(unscaled_time_delta(
-                time.signed_sub(host.offset),
-                host.speed,
-            ));
-        }
-        Some(time)
+        map_sequence_time(&self.sequence_hosts(track)?, time)
     }
 
-    pub fn timeline_time_to_sequence(&self, track: &TrackAddress, mut time: Time) -> Option<Time> {
+    pub fn timeline_time_to_sequence(&self, track: &TrackAddress, time: Time) -> Option<Time> {
         self.track(track)?;
-        for host in self.sequence_hosts(track)? {
-            if playback_speed_is_zero(host.speed) {
-                return None;
-            }
-            time = host
-                .offset
-                .saturating_add(scaled_time_delta(time.signed_sub(host.start), host.speed));
-        }
-        Some(time)
+        self.timeline_time_to_sequence_path(track.kind(), track.sequence_path(), time)
     }
 
     pub fn keyframe_time(&self, address: &ItemAddress, timeline_time: Time) -> Option<Time> {
@@ -1325,28 +1307,33 @@ impl Project {
     }
 
     pub fn projected_item_times(&self, address: &ItemAddress) -> Option<(Time, Time)> {
-        let (mut start, mut end) = self.timeline_item_times(address)?;
-        let track = address.track();
-        let hosts = self.sequence_hosts(&track)?;
+        self.projected_item(address).map(|(_, times)| times)
+    }
 
-        for (index, host) in hosts.iter().enumerate() {
-            let mut host_start = map_sequence_time(&hosts[..index], host.start)?;
-            let mut host_end = map_sequence_time(&hosts[..index], host.end)?;
-            if host_start > host_end {
-                std::mem::swap(&mut host_start, &mut host_end);
-            }
-            start = start.max(host_start);
-            end = end.min(host_end);
-        }
-        (end > start).then_some((start, end))
+    pub fn projected_item(&self, address: &ItemAddress) -> Option<(ItemRef<'_>, (Time, Time))> {
+        let item = self.item(address)?;
+        let project = interval_projection(self.sequence_hosts(&address.track())?)?;
+        let times = project(item.times())?;
+        Some((item, times))
+    }
+
+    /// Resolve a track and its sequence hosts once, preserving track order and
+    /// skipping clips outside the visible interval of any parent sequence.
+    pub fn projected_track_items(
+        &self,
+        track: &TrackAddress,
+    ) -> Option<impl Iterator<Item = (ItemRef<'_>, (Time, Time))>> {
+        let items = self.track(track)?.items();
+        let project = interval_projection(self.sequence_hosts(track)?)?;
+        Some(items.filter_map(move |item| {
+            let times = project(item.times())?;
+            Some((item, times))
+        }))
     }
 
     pub fn timeline_item_times(&self, address: &ItemAddress) -> Option<(Time, Time)> {
-        let (start, end) = self.item(address)?.times();
-        let track = address.track();
-        let start = self.sequence_time_to_timeline(&track, start)?;
-        let end = self.sequence_time_to_timeline(&track, end)?;
-        Some((start.min(end), start.max(end)))
+        let times = self.item(address)?.times();
+        map_interval(&self.sequence_hosts(&address.track())?, times)
     }
 
     fn video_sequence_for_path(&self, path: &[Uuid]) -> Option<Option<Uuid>> {
@@ -1477,6 +1464,34 @@ struct SequenceHostTime {
     end: Time,
     offset: Time,
     speed: Fraction,
+}
+
+// Every clip in a sequence shares the same visible window in timeline time.
+fn interval_projection(
+    hosts: Vec<SequenceHostTime>,
+) -> Option<impl Fn((Time, Time)) -> Option<(Time, Time)>> {
+    let mut window: Option<(Time, Time)> = None;
+    for (index, host) in hosts.iter().enumerate() {
+        let (start, end) = map_interval(&hosts[..index], (host.start, host.end))?;
+        window = Some(match window {
+            Some((first, last)) => (start.max(first), end.min(last)),
+            None => (start, end),
+        });
+    }
+    Some(move |times| {
+        let (mut start, mut end) = map_interval(&hosts, times)?;
+        if let Some((first, last)) = window {
+            start = start.max(first);
+            end = end.min(last);
+        }
+        (start < end).then_some((start, end))
+    })
+}
+
+fn map_interval(hosts: &[SequenceHostTime], (start, end): (Time, Time)) -> Option<(Time, Time)> {
+    let start = map_sequence_time(hosts, start)?;
+    let end = map_sequence_time(hosts, end)?;
+    Some((start.min(end), start.max(end)))
 }
 
 fn map_sequence_time(hosts: &[SequenceHostTime], mut time: Time) -> Option<Time> {

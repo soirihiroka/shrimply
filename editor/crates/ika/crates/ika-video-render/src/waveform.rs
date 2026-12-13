@@ -1,8 +1,5 @@
 use super::{Buffer, Renderer, SharedImage};
-use ika_wgpu::{
-    canvas::Canvas,
-    waveform::{self, Options},
-};
+use ika_wgpu::waveform::{self, Options};
 
 pub use ika_wgpu::waveform::Mode as WaveformMode;
 
@@ -52,14 +49,13 @@ impl Waveform {
         Ok(texture)
     }
 
-    pub(super) fn draw(
+    pub(super) fn update(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        canvas: &Canvas,
         sample: Option<(&Buffer, wgpu::Texture)>,
         mode: WaveformMode,
-    ) -> Result<(), String> {
+    ) -> Result<&waveform::Waveform, String> {
         let buffer_address = sample.as_ref().map(|(buffer, _)| buffer.address());
         if !self
             .previous
@@ -82,7 +78,6 @@ impl Waveform {
             )?;
             self.previous = Some((sample.map(|(buffer, _)| buffer.clone()), mode));
         }
-        self.plot.draw(canvas);
-        Ok(())
+        Ok(&self.plot)
     }
 }

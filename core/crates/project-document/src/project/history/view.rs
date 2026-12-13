@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     fs,
     io::{self, Write},
@@ -5,12 +6,15 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_resource_pipeline::fingerprint;
 use uuid::Uuid;
 
-use super::{Project, Time, atomic_file, normalized_project_path};
+use super::{Project, Time};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{atomic_file, normalized_project_path};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct View {
     cursor: Option<Time>,
     zoom: Option<Time>,
@@ -32,6 +36,7 @@ impl View {
         project.expanded_sequence_paths = self.expanded;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn write(&self, project: &Path) -> Result<(), String> {
         let path = path_for(project);
         let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
@@ -46,6 +51,7 @@ impl View {
             .map_err(|error| error.to_string())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read(project: &Path) -> Result<Option<Self>, String> {
         match fs::read(path_for(project)) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -57,6 +63,7 @@ impl View {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn path_for(project: &Path) -> PathBuf {
     let key = fingerprint::digest(
         normalized_project_path(project)

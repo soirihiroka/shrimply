@@ -3,7 +3,6 @@ mod recovery;
 mod status;
 #[cfg(not(target_arch = "wasm32"))]
 mod storage;
-#[cfg(not(target_arch = "wasm32"))]
 mod view;
 
 pub use status::{CommitStatus, connect_commit_status, poll as poll_commit_status};

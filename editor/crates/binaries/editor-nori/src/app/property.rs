@@ -5,7 +5,6 @@ use shrimply_inspector_core::{ControlKind, InspectorControl, InspectorController
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub scroll_top: f32,
     pub performance: Option<shrimply_components_nori::live_performance::LivePerformance>,
     pub scrubbing: Option<(usize, [panko_core::Fraction; 3])>,
     pub focus_regions: Vec<(Rect, shrimply_inspector_core::item::ControlPreviewFocus)>,
@@ -211,7 +210,6 @@ impl Scrub {
             edit.cancel(&editor.inspector)
         };
         editor.reload_document();
-        editor.layers.inspector.invalidate();
         result
     }
 }
@@ -453,7 +451,6 @@ impl Edit {
             .set_number(inspector, axis, self.locked, next)?;
         inspector.commit_basic_control(&self.property.target, control)?;
         editor.reload_document();
-        editor.layers.inspector.invalidate();
         Ok(())
     }
 }
@@ -547,9 +544,10 @@ impl App {
                     && let Some(path) = file
                 {
                     let path = path.clone();
-                    self.present_dropdown(
-                        action,
+                    self.command_menu(
+                        MenuAnchor::Control(action),
                         audio_options(&path, Command::ClearSpeechAudio(Rc::new(property))),
+                        Default::default(),
                     );
                     return Ok(());
                 }

@@ -5,7 +5,13 @@ use nori_ui::{Expander, Switch};
 use shrimply_framegraph_nori::view::{FrameGraph, plot_bounds};
 use shrimply_inspector_core::InspectorControl;
 use shrimply_inspector_ffi::control::TimelineToggle;
-use shrimply_inspector_ffi::{HeaderCommand, InspectorDocument, InspectorItem, media_bin_matches};
+use shrimply_inspector_ffi::{HeaderCommand, InspectorDocument, InspectorItem};
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Header {
+    Files(u64),
+    Tabs(usize),
+}
 
 pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, bounds: Rect) {
     if bounds.width() < 1.0 {
@@ -16,45 +22,93 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
     let category = (*ctx.inspector_tab).min(doc.categories.len().saturating_sub(1));
     *ctx.inspector_tab = category;
     let scroll = ctx.inspector_scroll.offset();
-    let inset = 12.0_f32;
-    let content = bounds.outset(vec2(-inset.min(bounds.width() / 2.0), 0.0));
-    let mut top = bounds.top();
-    if doc.media_bin().is_some() {
-        top += 4.;
+    let media_bin = doc.media_bin();
+    let inset = if media_bin.is_some() { 12_f32 } else { 16_f32 };
+    let margin = vec2(-inset.min(bounds.width() / 2.0), 0.0);
+    let mut rows = bounds;
+    let header = if media_bin.is_some() {
+        Some((Header::Files(editor.search.revision()), 4.))
+    } else if doc.categories.len() > 1 {
+        Some((Header::Tabs(category), 12.))
+    } else {
+        None
+    };
+    if let Some((header, padding)) = header {
+        let content = bounds.outset(margin);
+        let top = bounds.top() + padding;
         let toolbar = Rect::from_xywh(content.left(), top, content.width(), BUTTON);
-        editor
-            .layers
-            .media_toolbar
-            .draw(ui, toolbar, &editor.search.revision(), |ui, _| {
-                let search = Rect::from_xywh(
-                    content.left(),
-                    top,
-                    (content.width() - 40.0).max(0.0),
-                    BUTTON,
-                );
-                if search.width() > 0.0 {
-                    let field =
-                        nori_ui::TextField::new(&mut editor.search).placeholder("Search files");
-                    field.show_search(
-                        ui,
-                        search,
-                        Action::MediaSearch,
-                        Action::ClearSearch,
-                        "Search files",
-                    );
-                }
-                if content.width() >= BUTTON {
-                    ui.draw(
-                        Button::new("Add to Media Bin", Action::BinMenu)
-                            .style(ButtonStyle::TEXT)
-                            .child(Icon::new("plus-symbolic")),
-                        Rect::from_xywh(content.right() - BUTTON, top, BUTTON, BUTTON),
-                    );
-                }
-            });
-        top += BUTTON + 8.0;
+        rows.min.y = (toolbar.bottom() + 8.).min(bounds.bottom());
+        let slot = Rect::from_min_max(bounds.min, vec2(bounds.right(), rows.top()));
+        if ctx.expression_expanded {
+            editor.layers.inspector_header.paint_last(ui, slot.min);
+        } else {
+            editor
+                .layers
+                .inspector_header
+                .draw(ui, slot, &header, |ui, _| {
+                    if matches!(header, Header::Files(_)) {
+                        let search = Rect::from_xywh(
+                            content.left(),
+                            top,
+                            (content.width() - 40.0).max(0.0),
+                            BUTTON,
+                        );
+                        if search.width() > 0.0 {
+                            let field = nori_ui::TextField::new(&mut editor.search)
+                                .placeholder("Search files");
+                            field.show_search(
+                                ui,
+                                search,
+                                Action::MediaSearch,
+                                Action::ClearSearch,
+                                "Search files",
+                            );
+                        }
+                        if content.width() >= BUTTON {
+                            ui.draw(
+                                Button::new("Add to Media Bin", Action::BinMenu)
+                                    .style(ButtonStyle::TEXT)
+                                    .child(Icon::new("plus-symbolic")),
+                                Rect::from_xywh(content.right() - BUTTON, top, BUTTON, BUTTON),
+                            );
+                        }
+                    } else {
+                        editor.document_revision.get();
+                        let scratch = ui.scratch;
+                        let tabs = doc.categories.iter().enumerate().map(|(i, tab)| {
+                            (
+                                Button::new(
+                                    scratch.text(&shrimply_i18n::text(tab.label)),
+                                    Action::Category(i),
+                                ),
+                                Icon::new(tab.icon.symbolic_name()),
+                            )
+                        });
+                        ui.draw(nori_ui::ToggleGroup::new(tabs, category).tabs(), toolbar);
+                    }
+                });
+        }
     }
-    let rows = Rect::from_min_max(vec2(bounds.left(), top), bounds.max);
+    // Live frames go straight to the parent canvas. Keep tab labels, the
+    // transport and the property list on independent retained surfaces.
+    if let Some(inspection) = &mut editor.inspection {
+        let player = player_state::snapshot(&editor.session.player_state);
+        let clip = preview::Clip {
+            inspection,
+            session: &editor.session,
+            #[cfg(not(target_arch = "wasm32"))]
+            prefs: &editor.render_prefs.borrow(),
+            #[cfg(target_arch = "wasm32")]
+            media: &mut editor.media,
+            timeline: &mut editor.timeline,
+            mask: &mut editor.layers.waveform,
+            scale: ctx.scale,
+            gpu: ctx.gpu,
+            elapsed: editor.started.elapsed(),
+            player,
+        };
+        rows.min.y = clip.draw(ui, rows, &mut editor.layers.playback.inspect);
+    }
     if ctx.expression_expanded {
         ctx.inspector_scroll.detach();
         editor.layers.inspector.paint_last(ui, rows.min);
@@ -82,45 +136,25 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                     .revision(),
             )
         });
-    let player = editor
-        .inspection
-        .as_ref()
-        .map(|_| player_state::snapshot(&editor.session.player_state));
-    let range = player.and_then(|_| editor.playback_range(crate::editor::Player::Inspect));
-    let gpu = &mut *ctx.gpu;
-    let scale = ctx.scale;
     let mut list = List {
         state: &mut editor.inspector_state,
         edit: editor.property_edit.as_mut(),
         inspector_scroll: ctx.inspector_scroll,
     };
-    editor.layers.inspector.draw(
-        ui,
-        rows,
-        &(category, scroll, revision, player),
-        |ui, bounds| {
+    editor
+        .layers
+        .inspector
+        .draw(ui, rows, &(category, scroll, revision), |ui, bounds| {
             let ctx = &mut list;
             editor.document_revision.get();
             ctx.state.focus_regions.clear();
-            ctx.state.scroll_top = 0.;
-            let inset = if doc.media_bin().is_some() {
-                12_f32
-            } else {
-                16_f32
-            };
-            let mut content = bounds.outset(vec2(-inset.min(bounds.width() / 2.), 0.));
-            if let Some((_, files)) = doc.media_bin() {
-                let query = editor.search.text();
-                let visible = files
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, file)| media_bin_matches(&file.path, query));
-                let mut rows = ctx
-                    .inspector_scroll
-                    .cells(content, visible.clone().count(), 38., 2., 0.)
-                    .peekable();
-                let offset = rows.peek().map_or(0, |row| row.0);
-                for ((_, rect), (index, file)) in rows.zip(visible.skip(offset)) {
+
+            if let Some((_, files)) = media_bin {
+                let content = bounds.outset(margin);
+                let count = editor.file_rows.indices(files.len()).len();
+                for (row, rect) in ctx.inspector_scroll.cells(content, count, 38., 2., 0.) {
+                    let index = editor.file_rows.source(row);
+                    let file = &files[index];
                     if file.path.is_empty() {
                         ui.label(rect.outset(vec2(-8.0, 0.0)), &file.label, 13.0);
                         continue;
@@ -170,82 +204,32 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                             p.system_text_ellipsized(rect, &file.label, FontId::body(), color);
                         });
                 }
+            } else if doc
+                .categories
+                .get(category)
+                .is_some_and(|tab| tab.icon == shrimply_inspector_ffi::CategoryIcon::Code)
+            {
+                ctx.inspector_scroll.set_extent(0., 0.);
+                editor.code.draw(ui, bounds);
             } else {
-                if doc.categories.len() > 1 {
-                    content.min.y += 12.;
-                    let scratch = ui.scratch;
-                    let tabs = doc.categories.iter().enumerate().map(|(i, tab)| {
-                        (
-                            Button::new(
-                                scratch.text(&shrimply_i18n::text(tab.label)),
-                                Action::Category(i),
-                            ),
-                            Icon::new(tab.icon.symbolic_name()),
+                let focus =
+                    shrimply_editor_state::preview_focus::snapshot(&editor.session.preview_focus);
+                let padding = vec2(inset, if editor.inspection.is_none() { 4. } else { 0. });
+                nori_ui::ScrollView::new(bounds)
+                    .padding(padding)
+                    .clip(ui, |ui, content| {
+                        document(
+                            ui,
+                            ctx,
+                            doc,
+                            category,
+                            content,
+                            focus.as_ref().map(|f| f.card_key.as_str()),
                         )
                     });
-                    ui.draw(
-                        nori_ui::ToggleGroup::new(tabs, category).tabs(),
-                        Rect::from_xywh(content.left(), content.top(), content.width(), BUTTON),
-                    );
-                    content.min.y += BUTTON + 8.0;
-                }
-                if doc
-                    .categories
-                    .get(category)
-                    .is_some_and(|tab| tab.icon == shrimply_inspector_ffi::CategoryIcon::Code)
-                {
-                    ctx.inspector_scroll.set_extent(0., 0.);
-                    let page = Rect::from_min_max(vec2(bounds.left(), content.top()), bounds.max);
-                    ui.with_clip(page, |ui| editor.code.draw(ui, page));
-                } else {
-                    if let (Some(inspection), Some(player)) = (&mut editor.inspection, player) {
-                        let full =
-                            Rect::from_min_max(vec2(bounds.left(), content.top()), bounds.max);
-                        let clip = preview::Clip {
-                            inspection,
-                            session: &editor.session,
-                            #[cfg(not(target_arch = "wasm32"))]
-                            prefs: &editor.render_prefs.borrow(),
-                            #[cfg(target_arch = "wasm32")]
-                            media: &mut editor.media,
-                            #[cfg(target_arch = "wasm32")]
-                            waves: &editor.timeline.waveforms,
-                            model: doc.preview.as_ref(),
-                            scale,
-                            gpu,
-                            elapsed: editor.started.elapsed(),
-                            player,
-                            range,
-                        };
-                        content.min.y = clip.draw(ui, full);
-                    }
-
-                    let focus = shrimply_editor_state::preview_focus::snapshot(
-                        &editor.session.preview_focus,
-                    );
-                    let viewport =
-                        Rect::from_min_max(vec2(bounds.left(), content.top()), bounds.max);
-                    ctx.state.scroll_top = viewport.top() - bounds.top();
-                    let padding = vec2(inset, if editor.inspection.is_none() { 4. } else { 0. });
-                    nori_ui::ScrollView::new(viewport)
-                        .padding(padding)
-                        .clip(ui, |ui, content| {
-                            document(
-                                ui,
-                                ctx,
-                                doc,
-                                category,
-                                content,
-                                focus.as_ref().map(|f| f.card_key.as_str()),
-                            )
-                        });
-                }
             }
-        },
-    );
-    let mut viewport = rows;
-    viewport.min.y += editor.inspector_state.scroll_top;
-    nori_ui::ScrollView::new(viewport).overlay(ui, ctx.inspector_scroll);
+        });
+    nori_ui::ScrollView::new(rows).overlay(ui, ctx.inspector_scroll);
 }
 
 struct List<'a> {

@@ -15,7 +15,7 @@ use shrimply_project_document::project::{
 use super::output::{self, OutputState, Transport};
 use super::streaming::{self, AudioRenderSession, AudioSourceKey};
 
-const CHUNK_MS: u64 = 80;
+pub(super) const CHUNK_MS: u64 = 80;
 const LOOKAHEAD_MS: u64 = 1_500;
 const LOOKBEHIND_MS: u64 = 250;
 const MAX_WINDOW_MS: u64 = 2_500;

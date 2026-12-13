@@ -32,16 +32,13 @@ impl Sample {
     ) {
         match self {
             Self::Slider(fraction) => ui.draw(
-                nori_components::scale::Scale {
-                    label: "Playback",
-                    action: 0,
-                    axis: if rect.width() >= rect.height() {
+                nori_components::scale::Scale::new("Playback", 0, fraction).axis(
+                    if rect.width() >= rect.height() {
                         nori::split::Axis::Horizontal
                     } else {
                         nori::split::Axis::Vertical
                     },
-                    fraction,
-                },
+                ),
                 rect,
             ),
             Self::Button => ui.draw(

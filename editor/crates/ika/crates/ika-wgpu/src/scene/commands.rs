@@ -287,6 +287,8 @@ pub enum ImageSampling {
 pub enum TileSampling {
     /// A device-aligned immutable display list, composed premultiplied at 1:1.
     Retained,
+    /// Device-aligned coverage. Apply the destination brush to the cached alpha.
+    RetainedMask,
     /// Immutable premultiplied display list, linearly sampled when scaled.
     RetainedLinear,
     Repeat,
@@ -303,7 +305,7 @@ impl TileSampling {
 
     pub const fn scale(self) -> u32 {
         match self {
-            Self::Retained | Self::RetainedLinear | Self::Repeat => 1,
+            Self::Retained | Self::RetainedMask | Self::RetainedLinear | Self::Repeat => 1,
             Self::Resolve2x => 2,
             Self::Resolve4x | Self::CachedResolve4x | Self::CachedMask4x => 4,
         }
@@ -327,6 +329,8 @@ pub enum Image<'a> {
     },
     /// A texture imported on this renderer's device for the current submission.
     Input(u64),
+    #[cfg(target_arch = "wasm32")]
+    ExternalVideo(&'a wgpu::ExternalTexture, ImageSampling),
     #[cfg(target_arch = "wasm32")]
     WebVideo {
         frame: &'a wgpu::ExternalImageSource,

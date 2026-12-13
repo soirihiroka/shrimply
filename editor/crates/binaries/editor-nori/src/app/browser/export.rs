@@ -13,6 +13,7 @@ extern "C" {
         fps: f64,
         bitrate: u32,
         tracks: js_sys::Array,
+        decoded: &js_sys::Map,
         duration: f64,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
@@ -48,7 +49,7 @@ impl crate::app::export::Page {
 }
 
 enum Output {
-    WebM(JsValue),
+    WebM { job: JsValue, decoded: js_sys::Map },
     Png(JsValue),
 }
 
@@ -103,11 +104,21 @@ impl App {
         self.file_task(
             async move {
                 let handle = output_file(&filename, "webm", inputs).await?;
-                encode(handle, size, fps, bitrate, audio, duration.as_secs_f64())
-                    .await
-                    .map_err(error)
+                let decoded = js_sys::Map::new();
+                let job = encode(
+                    handle,
+                    size,
+                    fps,
+                    bitrate,
+                    audio,
+                    &decoded,
+                    duration.as_secs_f64(),
+                )
+                .await
+                .map_err(error)?;
+                Ok((job, decoded))
             },
-            move |app, job| {
+            move |app, (job, decoded)| {
                 app.start_export(Export {
                     project,
                     video,
@@ -115,7 +126,7 @@ impl App {
                     next: Time::ZERO,
                     duration,
                     last_update: Instant::now(),
-                    output: Output::WebM(job),
+                    output: Output::WebM { job, decoded },
                 });
                 Ok(())
             },
@@ -219,7 +230,7 @@ impl App {
         self.file_task(
             async move {
                 match export.output {
-                    Output::WebM(job) => finish(job, save).await.map_err(error),
+                    Output::WebM { job, .. } => finish(job, save).await.map_err(error),
                     Output::Png(destination) => {
                         let (element, _surface) = export.video.expect("image output surface");
                         save_png(destination, save.then_some(&element))
@@ -269,11 +280,20 @@ impl App {
             return Err("Editor closed during export".into());
         };
         let mut state = player_state::snapshot(&editor.session.player_state);
-        if let Output::WebM(job) = &export.output
-            && !ready(job).map_err(error)?
-        {
-            return Ok(false);
-        }
+        let (decoded, clear) = match &export.output {
+            Output::WebM { job, decoded } => {
+                if !ready(job).map_err(error)? {
+                    return Ok(false);
+                }
+                (Some(decoded), Color::BLACK)
+            }
+            Output::Png(_) => {
+                if editor.media.analysis_pending() {
+                    return Ok(false);
+                }
+                (None, Color::TRANSPARENT)
+            }
+        };
         state.position = export.next;
         if state.position >= export.duration {
             return Ok(true);
@@ -285,12 +305,12 @@ impl App {
             let canvas = Canvas::new([element.width(), element.height()]);
             let bounds = Rect::from_xywh(0., 0., element.width() as f32, element.height() as f32);
             export.render.draw(
-                &mut editor.media.sources,
+                &mut editor.media.sources.borrow_mut(),
                 project,
                 state,
                 &canvas,
                 &gpu.renderer,
-                crate::editor::browser::Pass::Export,
+                crate::editor::browser::Pass::Export(decoded),
             )?;
             if export
                 .render
@@ -320,15 +340,11 @@ impl App {
                     None,
                 );
             }
-            let clear = match export.output {
-                Output::Png(_) => Color::TRANSPARENT,
-                Output::WebM(_) => Color::BLACK,
-            };
             if !surface.present_with(&mut gpu.renderer, &canvas, clear, || {})? {
                 return Ok(false);
             }
         }
-        let Output::WebM(job) = &export.output else {
+        let Output::WebM { job, .. } = &export.output else {
             return Ok(true);
         };
         export.next = state

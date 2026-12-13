@@ -17,6 +17,7 @@ shrimply-project-document = { workspace = true, features = ["editor", "preview"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ika.workspace = true
+shrimply-render-core = { workspace = true, features = ["background"] }
 ika-fonts = { workspace = true, features = ["system"] }
 parley.workspace = true
 shrimply-visual-modifiers.workspace = true

@@ -34,12 +34,14 @@ type Session = {
   discardedTimestamp?: number;
   needsSeek?: boolean;
   playbackStart?: number;
+  mode: Mode;
 };
+type Mode = "scrub" | "playback" | "export";
 type Request =
   | { type: "clearCache" }
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
-  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number] }
+  | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: Mode; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number] }
   | { type: "release"; cursor: string }
   | { type: "cancel"; cursor: string };
 
@@ -235,7 +237,12 @@ function close(ffmpeg: Module, session: Session) {
 
 function trimHistory(ffmpeg: Module, session: Session) {
   const frames = session.frames;
-  while (frames.length > 2 && frames[1].time <= session.target) release(ffmpeg, session, frames.shift()!);
+  // Keep a small history within the existing WebCodecs frame limit. Moving
+  // back a frame can then reuse the decoder instead of seeking to a keyframe.
+  const keep = session.mode === "scrub" && session.codec ? decodeBatch : 1;
+  while (frames.length > Math.max(2, keep) && frames[keep].time <= session.target) {
+    release(ffmpeg, session, frames.shift()!);
+  }
 }
 
 function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
@@ -253,6 +260,11 @@ function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
   if (session.eof) return;
   const limit = session.codec ? 2 * decodeBatch : decodeBatch;
   while (frames.length > limit) {
+    // History is disposable. Never evict a successor to keep a past frame.
+    if (frames[1].time <= session.target) {
+      release(ffmpeg, session, frames.shift()!);
+      continue;
+    }
     const discarded = frames.pop()!;
     session.discardedTimestamp = Math.min(session.discardedTimestamp ?? Infinity, discarded.time);
     release(ffmpeg, session, discarded);
@@ -292,7 +304,7 @@ async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metad
   return info;
 }
 
-function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | null, lowLatency: boolean, split = false) {
+function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | null, split = false) {
   if (!info) return;
   const decoder = new VideoDecoder({
     output(frame) {
@@ -312,8 +324,11 @@ function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | 
     },
   });
   try {
-    // Sequential playback can benefit from the browser's frame threading.
-    const config = { ...info, optimizeForLatency: lowLatency };
+    // Low-latency software decoding serializes the frames between the
+    // keyframe and a seek target. Let WebCodecs decode them in parallel.
+    const optimizeForLatency = session.mode === "export" ||
+      (session.mode === "scrub" && info.hardwareAcceleration === "prefer-hardware");
+    const config = { ...info, optimizeForLatency };
     const handle = split && info.codec.startsWith("av01")
       ? call(ffmpeg, "split_open", info.codedWidth!, info.codedHeight!, grainSlots) : 0;
     if (handle) {
@@ -428,7 +443,7 @@ function av1Packet(ffmpeg: Module, session: Session, pointer: number, size: numb
       session.grain = undefined;
       return;
     }
-    session.codec!.configure({ ...split.first, hardwareAcceleration: "prefer-software" });
+    session.codec!.configure({ ...split.first, hardwareAcceleration: "prefer-software", optimizeForLatency: session.mode === "export" });
     split.first = undefined;
   }
   check(length, "split AV1 grain");
@@ -583,6 +598,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       frames: [],
       prores,
       braw,
+      mode: request.mode,
       target: -Infinity,
       eof: false,
     };
@@ -600,16 +616,19 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     advance > 0 && advance <= elapsed + smallForwardSeek ? request.previous : undefined;
   session.playbackStart = request.mode === "playback" ? now : undefined;
   const behind = previous !== undefined && request.time - previous > smallForwardSeek;
-  const seek = session.needsSeek || modeChanged || request.time < session.target ||
+  session.mode = request.mode;
+  const rewind = request.time < session.target &&
+    (session.mode !== "scrub" || request.time < (session.frames[0]?.time ?? Infinity));
+  const seek = session.needsSeek || modeChanged || rewind ||
     request.time >= (session.discardedTimestamp ?? Infinity) ||
     (behind ? call(ffmpeg, "ika_video_can_advance", session.context, previous, request.time) !== 0
-      : advance > (request.mode === "scrub" ? scrubSeek : smallForwardSeek));
+      : advance > (session.mode === "scrub" ? scrubSeek : smallForwardSeek));
   session.target = request.time;
-  if (session.eof) trimHistory(ffmpeg, session);
   session.needsSeek = false;
   try {
     const configureDecoder = fresh || modeChanged || seek && Boolean(session.codec);
     if (seek) reset(ffmpeg, session);
+    else trimHistory(ffmpeg, session);
     if (configureDecoder && !session.prores && !session.braw) {
       if (source.decoderConfig === undefined) {
         source.decoderConfig = await supportedConfig(ffmpeg, session, source.metadata);
@@ -617,7 +636,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       // Direct VideoFrame presentation avoids copying the entire I420 image through
       // the worker on every preview tick. Choose once per decode run to avoid re-seeking.
       const split = request.av1 && !source.grainRejected && (request.mode === "export" || !!request.bitmapLimits);
-      configure(ffmpeg, session, source.decoderConfig, request.mode !== "playback", split);
+      configure(ffmpeg, session, source.decoderConfig, split);
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open software video decoder");
     }
     if (seek) {
@@ -638,7 +657,7 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       reset(ffmpeg, session);
       if (retryOriginal) {
         source.grainRejected = true;
-        configure(ffmpeg, session, source.decoderConfig!, request.mode !== "playback");
+        configure(ffmpeg, session, source.decoderConfig!);
       }
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open fallback video decoder");
       check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek fallback video decoder");

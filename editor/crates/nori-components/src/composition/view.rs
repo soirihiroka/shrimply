@@ -306,7 +306,7 @@ impl<A: Copy + Eq + Hash, T: Theme + Copy + PartialEq, P: PartialEq + Clone> Vie
         }
         match &mut self.node {
             Node::Leaf { layer, paint, .. } => {
-                layer.draw(frame, self.bounds, revision, |ui, rect| {
+                layer.draw(frame, self.bounds, revision, None, |ui, rect| {
                     paint(ui, rect, props)
                 })
             }

@@ -62,6 +62,7 @@ pub struct Editor {
     pub meter_revision: u64,
     pub scope: scopes::Pane,
     scope_surface: nori_ui::Surface,
+    audio_plot: Option<(scopes::Viewport, scopes::Mode)>,
     scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     waveform: Option<ika::gpu::waveform::Waveform>,
@@ -74,6 +75,7 @@ pub struct Editor {
     invalidate_document: WriteSignal<u64>,
     pub mounted_revision: u64,
     pub files: MediaBinSelection,
+    pub file_rows: nori::virtual_list::RowFilter,
     pub search: crate::app::TextField,
     pub code: code::Scripts,
     pub inspection: Option<inspect::Inspection>,
@@ -165,6 +167,10 @@ impl Editor {
         .with_property_clipboard(session.property_clipboard.clone());
         #[cfg(not(target_arch = "wasm32"))]
         let inspector = inspector.with_project_fonts();
+        #[cfg(target_arch = "wasm32")]
+        let media = browser::Media::default();
+        #[cfg(target_arch = "wasm32")]
+        let inspector = inspector.with_audio_sampler(media.inspector_sampler());
         inspector.use_in_memory_artwork();
         let document = Rc::new(NoriInspector::inspector_document(&inspector).with_code());
         let (document_revision, invalidate_document) = runtime.create_signal(0u64);
@@ -206,8 +212,6 @@ impl Editor {
             },
         );
         Self {
-            #[cfg(target_arch = "wasm32")]
-            media: Default::default(),
             title: Rc::new(session.title()),
             render_prefs,
             layers: crate::view::editor::Layers::new(
@@ -226,6 +230,7 @@ impl Editor {
             meter: AudioMeter::default(),
             meter_revision: 0,
             scope_surface: Default::default(),
+            audio_plot: None,
             scope_audio: None,
             #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
             waveform: None,
@@ -238,6 +243,7 @@ impl Editor {
             invalidate_document,
             mounted_revision: 0,
             files: Default::default(),
+            file_rows: Default::default(),
             search: crate::app::TextField::new(String::new()),
             code: Default::default(),
             inspection: None,
@@ -249,7 +255,6 @@ impl Editor {
             fullscreen_until: None,
             timeline,
             inspector,
-            #[cfg(not(target_arch = "wasm32"))]
             media,
             surface,
             #[cfg(not(target_arch = "wasm32"))]
@@ -307,12 +312,12 @@ impl Editor {
                 .is_some_and(|video| {
                     video.pending() || (preview_visible && self.media.video.pending())
                 });
-        if inspection_changed
-            || self
-                .inspector_state
-                .performance
-                .as_mut()
-                .is_some_and(|live| live.poll(now))
+        redraw |= inspection_changed;
+        if self
+            .inspector_state
+            .performance
+            .as_mut()
+            .is_some_and(|live| live.poll(now))
         {
             self.layers.inspector.invalidate();
             redraw = true;
@@ -402,16 +407,28 @@ impl Editor {
         });
     }
 
+    pub fn filter_files(&mut self) {
+        let query = self.search.text().trim();
+        if !query.is_empty()
+            && let Some((_, files)) = self.document.media_bin()
+        {
+            self.file_rows
+                .filter(files, |f| media_bin_matches(&f.path, query));
+        } else {
+            self.file_rows.reset();
+        }
+        self.layers.inspector.invalidate();
+    }
+
     pub fn select_file(&mut self, index: usize, extend: bool, additive: bool) {
         if let Some((_, files)) = self.document.media_bin()
-            && let Some(file) = files.get(index)
+            && let Some(row) = self.file_rows.position(index)
         {
-            let visible: Vec<_> = files
-                .iter()
-                .filter(|f| media_bin_matches(&f.path, self.search.text()))
-                .map(|f| f.path.as_str())
-                .collect();
-            self.files.select(&file.path, &visible, extend, additive);
+            let visible = self
+                .file_rows
+                .indices(files.len())
+                .map(|i| files[i].path.as_str());
+            self.files.select_index(row, visible, extend, additive);
         }
     }
 
@@ -527,6 +544,7 @@ impl Editor {
             self.property_edit = None;
         }
         self.document = Rc::new(document);
+        self.filter_files();
         changed
     }
 
@@ -731,7 +749,7 @@ impl ProjectPreview<'_> {
             canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
             let state = player_state::snapshot(self.player_state);
             let result = self.media.video.preview(
-                &mut self.media.sources,
+                &mut self.media.sources.borrow_mut(),
                 &project,
                 state,
                 &mut gpu.renderer,

@@ -19,8 +19,9 @@ pub(crate) struct Layers {
     tools: View<Action, Theme>,
     meter: Layer<Action, u64>,
     tracks: Layer<Action, ()>,
-    media_toolbar: Layer<Action, u64>,
-    pub(crate) inspector: Layer<Action, (usize, f32, Option<u64>, Option<player_state::Snapshot>)>,
+    waveform: Layer<Action, Arc<[u8]>>,
+    inspector_header: Layer<Action, inspector::Header>,
+    pub(crate) inspector: Layer<Action, (usize, f32, Option<u64>)>,
     pub(crate) playback: PlaybackControls,
 }
 
@@ -37,7 +38,8 @@ impl Layers {
             header: mount.layer(),
             meter: mount.layer(),
             tracks: mount.layer(),
-            media_toolbar: mount.layer(),
+            inspector_header: mount.layer(),
+            waveform: mount.layer(),
             inspector: mount.layer(),
             tools: tools::toolbar(
                 &mount,

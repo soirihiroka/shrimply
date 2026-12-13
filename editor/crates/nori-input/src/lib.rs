@@ -130,8 +130,17 @@ pub enum Progress {
     Fraction(f32),
 }
 
+/// Command metadata shared by the menu layout and the accessibility tree.
+#[derive(Clone, Default)]
+pub struct MenuItem {
+    pub shortcut: Option<String>,
+    pub submenu: bool,
+    pub check_role: Option<Role>,
+}
+
 #[derive(Clone)]
 pub struct Target<A> {
+    pub menu: Option<Rc<MenuItem>>,
     pub progress: Option<Progress>,
     pub tooltip: Option<Rc<str>>,
     /// Painted control inside the potentially larger activation area.
@@ -183,9 +192,23 @@ impl<A> Target<A> {
             }
         }
         if let Some(slider) = self.slider {
+            node.set_orientation(if slider.vertical {
+                accesskit::Orientation::Vertical
+            } else {
+                accesskit::Orientation::Horizontal
+            });
             node.set_min_numeric_value(0.);
             node.set_max_numeric_value(1.);
             node.set_numeric_value(slider.fraction.into());
+        }
+        if let Some(menu) = &self.menu {
+            if let Some(keys) = &menu.shortcut {
+                node.set_keyboard_shortcut(keys.as_str());
+            }
+            if menu.submenu {
+                node.set_has_popup(accesskit::HasPopup::Menu);
+                node.set_expanded(false);
+            }
         }
         if self.dropdown.is_some() {
             node.set_has_popup(accesskit::HasPopup::Listbox);
@@ -216,7 +239,14 @@ impl<A> Target<A> {
         } else if matches!(self.role, Role::Tab | Role::ListBoxOption) {
             node.set_selected(self.selected);
         } else if self.toggle
-            || matches!(self.role, Role::Switch | Role::RadioButton | Role::CheckBox)
+            || matches!(
+                self.role,
+                Role::Switch
+                    | Role::RadioButton
+                    | Role::CheckBox
+                    | Role::MenuItemCheckBox
+                    | Role::MenuItemRadio
+            )
         {
             node.set_toggled(self.selected.into());
         }

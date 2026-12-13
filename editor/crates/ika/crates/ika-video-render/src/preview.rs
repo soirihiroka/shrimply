@@ -219,6 +219,16 @@ impl Composition {
         input: WaveformInput<'_>,
         mode: WaveformMode,
     ) -> Result<Canvas, String> {
+        let recording = Canvas::new(size);
+        self.waveform_plot(input, mode)?.draw(&recording);
+        Ok(recording)
+    }
+
+    pub fn waveform_plot(
+        &mut self,
+        input: WaveformInput<'_>,
+        mode: WaveformMode,
+    ) -> Result<&ika_wgpu::waveform::Waveform, String> {
         if let WaveformInput::Composite(buffer, size) = input {
             self.update_video(None, buffer, size, false)?;
         }
@@ -246,9 +256,7 @@ impl Composition {
             }
             WaveformInput::Empty => None,
         };
-        let recording = Canvas::new(size);
-        waveform.draw(&self.device, &self.queue, &recording, sample, mode)?;
-        Ok(recording)
+        waveform.update(&self.device, &self.queue, sample, mode)
     }
 
     fn present_canvas(

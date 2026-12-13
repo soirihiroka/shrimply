@@ -106,7 +106,7 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Viewport {
     pub size: [u32; 2],
     pub scale: f32,
@@ -626,12 +626,12 @@ impl Audio {
         changed |= self.position != position && self.plot.is_some();
         self.position = position;
         if let Some(work) = &self.running {
+            if self.requested != Some(window) && work.request.try_send(window).is_ok() {
+                self.requested = Some(window);
+            }
             if let Some((window, samples)) = work.result.try_iter().last() {
                 self.set_plot(window, samples);
                 changed = true;
-            }
-            if self.requested != Some(window) && work.request.try_send(window).is_ok() {
-                self.requested = Some(window);
             }
         }
         changed

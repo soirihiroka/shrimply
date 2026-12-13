@@ -87,12 +87,15 @@ impl Page {
             let target = context.list_target.clone();
             let refresh = context.refresh.clone();
             root.connect_map(move |_| {
-                controller.set_preview_visible(&target, true);
+                controller.set_preview_output(
+                    &target,
+                    Some(shrimply_inspector_core::preview::PreviewOutput::Inline),
+                );
                 refresh();
             });
             let controller = context.inspector_core.clone();
             let target = context.list_target.clone();
-            root.connect_unmap(move |_| controller.set_preview_visible(&target, false));
+            root.connect_unmap(move |_| controller.set_preview_output(&target, None));
         }
         if let Some(player) = &player {
             root.append(&player.widget);

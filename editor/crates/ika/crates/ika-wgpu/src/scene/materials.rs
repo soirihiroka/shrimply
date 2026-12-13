@@ -964,6 +964,8 @@ impl<'a> FlatFrame<'a> {
                     composite.set_bind_group(geometry_bindings::IMAGE_GROUP, &**texture, &[]);
                     composite.draw_indexed(draw.indices.clone(), 0, 0..1);
                 }
+                #[cfg(target_arch = "wasm32")]
+                DrawKind::External { .. } => unreachable!("videos do not read the backdrop"),
                 DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => {
                     unreachable!("only backdrop readers split the render pass")
                 }

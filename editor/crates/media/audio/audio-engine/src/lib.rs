@@ -23,6 +23,23 @@ pub mod waveform;
 
 const CHANNELS: usize = 2;
 
+/// Keep each FFmpeg tempo stage within the pitch-preserving 0.5–2× range.
+pub fn atempo_spec(playback_speed: panko_core::Fraction) -> String {
+    let mut speed = project::fraction_as_f64(project::playback_speed_or_default(playback_speed))
+        .max(f64::EPSILON);
+    let mut parts = Vec::new();
+    while speed > 2.0 {
+        parts.push("atempo=2".to_string());
+        speed /= 2.0;
+    }
+    while speed < 0.5 {
+        parts.push("atempo=0.5".to_string());
+        speed /= 0.5;
+    }
+    parts.push(format!("atempo={speed:.6}"));
+    parts.join(",")
+}
+
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 mod device;
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]

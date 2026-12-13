@@ -194,7 +194,7 @@ impl Page {
                                 );
                                 let more = Choice::new(
                                     text(tts::AUDIO_ACTIONS_LABEL),
-                                    Command::Options(options),
+                                    Command::Submenu(options),
                                 )
                                 .selector(format!("{key}.menu"));
                                 buttons.push(push_button(

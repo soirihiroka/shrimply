@@ -279,7 +279,7 @@ impl App {
                         }
                     } else {
                         self.inspector_scroll.reset();
-                        editor.layers.inspector.invalidate();
+                        editor.filter_files();
                     }
                 }
                 _ => {}

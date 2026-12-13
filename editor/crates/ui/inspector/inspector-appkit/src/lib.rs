@@ -351,9 +351,10 @@ impl State {
         if !self.project_dialog {
             let selected = self.list.borrow().active_category(&target)
                 == Some(shrimply_inspector_core::preview::CATEGORY);
-            self.controller.set_preview_visible(
+            self.controller.set_preview_output(
                 &target,
-                selected && shrimply_inspector_core::preview::capture_target(&target).is_none(),
+                (selected && shrimply_inspector_core::preview::capture_target(&target).is_none())
+                    .then_some(shrimply_inspector_core::preview::PreviewOutput::Inline),
             );
         }
         let document = Self::inspector_document(&self.controller);

@@ -100,7 +100,7 @@ impl Drop for Layers<'_> {
 pub enum Pass<'a> {
     Preview,
     Inspect(&'a Video),
-    Export,
+    Export(Option<&'a js_sys::Map>),
     Scope(&'a project::ItemAddress),
 }
 
@@ -116,8 +116,8 @@ pub struct Video {
     target: Option<InspectorTarget>,
     pub(crate) decoder: Option<video::BrowserDecoder>,
     expressions: shrimply_project_evaluation::TransformExpressionCache,
-    bitmaps: HashMap<u32, Bitmap>,
-    frames: HashMap<String, BrowserSample>,
+    samples: Decoded,
+    generator: Option<shrimply_visual_core::background::Generator>,
     analysis: Option<shrimply_project_evaluation::FrameAudioAnalysis>,
 }
 impl Video {
@@ -133,10 +133,10 @@ impl Video {
     }
 
     pub fn release_decoder(&mut self) {
-        if self.decoder.take().is_some() {
+        if self.decoder.take().is_some() || self.generator.is_some() {
             self.rendered = None;
-            self.frames.clear();
-            self.bitmaps.clear();
+            self.samples = Decoded::default();
+            self.generator = None;
         }
     }
 
@@ -190,7 +190,52 @@ impl Video {
         {
             return Ok(());
         }
-        let view = if let Some(address) = &target {
+        // With no source-space operations, the scope can analyze the uploaded
+        // pixels directly. Rotation and effects still need the isolated pass.
+        let direct = target.as_ref().and_then(|address| {
+            let item = project.video_item(address)?;
+            if !address.sequence_path().is_empty() || item.modifiers.iter().any(|m| m.enabled) {
+                return None;
+            }
+            Some((item.id.to_string(), [item.source_width, item.source_height]))
+        });
+        let source = direct.as_ref().and_then(|(key, size)| {
+            let BrowserSample::Hardware(frame) = self.samples.frames.get(key)? else {
+                return None;
+            };
+            if frame.rotation() != 0 {
+                return None;
+            }
+            Some((frame, *size))
+        });
+        if let Some((frame, size)) = source
+            && let BrowserVideo::External(image) = frame.data()
+            && size == [image.width(), image.height()]
+            && let Some(input) = frame.external_texture()
+        {
+            plot.update_external(gpu.device(), gpu.queue(), input, mode)?;
+            self.plotted = Some((mode, target));
+            return Ok(());
+        }
+        let source = source
+            .and_then(|(frame, size)| {
+                let (view, premultiplied) = match frame.data() {
+                    BrowserVideo::Texture {
+                        view,
+                        premultiplied,
+                    } => (view.clone(), *premultiplied),
+                    BrowserVideo::External(_) => (gpu.video_view(frame.id())?, false),
+                };
+                let texture = view.texture();
+                ([texture.width(), texture.height()] == size).then_some((view, premultiplied))
+            })
+            .or_else(|| {
+                let (key, _) = direct?;
+                Some((self.samples.backgrounds.get(&key)?.clone(), false))
+            });
+        let view = if let Some((view, _)) = &source {
+            Some(view)
+        } else if let Some(address) = &target {
             let item = project.video_item(address).expect("resolved scope clip");
             // Generated visuals bake their transform into a canvas-sized source.
             let size = if item.is_generated() || item.source_width == 0 || item.source_height == 0 {
@@ -198,13 +243,19 @@ impl Video {
             } else {
                 [item.source_width, item.source_height]
             };
-            if size[0].max(size[1]) > gpu.device().limits().max_texture_dimension_2d {
-                return Err("Scope source exceeds the GPU texture limit".into());
-            }
             let canvas = Canvas::new(size);
             self.draw(sources, project, state, &canvas, gpu, Pass::Scope(address))?;
-            self.isolated.render(gpu, &canvas, Color::TRANSPARENT)?;
-            self.isolated.view()
+            // An inactive selection has no signal. Avoid allocating a full
+            // source-sized multisample pass just to plot transparent pixels.
+            if canvas.content_region()?.is_some() {
+                if size[0].max(size[1]) > gpu.device().limits().max_texture_dimension_2d {
+                    return Err("Scope source exceeds the GPU texture limit".into());
+                }
+                self.isolated.render(gpu, &canvas, Color::TRANSPARENT)?;
+                self.isolated.view()
+            } else {
+                None
+            }
         } else {
             self.view()
         };
@@ -214,7 +265,9 @@ impl Video {
             view,
             ika::gpu::waveform::Options {
                 mode,
-                premultiplied: true,
+                premultiplied: source
+                    .as_ref()
+                    .is_none_or(|(_, premultiplied)| *premultiplied),
                 ..Default::default()
             },
         )?;
@@ -309,7 +362,7 @@ impl Video {
         pass: Pass<'_>,
     ) -> Result<(), String> {
         let now = state.position;
-        let exporting = matches!(pass, Pass::Export);
+        let exporting = matches!(pass, Pass::Export(_));
         let mode = if exporting {
             video::Mode::Export
         } else if state.playing {
@@ -320,25 +373,31 @@ impl Video {
         let audio = match pass {
             Pass::Scope(_) => self.analysis.as_ref(),
             Pass::Inspect(parent) => parent.analysis.as_ref(),
-            Pass::Preview | Pass::Export => {
-                self.analysis = Some(audio::analysis(project, sources, now)?);
+            Pass::Preview | Pass::Export(_) => {
+                let decoded = if let Pass::Export(map) = pass {
+                    map
+                } else {
+                    None
+                };
+                self.analysis = Some(audio::analysis(project, sources, now, decoded)?);
                 self.analysis.as_ref()
             }
         }
         .ok_or("Missing preview frame audio analysis")?;
         let mut used = Vec::new();
         let samples = match pass {
-            Pass::Scope(_) => Samples::Replay(&self.frames, &self.bitmaps),
-            Pass::Inspect(parent) => Samples::Replay(&parent.frames, &parent.bitmaps),
-            Pass::Preview | Pass::Export => {
-                self.frames.clear();
+            Pass::Scope(_) => Samples::Replay(&self.samples),
+            Pass::Inspect(parent) => Samples::Replay(&parent.samples),
+            Pass::Preview | Pass::Export(_) => {
+                self.samples.frames.clear();
+                self.samples.backgrounds.clear();
                 if let Some(decoder) = self.decoder.as_mut() {
                     decoder.begin_frame();
                 }
                 Samples::Decode {
                     decoder: &mut self.decoder,
-                    frames: &mut self.frames,
-                    bitmaps: &mut self.bitmaps,
+                    decoded: &mut self.samples,
+                    generator: &mut self.generator,
                     used: &mut used,
                 }
             }
@@ -379,8 +438,54 @@ impl Video {
         };
         let result = frame.tracks(&project.video_tracks, now);
         canvas.restore();
-        if matches!(pass, Pass::Preview | Pass::Export) {
-            self.bitmaps.retain(|id, _| used.contains(id));
+        // Warm the nearest cut on the worker after submitting visible frame
+        // requests. Seek, Inspect and export must never advance that cursor.
+        if result.is_ok() && matches!(pass, Pass::Preview) && self.target.is_none() && state.playing
+        {
+            let until = now.saturating_add(project::scaled_time_delta(
+                Time::from_fraction(1, 4),
+                state.playback_speed,
+            ));
+            let upcoming = project
+                .video_tracks
+                .iter()
+                .filter(|track| track.enabled)
+                .filter_map(|track| {
+                    let next = track.items.partition_point(|item| item.start <= now);
+                    let item = track.items.get(next)?;
+                    let start = track.items[..next]
+                        .last()
+                        .filter(|previous| previous.end == item.start)
+                        .and_then(|previous| previous.transitions.to_next.as_ref())
+                        .filter(|transition| transition.target_item_id == item.id)
+                        .map_or(item.start, |transition| {
+                            panko_media::clip_transition_bounds(item.start, transition.duration).0
+                        });
+                    if start <= now || start > until || !item.visibility.value_at(Time::ZERO).get()
+                    {
+                        return None;
+                    }
+                    let video = sources.get(item.file.path())?.video.as_ref()?;
+                    let held = shrimply_visual_core::clip_transition::held_item(
+                        item,
+                        start,
+                        start < item.start,
+                    );
+                    let (target, next) = sample_times(&held, start, project.frame_step())?;
+                    Some((start, item.id, video, target, next))
+                })
+                .min_by_key(|(start, ..)| *start);
+            if let Some((_, id, video, target, next)) = upcoming {
+                self.decoder
+                    .get_or_insert_with(|| playback_decoder(gpu))
+                    .prewarm(video, &id.to_string(), target, next.unwrap_or(target));
+            }
+        }
+        if matches!(pass, Pass::Preview | Pass::Export(_)) {
+            if let Some(generator) = &mut self.generator {
+                generator.truncate(self.samples.backgrounds.len());
+            }
+            self.samples.bitmaps.retain(|id, _| used.contains(id));
             if let Some(decoder) = self.decoder.as_mut() {
                 decoder.end_frame();
             }
@@ -389,15 +494,39 @@ impl Video {
     }
 }
 
+fn sample_times(
+    item: &project::VideoItem,
+    position: Time,
+    step: Time,
+) -> Option<(Time, Option<Time>)> {
+    Some((
+        project::video_source_time_at(item, position)?,
+        project::video_source_time_at(item, position.saturating_add(step)),
+    ))
+}
+
+fn playback_decoder(gpu: &GpuRenderer) -> video::BrowserDecoder {
+    let mut decoder = video::BrowserDecoder::for_preview();
+    decoder.set_webgpu(gpu.device().clone(), gpu.queue().clone(), true);
+    decoder
+}
+
+#[derive(Default)]
+struct Decoded {
+    bitmaps: HashMap<u32, Bitmap>,
+    frames: HashMap<String, BrowserSample>,
+    backgrounds: HashMap<String, wgpu::TextureView>,
+}
+
 enum Samples<'a> {
     Decode {
         decoder: &'a mut Option<video::BrowserDecoder>,
-        frames: &'a mut HashMap<String, BrowserSample>,
-        bitmaps: &'a mut HashMap<u32, Bitmap>,
+        decoded: &'a mut Decoded,
+        generator: &'a mut Option<shrimply_visual_core::background::Generator>,
         used: &'a mut Vec<u32>,
     },
     // Reuse the upload identity as well as the pixels on software decoders.
-    Replay(&'a HashMap<String, BrowserSample>, &'a HashMap<u32, Bitmap>),
+    Replay(&'a Decoded),
 }
 
 struct Composition<'a> {
@@ -455,7 +584,13 @@ impl Composition<'_> {
             let item = held.as_ref();
             let sample_time = item.playback_sample_time(now);
             let local = sample_time.saturating_sub(item.start);
-            if !item.visibility.value_at(local).get() {
+            let evaluation =
+                VisualEvaluation::for_item_with_audio(project, item, sample_time, self.audio);
+            if !shrimply_project_evaluation::resolve_bool(
+                &item.visibility,
+                &evaluation,
+                self.expressions,
+            ) {
                 continue;
             }
             use project::VideoItemContent;
@@ -486,11 +621,11 @@ impl Composition<'_> {
                     );
                 }
             }
-            let evaluation =
-                VisualEvaluation::for_item_with_audio(project, item, sample_time, self.audio);
             let transform = resolve_transform(&item.transform, &evaluation, self.expressions);
             let (matrix, mut opacity) = if isolated {
-                let matrix = if item.is_generated() {
+                let matrix = if item.is_generated()
+                    && !matches!(item.content, VideoItemContent::Background(_))
+                {
                     transform.matrix()
                 } else {
                     panko::Mat3::IDENTITY
@@ -687,24 +822,49 @@ impl Composition<'_> {
                     continue;
                 }
                 VideoItemContent::Background(background) => {
-                    let resolved = shrimply_visual_core::background::resolve(
-                        background,
-                        &evaluation,
-                        self.expressions,
-                    );
+                    use shrimply_visual_core::background;
+                    let Some(time) = project::generated_item_time(item, sample_time) else {
+                        continue;
+                    };
+                    let bounds = ika_rect(Rect::from_xywh(
+                        0.,
+                        0.,
+                        size.width as f32,
+                        size.height as f32,
+                    ));
+                    layers.count += 1;
+                    canvas.save();
+                    canvas.concat(matrix);
+                    let key = format!("{}{}", self.path, item.id);
+                    if let Samples::Replay(decoded) = &self.samples
+                        && let Some(view) = decoded.backgrounds.get(&key)
+                    {
+                        canvas.image_view(bounds, view, opacity, sampling);
+                        continue;
+                    }
+                    let resolved = background::resolve(background, &evaluation, self.expressions);
                     if let shrimply_background::BackgroundGenerator::SolidColor(solid) =
                         &resolved.generator
                     {
-                        canvas.save();
-                        canvas.concat(matrix);
                         canvas.rect(
-                            rect,
+                            bounds,
                             Corners::Round(0.),
-                            solid.color.value_at(local).alpha_multiply(opacity).into(),
+                            solid.color.value_at(time).alpha_multiply(opacity).into(),
                         );
-                        canvas.restore();
-                    } else if exporting {
-                        return Err("Unsupported background generator".into());
+                    } else {
+                        let Samples::Decode {
+                            decoded, generator, ..
+                        } = &mut self.samples
+                        else {
+                            return Err("Missing background sample".into());
+                        };
+                        let params = background::uniforms(size.width, size.height, time, &resolved);
+                        let device = self.gpu.device();
+                        let output = generator
+                            .get_or_insert_with(|| background::Generator::new(device))
+                            .render(device, self.gpu.queue(), decoded.backgrounds.len(), params)?;
+                        canvas.image_view(bounds, output, opacity, sampling);
+                        decoded.backgrounds.insert(key, output.clone());
                     }
                     continue;
                 }
@@ -728,32 +888,20 @@ impl Composition<'_> {
                 match &mut self.samples {
                     Samples::Decode {
                         decoder: slot,
-                        frames,
+                        decoded,
                         ..
                     } => {
-                        let decoder = slot.get_or_insert_with(|| {
-                            let mut decoder = video::BrowserDecoder::for_preview();
-                            decoder.set_webgpu(
-                                self.gpu.device().clone(),
-                                self.gpu.queue().clone(),
-                                true,
-                            );
-                            decoder.begin_frame();
-                            decoder
-                        });
-                        let Some(target) = project::video_source_time_at(item, now) else {
+                        let decoder = slot.get_or_insert_with(|| playback_decoder(self.gpu));
+                        let Some((target, next)) = sample_times(item, now, project.frame_step())
+                        else {
                             continue;
                         };
-                        let next = project::video_source_time_at(
-                            item,
-                            now.saturating_add(project.frame_step()),
-                        );
                         frame = decoder.sample(video, &key, target, next, self.mode)?;
                         if let Some(sample) = &frame {
-                            frames.insert(key, sample.clone());
+                            decoded.frames.insert(key, sample.clone());
                         }
                     }
-                    Samples::Replay(frames, _) => frame = frames.get(&key).cloned(),
+                    Samples::Replay(decoded) => frame = decoded.frames.get(&key).cloned(),
                 }
             } else if let Some(bitmap) = &source.image {
                 let texture = ika::gpu::copy_external_rgba(
@@ -793,15 +941,19 @@ impl Composition<'_> {
                         canvas.image_view(rect, view, opacity, sampling)
                     }
                     BrowserVideo::External(image) => {
-                        canvas.web_video(rect, image, frame.id(), opacity, sampling)
+                        if let Some(input) = frame.external_texture() {
+                            canvas.external_video(rect, input, opacity, sampling);
+                        } else {
+                            canvas.web_video(rect, image, frame.id(), opacity, sampling);
+                        }
                     }
                 },
                 Some(BrowserSample::Software { id, rgba }) => {
                     let bitmap = match &mut self.samples {
-                        Samples::Replay(_, bitmaps) => &bitmaps[&id],
-                        Samples::Decode { bitmaps, used, .. } => {
+                        Samples::Replay(decoded) => &decoded.bitmaps[&id],
+                        Samples::Decode { decoded, used, .. } => {
                             used.push(id);
-                            bitmaps.entry(id).or_insert_with(|| {
+                            decoded.bitmaps.entry(id).or_insert_with(|| {
                                 Bitmap::new(
                                     source.video.as_ref().unwrap().metadata().display_size(),
                                     rgba,

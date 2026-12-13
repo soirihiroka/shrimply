@@ -6,7 +6,7 @@ use super::*;
 use crate::canvas::TextEnvironment;
 use ika::gpu::{
     canvas::{Canvas, TileSampling, VectorTile},
-    scene::{GpuRenderer, ImageSampling},
+    scene::{Brush, GpuRenderer, ImageSampling},
     texture_2d, wgpu,
 };
 
@@ -104,14 +104,30 @@ impl<A: Copy + Eq + Hash, K, T> Layer<A, K, T> {
         T: Theme + Copy + PartialEq,
         K: Clone + PartialEq,
     {
+        self.draw_with(frame, bounds, props, None, render);
+    }
+
+    /// Retain shape coverage independently of the brush. Changing just the
+    /// brush (for example playback progress) never re-records the child.
+    pub fn draw_with(
+        &mut self,
+        frame: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        props: &K,
+        mask: Option<Brush>,
+        render: impl FnOnce(&mut Frame<'_, A, T>, Rect),
+    ) where
+        T: Theme + Copy + PartialEq,
+        K: Clone + PartialEq,
+    {
         let text = TextEnvironment::new(frame.theme.typography());
         let revision = Inputs::revision(&mut self.inputs, &frame.theme, props, text);
-        self.content.draw(frame, bounds, revision, render);
+        self.content.draw(frame, bounds, revision, mask, render);
     }
 
     /// Replay only the recorded pixels, without input, timers or a new layout.
     pub fn paint_last(&self, frame: &Frame<'_, A, T>, origin: Vec2) {
-        self.content.paint_last(frame, origin);
+        self.content.paint_last(frame, origin, None);
     }
 }
 
@@ -191,6 +207,7 @@ impl<A: Copy + Eq + Hash> Content<A> {
         frame: &mut Frame<'_, A, T>,
         bounds: Rect,
         revision: u64,
+        mask: Option<Brush>,
         render: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
         self.subscription.attach(frame.controls);
@@ -304,19 +321,19 @@ impl<A: Copy + Eq + Hash> Content<A> {
         } else {
             frame.controls.hit_targets.attach(&self.targets);
         }
-        self.paint_last(frame, bounds.min);
+        self.paint_last(frame, bounds.min, mask);
     }
 
     /// Replay only the recorded pixels, without input, timers, or a new layout.
     /// Useful while an active control moves between two animated surfaces.
-    fn paint_last<T>(&self, frame: &Frame<'_, A, T>, origin: Vec2) {
+    fn paint_last<T>(&self, frame: &Frame<'_, A, T>, origin: Vec2, mask: Option<Brush>) {
         if let Some((tile, destination)) = &self.tile {
-            frame.painter.canvas().image_tile(
-                ika_rect(destination.translated(origin)),
-                tile,
-                TileSampling::Retained,
-                1.,
-            );
+            let canvas = frame.painter.canvas();
+            let bounds = ika_rect(destination.translated(origin));
+            match mask {
+                Some(brush) => canvas.mask_tile(bounds, tile, brush),
+                None => canvas.image_tile(bounds, tile, TileSampling::Retained, 1.),
+            }
         }
     }
 }

@@ -76,7 +76,7 @@ impl App {
                 nodes.extend(self.ui.controls.targets().iter().map(|target| {
                     json!({
                         "id": self.selector(target.action),
-                        "role": match target.role { nori_ui::Role::Status=>"status", nori_ui::Role::GraphicsObject=>"canvas", nori_ui::Role::PasswordInput|nori_ui::Role::SearchInput|nori_ui::Role::MultilineTextInput|nori_ui::Role::TextInput => "textbox", nori_ui::Role::ListBoxOption => "option",nori_ui::Role::Tab=>"tab",nori_ui::Role::ComboBox=>"combobox",nori_ui::Role::Slider=>"slider",nori_ui::Role::Switch=>"switch",nori_ui::Role::RadioButton=>"radio",nori_ui::Role::CheckBox=>"checkbox", _ => "button" },
+                        "role": match target.role { nori_ui::Role::Status=>"status", nori_ui::Role::GraphicsObject=>"canvas", nori_ui::Role::PasswordInput|nori_ui::Role::SearchInput|nori_ui::Role::MultilineTextInput|nori_ui::Role::TextInput => "textbox", nori_ui::Role::ListBoxOption => "option", nori_ui::Role::MenuItem => "menuitem", nori_ui::Role::MenuItemCheckBox => "menuitemcheckbox", nori_ui::Role::MenuItemRadio => "menuitemradio",nori_ui::Role::Tab=>"tab",nori_ui::Role::ComboBox=>"combobox",nori_ui::Role::Slider=>"slider",nori_ui::Role::Switch=>"switch",nori_ui::Role::RadioButton=>"radio",nori_ui::Role::CheckBox=>"checkbox", _ => "button" },
                         "name": target.label.as_ref(),
                         "busy": target.progress.is_some(),
                         "progress": match target.progress { Some(nori_ui::Progress::Fraction(value)) => Some(value), _ => None },

@@ -65,7 +65,8 @@ pub fn snapshot(document: &InspectorDocument) -> Value {
     if let Some(preview) = &document.preview {
         snapshot["preview"] = match preview {
             Preview::Loading => json!({"loading":true}),
-            Preview::Image(image) | Preview::Waveform { image, .. } => {
+            Preview::Waveform { .. } => unreachable!("remote inspectors request file previews"),
+            Preview::Image(image) => {
                 json!({"image":image.path()})
             }
             Preview::Text(value) => json!({"text":value}),

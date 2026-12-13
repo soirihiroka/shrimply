@@ -26,6 +26,16 @@ pub enum WaveformState<'a> {
     Loaded(Option<&'a waveform::Waveform>),
 }
 
+impl<'a> WaveformState<'a> {
+    pub(crate) fn lookup(waves: &'a WaveformMap, id: uuid::Uuid) -> Self {
+        match waves.get(&id) {
+            Some(value) => Self::Loaded(value.as_ref()),
+            None if cfg!(target_arch = "wasm32") => Self::Loaded(None),
+            None => Self::Loading,
+        }
+    }
+}
+
 pub use crate::paint::{NaturalEndMarker, PreviewTimeMode, TimedItemBox};
 
 #[derive(Default)]

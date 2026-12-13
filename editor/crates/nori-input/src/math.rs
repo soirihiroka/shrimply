@@ -37,7 +37,7 @@ impl Slider {
         let axis = usize::from(self.vertical);
         let travel = self.travel;
         let origin = position[axis];
-        let on_thumb = self.thumb.contains(position);
+        let on_thumb = self.thumb.size().min_element() > 0. && self.thumb.contains(position);
         // Absolute drags use the actual track origin, even when the initial
         // press is in the margin just beyond one end of the painted rail.
         let (origin, start) = if on_thumb {

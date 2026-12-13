@@ -174,7 +174,17 @@ fn close_external(image: &ExternalImageSource) {
     }
 }
 
-fn can_copy_video_frame(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<bool> {
+#[derive(Default)]
+struct VideoFrameSupport {
+    copy: bool,
+    import: bool,
+}
+
+fn video_frame_support(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    preview: bool,
+) -> Option<VideoFrameSupport> {
     use web_sys::{VideoFrameBufferInit, VideoPixelFormat};
 
     let queue = queue.as_webgpu()?;
@@ -205,15 +215,26 @@ fn can_copy_video_frame(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<bo
     let source = Object::new();
     set(&source, "source", frame.as_ref()).ok()?;
     // The WebGPU IDL can reject a VideoFrame before any GPU command is queued.
-    let accepted = queue
+    let copy = queue
         .copy_external_image_to_texture_with_gpu_extent_3d_dict(
             source.unchecked_ref(),
             destination.unchecked_ref(),
             extent.unchecked_ref(),
         )
         .is_ok();
+    // Some browsers accept HTMLVideoElement but reject VideoFrame. Probe
+    // once before calling wgpu, which treats an IDL rejection as fatal.
+    let import = preview
+        && device.as_webgpu().is_some_and(|device| {
+            let Ok(method) = get(device.as_ref(), "importExternalTexture") else {
+                return false;
+            };
+            method
+                .dyn_ref::<js_sys::Function>()
+                .is_some_and(|import| import.call1(device.as_ref(), &source).is_ok())
+        });
     frame.close();
-    Some(accepted)
+    Some(VideoFrameSupport { copy, import })
 }
 
 impl Connection {
@@ -325,6 +346,7 @@ impl Source {
 
 pub struct BrowserFrame {
     data: BrowserVideo,
+    imported: Option<wgpu::ExternalTexture>,
     id: u32,
     rotation: i32,
 }
@@ -346,6 +368,12 @@ impl Drop for BrowserFrame {
 }
 
 impl BrowserFrame {
+    /// Preview, Inspect and RGB scopes share one import on the editor device.
+    /// Closing the source VideoFrame expires its GPUExternalTexture.
+    pub fn external_texture(&self) -> Option<&wgpu::ExternalTexture> {
+        self.imported.as_ref()
+    }
+
     pub fn data(&self) -> &BrowserVideo {
         &self.data
     }
@@ -439,6 +467,39 @@ impl ScrubCache {
             })
     }
 
+    // Recycle only the frame this insertion would evict. A cursor or
+    // current composition that can replay the old pixels holds another Rc.
+    fn recycle(&mut self, image: &ExternalImageSource) -> Option<wgpu::TextureView> {
+        let oldest = self.samples.front()?;
+        if self.bytes + oldest.bytes <= SCRUB_CACHE_BYTES && self.samples.len() < SCRUB_CACHE_FRAMES
+        {
+            return None;
+        }
+        let BrowserSample::Hardware(frame) = &oldest.sample else {
+            return None;
+        };
+        let BrowserVideo::Texture { view, .. } = frame.data() else {
+            return None;
+        };
+        let texture = view.texture();
+        if Rc::strong_count(frame) != 1
+            || texture.format() != wgpu::TextureFormat::Rgba8Unorm
+            || !texture
+                .usage()
+                .contains(wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT)
+            || [texture.width(), texture.height()] != [image.width(), image.height()]
+        {
+            return None;
+        }
+        let view = view.clone();
+        self.evict();
+        Some(view)
+    }
+
+    fn evict(&mut self) {
+        self.bytes -= self.samples.pop_front().expect("cached frame").bytes;
+    }
+
     fn insert(&mut self, sample: CachedSample) {
         if sample.bytes > SCRUB_CACHE_BYTES || sample.timestamp >= sample.next_timestamp {
             return;
@@ -454,11 +515,7 @@ impl ScrubCache {
         self.bytes += sample.bytes;
         self.samples.push_back(sample);
         while self.bytes > SCRUB_CACHE_BYTES || self.samples.len() > SCRUB_CACHE_FRAMES {
-            self.bytes -= self
-                .samples
-                .pop_front()
-                .expect("scrub cache is over capacity")
-                .bytes;
+            self.evict();
         }
     }
 }
@@ -470,17 +527,29 @@ pub struct BrowserDecoder {
     pixels: u64,
     missing: bool,
     gpu: Option<VideoGpu>,
-    direct_video_frame: Option<bool>,
     scrub_cache: ScrubCache,
-    hold_last_frame: bool,
+    preview: bool,
 }
 
 struct VideoGpu {
+    support: Option<VideoFrameSupport>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     prores: Option<shrimply_prores::Decoder>,
     braw: shrimply_braw::Decoder,
     av1: Option<av1::Grain>,
+}
+
+// The worker can finish between editor ticks. A seek or removed clip can
+// then discard the receiver before its VideoFrame has been consumed.
+struct PendingFrame(oneshot::Receiver<Reply>);
+
+impl Drop for PendingFrame {
+    fn drop(&mut self) {
+        if let Ok(Some(Ok(reply))) = self.0.try_recv() {
+            close_reply_frame(&reply);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -489,7 +558,7 @@ struct Cursor {
     source: u32,
     lane: usize,
     target: Option<(f64, Mode)>,
-    queued: Option<oneshot::Receiver<Reply>>,
+    queued: Option<PendingFrame>,
     current: Option<DecodedSample>,
     lookahead: Option<DecodedSample>,
     playback_time: Option<f64>,
@@ -505,10 +574,12 @@ struct DecodedSample {
 }
 
 impl BrowserDecoder {
-    /// Allow an interactive preview to keep displaying the current clip while decoding.
+    /// The editor can sample external textures directly in preview and export.
+    /// Keep the previous frame visible during playback and cache GPU copies
+    /// only for seeks. The default decoder also supports 3D video materials.
     pub fn for_preview() -> Self {
         let mut decoder = Self::default();
-        decoder.hold_last_frame = true;
+        decoder.preview = true;
         decoder
     }
 
@@ -543,6 +614,7 @@ impl BrowserDecoder {
     pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue, enable_prores: bool) {
         self.clear();
         self.gpu = Some(VideoGpu {
+            support: None,
             prores: enable_prores
                 .then(|| shrimply_prores::Decoder::new(device.clone(), queue.clone())),
             braw: shrimply_braw::Decoder::new(device.clone(), queue.clone()),
@@ -550,7 +622,6 @@ impl BrowserDecoder {
             device,
             queue,
         });
-        self.direct_video_frame = None;
     }
 
     pub fn begin_frame(&mut self) {
@@ -652,7 +723,9 @@ impl BrowserDecoder {
         let playback = mode == Mode::Playback;
         if !playback {
             slot.lookahead = None;
-        } else if slot.playback_time.is_some_and(|previous| micros < previous)
+        } else if (slot.playback_time.is_some_and(|previous| micros < previous)
+            || slot.playback_time.is_none()
+                && matches!(slot.target, Some((time, Mode::Scrub)) if time != micros))
             && slot.target != Some((micros, mode))
             && slot.queued.take().is_some()
         {
@@ -667,11 +740,13 @@ impl BrowserDecoder {
             && !slot.prores_rejected;
         let use_braw = self.gpu.is_some() && source.0.braw;
         let gpu_packet_codec = use_prores || use_braw;
-        if let Some(pending) = slot.queued.as_mut() {
+        if let Some(PendingFrame(pending)) = slot.queued.as_mut() {
             match pending.try_recv() {
                 Ok(Some(reply)) => {
                     slot.queued = None;
-                    let cache_frame = slot.target.is_some_and(|(_, mode)| mode != Mode::Playback);
+                    let requested_mode = slot.target.map(|(_, mode)| mode);
+                    let cache_frame = requested_mode == Some(Mode::Scrub)
+                        || !self.preview && requested_mode == Some(Mode::Export);
                     let requested_at = slot.target.map(|(time, _)| time);
                     let speculative = playback
                         && requested_at != Some(micros)
@@ -685,7 +760,7 @@ impl BrowserDecoder {
                                 reply,
                                 source,
                                 self.gpu.as_mut(),
-                                cache_frame,
+                                cache_frame.then_some((&mut self.scrub_cache, self.preview)),
                                 slot.current.as_ref(),
                                 requested_at,
                             )?;
@@ -701,7 +776,7 @@ impl BrowserDecoder {
                                 // A slow worker can stay a tick behind indefinitely. Present a
                                 // newly arrived forward-playback frame once while catching up.
                                 late_frame = advancing
-                                    && !cache_frame
+                                    && requested_mode == Some(Mode::Playback)
                                     && requested_at.is_some_and(|time| {
                                         time <= micros
                                             && micros - time
@@ -750,7 +825,7 @@ impl BrowserDecoder {
                 slot.lookahead = None;
             }
         }
-        let exact = slot.last_error.is_none()
+        let mut exact = slot.last_error.is_none()
             && slot
                 .current
                 .as_ref()
@@ -767,6 +842,15 @@ impl BrowserDecoder {
                 }
             }
         } else if slot.target != Some((micros, mode)) {
+            if !exact
+                && let Some(cached) = self
+                    .scrub_cache
+                    .exact(slot.source, gpu_packet_codec, micros)
+            {
+                slot.current = Some(cached.decoded());
+                slot.last_error = None;
+                exact = true;
+            }
             if exact {
                 if slot.queued.take().is_some() {
                     cancel(&worker, &cursor, false);
@@ -774,19 +858,16 @@ impl BrowserDecoder {
                 slot.target = Some((micros, mode));
                 return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
             }
-            if let Some(cached) = self
-                .scrub_cache
-                .exact(slot.source, gpu_packet_codec, micros)
-            {
-                if slot.queued.take().is_some() {
-                    cancel(&worker, &cursor, false);
-                }
-                slot.target = Some((micros, mode));
-                slot.current = Some(cached.decoded());
-                slot.last_error = None;
-                return Ok(Some(cached.sample.clone()));
-            }
             if slot.queued.is_some() {
+                // Reverse seeks often take longer than a pointer event. Let one
+                // decode finish, then poll the latest position instead of
+                // restarting at the keyframe on every move.
+                if self.preview
+                    && mode == Mode::Scrub
+                    && matches!(slot.target, Some((_, Mode::Scrub)))
+                {
+                    return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
+                }
                 cancel(&worker, &cursor, false);
             }
             if mode == Mode::Scrub
@@ -818,13 +899,14 @@ impl BrowserDecoder {
                             .is_some_and(|g| g.queue.as_webgpu().is_some()),
                     ),
                 )?;
-                let direct = self.direct_video_frame.get_or_insert_with(|| {
-                    self.gpu
-                        .as_ref()
-                        .and_then(|g| can_copy_video_frame(&g.device, &g.queue))
-                        .unwrap_or(false)
+                let direct = self.gpu.as_mut().is_some_and(|gpu| {
+                    let support = gpu.support.get_or_insert_with(|| {
+                        video_frame_support(&gpu.device, &gpu.queue, self.preview)
+                            .unwrap_or_default()
+                    });
+                    support.copy || mode != Mode::Scrub && support.import
                 });
-                if !*direct {
+                if !direct {
                     let max = self
                         .gpu
                         .as_ref()
@@ -853,12 +935,12 @@ impl BrowserDecoder {
             let pending = worker.send(next_id(), &sample)?;
             slot.target = Some((request_time, mode));
             slot.last_error = None;
-            slot.queued = Some(pending);
+            slot.queued = Some(PendingFrame(pending));
         }
         if let Some(error) = &slot.last_error {
             return Err(error.clone());
         }
-        if playback && !self.hold_last_frame && !exact && !late_frame
+        if playback && !self.preview && !exact && !late_frame
             || mode == Mode::Export && slot.queued.is_some()
         {
             return Ok(None);
@@ -911,7 +993,7 @@ impl DecodedSample {
         reply: JsValue,
         source: &Source,
         gpu: Option<&mut VideoGpu>,
-        cache_frame: bool,
+        cache: Option<(&mut ScrubCache, bool)>,
         previous: Option<&Self>,
         requested_at: Option<f64>,
     ) -> Result<Self, String> {
@@ -919,18 +1001,48 @@ impl DecodedSample {
             .as_f64()
             .ok_or("missing video frame timestamp")?;
         let next_timestamp = get(&reply, "next")?.as_f64().unwrap_or(timestamp);
+        let mut imported = None;
         let video = if let Some(frame) = external_image(&reply) {
-            if let (ExternalImageSource::VideoFrame(_), Some(gpu)) =
-                (&frame, gpu.filter(|_| cache_frame))
+            let can_import = gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.support.as_ref().is_some_and(|s| s.import));
+            // A one-frame cache duplicates the current cursor. Use the
+            // decoder surface directly if a second RGBA frame cannot fit.
+            let cacheable = timestamp < next_timestamp
+                && u64::from(frame.width()) * u64::from(frame.height())
+                    <= (SCRUB_CACHE_BYTES / 2 / 4) as u64;
+            if let (ExternalImageSource::VideoFrame(_), Some(gpu), Some((cache, preview))) =
+                (&frame, gpu.as_ref(), cache)
+                && (!can_import || cacheable)
             {
-                // Scrub history owns GPU textures so it cannot retain decoder output surfaces.
-                let texture = ika_wgpu::copy_external_rgba(&gpu.device, &gpu.queue, &frame);
+                // Scrub history cannot retain decoder output surfaces.
+                let view = if preview
+                    && cacheable
+                    && let Some(view) = cache.recycle(&frame)
+                {
+                    ika_wgpu::update_external_rgba(&gpu.queue, view.texture(), &frame);
+                    Ok(view)
+                } else {
+                    ika_wgpu::copy_external_rgba(&gpu.device, &gpu.queue, &frame)
+                        .map(|texture| texture.create_view(&Default::default()))
+                };
                 close_external(&frame);
                 Some(BrowserVideo::Texture {
-                    view: texture?.create_view(&Default::default()),
+                    view: view?,
                     premultiplied: false,
                 })
             } else {
+                if let ExternalImageSource::VideoFrame(video) = &frame
+                    && let Some(gpu) = gpu
+                    && can_import
+                {
+                    imported = gpu
+                        .device
+                        .import_external_texture(&wgpu::webgpu::ExternalTextureSource::VideoFrame(
+                            Clone::clone(video),
+                        ))
+                        .ok();
+                }
                 Some(BrowserVideo::External(frame))
             }
         } else if let Ok(data) = get(&reply, "av1")?.dyn_into::<Uint8Array>() {
@@ -973,6 +1085,7 @@ impl DecodedSample {
         let frame = if let Some(data) = video {
             BrowserSample::Hardware(Rc::new(BrowserFrame {
                 data,
+                imported,
                 id: next_id(),
                 rotation: source.metadata().rotation,
             }))

@@ -132,8 +132,13 @@ pub fn rail_bounds(host: Rect) -> Rect {
     )
 }
 
+// The GTK breakpoint applies to the inner row, after both host margins.
+pub fn stacked_transport(width: f32) -> bool {
+    layout::transport_stacked(width - 2. * GAP)
+}
+
 pub fn transport_bounds(viewer: Rect) -> Rect {
-    let stacked = layout::transport_stacked(viewer.width());
+    let stacked = stacked_transport(viewer.width());
     let height =
         (2.0 * GAP + BUTTON + if stacked { BUTTON + GAP } else { 0.0 }).min(viewer.height());
     Rect::from_xywh(
