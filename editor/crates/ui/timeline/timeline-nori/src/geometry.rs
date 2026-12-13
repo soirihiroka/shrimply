@@ -38,12 +38,16 @@ impl TrackViewport {
         visible > 0. && self.track_content_height > visible
     }
 
-    pub fn scrollbars(self, view: TimelineViewState) -> (Scrollbar, Option<Scrollbar>) {
+    pub fn scrollbars(
+        self,
+        view: TimelineViewState,
+        layout: nori::scrollbar::ScrollbarLayout,
+    ) -> (Scrollbar, Option<Scrollbar>) {
         let visible = self.timeline_width * view.seconds_per_pixel;
         let theme = crate::theme::current();
         let horizontal = Scrollbar {
             axis: Axis::Horizontal,
-            layout: Default::default(),
+            layout,
             bounds: scrollbar_bounds(self.timeline_width, self.height, view),
             content_length: crate::math::max_horizontal_scroll_seconds(
                 self.duration_seconds,

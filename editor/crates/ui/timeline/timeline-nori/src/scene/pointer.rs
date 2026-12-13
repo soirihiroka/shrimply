@@ -46,7 +46,7 @@ pub(crate) fn handle_timeline_input(
     for scroll in std::mem::take(&mut runtime.pending_scrolls) {
         // Surface input already includes native momentum; only wheel input needs easing.
         if !scroll.ctrl && scroll.input == TimelineScrollInput::Wheel {
-            let (horizontal, vertical) = viewport.scrollbars(runtime.view);
+            let (horizontal, vertical) = runtime.scrollbars_for(viewport);
             if let Some(scrollbar) = vertical {
                 let scrollbar_delta = if scroll.delta.y.abs() > f32::EPSILON {
                     scroll.delta.y as f64

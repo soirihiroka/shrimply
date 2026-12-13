@@ -162,14 +162,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
             editor.layers.tracks.draw(ui, tracks, &(), |ui, bounds| {
                 let canvas = ui.painter.canvas();
                 canvas.translate(bounds.min);
-                use shrimply_timeline_nori::scene::RulerBackdrop;
-                timeline.set_ruler_backdrop(
-                    if ui.theme.style == shrimply_components_nori::theme::Style::LiquidGlass {
-                        RulerBackdrop::GaussianBlur
-                    } else {
-                        RulerBackdrop::ScrollShadow
-                    },
-                );
+                timeline.set_theme(ui.theme);
                 nori_signals::untrack(|| timeline.draw_tracks(canvas, bounds.size()));
             });
             canvas.save();

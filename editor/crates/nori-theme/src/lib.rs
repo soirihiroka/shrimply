@@ -3,7 +3,8 @@
 mod button;
 mod chrome;
 pub use chrome::{
-    AlertStyle, CaptionStyle, DismissPlacement, HeaderStyle, Responses, SheetFooter, SheetStyle,
+    AlertStyle, CaptionStyle, DismissPlacement, HeaderStyle, Responses, SheetButton, SheetFooter,
+    SheetStyle,
 };
 mod check;
 pub use check::{CheckMotion, CheckStyle};

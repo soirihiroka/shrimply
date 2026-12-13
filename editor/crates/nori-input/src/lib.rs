@@ -1,6 +1,6 @@
 //! Input dispatch shared by native window events and UI automation.
 
-pub use accesskit::Role;
+pub use accesskit::{self, Role};
 use panko_geometry::Vec2;
 use std::{rc::Rc, time::Duration};
 

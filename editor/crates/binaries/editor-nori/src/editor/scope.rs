@@ -6,34 +6,29 @@ impl Editor {
         gpu: &mut Gpu,
         canvas: &Canvas,
         bounds: Rect,
-        _scale: f32,
-        _dark: bool,
+        scale: f32,
+        dark: bool,
     ) -> Result<(), String> {
         if bounds.size().min_element() <= 0.0 {
             return Ok(());
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let size = (bounds.size() * _scale).ceil().as_uvec2().to_array();
-        #[cfg(not(target_arch = "wasm32"))]
-        let viewport = scopes::Viewport {
-            size,
-            scale: _scale,
-            dark: _dark,
-        };
+        let size = (bounds.size() * scale).ceil().as_uvec2().to_array();
+        let viewport = scopes::Viewport { size, scale, dark };
         #[cfg(not(target_arch = "wasm32"))]
         let frame = self.frame.as_ref();
         #[cfg(not(target_arch = "wasm32"))]
         self.media
             .sync_scope_selection(self.scopes_visible.then_some(&self.session.selection_state));
-        #[cfg(not(target_arch = "wasm32"))]
         self.scope.sync(
             &self.session.project.borrow(),
             &self.session.selection_state,
             player_state::snapshot(&self.session.player_state),
+            #[cfg(not(target_arch = "wasm32"))]
             frame.map(|f| f.ebi_sources.as_ref()),
+            #[cfg(target_arch = "wasm32")]
+            |item, window| self.media.scope_samples(item, window),
         );
         let device = gpu.renderer.device();
-        #[cfg(not(target_arch = "wasm32"))]
         let queue = gpu.renderer.queue();
         let mode = self.scope.menu().1.rgb();
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
@@ -87,12 +82,9 @@ impl Editor {
             );
             return Ok(());
         }
-        #[cfg(target_arch = "wasm32")]
-        return Err("Select a video scope".into());
-        #[cfg(not(target_arch = "wasm32"))]
         {
             let (recording, clear) = match mode {
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
                 Some(mode) => {
                     let target = self.media.scope_target();
                     let plot = {
@@ -122,7 +114,7 @@ impl Editor {
             self.scope_surface
                 .render(&mut gpu.renderer, &recording, clear)?;
             self.scope_surface
-                .paint(canvas, bounds.min, Vec2::splat(_scale));
+                .paint(canvas, bounds.min, Vec2::splat(scale));
             Ok(())
         }
     }

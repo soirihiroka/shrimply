@@ -436,17 +436,21 @@ impl App {
     }
 
     pub(super) fn input_field(&mut self) -> Option<&mut TextField> {
+        self.input_for(self.ui.controls.focused())
+    }
+
+    pub(super) fn input_for(&mut self, action: Option<Action>) -> Option<&mut TextField> {
         if let Some(popup) = self.ui.dropdown.as_mut().filter(|p| p.closed.is_none()) {
             return popup.state.search.as_deref_mut();
         }
         if let Some(dialog) = &mut self.ui.dialog {
             if let Some(form) = &mut dialog.form {
-                let Action::Field(i) = self.ui.controls.focused()? else {
+                let Action::Field(i) = action? else {
                     return None;
                 };
                 return form.fields.get_mut(i);
             }
-            if let Some(Action::Field(i)) = self.ui.controls.focused() {
+            if let Some(Action::Field(i)) = action {
                 return dialog.panel.as_mut()?.fields.get_mut(i);
             }
             return dialog
@@ -458,10 +462,10 @@ impl App {
         match &mut self.screen {
             Screen::Launcher(launcher) => Some(&mut launcher.search),
             Screen::Editor(editor) => {
-                if let Some(Action::InspectorText(i)) = self.ui.controls.focused() {
+                if let Some(Action::InspectorText(i)) = action {
                     return Some(&mut editor.inspector_state.fields.get_mut(&i)?.field);
                 }
-                if let Some(Action::ExpressionText(i, part)) = self.ui.controls.focused() {
+                if let Some(Action::ExpressionText(i, part)) = action {
                     return Some(
                         editor
                             .inspector_state

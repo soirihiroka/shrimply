@@ -306,7 +306,6 @@ impl App {
             Action::Scopes => {
                 let editor = self.active_editor()?;
                 editor.scopes_visible = !editor.scopes_visible;
-                #[cfg(not(target_arch = "wasm32"))]
                 if !editor.scopes_visible {
                     editor.scope.suspend();
                 }

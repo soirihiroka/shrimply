@@ -61,9 +61,7 @@ pub struct Editor {
     pub meter: AudioMeter,
     pub meter_revision: u64,
     pub scope: scopes::Pane,
-    #[cfg(not(target_arch = "wasm32"))]
     scope_surface: nori_ui::Surface,
-    #[cfg(not(target_arch = "wasm32"))]
     scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     waveform: Option<ika::gpu::waveform::Waveform>,
@@ -227,9 +225,7 @@ impl Editor {
             paint: None,
             meter: AudioMeter::default(),
             meter_revision: 0,
-            #[cfg(not(target_arch = "wasm32"))]
             scope_surface: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             scope_audio: None,
             #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
             waveform: None,

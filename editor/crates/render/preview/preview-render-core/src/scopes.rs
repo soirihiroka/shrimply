@@ -1,44 +1,40 @@
 use ika::gpu::waveform::Mode as RgbMode;
-use shrimply_i18n::text;
-#[cfg(not(target_arch = "wasm32"))]
-use std::{
-    collections::HashSet,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc,
-    },
-};
-
-#[cfg(not(target_arch = "wasm32"))]
 use ika::gpu::{
     audio_scope::{AudioScope, FLOOR_DB, LOW_HZ, Plot},
     canvas::{Canvas, ImageSampling},
     wgpu::{Device, Queue, TextureView},
 };
 #[cfg(not(target_arch = "wasm32"))]
-use panko::{Affine2, Color, Mat3, Vec2};
-#[cfg(not(target_arch = "wasm32"))]
+use panko::Mat3;
+use panko::{Affine2, Color, Vec2};
 use panko_core::{Time, time_from_frame, time_ratio_f64};
-#[cfg(not(target_arch = "wasm32"))]
 use shrimply_audio_engine::spectrogram::{self, Window};
 #[cfg(not(target_arch = "wasm32"))]
+use shrimply_components_nori::{VirtualList, canvas::Stroke, tree::Row};
 use shrimply_components_nori::{
-    VirtualList,
-    canvas::{FontId, Rect, Stroke, TimelinePainter, ika_rect, vec2},
-    tree::{ROW_HEIGHT, Row},
+    canvas::{FontId, Rect, TimelinePainter, ika_rect, vec2},
+    tree::ROW_HEIGHT,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use shrimply_editor_state::player_state::Snapshot;
+use shrimply_i18n::text;
 #[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::project::VideoItemContent;
 use shrimply_project_document::{
-    project::{AudioItem, ItemAddress, Project, VideoItemContent},
+    project::{AudioItem, ItemAddress, Project},
     time_format::playback_time,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::ebi::inspection::{FrameSource, FrameSources, RenderedElement};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    collections::HashSet,
+    sync::{atomic::AtomicBool, mpsc},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Context {
@@ -100,7 +96,6 @@ impl Mode {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn audio(self) -> Option<Plot> {
         match self {
             Self::Selection => Some(Plot::Spectrogram),
@@ -111,7 +106,6 @@ impl Mode {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub struct Viewport {
     pub size: [u32; 2],
@@ -119,7 +113,6 @@ pub struct Viewport {
     pub dark: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Viewport {
     pub fn background(self) -> Color {
         if self.dark {
@@ -131,12 +124,10 @@ impl Viewport {
 }
 
 pub struct Pane {
-    #[cfg(not(target_arch = "wasm32"))]
     focus: Option<ItemAddress>,
     context: Option<Context>,
     mode: Mode,
     rgb: Mode,
-    #[cfg(not(target_arch = "wasm32"))]
     audio: Audio,
     #[cfg(not(target_arch = "wasm32"))]
     tree: Tree,
@@ -145,12 +136,10 @@ pub struct Pane {
 impl Default for Pane {
     fn default() -> Self {
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
             focus: None,
             context: None,
             mode: Mode::Selection,
             rgb: Mode::Waveform,
-            #[cfg(not(target_arch = "wasm32"))]
             audio: Audio::default(),
             #[cfg(not(target_arch = "wasm32"))]
             tree: Tree::default(),
@@ -182,34 +171,35 @@ impl Pane {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Pane {
     pub fn sync(
         &mut self,
         project: &Project,
         selection: &SharedSelectionState,
         player: Snapshot,
-        sources: Option<&FrameSources>,
+        #[cfg(not(target_arch = "wasm32"))] sources: Option<&FrameSources>,
+        #[cfg(target_arch = "wasm32")] samples: impl FnOnce(&AudioItem, Window) -> spectrogram::Samples,
     ) -> bool {
         let focus = selection_state::focused_item_address(selection, project);
         let audio = focus
             .as_ref()
             .and_then(|address| project.audio_item(address));
-        let context = if audio.is_some() {
-            Some(Context::Audio)
-        } else if focus
-            .as_ref()
-            .and_then(|address| project.video_item(address))
-            .is_some_and(|item| matches!(&item.content, VideoItemContent::Ebi(_)))
-        {
-            Some(Context::Ebi)
-        } else {
-            None
-        };
+        let context = audio.map(|_| Context::Audio);
+        #[cfg(not(target_arch = "wasm32"))]
+        let context = context.or_else(|| {
+            focus
+                .as_ref()
+                .and_then(|address| project.video_item(address))
+                .is_some_and(|item| matches!(&item.content, VideoItemContent::Ebi(_)))
+                .then_some(Context::Ebi)
+        });
         let selection_changed = (self.focus.as_ref(), self.context) != (focus.as_ref(), context);
         if selection_changed {
             self.mode = Mode::Selection;
-            self.tree = Tree::default();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.tree = Tree::default();
+            }
         }
         self.focus = focus;
         self.context = context;
@@ -232,10 +222,13 @@ impl Pane {
                 Window::in_clip(item, interval),
                 position.saturating_sub(item.start),
                 player.revision,
+                #[cfg(target_arch = "wasm32")]
+                samples,
             );
         } else {
             self.audio.clear();
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if contextual && context == Some(Context::Ebi) {
             let source = self.focus.as_ref().and_then(|address| {
                 let sources = sources?;
@@ -273,9 +266,14 @@ impl Pane {
 
     pub fn suspend(&mut self) {
         self.audio.clear();
-        self.tree.hover = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tree.hover = None;
+        }
     }
-
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl Pane {
     pub fn hover(&mut self, y: Option<f32>, height: f32) -> bool {
         if self.menu() != (Some(Context::Ebi), Mode::Selection) {
             return false;
@@ -343,7 +341,8 @@ impl Pane {
         self.measure_elements(height);
         true
     }
-
+}
+impl Pane {
     pub fn canvas(
         &self,
         viewport: Viewport,
@@ -363,6 +362,7 @@ impl Pane {
         let painter = TimelinePainter::new(&canvas);
         let bounds = Rect::from_xywh(0.0, 0.0, width, height);
         match self.context {
+            #[cfg(not(target_arch = "wasm32"))]
             Some(Context::Ebi) => self.tree.draw(&painter, bounds, foreground),
             Some(Context::Audio) => {
                 let mode = self.menu().1;
@@ -387,6 +387,8 @@ impl Pane {
                     .transpose()?;
                 self.audio.draw(&painter, bounds, foreground, mode, texture);
             }
+            #[cfg(target_arch = "wasm32")]
+            Some(Context::Ebi) => unreachable!(),
             None => {}
         }
         drop(painter);
@@ -518,7 +520,6 @@ impl Tree {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct AudioInput {
     id: u64,
     samples: Arc<[[f32; 2]]>,
@@ -538,26 +539,61 @@ impl Drop for AudioWork {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Audio {
     key: Option<(uuid::Uuid, u64)>,
+    #[cfg(not(target_arch = "wasm32"))]
     running: Option<AudioWork>,
+    #[cfg(not(target_arch = "wasm32"))]
     requested: Option<Window>,
     plot: Option<(Window, Result<Option<AudioInput>, String>)>,
     position: Time,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Audio {
     fn clear(&mut self) {
         *self = Self::default();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn pending(&self) -> bool {
         self.running.is_some() && self.requested != self.plot.as_ref().map(|(window, _)| *window)
     }
 
+    fn set_plot(&mut self, window: Window, samples: spectrogram::Samples) {
+        let samples = samples.map(|samples| {
+            samples.map(|samples| {
+                static NEXT_INPUT: AtomicU64 = AtomicU64::new(0);
+                AudioInput {
+                    id: NEXT_INPUT.fetch_add(1, Ordering::Relaxed),
+                    samples,
+                }
+            })
+        });
+        self.plot = Some((window, samples));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn update(
+        &mut self,
+        item: &AudioItem,
+        window: Window,
+        position: Time,
+        revision: u64,
+        samples: impl FnOnce(&AudioItem, Window) -> spectrogram::Samples,
+    ) -> bool {
+        let key = (item.id, revision);
+        let moved = self.position != position;
+        self.position = position;
+        if self.key == Some(key) && self.plot.as_ref().is_some_and(|(last, _)| *last == window) {
+            return moved;
+        }
+        self.key = Some(key);
+        self.set_plot(window, samples(item, window));
+        true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn update(&mut self, item: &AudioItem, window: Window, position: Time, revision: u64) -> bool {
         let key = (item.id, revision);
         let mut changed = false;
@@ -591,16 +627,7 @@ impl Audio {
         self.position = position;
         if let Some(work) = &self.running {
             if let Some((window, samples)) = work.result.try_iter().last() {
-                let samples = samples.map(|samples| {
-                    samples.map(|samples| {
-                        static NEXT_INPUT: AtomicU64 = AtomicU64::new(0);
-                        AudioInput {
-                            id: NEXT_INPUT.fetch_add(1, Ordering::Relaxed),
-                            samples,
-                        }
-                    })
-                });
-                self.plot = Some((window, samples));
+                self.set_plot(window, samples);
                 changed = true;
             }
             if self.requested != Some(window) && work.request.try_send(window).is_ok() {

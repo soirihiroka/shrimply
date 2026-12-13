@@ -35,6 +35,7 @@ pub struct Sheet {
     pub header: Rect,
     pub leading: Rect,
     pub content: Rect,
+    back: nori_theme::SheetButton,
 }
 
 impl Sheet {
@@ -124,11 +125,7 @@ impl Sheet {
                 header.min.x = close.right();
                 header.max.x -= close.right() - detail.left();
             }
-            DismissPlacement::Header {
-                size,
-                radius,
-                style: close_style,
-            } => {
+            DismissPlacement::Header(close) => {
                 let inset = ((h - style.control_height) * 0.5).max(0.);
                 let place =
                     |ui: &mut Frame<'_, A, T>, button: Button<'_, A>, left: bool, offset: f32| {
@@ -159,20 +156,20 @@ impl Sheet {
                         inset,
                     )
                 } else {
-                    let close = Rect::from_center_size(
+                    let bounds = Rect::from_center_size(
                         vec2(header.right() - h / 2., header.center().y),
-                        Vec2::splat(size),
+                        Vec2::splat(close.size),
                     );
                     ui.draw(
                         Button::new("Close", dismiss)
-                            .style(close_style)
-                            .radius(radius)
+                            .style(close.style)
+                            .radius(close.radius)
                             .child(Icon::new("window-close-symbolic")),
-                        close,
+                        bounds,
                     );
                     secondary.map_or(h, |button| place(ui, button, false, h))
                 };
-                if ui.theme.sheet_style().grouped_sidebar {
+                if style.grouped_sidebar {
                     header.min.x += 12.;
                     header.max.x = (header.right() - clearance).max(header.left());
                 } else {
@@ -227,6 +224,7 @@ impl Sheet {
             header,
             content,
             leading,
+            back: style.back,
         }
     }
 
@@ -236,11 +234,11 @@ impl Sheet {
         action: A,
     ) {
         ui.draw(
-            Button::new("Back", action).child(Icon::new("go-previous-symbolic")),
-            Rect::from_center_size(
-                self.leading.center(),
-                Vec2::splat(ui.theme.sheet_style().control_height),
-            ),
+            Button::new("Back", action)
+                .style(self.back.style)
+                .radius(self.back.radius)
+                .child(Icon::new("go-previous-symbolic")),
+            Rect::from_center_size(self.leading.center(), Vec2::splat(self.back.size)),
         );
         let clearance = self.leading.right() - self.content.left();
         self.header.min.x = self.header.left().max(self.leading.right());

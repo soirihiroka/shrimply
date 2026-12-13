@@ -448,7 +448,7 @@ pub fn hit_size(layout: scrollbar::ScrollbarLayout) -> f32 {
     scrollbar::HOVER_HIT_SIZE.max(layout.thickness[1] + layout.edge_inset[1])
 }
 
-fn hit_rect(scrollbar: Scrollbar) -> Rect {
+pub fn hit_rect(scrollbar: Scrollbar) -> Rect {
     let hit_size = hit_size(scrollbar.layout);
     match scrollbar.axis {
         Axis::Horizontal => Rect::from_xywh(

@@ -127,6 +127,10 @@ impl Video {
         }
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.rendered = None;
+    }
+
     pub fn release_decoder(&mut self) {
         if self.decoder.take().is_some() {
             self.rendered = None;
@@ -341,6 +345,7 @@ impl Video {
             )));
             None
         };
+        let audio = audio::analysis(project, sources, now)?;
         let mut frame = Composition {
             canvas,
             gpu,
@@ -358,9 +363,7 @@ impl Video {
             },
             samples,
             scope_depth,
-            audio: shrimply_project_evaluation::FrameAudioAnalysis::silent(
-                project.audio_tracks.len(),
-            ),
+            audio,
             expressions: &mut self.expressions,
             ancestors: Vec::new(),
             path: String::new(),

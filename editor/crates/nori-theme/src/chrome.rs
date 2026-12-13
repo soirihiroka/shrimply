@@ -19,13 +19,19 @@ pub struct HeaderStyle {
     pub inset: f32,
 }
 
+// Material 3 DialogTokens.ContainerShape = CornerExtraLarge.
+pub(super) const MATERIAL_DIALOG_RADIUS: f32 = 28.;
+
+#[derive(Clone, Copy)]
+pub struct SheetButton {
+    pub size: f32,
+    pub radius: Radius,
+    pub style: ButtonStyle,
+}
+
 #[derive(Clone, Copy)]
 pub enum DismissPlacement {
-    Header {
-        size: f32,
-        radius: Radius,
-        style: ButtonStyle,
-    },
+    Header(SheetButton),
     LeadingClose,
     Footer,
 }
@@ -43,6 +49,7 @@ pub struct SheetStyle {
     pub navigation: crate::Timing,
     pub header_height: f32,
     pub dismiss: DismissPlacement,
+    pub back: SheetButton,
     /// Place paired actions at opposite ends of the header or together in the footer.
     pub actions_in_header: bool,
     /// Optional height cap for a scrollable form with paired actions.
@@ -87,12 +94,15 @@ impl Style {
     }
 
     pub fn sheet_style(self) -> SheetStyle {
-        let dismiss = match self {
-            Self::LiquidGlass => DismissPlacement::Footer,
-            Self::MaterialExpressive | Self::Adwaita => DismissPlacement::Header {
-                size: self.header_style().button_size.x,
-                radius: Radius::Full,
-                style: ButtonStyle::SURFACE,
+        let control_height = 34.;
+        let expressive = self == Self::MaterialExpressive;
+        let close = SheetButton {
+            size: self.header_style().button_size.x,
+            radius: Radius::Full,
+            style: if expressive {
+                ButtonStyle::NAVIGATION
+            } else {
+                ButtonStyle::SURFACE
             },
         };
         SheetStyle {
@@ -101,12 +111,26 @@ impl Style {
                 Style::LiquidGlass => crate::math::SHEET,
                 Style::MaterialExpressive => crate::math::FAST_SPATIAL,
             },
-            header_height: if self == Self::MaterialExpressive {
-                48.
+            // A square slot puts the button and the dialog corner on the same center.
+            header_height: if expressive {
+                2. * MATERIAL_DIALOG_RADIUS
             } else {
                 46.
             },
-            dismiss,
+            dismiss: if self == Self::LiquidGlass {
+                DismissPlacement::Footer
+            } else {
+                DismissPlacement::Header(close)
+            },
+            back: if expressive {
+                close
+            } else {
+                SheetButton {
+                    size: control_height,
+                    radius: Radius::Style,
+                    style: ButtonStyle::TEXT,
+                }
+            },
             actions_in_header: self == Self::Adwaita,
             form_max_height: (self != Self::Adwaita).then_some(620.),
             footer: if self == Self::LiquidGlass {
@@ -133,7 +157,7 @@ impl Style {
             grouped_sidebar: self == Self::MaterialExpressive,
             detail_opacity: if self == Self::LiquidGlass { 0.90 } else { 0. },
             row_height: if self == Self::LiquidGlass { 38. } else { 52. },
-            control_height: 34.,
+            control_height,
             search_radius: if self == Self::Adwaita {
                 Radius::Fixed(9.)
             } else {
@@ -211,7 +235,7 @@ impl AlertStyle {
             Style::Adwaita => {}
             Style::MaterialExpressive => {
                 alert.width = [280., 560.];
-                alert.radius = 28.;
+                alert.radius = palette.dialog_radius;
                 alert.centered = false;
                 alert.title_weight = FontWeight::Normal;
                 alert.title_size = 24.;

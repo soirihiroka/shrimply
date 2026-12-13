@@ -1486,3 +1486,88 @@ fn retained_scrollbar_survives_position_reset_and_releases_when_content_fits() {
         }
     }
 }
+
+#[test]
+fn scrollbar_accessibility_tracks_input_between_frames() {
+    use nori_ui::{
+        VirtualList,
+        accesskit::{Action, ActionData, ActionRequest, NodeId, Orientation, Role, TreeId},
+        scrollbar,
+    };
+    let mut list = VirtualList::default();
+    let bounds = Rect::from_xywh(0., 0., 220., 100.);
+    let transform = panko::Affine2::from_translation(Vec2::new(25., 15.));
+    list.set_extent(550., bounds.height());
+    list.scrollbar(&activate(Style::Adwaita, false), bounds, transform, None);
+    let (node, hit) = scrollbar::accessible_list(&list, "Projects").unwrap();
+    assert_eq!(node.role(), Role::ScrollBar);
+    assert_eq!(node.orientation(), Some(Orientation::Vertical));
+    assert_eq!(node.max_numeric_value(), Some(450.));
+    assert_eq!(node.numeric_value_jump(), Some(90.));
+    assert!(list.begin_drag(hit.center()));
+    let mut request = ActionRequest {
+        action: Action::SetValue,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(1),
+        data: Some(ActionData::NumericValue(42.)),
+    };
+    assert!(scrollbar::adjust_list(&mut list, &request));
+    assert!(!list.dragging());
+    request.action = Action::Increment;
+    request.data = None;
+    for expected in [52., 62.] {
+        assert!(scrollbar::adjust_list(&mut list, &request));
+        let (node, _) = scrollbar::accessible_list(&list, "Projects").unwrap();
+        assert_eq!(node.numeric_value(), Some(expected));
+    }
+    request.action = Action::SetValue;
+    request.data = Some(ActionData::NumericValue(f64::NAN));
+    assert!(!scrollbar::adjust_list(&mut list, &request));
+    assert_eq!(list.offset(), 62.);
+    list.set_extent(bounds.height(), bounds.height());
+    assert!(scrollbar::accessible_list(&list, "Projects").is_none());
+}
+
+#[test]
+fn material_sheet_actions_share_the_circular_corner_centers() {
+    use nori_ui::{Sheet, Theme as _};
+    let runtime = Runtime::new(|| {});
+    let mut tree: Tree<u8, Theme> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            mount.component(|_| {
+                |ui: &mut nori_ui::Frame<'_, u8, Theme>, panel, _| {
+                    let radius = ui.theme.palette().dialog_radius;
+                    assert_eq!(
+                        ui.painter.corners(panel, radius),
+                        ika::draw::Corners::Round(28.)
+                    );
+                    assert_eq!(ui.theme.alert_style(false).radius, radius);
+                    Sheet::show(ui, panel, panel, false, 1).back_button(ui, 2);
+                }
+            })
+        },
+    );
+    let panel = Rect::from_xywh(10., 12., 360., 320.);
+    for dark in [false, true] {
+        let theme = Theme::new(Style::MaterialExpressive, dark);
+        let radius = theme.palette().dialog_radius;
+        tree.render(&Canvas::new([380, 344]), panel, theme, &());
+        let bounds = |id| {
+            tree.controls()
+                .targets()
+                .iter()
+                .find(|t| t.action == id)
+                .unwrap()
+                .bounds
+        };
+        let (close, back) = (bounds(1), bounds(2));
+        assert_eq!(close.size(), back.size());
+        assert_eq!(back.center(), panel.min + Vec2::splat(radius));
+        assert_eq!(
+            close.center(),
+            Vec2::new(panel.right() - radius, back.center().y)
+        );
+    }
+}

@@ -120,6 +120,13 @@ fn menu_entry(entry: project_menu::Entry, undo: bool, redo: bool) -> Choice {
 }
 
 impl App {
+    pub(super) fn popup_active(&self) -> bool {
+        self.ui
+            .dropdown
+            .as_ref()
+            .is_some_and(|popup| popup.closed.is_none())
+    }
+
     pub(super) fn project_menu(&mut self, anchor: Action) {
         use project_menu::Action as Item;
         use shrimply_project_document::project;

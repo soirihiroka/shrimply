@@ -42,7 +42,7 @@ pub struct Scrollbar {
     pub layout: ScrollbarLayout,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Axis {
     Horizontal,
     Vertical,

@@ -51,6 +51,7 @@ pub enum RulerBackdrop {
 /// Native hosts supply a canvas and translate OS events; no GPU context is stored here.
 pub struct Scene {
     options: Options,
+    theme: Option<nori_ui::ResolvedTheme>,
     snap_enabled: bool,
     beat_grid_enabled: bool,
     snap_radius_px: f64,
@@ -227,8 +228,12 @@ pub struct TrackRecordingRequest {
 }
 
 impl Scene {
-    pub fn set_ruler_backdrop(&mut self, backdrop: RulerBackdrop) {
-        self.options.ruler_backdrop = backdrop;
+    pub fn set_theme(&mut self, theme: nori_ui::ResolvedTheme) {
+        self.theme = Some(theme);
+        self.options.ruler_backdrop = match theme.style {
+            nori_ui::Style::LiquidGlass => RulerBackdrop::GaussianBlur,
+            _ => RulerBackdrop::ScrollShadow,
+        };
     }
 
     pub fn with_options(mut self, options: Options) -> Self {
@@ -352,6 +357,7 @@ impl Scene {
             crate::performance::State::new(project.clone(), player.clone(), playback_performance);
         Self {
             options: Options::default(),
+            theme: None,
             show_tools: snapshot.editor_layout.timeline_tools_visible,
             show_track_controls: snapshot.editor_layout.timeline_track_controls_visible,
             show_audio_monitor: snapshot.editor_layout.timeline_audio_monitor_visible,

@@ -1,7 +1,10 @@
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc;
 
 use shrimply_project_document::project::{AudioItem, Time};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::streaming::OfflineAudioRenderer;
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -26,6 +29,7 @@ impl Window {
 pub type Samples = Result<Option<Arc<[[f32; 2]]>>, String>;
 
 /// Serve the moving window from one decoder and one modifier session per selected clip.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn render_windows(
     item: &AudioItem,
     windows: mpsc::Receiver<Window>,

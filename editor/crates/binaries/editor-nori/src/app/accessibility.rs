@@ -1,4 +1,5 @@
 use super::*;
+use nori_ui::scrollbar::{self, Axis};
 use nori_winit::accessibility::{self as access, Action as Request, ActionData, Node, Role, Tree};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -6,6 +7,9 @@ pub(super) enum Key {
     Control(Action),
     Run(Action),
     Saturation,
+    Scroll(&'static str),
+    TextScroll(Action),
+    Timeline(Axis),
     Pane(&'static str),
 }
 
@@ -23,133 +27,188 @@ impl App {
         adapter.update_if_active(|| {
             let mut root = Node::new(Role::Window);
             root.set_label(
-                self.ui.dialog
+                self.ui
+                    .dialog
                     .as_ref()
                     .map_or("Shrimply", Dialog::visible_title),
             );
-            if let Screen::Revision(revision)=&self.screen {
+            if let Screen::Revision(revision) = &self.screen {
                 root.set_label(revision.title.as_str());
                 root.set_read_only();
-                if let Some(message)=&revision.error{root.set_description(message.as_str());}
-                else {root.set_description(shrimply_i18n::text("Read Only").as_ref());}
-            }else if let Some(dialog) = &self.ui.dialog
+                if let Some(message) = &revision.error {
+                    root.set_description(message.as_str());
+                } else {
+                    root.set_description(shrimply_i18n::text("Read Only").as_ref());
+                }
+            } else if let Some(dialog) = &self.ui.dialog
                 && !dialog.message.is_empty()
             {
                 root.set_description(dialog.message.as_str());
             }
             tree.update(root, scale, inset, |update| {
-                let popup = self.ui
-                    .dropdown
-                    .as_ref()
-                    .is_some_and(|popup| popup.closed.is_none());
-                if !popup && let Some(form) = self.ui.dialog.as_ref().and_then(|d| d.form.as_ref()) {
-                    let mut status = Node::new(Role::Status);
-                    status.set_live(access::Live::Polite);
-                    status.set_label(form.feedback.as_str());
-                    update.push(Key::Pane("form-status"), status, form.feedback_bounds, false);
-                }
-                if !popup && self.ui.dialog.is_none() {
-                    for &(id, _, bounds) in &self.ui.nodes {
-                        let label = match id {
-                            "preview" => "Preview",
-                            "timeline" => "Timeline",
-                            "scopes" => "Scopes",
-                            "inspector" => "Inspector",
-                            _ => continue,
-                        };
-                        let mut node = Node::new(Role::Pane);
-                        if id == "inspector"
-                            && let Screen::Editor(editor) = &self.screen
-                            && let Some(live) = &editor.inspector_state.performance
-                        {
-                            node.set_label(shrimply_i18n::text("Performance").as_ref());
-                            node.set_description(live.description());
-                        } else {
-                            node.set_label(label);
-                        }
-                        update.push(Key::Pane(id), node, bounds, false);
-                    }
-                }
-                for target in self.ui.controls.targets().iter() {
-                    let mut node = target.accessible_node();
-                    let action = target.action;
-                    let mut focused=self.ui.controls.focused()==Some(action);
-                    match action {
-                        Action::Code(id) => {
-                            if let Some(draft) = self.code_field(id) {
-                                let editor = &draft.editor;
-                                let text = editor.input_text();
-                                let selection = [editor.anchor_utf16(),editor.caret_utf16()].map(|offset| {
-                                    text[..shrimply_code_editor_ffi::byte_at_utf16(text,offset)].chars().count()
-                                });
-                                update.text(&mut node,Key::Run(action),text,selection);
-                            }
-                        }
-                        Action::Field(_) | Action::InspectorText(_) | Action::ExpressionText(..)=>{
-                            if let Some(field)=self.named_field(action){
-                                if field.is_read_only() { node.set_read_only(); }
-                                update.text(&mut node,Key::Run(action),&field.display_text(),field.selection_chars());
-                            }
-                        }
-                        action if Some(action) == self.text_action() => {
-                            if let Some(field) = self.text_field() {
-                                update.text(
-                                    &mut node,
-                                    Key::Run(action),
-                                    field.text(),
-                                    field.selection_chars(),
-                                );
-                            }
-                        }
-                        Action::Picker(PickerAction::Adjust(axis)) => {
-                            if let Some(session) = self.ui.dialog.as_ref().and_then(|d|d.picker.as_ref()) {
-                                let (value, max) = session.picker.range(axis);
-                                node.set_numeric_value(value.into());
-                                node.set_min_numeric_value(0.);
-                                node.set_max_numeric_value(max.into());
-                                node.set_numeric_value_step(1.);
-                                if axis == ColorSelection::Plane {
-                                    // AccessKit ranges have a single numeric value per node.
-                                    let mut saturation = node.clone();
-                                    saturation.set_label("Saturation");
-                                    saturation.set_numeric_value(session.picker.saturation().into());
-                                    update.push(Key::Saturation,saturation,target.bounds,focused && session.focus_saturation);
-                                    focused &= !session.focus_saturation;
-                                    node.set_label("Value");
-                                    node.set_description("Left and right adjust value. Up and down adjust saturation.");
-                                }
-                            }
-                        }
-                        Action::PaintSize => {
-                            if let Some(size) = self.paint_size() {
-                                node.set_numeric_value(size.value.into());
-                                node.set_min_numeric_value(size.minimum.into());
-                                node.set_max_numeric_value(size.maximum.into());
-                                node.set_numeric_value_step(size.step.into());
-                            }
-                        }
-                        Action::Seek(player) => {
-                            if let Some(transport)=self.transport(player){
-                                let (frame,end)=transport.frames();
-                                node.set_numeric_value(frame as f64);
-                                node.set_min_numeric_value(0.);
-                                node.set_max_numeric_value(end as f64);
-                                node.set_numeric_value_step(1.);
-                            }
-                        }
-                        _ => {}
-                    }
-                    update.push(
-                        Key::Control(action),
-                        node,
-                        target.bounds,
-                        focused,
-                    );
-                }
+                self.accessible_panes(update);
+                self.accessible_controls(update);
             })
         });
         self.ui.access_tree = tree;
         self.ui.access_adapter = Some(adapter);
+    }
+
+    fn accessible_panes(&mut self, update: &mut access::Update<'_, Key>) {
+        let popup = self.popup_active();
+        if !popup && let Some(form) = self.ui.dialog.as_ref().and_then(|d| d.form.as_ref()) {
+            let mut status = Node::new(Role::Status);
+            status.set_live(access::Live::Polite);
+            status.set_label(form.feedback.as_str());
+            update.push(
+                Key::Pane("form-status"),
+                status,
+                form.feedback_bounds,
+                false,
+            );
+        }
+        if !popup && self.ui.dialog.is_none() {
+            for &(id, _, bounds) in &self.ui.nodes {
+                let label = match id {
+                    "preview" => "Preview",
+                    "timeline" => "Timeline",
+                    "scopes" => "Scopes",
+                    "inspector" => "Inspector",
+                    _ => continue,
+                };
+                let mut node = Node::new(Role::Pane);
+                if id == "inspector"
+                    && let Screen::Editor(editor) = &self.screen
+                    && let Some(live) = &editor.inspector_state.performance
+                {
+                    node.set_label(shrimply_i18n::text("Performance").as_ref());
+                    node.set_description(live.description());
+                } else {
+                    node.set_label(label);
+                }
+                update.push(Key::Pane(id), node, bounds, false);
+                if id == "timeline"
+                    && let Screen::Editor(editor) = &self.screen
+                {
+                    for bar in editor.timeline.scrollbars() {
+                        if let Some((node, area)) =
+                            scrollbar::accessible(bar, shrimply_i18n::text(label).as_ref())
+                        {
+                            update.push(
+                                Key::Timeline(bar.axis),
+                                node,
+                                area.translated(bounds.min),
+                                false,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for (name, list) in self.scroll_lists() {
+            if let Some((node, area)) =
+                scrollbar::accessible_list(list, shrimply_i18n::text(name).as_ref())
+            {
+                update.push(Key::Scroll(name), node, area, false);
+            }
+        }
+    }
+
+    fn accessible_controls(&self, update: &mut access::Update<'_, Key>) {
+        let active_text = self.text_action();
+        for target in self.ui.controls.targets().iter() {
+            let mut node = target.accessible_node();
+            let action = target.action;
+            let mut focused = self.ui.controls.focused() == Some(action);
+            match action {
+                Action::Code(id) => {
+                    if let Some(draft) = self.code_field(id) {
+                        let editor = &draft.editor;
+                        let text = editor.input_text();
+                        let selection =
+                            [editor.anchor_utf16(), editor.caret_utf16()].map(|offset| {
+                                text[..shrimply_code_editor_ffi::byte_at_utf16(text, offset)]
+                                    .chars()
+                                    .count()
+                            });
+                        update.text(&mut node, Key::Run(action), text, selection);
+                    }
+                }
+                action
+                    if matches!(
+                        action,
+                        Action::Field(_) | Action::InspectorText(_) | Action::ExpressionText(..)
+                    ) || Some(action) == active_text =>
+                {
+                    let field = if Some(action) == active_text {
+                        self.text_field()
+                    } else {
+                        self.named_field(action)
+                    };
+                    if let Some(field) = field {
+                        if field.is_read_only() {
+                            node.set_read_only();
+                        }
+                        update.text(
+                            &mut node,
+                            Key::Run(action),
+                            &field.display_text(),
+                            field.selection_chars(),
+                        );
+                        if let Some((node, area)) =
+                            field.accessible_scrollbar(&target.label, target.bounds)
+                        {
+                            update.push(Key::TextScroll(action), node, area, false);
+                        }
+                    }
+                }
+                Action::Picker(PickerAction::Adjust(axis)) => {
+                    if let Some(session) = self.ui.dialog.as_ref().and_then(|d| d.picker.as_ref()) {
+                        let (value, max) = session.picker.range(axis);
+                        node.set_numeric_value(value.into());
+                        node.set_min_numeric_value(0.);
+                        node.set_max_numeric_value(max.into());
+                        node.set_numeric_value_step(1.);
+                        if axis == ColorSelection::Plane {
+                            // AccessKit ranges have a single numeric value per node.
+                            let mut saturation = node.clone();
+                            saturation.set_label("Saturation");
+                            saturation.set_numeric_value(session.picker.saturation().into());
+                            update.push(
+                                Key::Saturation,
+                                saturation,
+                                target.bounds,
+                                focused && session.focus_saturation,
+                            );
+                            focused &= !session.focus_saturation;
+                            node.set_label("Value");
+                            node.set_description(
+                                "Left and right adjust value. Up and down adjust saturation.",
+                            );
+                        }
+                    }
+                }
+                Action::PaintSize => {
+                    if let Some(size) = self.paint_size() {
+                        node.set_numeric_value(size.value.into());
+                        node.set_min_numeric_value(size.minimum.into());
+                        node.set_max_numeric_value(size.maximum.into());
+                        node.set_numeric_value_step(size.step.into());
+                    }
+                }
+                Action::Seek(player) => {
+                    if let Some(transport) = self.transport(player) {
+                        let (frame, end) = transport.frames();
+                        node.set_numeric_value(frame as f64);
+                        node.set_min_numeric_value(0.);
+                        node.set_max_numeric_value(end as f64);
+                        node.set_numeric_value_step(1.);
+                    }
+                }
+                _ => {}
+            }
+            update.push(Key::Control(action), node, target.bounds, focused);
+        }
     }
 
     pub(super) fn accessibility(&mut self, event: access::Event, event_loop: &ActiveEventLoop) {
@@ -165,6 +224,40 @@ impl App {
         };
         let action = match key {
             Key::Control(action) => action,
+            Key::Scroll(name) => {
+                if let Some((_, list)) = self.scroll_lists().find(|(id, _)| *id == name) {
+                    scrollbar::adjust_list(list, &request);
+                }
+                return;
+            }
+            Key::TextScroll(action) => {
+                if self
+                    .ui
+                    .controls
+                    .targets()
+                    .iter()
+                    .any(|t| t.action == action)
+                    && let Some(field) = self.input_for(Some(action))
+                    && field.adjust_scrollbar(&request)
+                    && matches!(
+                        action,
+                        Action::InspectorText(_) | Action::ExpressionText(..)
+                    )
+                    && let Screen::Editor(editor) = &mut self.screen
+                {
+                    editor.layers.inspector.invalidate();
+                }
+                return;
+            }
+            Key::Timeline(axis) => {
+                if self.ui.dialog.is_none()
+                    && !self.popup_active()
+                    && let Screen::Editor(editor) = &mut self.screen
+                {
+                    editor.timeline.adjust_scrollbar(axis, &request);
+                }
+                return;
+            }
             Key::Saturation => Action::Picker(PickerAction::Adjust(ColorSelection::Plane)),
             _ => return,
         };

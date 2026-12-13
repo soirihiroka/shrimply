@@ -61,7 +61,9 @@ pub use modal::Modal;
 pub use nori::input::drag;
 pub use nori::virtual_list::VirtualList;
 pub use nori_frame as frame;
-pub use nori_input::{AutoScroll, ControlEvent, Dispatch, Pointer, Progress, Role, ScrollAxes};
+pub use nori_input::{
+    AutoScroll, ControlEvent, Dispatch, Pointer, Progress, Role, ScrollAxes, accesskit,
+};
 pub use nori_theme::{self as theme, ResolvedTheme, Style};
 pub use scroll_effect::ScrollViewEffects;
 pub use scrollbar::ScrollViewBar;

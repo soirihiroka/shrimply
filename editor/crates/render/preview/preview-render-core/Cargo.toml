@@ -14,6 +14,10 @@ panko-core = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
 shrimply-i18n = { workspace = true }
 
+uuid.workspace = true
+panko = { workspace = true }
+shrimply-audio-engine = { workspace = true }
+shrimply-components-nori.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ika.workspace = true
 
@@ -23,11 +27,9 @@ ika = { workspace = true, features = ["media"] }
 shrimply-profiling.workspace = true
 shrimply-dependency-queue.workspace = true
 shrimply-compute-client.workspace = true
-shrimply-components-nori.workspace = true
 shrimply-playback-performance.workspace = true
 shrimply-pdf = { workspace = true }
 shrimply-paint-render = { workspace = true }
-shrimply-audio-engine = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["shaders"] }
 ffmpeg-next.workspace = true
 shrimply-video-decoder.workspace = true
@@ -38,12 +40,10 @@ shrimply-manim-state = { workspace = true }
 shrimply-project-evaluation = { workspace = true }
 panko-media = { workspace = true }
 shrimply-background = { workspace = true }
-uuid.workspace = true
 tracing.workspace = true
 shrimply-visual-core = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 panko-geometry = { workspace = true }
-panko = { workspace = true }
 shrimply-layered-image-loader = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-manim-wgpu = { workspace = true }

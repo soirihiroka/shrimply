@@ -42,7 +42,7 @@ pub(in crate::scene::pointer) fn begin_pointer_action(
     runtime.pressed_track_selection = None;
 
     use nori::slider::Begin;
-    let (horizontal, vertical) = viewport.scrollbars(runtime.view);
+    let (horizontal, vertical) = runtime.scrollbars_for(viewport);
     runtime.view.drag_mode = if vertical.is_some_and(|bar| {
         runtime
             .vertical_scrollbar

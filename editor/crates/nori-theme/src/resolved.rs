@@ -295,6 +295,14 @@ impl crate::Theme for ResolvedTheme {
             input.radius = crate::Radius::Full;
         }
         let mut palette = self.palette();
+        if input.style.variant == crate::ButtonVariant::Navigation
+            && let Some(roles) = self.material
+        {
+            // SettingsLib SPA BackAction uses a round filled tonal icon button.
+            input.style = crate::ButtonStyle::SURFACE;
+            palette.surface = roles.surface_container_highest;
+            palette.on_surface = roles.on_surface;
+        }
         if input.style.color == crate::ButtonColor::Primary
             && input.style.variant != crate::ButtonVariant::Contained
         {
@@ -621,10 +629,10 @@ impl crate::Theme for ResolvedTheme {
             on_error: colors.destructive_fg,
             border: colors.border,
             corner_radius: self.radius,
-            dialog_radius: if self.style == Style::LiquidGlass {
-                self.window_radius
-            } else {
-                self.radius
+            dialog_radius: match self.style {
+                Style::LiquidGlass => self.window_radius,
+                Style::MaterialExpressive => crate::chrome::MATERIAL_DIALOG_RADIUS,
+                _ => self.radius,
             },
             bordered_surfaces: self.bordered_surfaces,
             tonal_surface: self.tonal_buttons,

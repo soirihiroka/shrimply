@@ -16,7 +16,6 @@ pub mod modifier_cache;
 mod opus_cache;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pneuma;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod spectrogram;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod streaming;

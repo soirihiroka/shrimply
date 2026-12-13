@@ -336,7 +336,7 @@ impl Scene {
         if overscroll.is_none() {
             self.overscroll = None;
         }
-        let (horizontal, vertical) = viewport.scrollbars(view);
+        let (horizontal, vertical) = self.scrollbars_for(viewport);
         let horizontal_scrollbar_frame = self
             .horizontal_scrollbar
             .frame(Some(horizontal), self.pointer_pos);
@@ -344,14 +344,16 @@ impl Scene {
         if let Some((edge, distance)) = overscroll {
             draw_timeline_overscroll(painter, timeline_x, timeline_width, height, edge, distance);
         }
-        for scrollbar in [
-            vertical_scrollbar_frame.scrollbar,
-            horizontal_scrollbar_frame.scrollbar,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            shrimply_components_nori::draw_scrollbar(painter.canvas(), scrollbar);
+        for frame in [vertical_scrollbar_frame, horizontal_scrollbar_frame] {
+            if let Some(bar) = frame.scrollbar {
+                if let Some(theme) = &self.theme {
+                    nori_ui::ScrollViewBar::new(bar)
+                        .opacity(frame.opacity)
+                        .paint(canvas, theme);
+                } else {
+                    shrimply_components_nori::draw_scrollbar(canvas, bar);
+                }
+            }
         }
         if let Some(software_cursor) = &self.software_cursor {
             software_cursor

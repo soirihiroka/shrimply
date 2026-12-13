@@ -10,6 +10,8 @@ pub enum ButtonVariant {
     Action,
     /// A selectable tool in a palette.
     Tool,
+    /// Navigation controls in a sheet header.
+    Navigation,
     /// Let the active theme choose its neutral button surface.
     Surface,
 }
@@ -39,6 +41,10 @@ impl ButtonStyle {
     };
     pub const TOOL: Self = Self {
         variant: ButtonVariant::Tool,
+        ..Self::TEXT
+    };
+    pub const NAVIGATION: Self = Self {
+        variant: ButtonVariant::Navigation,
         ..Self::TEXT
     };
     pub const SURFACE: Self = Self {

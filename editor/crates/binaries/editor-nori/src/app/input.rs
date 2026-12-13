@@ -233,12 +233,7 @@ impl App {
             self.window().set_cursor(CursorIcon::AllScroll);
             return;
         }
-        if self
-            .ui
-            .dropdown
-            .as_ref()
-            .is_some_and(|popup| popup.closed.is_none())
-        {
+        if self.popup_active() {
             let cursor = if self.text_motion(position) {
                 CursorIcon::Text
             } else {
@@ -879,13 +874,7 @@ impl App {
         press: bool,
         double: bool,
     ) -> Dispatch<Action> {
-        if self.ui.dialog.is_some()
-            || self
-                .ui
-                .dropdown
-                .as_ref()
-                .is_some_and(|p| p.closed.is_none())
-        {
+        if self.ui.dialog.is_some() || self.popup_active() {
             return Dispatch::Ignored;
         }
         let primary = button == MouseButton::Left;
@@ -1110,13 +1099,7 @@ impl App {
             }
             return;
         }
-        if self
-            .ui
-            .dropdown
-            .as_ref()
-            .is_some_and(|p| p.closed.is_none())
-            || self.ui.dialog.is_some()
-        {
+        if self.popup_active() || self.ui.dialog.is_some() {
             self.scroll_panel(position, -delta.y, false);
             return;
         }
@@ -1417,7 +1400,7 @@ impl App {
             }
             return;
         }
-        for list in self.scroll_lists() {
+        for (_, list) in self.scroll_lists() {
             list.end_gesture(true);
         }
     }
@@ -1632,12 +1615,7 @@ impl App {
             }
             return;
         }
-        if self
-            .ui
-            .dropdown
-            .as_ref()
-            .is_some_and(|popup| popup.closed.is_none())
-        {
+        if self.popup_active() {
             if self.accepts_text()
                 && !matches!(
                     key,
@@ -1884,7 +1862,10 @@ impl App {
                 } else {
                     -1.
                 };
-                scroll.scroll(direction * bounds.height() * 0.9, false);
+                scroll.scroll(
+                    direction * bounds.height() * nori_ui::scrollbar::PAGE as f32,
+                    false,
+                );
                 return;
             }
         }
@@ -2162,32 +2143,38 @@ impl App {
         }
     }
 
-    fn scroll_lists(&mut self) -> impl Iterator<Item = &mut nori_ui::VirtualList> {
+    pub(super) fn scroll_lists(
+        &mut self,
+    ) -> impl Iterator<Item = (&'static str, &mut nori_ui::VirtualList)> {
         let lists = if let Some(popup) = self.ui.dropdown.as_mut().filter(|p| p.closed.is_none()) {
-            [Some(&mut popup.state.list), None, None]
+            [Some(("Options", &mut popup.state.list)), None, None]
         } else if let Some(dialog) = &mut self.ui.dialog {
             [
-                Some(&mut dialog.search_scroll),
-                Some(&mut dialog.scroll),
+                Some(("Sidebar", &mut dialog.search_scroll)),
+                Some(("Content", &mut dialog.scroll)),
                 None,
             ]
         } else {
             match &mut self.screen {
                 Screen::Launcher(launcher) => [
-                    Some(&mut launcher.sources),
-                    Some(&mut launcher.projects),
+                    Some(("Sources", &mut launcher.sources)),
+                    Some(("Projects", &mut launcher.projects)),
                     None,
                 ],
                 Screen::Editor(editor) => [
-                    Some(&mut self.inspector_scroll),
-                    Some(&mut editor.layers.playback.scroll),
+                    Some(("Inspector", &mut self.inspector_scroll)),
+                    Some(("Preview controls", &mut editor.layers.playback.scroll)),
                     #[cfg(not(target_arch = "wasm32"))]
-                    editor.scope.element_list(),
+                    editor.scope.element_list().map(|list| ("Elements", list)),
                     #[cfg(target_arch = "wasm32")]
                     None,
                 ],
                 #[cfg(not(target_arch = "wasm32"))]
-                Screen::Revision(revision) => [Some(&mut revision.controls.scroll), None, None],
+                Screen::Revision(revision) => [
+                    Some(("Preview controls", &mut revision.controls.scroll)),
+                    None,
+                    None,
+                ],
                 #[cfg(not(target_arch = "wasm32"))]
                 Screen::Loading(_) => [None, None, None],
             }
@@ -2198,6 +2185,7 @@ impl App {
     /// A captured thumb continues to receive motion outside its viewport.
     fn scroll_target(&mut self, point: Option<Vec2>) -> Option<&mut nori_ui::VirtualList> {
         self.scroll_lists()
+            .map(|(_, list)| list)
             .find(|list| point.map_or_else(|| list.dragging(), |p| list.contains(p)))
     }
 

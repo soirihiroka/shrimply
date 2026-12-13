@@ -49,6 +49,20 @@ impl VirtualList {
         self.overlay = Overlay::default();
     }
 
+    /// Geometry from the last layout, together with its local-to-window transform.
+    pub fn scrollbar_geometry(&self) -> Option<(Scrollbar, Affine2)> {
+        self.overlay.bar.map(|bar| {
+            (
+                Scrollbar {
+                    value: self.offset.into(),
+                    content_length: bar.viewport_length + f64::from(self.limit),
+                    ..bar
+                },
+                self.overlay.transform,
+            )
+        })
+    }
+
     pub fn bounds(&self) -> Option<Rect> {
         self.overlay.bar.map(|bar| bar.bounds)
     }
@@ -77,7 +91,7 @@ impl VirtualList {
     }
 
     pub fn begin_local_drag(&mut self, local: Vec2) -> bool {
-        let Some(bar) = self.overlay.bar else {
+        let Some((bar, _)) = self.scrollbar_geometry() else {
             return false;
         };
         if self
@@ -159,6 +173,16 @@ impl VirtualList {
             behavior: self.behavior,
             ..Self::default()
         };
+    }
+
+    /// An absolute adjustment supersedes any pull or drag in progress.
+    pub fn set_offset(&mut self, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        self.end_drag();
+        self.pull = 0.;
+        self.scroll(value - self.offset, false)
     }
 
     pub fn offset(&self) -> f32 {

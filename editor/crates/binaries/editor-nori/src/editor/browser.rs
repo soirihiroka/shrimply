@@ -19,6 +19,7 @@ pub struct Source {
     audio: Option<web_sys::AudioBuffer>,
     peaks: Option<(u32, waveform::Waveform)>,
     stream: Option<String>,
+    soundtrack: Option<File>,
 }
 
 pub(crate) fn error(e: JsValue) -> String {
@@ -50,6 +51,7 @@ impl Source {
             audio: None,
             peaks: None,
             stream: None,
+            soundtrack: None,
         };
         let mut duration = still;
         let mut size = None;
@@ -78,25 +80,16 @@ impl Source {
                 duration = video.metadata().duration;
                 size = Some(video.metadata().display_size());
                 if video.has_audio() {
-                    source.stream =
-                        Some(web_sys::Url::create_object_url_with_blob(&file).map_err(error)?);
+                    source.soundtrack = Some(file.clone());
                 }
                 source.video = Some(video);
                 Some(VisualMediaKind::Video)
             }
             FileKind::Audio => {
-                let context = AUDIO.with(Clone::clone)?;
                 let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
                 asset = project::Asset::from_bytes(&path, js_sys::Uint8Array::new(&data).to_vec());
                 asset.browser_mime = Some(file.type_().into());
-                let audio: web_sys::AudioBuffer = JsFuture::from(
-                    context
-                        .decode_audio_data(&data.unchecked_into())
-                        .map_err(error)?,
-                )
-                .await
-                .map_err(error)?
-                .unchecked_into();
+                let audio = audio::decode(data).await?;
                 duration = Time::from_fraction(audio.length().into(), audio.sample_rate() as i64);
                 source.audio = Some(audio);
                 None
@@ -115,13 +108,16 @@ impl Source {
             }
             _ => return Err(format!("Unsupported browser source: {}", file.name())),
         };
+        if source.audio.is_some() || source.soundtrack.is_some() {
+            source.stream = Some(web_sys::Url::create_object_url_with_blob(&file).map_err(error)?);
+        }
         let info = MediaInfo {
             snapshot: asset.snapshot()?,
             source: asset,
             project_file: None,
             duration,
             video_streams: usize::from(size.is_some()),
-            audio_streams: usize::from(source.audio.is_some() || source.stream.is_some()),
+            audio_streams: usize::from(source.stream.is_some()),
             visual_kind,
             video_sizes: size.into_iter().map(panko::UVec2::from_array).collect(),
             video_fps: None,
@@ -146,5 +142,6 @@ pub struct Media {
     pub video: Video,
     playing: HashMap<project::ItemAddress, audio::Voice>,
     output: Option<audio::Output>,
+    decoding: Option<audio::Soundtrack>,
     audio_state: Option<player_state::Snapshot>,
 }

@@ -196,6 +196,27 @@ impl TextEntry {
             .is_some_and(|list| list.limit() > 0.)
     }
 
+    pub fn accessible_scrollbar(
+        &self,
+        label: &str,
+        clip: Rect,
+    ) -> Option<(nori_input::accesskit::Node, Rect)> {
+        let (node, area) = crate::scrollbar::accessible_list(self.multiline.as_ref()?, label)?;
+        let area = crate::math::clipped(area, Some(clip));
+        (area.size().min_element() > 0.).then_some((node, area))
+    }
+
+    pub fn adjust_scrollbar(&mut self, request: &nori_input::accesskit::ActionRequest) -> bool {
+        if let Some(list) = &mut self.multiline
+            && crate::scrollbar::adjust_list(list, request)
+        {
+            self.scrolled();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn scrollbar_hit(&self, position: Vec2) -> bool {
         self.multiline
             .as_ref()
