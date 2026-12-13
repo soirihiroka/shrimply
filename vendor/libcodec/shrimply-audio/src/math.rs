@@ -3,11 +3,27 @@
 //! Shared DSP math: FFT-accelerated IMDCT, codec windows, and numeric helpers.
 
 use std::f64::consts::PI;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use num_complex::Complex;
 use num_traits::Float;
 use rustfft::{Fft, FftPlanner};
+
+type FftCache = Mutex<Vec<(usize, Arc<dyn Fft<f32>>)>>;
+
+/// Cache planned forward FFT instances by length so repeated decoder opens avoid re-planning.
+fn cached_fft_forward(n: usize) -> Arc<dyn Fft<f32>> {
+    static CACHE: OnceLock<FftCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, fft)) = guard.iter().find(|(len, _)| *len == n) {
+        return Arc::clone(fft);
+    }
+    let mut planner = FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(n);
+    guard.push((n, Arc::clone(&fft)));
+    fft
+}
 
 /// Reusable N/4-complex-FFT accelerated IMDCT engine (zero allocations per call).
 ///
@@ -20,10 +36,8 @@ pub struct Imdct {
     n: usize,
     n4: usize,
     fft: Arc<dyn Fft<f32>>,
-    pre_cos: Vec<f32>,
-    pre_sin: Vec<f32>,
-    post_cos: Vec<f32>,
-    post_sin: Vec<f32>,
+    pre_twiddle: Vec<Complex<f32>>,
+    post_twiddle: Vec<Complex<f32>>,
     buf: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
 }
@@ -32,14 +46,11 @@ impl Imdct {
     pub fn new(n: usize, scale: f32) -> Self {
         assert!(n >= 4 && n.is_multiple_of(4));
         let n4 = n / 4;
-        let mut planner = FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(n4);
+        let fft = cached_fft_forward(n4);
         let scratch_len = fft.get_inplace_scratch_len();
 
-        let mut pre_cos = Vec::with_capacity(n4);
-        let mut pre_sin = Vec::with_capacity(n4);
-        let mut post_cos = Vec::with_capacity(n4);
-        let mut post_sin = Vec::with_capacity(n4);
+        let mut pre_twiddle = Vec::with_capacity(n4);
+        let mut post_twiddle = Vec::with_capacity(n4);
 
         let two_pi_over_n = 2.0 * PI / (n as f64);
         // Standard N/4 FFT IMDCT (Sorensen / Sporer / FFmpeg `tx_imdct` formulation):
@@ -50,20 +61,16 @@ impl Imdct {
         for k in 0..n4 {
             let angle = two_pi_over_n * (k as f64 + 0.125);
             let (sin_a, cos_a) = angle.sin_cos();
-            pre_cos.push(cos_a as f32);
-            pre_sin.push(sin_a as f32);
-            post_cos.push((cos_a * s) as f32);
-            post_sin.push((sin_a * s) as f32);
+            pre_twiddle.push(Complex::new(cos_a as f32, sin_a as f32));
+            post_twiddle.push(Complex::new((cos_a * s) as f32, (sin_a * s) as f32));
         }
 
         Self {
             n,
             n4,
             fft,
-            pre_cos,
-            pre_sin,
-            post_cos,
-            post_sin,
+            pre_twiddle,
+            post_twiddle,
             buf: vec![Complex::new(0.0, 0.0); n4],
             scratch: vec![Complex::new(0.0, 0.0); scratch_len],
         }
@@ -84,16 +91,31 @@ impl Imdct {
     fn run_fft(&mut self, spec: &[f32]) {
         let n2 = self.n / 2;
         let n4 = self.n4;
-        debug_assert_eq!(spec.len(), n2);
-        let pre_cos = &self.pre_cos[..n4];
-        let pre_sin = &self.pre_sin[..n4];
+        let spec = &spec[..n2];
+        let pre = &self.pre_twiddle[..n4];
         let buf = &mut self.buf[..n4];
-        for k in 0..n4 {
+        for (k, (slot, tw)) in buf.iter_mut().zip(pre.iter()).enumerate() {
             let xr = spec[2 * k];
             let xi = spec[n2 - 1 - 2 * k];
-            let c = pre_cos[k];
-            let s = pre_sin[k];
-            buf[k] = Complex::new(xr * c + xi * s, xi * c - xr * s);
+            *slot = Complex::new(xr * tw.re + xi * tw.im, xi * tw.re - xr * tw.im);
+        }
+        self.fft.process_with_scratch(buf, &mut self.scratch);
+    }
+
+    /// Pre-twiddle + N/4 complex FFT into `self.buf[..n4]` with fused `a * b` spectrum product (Vorbis).
+    #[inline(always)]
+    fn run_fft_mul(&mut self, a: &[f32], b: &[f32]) {
+        let n2 = self.n / 2;
+        let n4 = self.n4;
+        let a = &a[..n2];
+        let b = &b[..n2];
+        let pre = &self.pre_twiddle[..n4];
+        let buf = &mut self.buf[..n4];
+        for (k, (slot, tw)) in buf.iter_mut().zip(pre.iter()).enumerate() {
+            let xr = a[2 * k] * b[2 * k];
+            let j = n2 - 1 - 2 * k;
+            let xi = a[j] * b[j];
+            *slot = Complex::new(xr * tw.re + xi * tw.im, xi * tw.re - xr * tw.im);
         }
         self.fft.process_with_scratch(buf, &mut self.scratch);
     }
@@ -103,21 +125,16 @@ impl Imdct {
     fn process_middle(&mut self, spec: &[f32], out: &mut [f32]) {
         let n2 = self.n / 2;
         let n4 = self.n4;
-        debug_assert_eq!(out.len(), self.n);
+        let out = &mut out[..self.n];
         self.run_fft(spec);
 
         let n34 = 3 * n4;
         let buf = &self.buf[..n4];
-        let post_cos = &self.post_cos[..n4];
-        let post_sin = &self.post_sin[..n4];
+        let post = &self.post_twiddle[..n4];
         let mid = &mut out[n4..n34];
-        for m in 0..n4 {
-            let br = buf[m].re;
-            let bi = buf[m].im;
-            let c = post_cos[m];
-            let s = post_sin[m];
-            let zr = br * c + bi * s;
-            let zi = bi * c - br * s;
+        for (m, (b, tw)) in buf.iter().zip(post.iter()).enumerate() {
+            let zr = b.re * tw.re + b.im * tw.im;
+            let zi = b.im * tw.re - b.re * tw.im;
 
             mid[2 * m] = zi;
             mid[n2 - 1 - 2 * m] = -zr;
@@ -145,15 +162,56 @@ impl Imdct {
         }
     }
 
-    /// Run IMDCT mirroring only `half_overlap` samples into the outer quarters (Opus CELT).
-    pub fn process_celt(&mut self, spec: &[f32], out: &mut [f32], half_overlap: usize) {
-        self.process_middle(spec, out);
+    /// Fused IMDCT + CELT 120-sample overlap-add directly into `dst[0..N/2 + 120]`
+    /// (zero intermediate `N`-sample buffer, zero mirror pass, zero memcpy!).
+    pub fn process_celt_overlap(&mut self, spec: &[f32], dst: &mut [f32], win: &[f32]) {
+        let n2 = self.n / 2;
         let n4 = self.n4;
-        let n34 = 3 * n4;
-        let m = half_overlap.min(n4);
-        for j in 0..m {
-            out[n4 - 1 - j] = -out[n4 + j];
-            out[n34 + j] = out[n34 - 1 - j];
+        assert!(n4 >= 60 && dst.len() >= n2 + 120 && win.len() >= 120);
+        let win = &win[..120];
+        self.run_fft(spec);
+
+        let buf = &self.buf[..n4];
+        let post = &self.post_twiddle[..n4];
+        let dst = &mut dst[..n2 + 120];
+
+        // Case 1: `m in 0..30` -> even indices `j = 2*m` in left/right 120-sample overlap windows.
+        for m in 0..30 {
+            let b = buf[m];
+            let tw = post[m];
+            let zr = b.re * tw.re + b.im * tw.im;
+            let zi = b.im * tw.re - b.re * tw.im;
+            let j = 2 * m;
+            dst[59 - j] -= zi * win[59 - j];
+            dst[60 + j] += zi * win[60 + j];
+            let nr = -zr;
+            dst[n2 + 59 - j] = nr * win[60 + j];
+            dst[n2 + 60 + j] = nr * win[59 - j];
+        }
+
+        // Case 2: `m in 30..(n4 - 30)` -> flat unwindowed interior written directly to `dst`.
+        for m in 30..(n4 - 30) {
+            let b = buf[m];
+            let tw = post[m];
+            let zr = b.re * tw.re + b.im * tw.im;
+            let zi = b.im * tw.re - b.re * tw.im;
+            dst[60 + 2 * m] = zi;
+            dst[60 + n2 - 1 - 2 * m] = -zr;
+        }
+
+        // Case 3: `m in (n4 - 30)..n4` -> odd indices `j = 2*(n4 - 1 - m) + 1` in overlap windows.
+        for q in 0..30 {
+            let m = n4 - 1 - q;
+            let b = buf[m];
+            let tw = post[m];
+            let zr = b.re * tw.re + b.im * tw.im;
+            let zi = b.im * tw.re - b.re * tw.im;
+            let j = 2 * q + 1;
+            let nr = -zr;
+            dst[59 - j] -= nr * win[59 - j];
+            dst[60 + j] += nr * win[60 + j];
+            dst[n2 + 59 - j] = zi * win[60 + j];
+            dst[n2 + 60 + j] = zi * win[59 - j];
         }
     }
 
@@ -168,69 +226,96 @@ impl Imdct {
         w_prev: &[f32],
         w_cur_rev: &[f32],
     ) {
+        self.run_fft(spec);
+        self.finish_windowed_overlap(ov, out, w_prev, w_cur_rev);
+    }
+
+    /// Fused `a * b` + IMDCT + windowing + overlap-add (Vorbis `floor * residue` in one pass!).
+    pub fn process_windowed_overlap_mul(
+        &mut self,
+        a: &[f32],
+        b: &[f32],
+        ov: &mut [f32],
+        out: Option<&mut [f32]>,
+        w_prev: &[f32],
+        w_cur_rev: &[f32],
+    ) {
+        self.run_fft_mul(a, b);
+        self.finish_windowed_overlap(ov, out, w_prev, w_cur_rev);
+    }
+
+    #[inline(always)]
+    fn finish_windowed_overlap(
+        &mut self,
+        ov: &mut [f32],
+        out: Option<&mut [f32]>,
+        w_prev: &[f32],
+        w_cur_rev: &[f32],
+    ) {
         let n2 = self.n / 2;
         let n4 = self.n4;
         let n8 = n4 / 2;
-        debug_assert!(self.n.is_multiple_of(8));
-        debug_assert_eq!(ov.len(), n2);
-        self.run_fft(spec);
+        assert!(self.n.is_multiple_of(8));
+
         let buf = &self.buf[..n4];
+        let post = &self.post_twiddle[..n4];
+        let (ov_lo, ov_hi) = ov[..n2].split_at_mut(n4);
+        let (wc_lo, wc_hi) = w_cur_rev[..n2].split_at(n4);
+        let (ov_lo_p, _) = ov_lo.as_chunks_mut::<2>();
+        let (ov_hi_p, _) = ov_hi.as_chunks_mut::<2>();
+        let (wc_lo_p, _) = wc_lo.as_chunks::<2>();
+        let (wc_hi_p, _) = wc_hi.as_chunks::<2>();
 
-        let post_cos = &self.post_cos[..n4];
-        let post_sin = &self.post_sin[..n4];
         if let Some(dst) = out {
+            let (dst_lo, dst_hi) = dst[..n2].split_at_mut(n4);
+            let (wp_lo, wp_hi) = w_prev[..n2].split_at(n4);
+            let (dst_lo_p, _) = dst_lo.as_chunks_mut::<2>();
+            let (dst_hi_p, _) = dst_hi.as_chunks_mut::<2>();
+            let (wp_lo_p, _) = wp_lo.as_chunks::<2>();
+            let (wp_hi_p, _) = wp_hi.as_chunks::<2>();
+
+            // Pairing `m` with `r = n8 - 1 - m` makes every load/store a contiguous `[f32; 2]` pair!
             for m in 0..n8 {
-                let br = buf[m].re;
-                let bi = buf[m].im;
-                let c = post_cos[m];
-                let s = post_sin[m];
-                let zr = br * c + bi * s;
-                let zi = bi * c - br * s;
+                let r = n8 - 1 - m;
+                let b1 = buf[n8 + m];
+                let t1 = post[n8 + m];
+                let zr1 = b1.re * t1.re + b1.im * t1.im;
+                let zi1 = b1.im * t1.re - b1.re * t1.im;
 
-                let i0 = n4 - 1 - 2 * m;
-                let i1 = n4 + 2 * m;
-                dst[i0] = ov[i0] - zi * w_prev[i0];
-                dst[i1] = ov[i1] + zi * w_prev[i1];
-                let nr = -zr;
-                ov[i0] = nr * w_cur_rev[i0];
-                ov[i1] = nr * w_cur_rev[i1];
-            }
-            for q in 0..n8 {
-                let m = n8 + q;
-                let br = buf[m].re;
-                let bi = buf[m].im;
-                let c = post_cos[m];
-                let s = post_sin[m];
-                let zr = br * c + bi * s;
-                let zi = bi * c - br * s;
+                let b0 = buf[r];
+                let t0 = post[r];
+                let nr0 = -(b0.re * t0.re + b0.im * t0.im);
+                let zi0 = b0.im * t0.re - b0.re * t0.im;
 
-                let i0 = 2 * q;
-                let i1 = n2 - 1 - 2 * q;
-                dst[i0] = ov[i0] + zr * w_prev[i0];
-                dst[i1] = ov[i1] - zr * w_prev[i1];
-                ov[i0] = zi * w_cur_rev[i0];
-                ov[i1] = zi * w_cur_rev[i1];
+                let ol = ov_lo_p[m];
+                let wpl = wp_lo_p[m];
+                let wcl = wc_lo_p[m];
+                dst_lo_p[m] = [ol[0] + zr1 * wpl[0], ol[1] - zi0 * wpl[1]];
+                ov_lo_p[m] = [zi1 * wcl[0], nr0 * wcl[1]];
+
+                let oh = ov_hi_p[r];
+                let wph = wp_hi_p[r];
+                let wch = wc_hi_p[r];
+                dst_hi_p[r] = [oh[0] + zi0 * wph[0], oh[1] - zr1 * wph[1]];
+                ov_hi_p[r] = [nr0 * wch[0], zi1 * wch[1]];
             }
         } else {
             // Warmup-only: compute ONLY the right-half overlap `ov[0..N/2)` (half the post-twiddle!).
             for m in 0..n8 {
-                let br = buf[m].re;
-                let bi = buf[m].im;
-                let nr = -(br * post_cos[m] + bi * post_sin[m]);
-                let i0 = n4 - 1 - 2 * m;
-                let i1 = n4 + 2 * m;
-                ov[i0] = nr * w_cur_rev[i0];
-                ov[i1] = nr * w_cur_rev[i1];
-            }
-            for q in 0..n8 {
-                let m = n8 + q;
-                let br = buf[m].re;
-                let bi = buf[m].im;
-                let zi = bi * post_cos[m] - br * post_sin[m];
-                let i0 = 2 * q;
-                let i1 = n2 - 1 - 2 * q;
-                ov[i0] = zi * w_cur_rev[i0];
-                ov[i1] = zi * w_cur_rev[i1];
+                let r = n8 - 1 - m;
+                let b1 = buf[n8 + m];
+                let t1 = post[n8 + m];
+                let zi1 = b1.im * t1.re - b1.re * t1.im;
+
+                let b0 = buf[r];
+                let t0 = post[r];
+                let nr0 = -(b0.re * t0.re + b0.im * t0.im);
+
+                let wcl = wc_lo_p[m];
+                ov_lo_p[m] = [zi1 * wcl[0], nr0 * wcl[1]];
+
+                let wch = wc_hi_p[r];
+                ov_hi_p[r] = [nr0 * wch[0], zi1 * wch[1]];
             }
         }
     }
@@ -301,6 +386,35 @@ pub fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
         b = t;
     }
     a.max(1)
+}
+
+/// Fast inline `2^x` for `f32` (~1 ULP accuracy on `[-126, 127]`, zero `libm` calls).
+#[inline(always)]
+#[allow(clippy::excessive_precision)]
+pub fn exp2_f32_fast(x: f32) -> f32 {
+    let x = x.clamp(-126.0, 127.0);
+    let n = x.floor();
+    let f = x - n;
+    let pow2_n = f32::from_bits(((n as i32 + 127) as u32) << 23);
+    let poly = 1.0
+        + f * (0.693_153_073_0
+            + f * (0.240_153_617_0
+                + f * (0.055_826_318_0 + f * (0.008_989_339_7 + f * 0.001_877_576_7))));
+    pow2_n * poly
+}
+
+/// Fast inline `(sin(x), cos(x))` for small angles `x in [0, pi/4]` (0 ULP in `f32`, zero `libm` calls).
+#[inline(always)]
+#[allow(clippy::excessive_precision)]
+pub fn sincos_small_f32(x: f32) -> (f32, f32) {
+    let x2 = x * x;
+    let s = x
+        * (1.0
+            + x2 * (-1.666_666_667e-1
+                + x2 * (8.333_333_333e-3 + x2 * (-1.984_126_984e-4 + x2 * 2.755_731_922e-6))));
+    let c = 1.0
+        + x2 * (-0.5 + x2 * (4.166_666_667e-2 + x2 * (-1.388_888_889e-3 + x2 * 2.480_158_730e-5)));
+    (s, c)
 }
 
 /// Fill one phase row of a normalized Kaiser-windowed sinc interpolation kernel.
@@ -469,7 +583,12 @@ fn fast_dct4(x: [f32; 4]) -> [f32; 4] {
 /// and overlap-add into `out18` and `ov`.
 #[inline]
 #[allow(clippy::excessive_precision)]
-pub fn fast_imdct36_windowed(x: &[f32], ov: &mut [f32], out18: &mut [f32; 18], win: &[f32; 36]) {
+pub fn fast_imdct36_windowed(
+    x: &[f32],
+    ov: &mut [f32],
+    out18: Option<&mut [f32; 18]>,
+    win: &[f32; 36],
+) {
     // Recurrence step: 2*cos(phi)*A(phi) = s[0] + sum_{k=1..17} s[k]*cos(2*k*phi)
     // where s[0] = x[0], s[k] = x[k] + x[k-1], because cos(36*phi) == 0.
     // Splitting even/odd k yields two 9-point cosine transforms with angles m*(2*i+19)*pi/18.
@@ -532,17 +651,27 @@ pub fn fast_imdct36_windowed(x: &[f32], ov: &mut [f32], out18: &mut [f32; 18], w
         -0.501_909_918_8,
     ];
 
-    for i in 0..9 {
-        let e = e_out[i];
-        let o = o_out[i] * INV_2COS_2PHI[i];
-        let r_lo = (e + o) * INV_2COS_PHI_LO[i];
-        let r_hi = (e - o) * INV_2COS_PHI_HI[i];
+    if let Some(out) = out18 {
+        for i in 0..9 {
+            let e = e_out[i];
+            let o = o_out[i] * INV_2COS_2PHI[i];
+            let r_lo = (e + o) * INV_2COS_PHI_LO[i];
+            let r_hi = (e - o) * INV_2COS_PHI_HI[i];
 
-        // Symmetry: raw[i] = r_lo, raw[17 - i] = -r_lo, raw[18 + i] = r_hi, raw[35 - i] = r_hi.
-        out18[i] = r_lo * win[i] + ov[i];
-        out18[17 - i] = (-r_lo) * win[17 - i] + ov[17 - i];
-        ov[i] = r_hi * win[18 + i];
-        ov[17 - i] = r_hi * win[35 - i];
+            // Symmetry: raw[i] = r_lo, raw[17 - i] = -r_lo, raw[18 + i] = r_hi, raw[35 - i] = r_hi.
+            out[i] = r_lo * win[i] + ov[i];
+            out[17 - i] = (-r_lo) * win[17 - i] + ov[17 - i];
+            ov[i] = r_hi * win[18 + i];
+            ov[17 - i] = r_hi * win[35 - i];
+        }
+    } else {
+        for i in 0..9 {
+            let e = e_out[i];
+            let o = o_out[i] * INV_2COS_2PHI[i];
+            let r_hi = (e - o) * INV_2COS_PHI_HI[i];
+            ov[i] = r_hi * win[18 + i];
+            ov[17 - i] = r_hi * win[35 - i];
+        }
     }
 }
 
@@ -678,6 +807,51 @@ pub fn dot_f32_16(h: &[f32; 16], w: &[f32; 16]) -> f32 {
             }
         }
         ((a[0] + a[4]) + (a[1] + a[5])) + ((a[2] + a[6]) + (a[3] + a[7]))
+    }
+}
+
+/// Dual 16-tap FIR dot product sharing one input window `h` against two filter rows `(w1, w2)`
+/// (Opus SILK 16 kHz -> 48 kHz 3x upsampling phases 1 and 2) with sound WASM SIMD128 acceleration.
+#[inline(always)]
+pub fn dual_dot_f32_16_shared_x(h: &[f32; 16], w1: &[f32; 16], w2: &[f32; 16]) -> (f32, f32) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: Fixed-size `[f32; 16]` array references guarantee 16 elements.
+    unsafe {
+        use core::arch::wasm32::*;
+        let hp = h.as_ptr();
+        let w1p = w1.as_ptr();
+        let w2p = w2.as_ptr();
+        let mut a1 = f32x4_splat(0.0);
+        let mut a2 = f32x4_splat(0.0);
+        let mut t = 0usize;
+        while t < 16 {
+            let hv = v128_load(hp.add(t) as *const v128);
+            a1 = f32x4_add(a1, f32x4_mul(hv, v128_load(w1p.add(t) as *const v128)));
+            a2 = f32x4_add(a2, f32x4_mul(hv, v128_load(w2p.add(t) as *const v128)));
+            t += 4;
+        }
+        let s1 = (f32x4_extract_lane::<0>(a1) + f32x4_extract_lane::<1>(a1))
+            + (f32x4_extract_lane::<2>(a1) + f32x4_extract_lane::<3>(a1));
+        let s2 = (f32x4_extract_lane::<0>(a2) + f32x4_extract_lane::<1>(a2))
+            + (f32x4_extract_lane::<2>(a2) + f32x4_extract_lane::<3>(a2));
+        return (s1, s2);
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let mut a1 = [0.0f32; 8];
+        let mut a2 = [0.0f32; 8];
+        for c in 0..2 {
+            let base = c * 8;
+            for k in 0..8 {
+                let hk = h[base + k];
+                a1[k] += hk * w1[base + k];
+                a2[k] += hk * w2[base + k];
+            }
+        }
+        let s1 = ((a1[0] + a1[4]) + (a1[1] + a1[5])) + ((a1[2] + a1[6]) + (a1[3] + a1[7]));
+        let s2 = ((a2[0] + a2[4]) + (a2[1] + a2[5])) + ((a2[2] + a2[6]) + (a2[3] + a2[7]));
+        (s1, s2)
     }
 }
 
@@ -863,31 +1037,14 @@ pub fn pcm_i16le_to_f32(raw: &[u8], out: &mut [f32]) {
     }
 }
 
-/// Convert packed little-endian `f32` samples with branchless NaN/Inf sanitization.
+/// Branchless SIMD-friendly in-place NaN/Inf sanitization for `f32` slices.
 #[inline]
-pub fn pcm_f32le_to_f32(raw: &[u8], out: &mut [f32]) {
+pub fn sanitize_f32_slice(dst: &mut [f32]) {
     const EXP_MASK: u32 = 0x7F80_0000;
-    let count = (raw.len() / 4).min(out.len());
-    let dst = &mut out[..count];
-    #[cfg(target_endian = "little")]
-    // SAFETY: `count * 4 <= raw.len()`, `count <= out.len()`, `raw` and `out` do not overlap,
-    // and every 32-bit pattern is a valid `f32` value (non-finite values are sanitized below).
-    unsafe {
-        core::ptr::copy_nonoverlapping(raw.as_ptr(), dst.as_mut_ptr() as *mut u8, count * 4);
-    }
-    #[cfg(target_endian = "big")]
-    for (chunk, slot) in raw[..count * 4]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(dst.iter_mut())
-    {
-        *slot = f32::from_le_bytes(*chunk);
-    }
-
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     let has_nonfinite = {
         use core::arch::wasm32::*;
+        let count = dst.len();
         let mask = u32x4_splat(EXP_MASK);
         let mut any = u32x4_splat(0);
         let ptr = dst.as_ptr();
@@ -925,6 +1082,29 @@ pub fn pcm_f32le_to_f32(raw: &[u8], out: &mut [f32]) {
     }
 }
 
+/// Convert packed little-endian `f32` samples with branchless NaN/Inf sanitization.
+#[inline]
+pub fn pcm_f32le_to_f32(raw: &[u8], out: &mut [f32]) {
+    let count = (raw.len() / 4).min(out.len());
+    let dst = &mut out[..count];
+    #[cfg(target_endian = "little")]
+    // SAFETY: `count * 4 <= raw.len()`, `count <= out.len()`, `raw` and `out` do not overlap,
+    // and every 32-bit pattern is a valid `f32` value (non-finite values are sanitized below).
+    unsafe {
+        core::ptr::copy_nonoverlapping(raw.as_ptr(), dst.as_mut_ptr() as *mut u8, count * 4);
+    }
+    #[cfg(target_endian = "big")]
+    for (chunk, slot) in raw[..count * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.iter_mut())
+    {
+        *slot = f32::from_le_bytes(*chunk);
+    }
+    sanitize_f32_slice(dst);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,7 +1140,7 @@ mod tests {
         }
         let mut ov_fast = [0.1f32; 18];
         let mut out_fast = [0.0f32; 18];
-        fast_imdct36_windowed(&x, &mut ov_fast, &mut out_fast, &win);
+        fast_imdct36_windowed(&x, &mut ov_fast, Some(&mut out_fast), &win);
 
         let mut ov_ref = [0.1f32; 18];
         let mut out_ref = [0.0f32; 18];

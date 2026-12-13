@@ -26,17 +26,19 @@ impl<'a> BitReader<'a> {
 
     #[inline(always)]
     pub fn refill(&mut self) {
-        // Branchless 32-bit load: single `movbe` on x86_64, guarantees >= 33 bits in `buf`.
-        if self.bits <= 32 && self.byte_pos + 4 <= self.data.len() {
-            let word = u32::from_be_bytes([
-                self.data[self.byte_pos],
-                self.data[self.byte_pos + 1],
-                self.data[self.byte_pos + 2],
-                self.data[self.byte_pos + 3],
-            ]) as u64;
-            self.buf |= word << (32 - self.bits);
-            self.bits += 32;
-            self.byte_pos += 4;
+        // Branchless 64-bit load: guarantees >= 57 bits in `buf` (half the refills of 32-bit).
+        if self.bits <= 56 && self.byte_pos + 8 <= self.data.len() {
+            let word = u64::from_be_bytes(
+                self.data[self.byte_pos..self.byte_pos + 8]
+                    .try_into()
+                    .unwrap(),
+            );
+            let take_bytes = ((64 - self.bits) >> 3) as usize;
+            let take_bits = (take_bytes as u32) << 3;
+            let clean = word & (!0u64 << (64 - take_bits));
+            self.buf |= clean >> self.bits;
+            self.bits += take_bits;
+            self.byte_pos += take_bytes;
             return;
         }
         while self.bits <= 56 && self.byte_pos < self.data.len() {
@@ -259,16 +261,14 @@ impl<'a> BitReader<'a> {
 
         for slot in dst.iter_mut() {
             if bits <= 32 {
-                if byte_pos + 4 <= len {
-                    let word = u32::from_be_bytes([
-                        data[byte_pos],
-                        data[byte_pos + 1],
-                        data[byte_pos + 2],
-                        data[byte_pos + 3],
-                    ]) as u64;
-                    buf |= word << (32 - bits);
-                    bits += 32;
-                    byte_pos += 4;
+                if byte_pos + 8 <= len {
+                    let word = u64::from_be_bytes(data[byte_pos..byte_pos + 8].try_into().unwrap());
+                    let take_bytes = ((64 - bits) >> 3) as usize;
+                    let take_bits = (take_bytes as u32) << 3;
+                    let clean = word & (!0u64 << (64 - take_bits));
+                    buf |= clean >> bits;
+                    bits += take_bits;
+                    byte_pos += take_bytes;
                 } else {
                     while bits <= 56 && byte_pos < len {
                         bits += 8;
@@ -404,16 +404,18 @@ impl<'a> LsbBitReader<'a> {
 
     #[inline(always)]
     pub fn refill(&mut self) {
-        if self.bits <= 32 && self.byte_pos + 4 <= self.data.len() {
-            let word = u32::from_le_bytes([
-                self.data[self.byte_pos],
-                self.data[self.byte_pos + 1],
-                self.data[self.byte_pos + 2],
-                self.data[self.byte_pos + 3],
-            ]) as u64;
-            self.buf |= word << self.bits;
-            self.bits += 32;
-            self.byte_pos += 4;
+        if self.bits <= 56 && self.byte_pos + 8 <= self.data.len() {
+            let word = u64::from_le_bytes(
+                self.data[self.byte_pos..self.byte_pos + 8]
+                    .try_into()
+                    .unwrap(),
+            );
+            let take_bytes = ((64 - self.bits) >> 3) as usize;
+            let take_bits = (take_bytes as u32) << 3;
+            let clean = word & (!0u64 >> (64 - take_bits));
+            self.buf |= clean << self.bits;
+            self.bits += take_bits;
+            self.byte_pos += take_bytes;
             return;
         }
         while self.bits <= 56 && self.byte_pos < self.data.len() {
@@ -457,6 +459,11 @@ impl<'a> LsbBitReader<'a> {
     #[inline(always)]
     pub fn bits_buffered(&self) -> u32 {
         self.bits
+    }
+
+    #[inline(always)]
+    pub fn buf_raw(&self) -> u64 {
+        self.buf
     }
 
     #[inline(always)]
@@ -511,6 +518,7 @@ pub struct HuffEntry {
 pub struct HuffTable {
     entries: Vec<HuffEntry>,
     root_bits: u32,
+    root_shift: u32,
 }
 
 impl HuffTable {
@@ -518,13 +526,18 @@ impl HuffTable {
         Self {
             entries: vec![HuffEntry { sym: 0, bits: 1 }; 2],
             root_bits: 1,
+            root_shift: 63,
         }
     }
 
     pub fn from_codes(codes: &[(u32, u8, u16)], root_bits: u32) -> Self {
         let mut entries = vec![HuffEntry { sym: 0, bits: 0 }; 1 << root_bits];
         Self::fill_level(&mut entries, 0, root_bits, 0, 0, codes);
-        Self { entries, root_bits }
+        Self {
+            entries,
+            root_bits,
+            root_shift: 64 - root_bits,
+        }
     }
 
     fn fill_level(
@@ -596,7 +609,7 @@ impl HuffTable {
         if r.bits < root_bits {
             r.refill();
         }
-        let idx = (r.buf >> (64 - root_bits)) as usize;
+        let idx = (r.buf >> self.root_shift) as usize;
         let e = self.entries[idx];
         if e.bits > 0 {
             let n = e.bits as u32;

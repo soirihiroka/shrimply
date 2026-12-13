@@ -10,6 +10,8 @@ pub mod mp4;
 pub mod ogg;
 pub mod wav;
 
+use std::sync::Arc;
+
 use crate::index::PacketIndex;
 use crate::source::MediaSource;
 
@@ -73,11 +75,8 @@ pub enum CodecConfig {
         audio_specific_config: Vec<u8>,
         is_adts: bool,
     },
-    /// Vorbis identification + setup header packets.
-    VorbisHeaders {
-        ident: Vec<u8>,
-        setup: Vec<u8>,
-    },
+    /// Pre-parsed Vorbis setup tables (parsed once during Ogg indexing).
+    VorbisSetup(Arc<crate::codec::vorbis::SetupData>),
     /// OpusHead configuration (pre-skip, output gain, channel mapping).
     OpusHead {
         channels: u8,

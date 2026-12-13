@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use crate::codec::opus::range::{RangeDecoder, opus_ilog};
 use crate::codec::opus::tables::*;
 use crate::container::{Error, Result};
-use crate::math::Imdct;
+use crate::math::{Imdct, exp2_f32_fast, sincos_small_f32};
 
 pub const CELT_SHORT_BLOCKSIZE: usize = 120;
 pub const CELT_OVERLAP: usize = 120;
@@ -76,6 +76,50 @@ fn celt_pulses2bits(cache: &[u8], pulses: usize) -> i32 {
     }
 }
 
+/// Reusable scratch buffers for `CeltDecoder::decode_bands`.
+pub struct CeltScratch {
+    lb_scratch: [f32; CELT_MAX_BAND_SIZE],
+    lb_tmp: [f32; CELT_MAX_BAND_SIZE],
+}
+
+impl Default for CeltScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CeltScratch {
+    pub fn new() -> Self {
+        Self {
+            lb_scratch: [0.0; CELT_MAX_BAND_SIZE],
+            lb_tmp: [0.0; CELT_MAX_BAND_SIZE],
+        }
+    }
+}
+
+/// PVQ state accessed during recursive band decoding (split out so `block.coeffs` and
+/// `norm_buf` can be borrowed directly without per-band copies).
+struct PvqState {
+    seed: u32,
+    remaining2: i32,
+    intensity_stereo: usize,
+    spread: usize,
+    tf_change: [i32; CELT_MAX_BANDS],
+    qcoeff: [i32; CELT_MAX_BAND_SIZE],
+    hadamard_tmp: [f32; CELT_MAX_BAND_SIZE],
+}
+
+impl PvqState {
+    #[inline(always)]
+    fn rng(&mut self) -> u32 {
+        self.seed = self
+            .seed
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        self.seed
+    }
+}
+
 struct CeltBlock {
     energy: [f32; CELT_MAX_BANDS],
     prev_energy: [[f32; CELT_MAX_BANDS]; 2],
@@ -126,7 +170,6 @@ pub struct CeltDecoder {
     imdct: [Imdct; 4],
     block: [CeltBlock; 2],
     flushed: bool,
-    seed: u32,
     // Per-frame state
     channels: usize,
     size: usize,
@@ -139,23 +182,17 @@ pub struct CeltDecoder {
     silence: bool,
     anticollapse_needed: i32,
     anticollapse: bool,
-    intensity_stereo: usize,
     dual_stereo: bool,
-    spread: usize,
     alloc_trim: i32,
     framebits: i32,
     remaining: i32,
-    remaining2: i32,
     caps: [i32; CELT_MAX_BANDS],
     fine_bits: [i32; CELT_MAX_BANDS],
     fine_priority: [bool; CELT_MAX_BANDS],
     pulses: [i32; CELT_MAX_BANDS],
-    tf_change: [i32; CELT_MAX_BANDS],
+    pvq: PvqState,
     // Reusable scratch (zero alloc per frame)
-    qcoeff: [i32; CELT_MAX_BAND_SIZE],
-    hadamard_tmp: [f32; CELT_MAX_BAND_SIZE],
     imdct_in: [f32; CELT_MAX_FRAME_SIZE],
-    imdct_out: [f32; 2 * CELT_MAX_FRAME_SIZE],
     norm_buf: [f32; 2 * CELT_MAX_FRAME_SIZE],
 }
 
@@ -173,7 +210,6 @@ impl CeltDecoder {
             imdct,
             block: [CeltBlock::new(), CeltBlock::new()],
             flushed: true,
-            seed: 0,
             channels: output_channels,
             size: 0,
             start_band: 0,
@@ -185,22 +221,24 @@ impl CeltDecoder {
             silence: false,
             anticollapse_needed: 0,
             anticollapse: false,
-            intensity_stereo: 0,
             dual_stereo: false,
-            spread: 2,
             alloc_trim: 5,
             framebits: 0,
             remaining: 0,
-            remaining2: 0,
             caps: [0; CELT_MAX_BANDS],
             fine_bits: [0; CELT_MAX_BANDS],
             fine_priority: [false; CELT_MAX_BANDS],
             pulses: [0; CELT_MAX_BANDS],
-            tf_change: [0; CELT_MAX_BANDS],
-            qcoeff: [0; CELT_MAX_BAND_SIZE],
-            hadamard_tmp: [0.0; CELT_MAX_BAND_SIZE],
+            pvq: PvqState {
+                seed: 0,
+                remaining2: 0,
+                intensity_stereo: 0,
+                spread: 2,
+                tf_change: [0; CELT_MAX_BANDS],
+                qcoeff: [0; CELT_MAX_BAND_SIZE],
+                hadamard_tmp: [0.0; CELT_MAX_BAND_SIZE],
+            },
             imdct_in: [0.0; CELT_MAX_FRAME_SIZE],
-            imdct_out: [0.0; 2 * CELT_MAX_FRAME_SIZE],
             norm_buf: [0.0; 2 * CELT_MAX_FRAME_SIZE],
         }
     }
@@ -211,17 +249,8 @@ impl CeltDecoder {
         }
         self.block[0].flush();
         self.block[1].flush();
-        self.seed = 0;
+        self.pvq.seed = 0;
         self.flushed = true;
-    }
-
-    #[inline(always)]
-    fn rng(&mut self) -> u32 {
-        self.seed = self
-            .seed
-            .wrapping_mul(1_664_525)
-            .wrapping_add(1_013_904_223);
-        self.seed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -229,12 +258,13 @@ impl CeltDecoder {
         &mut self,
         rc: &mut RangeDecoder<'_>,
         out_l: &mut [f32],
-        mut out_r: Option<&mut [f32]>,
+        out_r: Option<&mut [f32]>,
         coded_channels: usize,
         frame_size: usize,
         start_band: usize,
         end_band: usize,
         frame_bytes: usize,
+        scratch: &mut CeltScratch,
     ) -> Result<()> {
         let size = match frame_size {
             120 => 0,
@@ -316,7 +346,7 @@ impl CeltDecoder {
         self.decode_tf_changes(rc);
         self.bitalloc(rc);
         self.decode_fine_energy(rc);
-        self.decode_bands(rc);
+        self.decode_bands(rc, scratch);
 
         if self.anticollapse_needed != 0 {
             self.anticollapse = rc.get_raw(1) != 0;
@@ -349,44 +379,28 @@ impl CeltDecoder {
             }
         }
 
-        // IMDCT, overlap-add, postfilter, and deemphasis for each output channel.
+        // Fused IMDCT + overlap-add directly into `block.buf` (zero `imdct_out`, zero memcpy!), then postfilter.
         let tx_idx = if self.transient { 0 } else { self.size };
         for ch in 0..self.output_channels {
-            let n = 2 * self.blocksize;
-            let left_skip = (self.blocksize - CELT_OVERLAP) / 2;
-
             for blk in 0..self.blocks {
-                // Deinterleave short-block spectrum with stride = `self.blocks`.
+                let dst_base = 1024 + blk * self.blocksize;
+                let dst =
+                    &mut self.block[ch].buf[dst_base..dst_base + self.blocksize + CELT_OVERLAP];
                 if self.blocks == 1 {
-                    self.imdct_in[..self.blocksize]
-                        .copy_from_slice(&self.block[ch].coeffs[..self.blocksize]);
+                    self.imdct[tx_idx].process_celt_overlap(
+                        &self.block[ch].coeffs[..self.blocksize],
+                        dst,
+                        CELT_WINDOW,
+                    );
                 } else {
                     for k in 0..self.blocksize {
                         self.imdct_in[k] = self.block[ch].coeffs[k * self.blocks + blk];
                     }
-                }
-                self.imdct[tx_idx].process_celt(
-                    &self.imdct_in[..self.blocksize],
-                    &mut self.imdct_out[..n],
-                    CELT_OVERLAP / 2,
-                );
-
-                // Overlap-add into `block.buf[1024 + blk * blocksize ..]`.
-                let dst_base = 1024 + blk * self.blocksize;
-                let b = &mut self.block[ch].buf;
-                for i in 0..CELT_OVERLAP {
-                    b[dst_base + i] += self.imdct_out[left_skip + i] * CELT_WINDOW[i];
-                }
-                let mid_len = self.blocksize - CELT_OVERLAP;
-                if mid_len > 0 {
-                    b[dst_base + CELT_OVERLAP..dst_base + self.blocksize].copy_from_slice(
-                        &self.imdct_out[left_skip + CELT_OVERLAP..left_skip + self.blocksize],
+                    self.imdct[tx_idx].process_celt_overlap(
+                        &self.imdct_in[..self.blocksize],
+                        dst,
+                        CELT_WINDOW,
                     );
-                }
-                for i in 0..CELT_OVERLAP {
-                    b[dst_base + self.blocksize + i] = self.imdct_out
-                        [left_skip + self.blocksize + i]
-                        * CELT_WINDOW[CELT_OVERLAP - 1 - i];
                 }
             }
 
@@ -398,23 +412,48 @@ impl CeltDecoder {
 
             // Postfilter + shift history buffer.
             celt_postfilter(&mut self.block[ch], frame_size);
+        }
 
-            // Deemphasis directly into caller's planar output slice.
-            let dst = if ch == 0 {
-                &mut out_l[..frame_size]
-            } else {
-                &mut out_r.as_deref_mut().unwrap()[..frame_size]
-            };
-            let src = &self.block[ch].buf[1024 - frame_size..1024];
-            let mut coeff = self.block[ch].emph_coeff;
-            for i in 0..frame_size {
-                coeff = src[i] + coeff * CELT_EMPH_COEFF;
-                dst[i] = coeff;
+        // 4-step recursive-doubling deemphasis (4x shorter IIR dependency chain; lockstep stereo for 2x ILP).
+        if self.output_channels == 2 {
+            let (sl_chunks, sl_rem) = self.block[0].buf[1024 - frame_size..1024].as_chunks::<4>();
+            let (sr_chunks, sr_rem) = self.block[1].buf[1024 - frame_size..1024].as_chunks::<4>();
+            let (dl_chunks, dl_rem) = out_l[..frame_size].as_chunks_mut::<4>();
+            let (dr_chunks, dr_rem) = out_r.unwrap()[..frame_size].as_chunks_mut::<4>();
+            let mut cl = self.block[0].emph_coeff;
+            let mut cr = self.block[1].emph_coeff;
+            for ((sl, dl), (sr, dr)) in sl_chunks
+                .iter()
+                .zip(dl_chunks.iter_mut())
+                .zip(sr_chunks.iter().zip(dr_chunks.iter_mut()))
+            {
+                cl = deemph_step4(sl, dl, cl);
+                cr = deemph_step4(sr, dr, cr);
             }
-            if !coeff.is_normal() {
-                coeff = 0.0;
+            for ((&xl, yl), (&xr, yr)) in sl_rem
+                .iter()
+                .zip(dl_rem.iter_mut())
+                .zip(sr_rem.iter().zip(dr_rem.iter_mut()))
+            {
+                cl = xl + cl * CELT_EMPH_COEFF;
+                *yl = cl;
+                cr = xr + cr * CELT_EMPH_COEFF;
+                *yr = cr;
             }
-            self.block[ch].emph_coeff = coeff;
+            self.block[0].emph_coeff = if cl.is_normal() { cl } else { 0.0 };
+            self.block[1].emph_coeff = if cr.is_normal() { cr } else { 0.0 };
+        } else {
+            let (s_chunks, s_rem) = self.block[0].buf[1024 - frame_size..1024].as_chunks::<4>();
+            let (d_chunks, d_rem) = out_l[..frame_size].as_chunks_mut::<4>();
+            let mut c = self.block[0].emph_coeff;
+            for (s, d) in s_chunks.iter().zip(d_chunks.iter_mut()) {
+                c = deemph_step4(s, d, c);
+            }
+            for (&x, y) in s_rem.iter().zip(d_rem.iter_mut()) {
+                c = x + c * CELT_EMPH_COEFF;
+                *y = c;
+            }
+            self.block[0].emph_coeff = if c.is_normal() { c } else { 0.0 };
         }
 
         if coded_channels == 1 {
@@ -439,7 +478,7 @@ impl CeltDecoder {
                 b.energy[j] = 0.0;
             }
         }
-        self.seed = rc.range;
+        self.pvq.seed = rc.range;
         Ok(())
     }
 
@@ -529,7 +568,7 @@ impl CeltDecoder {
                 consumed = rc.tell() as i32;
                 tf_changed |= diff;
             }
-            self.tf_change[i] = diff as i32;
+            self.pvq.tf_change[i] = diff as i32;
             bits = if self.transient { 4 } else { 5 };
         }
         let tr = usize::from(self.transient);
@@ -540,8 +579,8 @@ impl CeltDecoder {
             tf_select = rc.dec_log(1) as usize;
         }
         for i in self.start_band..self.end_band {
-            self.tf_change[i] =
-                CELT_TF_SELECT[self.size][tr][tf_select][self.tf_change[i] as usize] as i32;
+            self.pvq.tf_change[i] =
+                CELT_TF_SELECT[self.size][tr][tf_select][self.pvq.tf_change[i] as usize] as i32;
         }
     }
 
@@ -564,7 +603,7 @@ impl CeltDecoder {
         let mut bits1 = [0i32; CELT_MAX_BANDS];
         let mut bits2 = [0i32; CELT_MAX_BANDS];
 
-        self.spread = if (rc.tell() as i32) + 4 <= self.framebits {
+        self.pvq.spread = if (rc.tell() as i32) + 4 <= self.framebits {
             rc.dec_cdf(CELT_MODEL_SPREAD)
         } else {
             2
@@ -763,13 +802,13 @@ impl CeltDecoder {
             self.coded_bands -= 1;
         }
 
-        self.intensity_stereo = 0;
+        self.pvq.intensity_stereo = 0;
         self.dual_stereo = false;
         if is_bit != 0 {
-            self.intensity_stereo = self.start_band
+            self.pvq.intensity_stereo = self.start_band
                 + rc.dec_uint((self.coded_bands + 1 - self.start_band) as u32) as usize;
         }
-        if self.intensity_stereo <= self.start_band {
+        if self.pvq.intensity_stereo <= self.start_band {
             tbits_8ths += ds_bit;
         } else if ds_bit != 0 {
             self.dual_stereo = rc.dec_log(1) != 0;
@@ -796,7 +835,10 @@ impl CeltDecoder {
                 extrabits = (self.pulses[i] - self.caps[i]).max(0);
                 self.pulses[i] -= extrabits;
                 let extra_dof = i32::from(
-                    self.channels == 2 && n > 2 && !self.dual_stereo && i < self.intensity_stereo,
+                    self.channels == 2
+                        && n > 2
+                        && !self.dual_stereo
+                        && i < self.pvq.intensity_stereo,
                 );
                 let dof = n * self.channels as i32 + extra_dof;
                 let temp = dof * (CELT_LOG_FREQ_RANGE[i] as i32 + ((self.size as i32) << 3));
@@ -840,17 +882,13 @@ impl CeltDecoder {
         }
     }
 
-    fn decode_bands(&mut self, rc: &mut RangeDecoder<'_>) {
+    fn decode_bands(&mut self, rc: &mut RangeDecoder<'_>, scratch: &mut CeltScratch) {
         let totalbits = (self.framebits << 3) - self.anticollapse_needed;
         let mut update_lowband = true;
         let mut lowband_offset = 0usize;
         let norm2_base = CELT_MAX_FRAME_SIZE;
-        let mut x_buf = [0.0f32; CELT_MAX_BAND_SIZE];
-        let mut y_buf = [0.0f32; CELT_MAX_BAND_SIZE];
-        let mut lb_scratch = [0.0f32; CELT_MAX_BAND_SIZE];
-        let mut lb_out1 = [0.0f32; CELT_MAX_BAND_SIZE];
-        let mut lb_out2 = [0.0f32; CELT_MAX_BAND_SIZE];
-        let mut lb_tmp = [0.0f32; CELT_MAX_BAND_SIZE];
+        let lb_scratch = &mut scratch.lb_scratch;
+        let lb_tmp = &mut scratch.lb_tmp;
 
         for i in self.start_band..self.end_band {
             let mut cm = [((1u32 << self.blocks) - 1); 2];
@@ -864,10 +902,10 @@ impl CeltDecoder {
             if i != self.start_band {
                 self.remaining -= consumed;
             }
-            self.remaining2 = totalbits - consumed - 1;
+            self.pvq.remaining2 = totalbits - consumed - 1;
             if i < self.coded_bands {
                 let curr_balance = self.remaining / (3usize.min(self.coded_bands - i) as i32);
-                b = (self.remaining2 + 1)
+                b = (self.pvq.remaining2 + 1)
                     .min(self.pulses[i] + curr_balance)
                     .clamp(0, (1 << 14) - 1);
             }
@@ -892,7 +930,8 @@ impl CeltDecoder {
                 }
             }
 
-            if lowband_offset != 0 && (self.spread != 3 || self.blocks > 1 || self.tf_change[i] < 0)
+            if lowband_offset != 0
+                && (self.pvq.spread != 3 || self.blocks > 1 || self.pvq.tf_change[i] < 0)
             {
                 let eff = (CELT_FREQ_BANDS[self.start_band] as i32)
                     .max(CELT_FREQ_BANDS[lowband_offset] as i32 - CELT_FREQ_RANGE[i] as i32)
@@ -916,7 +955,7 @@ impl CeltDecoder {
                 }
             }
 
-            if self.dual_stereo && i == self.intensity_stereo {
+            if self.dual_stereo && i == self.pvq.intensity_stereo {
                 self.dual_stereo = false;
                 let s = (CELT_FREQ_BANDS[self.start_band] as usize) << self.size;
                 for j in s..band_offset {
@@ -930,101 +969,83 @@ impl CeltDecoder {
                 None
             };
             let lb2_idx = lb1_idx.map(|o| norm2_base + o);
-
-            x_buf[..band_size].fill(0.0);
-            lb_out1[..band_size].fill(0.0);
-            if self.channels == 2 {
-                y_buf[..band_size].fill(0.0);
-            }
+            let (blk0, blk1) = self.block.split_at_mut(1);
+            let x_slice = &mut blk0[0].coeffs[band_offset..band_offset + band_size];
 
             if self.dual_stereo {
-                lb_out2[..band_size].fill(0.0);
-                let lb1 = if let Some(o) = lb1_idx {
-                    lb_tmp[..band_size].copy_from_slice(&self.norm_buf[o..o + band_size]);
-                    Some(&lb_tmp[..band_size])
-                } else {
-                    None
-                };
-                cm[0] = self.pvq_decode_band(
-                    rc,
-                    i,
-                    &mut x_buf[..band_size],
-                    None,
-                    b >> 1,
-                    self.blocks,
-                    lb1,
-                    self.size as i32,
-                    Some(&mut lb_out1[..band_size]),
-                    0,
-                    1.0,
-                    &mut lb_scratch[..band_size],
-                    cm[0],
-                );
-                let lb2 = if let Some(o) = lb2_idx {
-                    lb_tmp[..band_size].copy_from_slice(&self.norm_buf[o..o + band_size]);
-                    Some(&lb_tmp[..band_size])
-                } else {
-                    None
-                };
-                cm[1] = self.pvq_decode_band(
-                    rc,
-                    i,
-                    &mut y_buf[..band_size],
-                    None,
-                    b >> 1,
-                    self.blocks,
-                    lb2,
-                    self.size as i32,
-                    Some(&mut lb_out2[..band_size]),
-                    0,
-                    1.0,
-                    &mut lb_scratch[..band_size],
-                    cm[1],
-                );
-                self.block[0].coeffs[band_offset..band_offset + band_size]
-                    .copy_from_slice(&x_buf[..band_size]);
-                self.block[1].coeffs[band_offset..band_offset + band_size]
-                    .copy_from_slice(&y_buf[..band_size]);
-                self.norm_buf[band_offset..band_offset + band_size]
-                    .copy_from_slice(&lb_out1[..band_size]);
-                self.norm_buf[norm2_base + band_offset..norm2_base + band_offset + band_size]
-                    .copy_from_slice(&lb_out2[..band_size]);
+                let y_slice = &mut blk1[0].coeffs[band_offset..band_offset + band_size];
+                {
+                    let (lb1, lb_out1) = split_norm_lowband(
+                        &mut self.norm_buf,
+                        band_offset,
+                        lb1_idx,
+                        band_size,
+                        lb_tmp,
+                    );
+                    cm[0] = self.pvq.pvq_decode_band(
+                        rc,
+                        i,
+                        x_slice,
+                        None,
+                        b >> 1,
+                        self.blocks,
+                        lb1,
+                        self.size as i32,
+                        Some(lb_out1),
+                        0,
+                        1.0,
+                        &mut lb_scratch[..band_size],
+                        cm[0],
+                    );
+                }
+                {
+                    let (lb2, lb_out2) = split_norm_lowband(
+                        &mut self.norm_buf,
+                        norm2_base + band_offset,
+                        lb2_idx,
+                        band_size,
+                        lb_tmp,
+                    );
+                    cm[1] = self.pvq.pvq_decode_band(
+                        rc,
+                        i,
+                        y_slice,
+                        None,
+                        b >> 1,
+                        self.blocks,
+                        lb2,
+                        self.size as i32,
+                        Some(lb_out2),
+                        0,
+                        1.0,
+                        &mut lb_scratch[..band_size],
+                        cm[1],
+                    );
+                }
             } else {
-                let lb1 = if let Some(o) = lb1_idx {
-                    lb_tmp[..band_size].copy_from_slice(&self.norm_buf[o..o + band_size]);
-                    Some(&lb_tmp[..band_size])
-                } else {
-                    None
-                };
+                let (lb1, lb_out1) =
+                    split_norm_lowband(&mut self.norm_buf, band_offset, lb1_idx, band_size, lb_tmp);
                 let y_opt = if self.channels == 2 {
-                    Some(&mut y_buf[..band_size])
+                    Some(&mut blk1[0].coeffs[band_offset..band_offset + band_size])
                 } else {
                     None
                 };
-                cm[0] = self.pvq_decode_band(
+                cm[0] = self.pvq.pvq_decode_band(
                     rc,
                     i,
-                    &mut x_buf[..band_size],
+                    x_slice,
                     y_opt,
                     b,
                     self.blocks,
                     lb1,
                     self.size as i32,
-                    Some(&mut lb_out1[..band_size]),
+                    Some(lb_out1),
                     0,
                     1.0,
                     &mut lb_scratch[..band_size],
                     cm[0] | cm[1],
                 );
                 cm[1] = cm[0];
-                self.block[0].coeffs[band_offset..band_offset + band_size]
-                    .copy_from_slice(&x_buf[..band_size]);
-                if self.channels == 2 {
-                    self.block[1].coeffs[band_offset..band_offset + band_size]
-                        .copy_from_slice(&y_buf[..band_size]);
-                }
-                self.norm_buf[band_offset..band_offset + band_size]
-                    .copy_from_slice(&lb_out1[..band_size]);
             }
 
             self.block[0].collapse_masks[i] = cm[0] as u8;
@@ -1033,7 +1054,9 @@ impl CeltDecoder {
             update_lowband = b > ((band_size as i32) << 3);
         }
     }
+}
 
+impl PvqState {
     #[allow(clippy::too_many_arguments)]
     fn pvq_decode_band(
         &mut self,
@@ -1055,7 +1078,7 @@ impl CeltDecoder {
         let n0 = n;
         let stereo = y.is_some();
         let mut split = stereo;
-        let mut n_b = n / blocks;
+        let mut n_b = n >> blocks.trailing_zeros();
         let mut n_b0 = n_b;
         let mut b0 = blocks;
         let mut time_divide = 0usize;
@@ -1389,13 +1412,37 @@ impl CeltDecoder {
                     (8 + (q & 7)) << ((q >> 3) - 1)
                 };
                 let idx = rc.dec_uint(celt_pvq_v(n, k));
-                let norm = celt_cwrsi(n, k, idx, &mut self.qcoeff[..n]);
-                let g = gain / (norm as f32).sqrt();
-                for i in 0..n {
-                    x[i] = g * self.qcoeff[i] as f32;
+                if k == 1 {
+                    // O(1) single-pulse PVQ fast path (zero cwrsi loop, zero sqrt, zero qcoeff pass).
+                    let (pos, sign) = if (idx as usize) < n {
+                        (idx as usize, gain)
+                    } else {
+                        (2 * n - 1 - idx as usize, -gain)
+                    };
+                    x[..n].fill(0.0);
+                    x[pos] = sign;
+                    celt_exp_rotation(x, blocks, 1, self.spread);
+                    cm = if blocks <= 1 {
+                        1
+                    } else {
+                        1u32 << (pos / (n / blocks))
+                    };
+                } else if k == 2 {
+                    // Zero-table, zero-sqrt two-pulse PVQ fast path (at most 2 non-zero bins).
+                    cm = celt_pvq_k2(&mut x[..n], idx, gain, blocks);
+                    celt_exp_rotation(x, blocks, 2, self.spread);
+                } else {
+                    let (norm, nz_end) = celt_cwrsi(n, k, idx, &mut self.qcoeff[..n]);
+                    let g = gain / (norm as f32).sqrt();
+                    for (dst, &q) in x[..nz_end].iter_mut().zip(self.qcoeff[..nz_end].iter()) {
+                        *dst = g * q as f32;
+                    }
+                    if nz_end < n {
+                        x[nz_end..n].fill(0.0);
+                    }
+                    celt_exp_rotation(x, blocks, k, self.spread);
+                    cm = celt_extract_collapse_mask(&self.qcoeff[..n], blocks);
                 }
-                celt_exp_rotation(x, blocks, k, self.spread);
-                cm = celt_extract_collapse_mask(&self.qcoeff[..n], blocks);
             } else {
                 let cm_mask = (1u32 << blocks) - 1;
                 fill &= cm_mask;
@@ -1466,14 +1513,16 @@ impl CeltDecoder {
         }
         cm
     }
+}
 
+impl CeltDecoder {
     fn process_anticollapse(&mut self, ch: usize) {
         let size = self.size;
         let channels = self.channels;
         for i in self.start_band..self.end_band {
             let range = CELT_FREQ_RANGE[i] as usize;
             let depth = (1 + self.pulses[i]) / ((range << size) as i32);
-            let thresh = (-1.0 - 0.125 * depth as f32).exp2();
+            let thresh = exp2_f32_fast(-1.0 - 0.125 * depth as f32);
             let sqrt_1 = 1.0 / ((range << size) as f32).sqrt();
             let band_off = (CELT_FREQ_BANDS[i] as usize) << size;
 
@@ -1484,7 +1533,7 @@ impl CeltDecoder {
                 p1 = p1.max(self.block[1].prev_energy[1][i]);
             }
             let ediff = (self.block[ch].energy[i] - p0.min(p1)).max(0.0);
-            let mut r = (1.0 - ediff).exp2();
+            let mut r = exp2_f32_fast(1.0 - ediff);
             if size == 3 {
                 r *= std::f32::consts::SQRT_2;
             }
@@ -1494,7 +1543,11 @@ impl CeltDecoder {
             for k in 0..(1usize << size) {
                 if (mask & (1 << k)) == 0 {
                     for j in 0..range {
-                        let sign = if (self.rng() & 0x8000) != 0 { r } else { -r };
+                        let sign = if (self.pvq.rng() & 0x8000) != 0 {
+                            r
+                        } else {
+                            -r
+                        };
                         self.block[ch].coeffs[band_off + (j << size) + k] = sign;
                     }
                     renorm = true;
@@ -1515,7 +1568,7 @@ impl CeltDecoder {
             let off = (CELT_FREQ_BANDS[i] as usize) << size;
             let len = (CELT_FREQ_RANGE[i] as usize) << size;
             let log_norm = (self.block[ch].energy[i] + CELT_MEAN_ENERGY[i]).min(32.0);
-            let norm = log_norm.exp2();
+            let norm = exp2_f32_fast(log_norm);
             for s in &mut self.block[ch].coeffs[off..off + len] {
                 *s *= norm;
             }
@@ -1541,20 +1594,123 @@ fn celt_compute_qn(n: i32, b: i32, offset: i32, pulse_cap: i32, stereo: bool) ->
     if stereo && n == 2 {
         n2 -= 1;
     }
-    let qb = (b - pulse_cap - (4 << 3))
-        .min((b + n2 * offset) / n2)
-        .min(8 << 3);
-    if qb < 4 {
-        1
+    let lim = b - pulse_cap - (4 << 3);
+    if lim < 4 {
+        return 1;
+    }
+    let num = b + n2 * offset;
+    if num < 4 * n2 {
+        return 1;
+    }
+    let qb = if num >= (8 << 3) * n2 {
+        lim.min(8 << 3)
     } else {
-        (((CELT_QN_EXP2[(qb & 7) as usize] as i32) >> (14 - (qb >> 3))) + 1) >> 1 << 1
+        lim.min(num / n2).min(8 << 3)
+    };
+    (((CELT_QN_EXP2[(qb & 7) as usize] as i32) >> (14 - (qb >> 3))) + 1) >> 1 << 1
+}
+
+/// Exact zero-table, zero-sqrt `k == 2` PVQ unquantizer writing normalized pulses into `x`
+/// and returning the collapse mask directly.
+#[inline]
+fn celt_pvq_k2(x: &mut [f32], mut rem_i: u32, gain: f32, blocks: usize) -> u32 {
+    let n = x.len();
+    x.fill(0.0);
+    let mut pos = 0usize;
+    let mut rem_n = n;
+    while rem_n > 2 {
+        let p = (2 * rem_n - 1) as u32;
+        let q = (2 * rem_n * (rem_n - 1) + 1) as u32;
+        if rem_i >= p && rem_i < q {
+            rem_i -= p;
+            pos += 1;
+            rem_n -= 1;
+        } else {
+            break;
+        }
+    }
+    let block_n0 = if blocks <= 1 { 0 } else { n / blocks };
+    let cm_bit = |idx: usize| -> u32 {
+        if blocks <= 1 {
+            1
+        } else {
+            1u32 << (idx / block_n0)
+        }
+    };
+    let g2 = gain * FRAC_1_SQRT_2;
+    if rem_n == 2 {
+        return match rem_i {
+            0 => {
+                x[pos] = gain;
+                cm_bit(pos)
+            }
+            1 => {
+                x[pos] = g2;
+                x[pos + 1] = g2;
+                cm_bit(pos) | cm_bit(pos + 1)
+            }
+            2 => {
+                x[pos] = g2;
+                x[pos + 1] = -g2;
+                cm_bit(pos) | cm_bit(pos + 1)
+            }
+            3 => {
+                x[pos + 1] = gain;
+                cm_bit(pos + 1)
+            }
+            4 => {
+                x[pos + 1] = -gain;
+                cm_bit(pos + 1)
+            }
+            5 => {
+                x[pos] = -gain;
+                cm_bit(pos)
+            }
+            6 => {
+                x[pos] = -g2;
+                x[pos + 1] = g2;
+                cm_bit(pos) | cm_bit(pos + 1)
+            }
+            _ => {
+                x[pos] = -g2;
+                x[pos + 1] = -g2;
+                cm_bit(pos) | cm_bit(pos + 1)
+            }
+        };
+    }
+    let p = (2 * rem_n - 1) as u32;
+    let (s1, sub_i) = if rem_i < p {
+        (1.0f32, rem_i)
+    } else {
+        (-1.0f32, rem_i - (2 * rem_n * (rem_n - 1) + 1) as u32)
+    };
+    if sub_i == 0 {
+        x[pos] = s1 * gain;
+        cm_bit(pos)
+    } else {
+        let i1 = (sub_i - 1) as usize;
+        let rem1 = rem_n - 1;
+        let (off2, s2) = if i1 < rem1 {
+            (i1, g2)
+        } else {
+            (2 * rem1 - 1 - i1, -g2)
+        };
+        let pos2 = pos + 1 + off2;
+        x[pos] = s1 * g2;
+        x[pos2] = s2;
+        cm_bit(pos) | cm_bit(pos2)
     }
 }
 
-fn celt_cwrsi(mut n: usize, mut k: usize, mut i: u32, y: &mut [i32]) -> u64 {
-    let mut norm = 0u64;
+fn celt_cwrsi(mut n: usize, mut k: usize, mut i: u32, y: &mut [i32]) -> (u32, usize) {
+    let total_n = n;
+    let mut norm = 0u32;
     let mut pos = 0usize;
-    while n > 2 {
+    while n > 3 {
+        if k == 0 {
+            y[pos..pos + n].fill(0);
+            return (norm, pos);
+        }
         if k >= n {
             let row_off = CELT_PVQ_U_ROW_OFFSET[n];
             let p = CELT_PVQ_U[row_off + k + 1];
@@ -1574,47 +1730,111 @@ fn celt_cwrsi(mut n: usize, mut k: usize, mut i: u32, y: &mut [i32]) -> u64 {
                     }
                 }
             } else {
-                loop {
-                    let pv = CELT_PVQ_U[row_off + k];
-                    if pv <= i {
-                        break pv;
+                let row = &CELT_PVQ_U[row_off + n..=row_off + k];
+                let last = row.len() - 1;
+                let idx = if row[last] <= i {
+                    last
+                } else if last >= 1 && row[last - 1] <= i {
+                    last - 1
+                } else if last >= 2 && row[last - 2] <= i {
+                    last - 2
+                } else if last >= 3 && row[last - 3] <= i {
+                    last - 3
+                } else if last > 16 {
+                    row[..last - 3]
+                        .partition_point(|&pv| pv <= i)
+                        .saturating_sub(1)
+                } else {
+                    let mut idx = last - 4;
+                    while row[idx] > i {
+                        idx -= 1;
                     }
-                    k -= 1;
-                }
+                    idx
+                };
+                k = n + idx;
+                row[idx]
             };
             i -= p_found;
             let val = ((k0 - k) as i32 + s) ^ s;
-            norm += (val as i64 * val as i64) as u64;
+            norm = norm.wrapping_add((val * val) as u32);
             y[pos] = val;
             pos += 1;
         } else {
-            let p = celt_pvq_u(k, n);
-            let q = celt_pvq_u(k + 1, n);
-            if p <= i && i < q {
-                i -= p;
-                y[pos] = 0;
-                pos += 1;
-            } else {
-                let s: i32 = if i >= q { -1 } else { 0 };
-                if s != 0 {
-                    i -= q;
-                }
-                let k0 = k;
-                let p_found = loop {
-                    k -= 1;
-                    let pv = celt_pvq_u(k, n);
-                    if pv <= i {
-                        break pv;
+            let mut rk = CELT_PVQ_U_ROW_OFFSET[k];
+            let mut rk1 = CELT_PVQ_U_ROW_OFFSET[k + 1];
+            let mut row_k = &CELT_PVQ_U[rk..rk + n + 1];
+            let mut row_k1 = &CELT_PVQ_U[rk1..rk1 + n + 1];
+            loop {
+                let p = row_k[n];
+                let q = row_k1[n];
+                if p <= i && i < q {
+                    i -= p;
+                    y[pos] = 0;
+                    pos += 1;
+                    n -= 1;
+                    if n <= 3 || k >= n {
+                        break;
                     }
-                };
-                i -= p_found;
-                let val = ((k0 - k) as i32 + s) ^ s;
-                norm += (val as i64 * val as i64) as u64;
-                y[pos] = val;
-                pos += 1;
+                } else {
+                    let s: i32 = if i >= q { -1 } else { 0 };
+                    if s != 0 {
+                        i -= q;
+                    }
+                    let k0 = k;
+                    let p_found = loop {
+                        k -= 1;
+                        let pv = CELT_PVQ_U[CELT_PVQ_U_ROW_OFFSET[k] + n];
+                        if pv <= i {
+                            break pv;
+                        }
+                    };
+                    i -= p_found;
+                    let val = ((k0 - k) as i32 + s) ^ s;
+                    norm = norm.wrapping_add((val * val) as u32);
+                    y[pos] = val;
+                    pos += 1;
+                    n -= 1;
+                    if k == 0 {
+                        y[pos..pos + n].fill(0);
+                        return (norm, pos);
+                    }
+                    if n <= 3 || k >= n {
+                        break;
+                    }
+                    rk = CELT_PVQ_U_ROW_OFFSET[k];
+                    rk1 = CELT_PVQ_U_ROW_OFFSET[k + 1];
+                    row_k = &CELT_PVQ_U[rk..rk + n + 1];
+                    row_k1 = &CELT_PVQ_U[rk1..rk1 + n + 1];
+                }
             }
+            continue;
         }
         n -= 1;
+    }
+
+    // Closed-form N == 3: U(3, m) = 2*m*(m - 1) + 1 (hardware `sqrtsd` / WASM `f64.sqrt`).
+    if n == 3 {
+        if k == 0 {
+            y[pos..pos + 3].fill(0);
+            return (norm, pos);
+        }
+        let p = (2 * k * (k + 1) + 1) as u32;
+        let s: i32 = if i >= p { -1 } else { 0 };
+        if s != 0 {
+            i -= p;
+        }
+        let k0 = k;
+        if i == 0 {
+            k = 0;
+        } else {
+            let root = ((2u64 * i as u64 - 1) as f64).sqrt() as usize;
+            k = (root + 1) >> 1;
+            i -= (2 * k * (k - 1) + 1) as u32;
+        }
+        let val = ((k0 - k) as i32 + s) ^ s;
+        norm = norm.wrapping_add((val * val) as u32);
+        y[pos] = val;
+        pos += 1;
     }
 
     // N == 2
@@ -1629,20 +1849,139 @@ fn celt_cwrsi(mut n: usize, mut k: usize, mut i: u32, y: &mut [i32]) -> u64 {
         i -= (2 * k - 1) as u32;
     }
     let val = ((k0 - k) as i32 + s) ^ s;
-    norm += (val as i64 * val as i64) as u64;
+    norm = norm.wrapping_add((val * val) as u32);
     y[pos] = val;
     pos += 1;
 
     // N == 1
     let s = -(i as i32);
     let val = (k as i32 + s) ^ s;
-    norm += (val as i64 * val as i64) as u64;
+    norm = norm.wrapping_add((val * val) as u32);
     y[pos] = val;
-    norm
+    (norm, total_n)
+}
+
+#[inline(always)]
+fn deemph_step4(src: &[f32; 4], dst: &mut [f32; 4], c: f32) -> f32 {
+    const A1: f32 = CELT_EMPH_COEFF;
+    const A2: f32 = A1 * A1;
+    const A3: f32 = A2 * A1;
+    const A4: f32 = A2 * A2;
+    let [x0, x1, x2, x3] = *src;
+    let t1 = x1 + A1 * x0;
+    let t2 = x2 + A1 * x1;
+    let t3 = x3 + A1 * x2;
+    let p2 = t2 + A2 * x0;
+    let p3 = t3 + A2 * t1;
+    dst[0] = x0 + A1 * c;
+    dst[1] = t1 + A2 * c;
+    dst[2] = p2 + A3 * c;
+    let next = p3 + A4 * c;
+    dst[3] = next;
+    next
+}
+
+#[inline(always)]
+fn split_norm_lowband<'a>(
+    norm_buf: &'a mut [f32],
+    out_off: usize,
+    lb_idx: Option<usize>,
+    band_size: usize,
+    lb_tmp: &'a mut [f32],
+) -> (Option<&'a [f32]>, &'a mut [f32]) {
+    let (nb_pre, nb_post) = norm_buf.split_at_mut(out_off);
+    let lb = lb_idx.map(|o| {
+        if o + band_size <= out_off {
+            &nb_pre[o..o + band_size]
+        } else {
+            let pre_len = out_off - o;
+            lb_tmp[..pre_len].copy_from_slice(&nb_pre[o..out_off]);
+            lb_tmp[pre_len..band_size].copy_from_slice(&nb_post[..band_size - pre_len]);
+            &lb_tmp[..band_size]
+        }
+    });
+    (lb, &mut nb_post[..band_size])
+}
+
+#[inline(always)]
+fn rotate_chunk(slice: &mut [f32], stride: usize, chunk: usize, c: f32, s: f32) {
+    let (lo, hi) = slice.split_at_mut(stride);
+    let a = &mut lo[..chunk];
+    let b = &mut hi[..chunk];
+    for k in 0..chunk {
+        let x1 = a[k];
+        let x2 = b[k];
+        b[k] = c * x2 + s * x1;
+        a[k] = c * x1 - s * x2;
+    }
 }
 
 fn celt_exp_rotation_impl(x: &mut [f32], stride: usize, c: f32, s: f32) {
     let len = x.len();
+    if stride == 1 {
+        if len < 2 {
+            return;
+        }
+        // 2-step lookahead cuts the 1st-order Givens rotation IIR critical path in half!
+        let cc = c * c;
+        let cs = c * s;
+        let ss = s * s;
+        let mut prev = x[0];
+        let mut i = 0usize;
+        while i + 2 < len {
+            let x1 = x[i + 1];
+            let x2 = x[i + 2];
+            x[i] = c * prev - s * x1;
+            x[i + 1] = (cc * x1 - s * x2) + cs * prev;
+            prev = (c * x2 + cs * x1) + ss * prev;
+            i += 2;
+        }
+        while i + 1 < len {
+            let next = x[i + 1];
+            x[i] = c * prev - s * next;
+            prev = c * next + s * prev;
+            i += 1;
+        }
+        x[len - 1] = prev;
+        if len >= 3 {
+            let mut prev = x[len - 2];
+            let mut i = len - 2;
+            while i >= 2 {
+                let lo1 = x[i - 1];
+                let lo2 = x[i - 2];
+                x[i] = c * prev + s * lo1;
+                x[i - 1] = (cc * lo1 + s * lo2) - cs * prev;
+                prev = (c * lo2 - cs * lo1) + ss * prev;
+                i -= 2;
+            }
+            while i >= 1 {
+                let lo = x[i - 1];
+                x[i] = c * prev + s * lo;
+                prev = c * lo - s * prev;
+                i -= 1;
+            }
+            x[0] = prev;
+        }
+        return;
+    }
+    if stride >= 4 {
+        // Non-overlapping chunks of `stride` prove disjointness so LLVM auto-vectorizes!
+        let limit = len - stride;
+        let mut i = 0usize;
+        while i < limit {
+            let chunk = (limit - i).min(stride);
+            rotate_chunk(&mut x[i..i + stride + chunk], stride, chunk, c, s);
+            i += chunk;
+        }
+        let mut end = len.saturating_sub(2 * stride);
+        while end > 0 {
+            let chunk = end.min(stride);
+            let start = end - chunk;
+            rotate_chunk(&mut x[start..start + stride + chunk], stride, chunk, c, s);
+            end = start;
+        }
+        return;
+    }
     for i in 0..len - stride {
         let x1 = x[i];
         let x2 = x[i + stride];
@@ -1664,7 +2003,7 @@ fn celt_exp_rotation(x: &mut [f32], stride: usize, k: usize, spread: usize) {
     }
     let gain = len as f32 / (len + (20 - 5 * spread) * k) as f32;
     let theta = std::f32::consts::FRAC_PI_4 * gain * gain;
-    let (s, c) = theta.sin_cos();
+    let (s, c) = sincos_small_f32(theta);
 
     let mut stride2 = 0usize;
     if len >= (stride << 3) {
@@ -1673,7 +2012,7 @@ fn celt_exp_rotation(x: &mut [f32], stride: usize, k: usize, spread: usize) {
             stride2 += 1;
         }
     }
-    let sub_len = len / stride;
+    let sub_len = len >> stride.trailing_zeros();
     for i in 0..stride {
         let part = &mut x[i * sub_len..(i + 1) * sub_len];
         if stride2 != 0 {
@@ -1821,19 +2160,26 @@ fn celt_postfilter(block: &mut CeltBlock, len: usize) {
         if block.pf_gains[0] > f32::EPSILON && filter_len > 0 {
             let base = 1024 + 2 * CELT_OVERLAP;
             let p = block.pf_period;
+            debug_assert!(p >= CELT_POSTFILTER_MINPERIOD);
             let [g0, g1, g2] = block.pf_gains;
             let b = &mut block.buf;
-            let mut x4 = b[base - p - 2];
-            let mut x3 = b[base - p - 1];
-            let mut x2 = b[base - p];
-            let mut x1 = b[base - p + 1];
-            for i in 0..filter_len {
-                let x0 = b[base + i - p + 2];
-                b[base + i] += g0 * x2 + g1 * (x1 + x3) + g2 * (x0 + x4);
-                x4 = x3;
-                x3 = x2;
-                x2 = x1;
-                x1 = x0;
+            // `p >= 15` in CELT: splitting at `dst_off` proves non-aliasing for `chunk <= p - 2`
+            // so the 5-tap symmetric FIR auto-vectorizes cleanly.
+            let max_chunk = p - 2;
+            let mut done = 0usize;
+            while done < filter_len {
+                let chunk = (filter_len - done).min(max_chunk);
+                let dst_off = base + done;
+                let src_off = dst_off - p - 2;
+                let (hist_part, cur_part) = b.split_at_mut(dst_off);
+                let src = &hist_part[src_off..src_off + chunk + 4];
+                let dst = &mut cur_part[..chunk];
+                for i in 0..chunk {
+                    dst[i] += g0 * src[i + 2]
+                        + g1 * (src[i + 1] + src[i + 3])
+                        + g2 * (src[i] + src[i + 4]);
+                }
+                done += chunk;
             }
         }
         block.pf_period_old = block.pf_period;

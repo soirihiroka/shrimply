@@ -43,6 +43,8 @@ pub struct AudioDecoder {
     /// Decoded source-rate interleaved stereo ring/window for current packet remainder.
     pending_stereo: Vec<f32>,
     pending_read: usize,
+    /// Leading samples to skip in `next_packet` after a seek (deferred decode avoids double-copy!).
+    pending_skip: usize,
     /// Reusable buffer for stereo resampler output.
     resample_buf: Vec<f32>,
     resample_read: usize,
@@ -141,6 +143,11 @@ impl AudioDecoder {
         } else {
             vec![0.0f32; 2048 * 2]
         };
+        let resample_buf = if resampler.is_passthrough() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(8192 * 2)
+        };
         let mut dec = Self {
             source,
             info: track.info,
@@ -150,9 +157,10 @@ impl AudioDecoder {
             output_rate,
             source_pos: 0,
             next_packet: 0,
-            pending_stereo: Vec::with_capacity(8192 * 2),
+            pending_stereo: Vec::new(),
             pending_read: 0,
-            resample_buf: Vec::with_capacity(8192 * 2),
+            pending_skip: 0,
+            resample_buf,
             resample_read: 0,
             resampler_flushed: false,
             resample_src_tmp,
@@ -224,6 +232,7 @@ impl AudioDecoder {
     fn seek_source_sample(&mut self, target_sample: u64) -> Result<()> {
         self.pending_stereo.clear();
         self.pending_read = 0;
+        self.pending_skip = 0;
 
         let total = self.index.total_samples();
         let clamped = target_sample.min(total);
@@ -258,6 +267,7 @@ impl AudioDecoder {
         };
 
         let start_pkt = pkt_idx.saturating_sub(preroll);
+        let skip = raw_target.saturating_sub(entry.sample_start) as usize;
         let dec = self.decoder.as_mut().unwrap();
         dec.reset();
 
@@ -268,14 +278,13 @@ impl AudioDecoder {
             for (p, &p_entry) in entries.iter().enumerate().take(pkt_idx).skip(start_pkt) {
                 let bytes =
                     read_entry_bytes(&mut self.source, side_data, p_entry, p_entry.len as usize)?;
-                let _ = dec.warmup_packet(bytes, pkt_idx - 1 - p);
+                let _ = dec.warmup_packet(bytes, pkt_idx - 1 - p, skip);
             }
         }
 
-        // Decode target packet `pkt_idx` and downmix ONLY the unskipped tail `[skip..frames]`.
+        // Defer decoding `pkt_idx` until `read_source_stereo_into` so samples decode directly into caller's buffer.
         self.next_packet = pkt_idx;
-        let skip = raw_target.saturating_sub(entry.sample_start) as usize;
-        let _ = self.decode_next_packet_direct(&mut [], 0, skip)?;
+        self.pending_skip = skip;
         Ok(())
     }
 
@@ -370,6 +379,20 @@ impl AudioDecoder {
             };
             let byte_off = data_offset + self.source_pos * u64::from(block_align);
             let byte_len = max_frames * block_align as usize;
+            #[cfg(target_endian = "little")]
+            if fmt == PcmFormat::F32Le && self.info.channels == 2 && block_align == 8 {
+                let dst = &mut out[..max_frames * 2];
+                // SAFETY: `dst` is a valid mutable slice of `max_frames * 2` `f32` values
+                // (`byte_len = max_frames * 8` bytes), and any byte pattern is valid for `f32`
+                // before `sanitize_f32_slice` normalizes non-finite values to `0.0`.
+                let dst_bytes = unsafe {
+                    std::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, byte_len)
+                };
+                self.source.read_exact_at(byte_off, dst_bytes)?;
+                crate::math::sanitize_f32_slice(dst);
+                self.source_pos += max_frames as u64;
+                return Ok(max_frames);
+            }
             let raw = self.source.slice_at(byte_off, byte_len)?;
             let take = crate::codec::pcm::PcmDecoder::decode_to_stereo_slice(
                 fmt,
@@ -395,10 +418,11 @@ impl AudioDecoder {
                 self.source_pos += take as u64;
                 continue;
             }
-            // Fast zero-double-copy path: decode directly into `out` when enough room remains.
+            // Fast zero-double-copy path: decode directly into `out`, applying any deferred seek skip.
             let remaining = max_frames - written;
+            let skip = std::mem::take(&mut self.pending_skip);
             let decoded_direct =
-                self.decode_next_packet_direct(&mut out[written * 2..], remaining, 0)?;
+                self.decode_next_packet_direct(&mut out[written * 2..], remaining, skip)?;
             match decoded_direct {
                 DirectDecode::Eof => break,
                 DirectDecode::Direct(frames) => {
@@ -434,7 +458,11 @@ impl AudioDecoder {
 
         let bytes = read_entry_bytes(&mut self.source, side_data, entry, entry.len as usize)?;
         let dec = self.decoder.as_mut().unwrap();
-        let frames = dec.decode_packet(bytes)?;
+        let frames = if skip_frames > 0 {
+            dec.decode_packet_skip(bytes, skip_frames)?
+        } else {
+            dec.decode_packet(bytes)?
+        };
         let start = skip_frames.min(frames);
         let avail = frames - start;
         if avail == 0 {
@@ -443,16 +471,21 @@ impl AudioDecoder {
         let planes = dec.channels();
         let mut refs: [&[f32]; 8] = [&[]; 8];
         let n_ch = planes.len().min(8);
+        debug_assert!(max_frames > 0);
+        let direct = avail.min(max_frames);
         for (i, p) in planes.iter().take(n_ch).enumerate() {
-            refs[i] = &p[start..frames];
+            refs[i] = &p[start..start + direct];
         }
-        if avail <= max_frames {
-            downmix_planar_to_stereo_slice(&refs[..n_ch], avail, out);
-            Ok(DirectDecode::Direct(avail))
-        } else {
-            downmix_planar_to_stereo(&refs[..n_ch], avail, &mut self.pending_stereo);
-            Ok(DirectDecode::Buffered)
+        downmix_planar_to_stereo_slice(&refs[..n_ch], direct, out);
+        let rem = avail - direct;
+        if rem > 0 {
+            let tail_start = start + direct;
+            for (i, p) in planes.iter().take(n_ch).enumerate() {
+                refs[i] = &p[tail_start..frames];
+            }
+            downmix_planar_to_stereo(&refs[..n_ch], rem, &mut self.pending_stereo);
         }
+        Ok(DirectDecode::Direct(direct))
     }
 
     #[inline]

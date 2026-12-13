@@ -463,56 +463,72 @@ fn main() {
             10.0 * (ff_seek_sig_p / ff_seek_err_p).log10()
         };
 
-        // 3. Timed sequential decode (including open + index!)
-        let t0 = Instant::now();
-        {
-            let mut dec = AudioDecoder::builder()
-                .output_sample_rate(RATE)
-                .open_file(path)
-                .unwrap();
-            let mut total = 0usize;
-            while let Ok(n) = dec.read_stereo_into(&mut chunk) {
-                if n == 0 {
-                    break;
+        // 3. Timed sequential decode (median of 3 runs, including open + index)
+        let mut shr_seq_runs = [0.0f64; 3];
+        let mut ff_seq_runs = [0.0f64; 3];
+        for run in 0..3 {
+            let t0 = Instant::now();
+            {
+                let mut dec = AudioDecoder::builder()
+                    .output_sample_rate(RATE)
+                    .open_file(path)
+                    .unwrap();
+                let mut total = 0usize;
+                while let Ok(n) = dec.read_stereo_into(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
                 }
-                total += n;
+                std::hint::black_box(total);
             }
-            std::hint::black_box(total);
-        }
-        let shr_seq_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            shr_seq_runs[run] = t0.elapsed().as_secs_f64() * 1000.0;
 
-        let t1 = Instant::now();
-        {
-            let mut ff = FfmpegSession::open(path, RATE).unwrap();
-            let pcm = ff.decode_all().unwrap();
-            std::hint::black_box(pcm.len());
+            let t1 = Instant::now();
+            {
+                let mut ff = FfmpegSession::open(path, RATE).unwrap();
+                let pcm = ff.decode_all().unwrap();
+                std::hint::black_box(pcm.len());
+            }
+            ff_seq_runs[run] = t1.elapsed().as_secs_f64() * 1000.0;
         }
-        let ff_seq_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        shr_seq_runs.sort_by(f64::total_cmp);
+        ff_seq_runs.sort_by(f64::total_cmp);
+        let shr_seq_ms = shr_seq_runs[1];
+        let ff_seq_ms = ff_seq_runs[1];
 
-        // 4. Timed cold random seek decode (250 seeks x 1024 frames)
+        // 4. Timed cold random seek decode (median of 3 runs x 250 seeks x 1024 frames)
         let mut shr_seek_dec = AudioDecoder::builder()
             .output_sample_rate(RATE)
             .open_file(path)
             .unwrap();
-        let t2 = Instant::now();
-        let mut shr_sum = 0.0f32;
-        for &pos in &targets {
-            let n = shr_seek_dec.decode_range_into(pos, &mut win_buf).unwrap();
-            shr_sum += win_buf[..n * 2].first().copied().unwrap_or(0.0);
-        }
-        let shr_seek_ms = t2.elapsed().as_secs_f64() * 1000.0;
-        std::hint::black_box(shr_sum);
-
         let mut ff_seek_dec = FfmpegSession::open(path, RATE).unwrap();
         let mut ff_win = Vec::with_capacity(SEEK_WINDOW_FRAMES * 2);
-        let t3 = Instant::now();
-        let mut ff_sum = 0.0f32;
-        for &pos in &targets {
-            let _ = ff_seek_dec.seek_and_decode(pos, SEEK_WINDOW_FRAMES, &mut ff_win);
-            ff_sum += ff_win.first().copied().unwrap_or(0.0);
+        let mut shr_seek_runs = [0.0f64; 3];
+        let mut ff_seek_runs = [0.0f64; 3];
+        for run in 0..3 {
+            let t2 = Instant::now();
+            let mut shr_sum = 0.0f32;
+            for &pos in &targets {
+                let n = shr_seek_dec.decode_range_into(pos, &mut win_buf).unwrap();
+                shr_sum += win_buf[..n * 2].first().copied().unwrap_or(0.0);
+            }
+            shr_seek_runs[run] = t2.elapsed().as_secs_f64() * 1000.0;
+            std::hint::black_box(shr_sum);
+
+            let t3 = Instant::now();
+            let mut ff_sum = 0.0f32;
+            for &pos in &targets {
+                let _ = ff_seek_dec.seek_and_decode(pos, SEEK_WINDOW_FRAMES, &mut ff_win);
+                ff_sum += ff_win.first().copied().unwrap_or(0.0);
+            }
+            ff_seek_runs[run] = t3.elapsed().as_secs_f64() * 1000.0;
+            std::hint::black_box(ff_sum);
         }
-        let ff_seek_ms = t3.elapsed().as_secs_f64() * 1000.0;
-        std::hint::black_box(ff_sum);
+        shr_seek_runs.sort_by(f64::total_cmp);
+        ff_seek_runs.sort_by(f64::total_cmp);
+        let shr_seek_ms = shr_seek_runs[1];
+        let ff_seek_ms = ff_seek_runs[1];
 
         let snr_str = if snr.is_infinite() {
             "INF".to_string()

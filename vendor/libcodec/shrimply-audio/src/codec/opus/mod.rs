@@ -8,12 +8,12 @@ pub mod silk;
 pub mod tables;
 
 use crate::codec::PacketDecoder;
-use crate::codec::opus::celt::{CELT_MAX_FRAME_SIZE, CeltDecoder};
+use crate::codec::opus::celt::{CELT_MAX_FRAME_SIZE, CeltDecoder, CeltScratch};
 use crate::codec::opus::range::RangeDecoder;
 use crate::codec::opus::silk::SilkDecoder;
 use crate::codec::opus::tables::{CELT_BAND_END, CELT_WINDOW2, OPUS_FRAME_DURATION};
 use crate::container::{Error, Result};
-use crate::math::{bessel_i0, dot_f32_16, fill_kaiser_sinc_row};
+use crate::math::{bessel_i0, dot_f32_16, dual_dot_f32_16_shared_x, fill_kaiser_sinc_row};
 
 const SILK_FRAME_DURATION_MS: [usize; 16] = [
     10, 20, 40, 60, 10, 20, 40, 60, 10, 20, 40, 60, 10, 20, 10, 20,
@@ -313,8 +313,8 @@ impl SilkUpsampler {
             let max_in = in_samples.min(dst.len() / ratio);
 
             if taps == 16 && ratio == 3 {
-                // Fast path for 16 kHz WB SILK/Hybrid (3x upsampling, zero per-sample memmove).
-                let r0: &[f32; 16] = self.coeffs[0..16].try_into().unwrap();
+                // Fast path for 16 kHz WB SILK/Hybrid (3x upsampling):
+                // phase 0 has exact sinc(integer) = delta[7], saving 1/3 of all FIR work!
                 let r1: &[f32; 16] = self.coeffs[16..32].try_into().unwrap();
                 let r2: &[f32; 16] = self.coeffs[32..48].try_into().unwrap();
                 for (i, triple) in dst[..max_in * 3]
@@ -324,16 +324,19 @@ impl SilkUpsampler {
                     .enumerate()
                 {
                     let win: &[f32; 16] = h[i..i + 16].try_into().unwrap();
-                    triple[0] = dot_f32_16(win, r0);
-                    triple[1] = dot_f32_16(win, r1);
-                    triple[2] = dot_f32_16(win, r2);
+                    let (s1, s2) = dual_dot_f32_16_shared_x(win, r1, r2);
+                    triple[0] = win[7];
+                    triple[1] = s1;
+                    triple[2] = s2;
                 }
                 out_pos = max_in * 3;
             } else if taps == 16 {
                 let mut o = 0usize;
                 for i in 0..max_in {
                     let win: &[f32; 16] = h[i..i + 16].try_into().unwrap();
-                    for p in 0..ratio {
+                    dst[o] = win[7];
+                    o += 1;
+                    for p in 1..ratio {
                         let row: &[f32; 16] = self.coeffs[p * 16..(p + 1) * 16].try_into().unwrap();
                         dst[o] = dot_f32_16(win, row);
                         o += 1;
@@ -342,9 +345,12 @@ impl SilkUpsampler {
                 out_pos = o;
             } else {
                 let mut o = 0usize;
+                let center = taps / 2 - 1;
                 for i in 0..max_in {
                     let win = &h[i..i + taps];
-                    for p in 0..ratio {
+                    dst[o] = win[center];
+                    o += 1;
+                    for p in 1..ratio {
                         let row = &self.coeffs[p * taps..(p + 1) * taps];
                         let mut sum = 0.0f32;
                         for (hv, rv) in win.iter().zip(row.iter()) {
@@ -372,7 +378,7 @@ struct OpusStream {
     silk_buf: [[f32; 960]; 2],
     celt_buf: [[f32; CELT_MAX_FRAME_SIZE]; 2],
     red_buf: [[f32; 240]; 2],
-    stream_out: [[f32; 5760]; 2],
+    celt_scratch: CeltScratch,
 }
 
 impl OpusStream {
@@ -386,7 +392,7 @@ impl OpusStream {
             silk_buf: [[0.0; 960]; 2],
             celt_buf: [[0.0; CELT_MAX_FRAME_SIZE]; 2],
             red_buf: [[0.0; 240]; 2],
-            stream_out: [[0.0; 5760]; 2],
+            celt_scratch: CeltScratch::new(),
         }
     }
 
@@ -397,7 +403,12 @@ impl OpusStream {
         self.silk_rate = 0;
     }
 
-    fn decode_subpacket(&mut self, data: &[u8], pkt: &ParsedPacket) -> Result<usize> {
+    fn decode_subpacket(
+        &mut self,
+        data: &[u8],
+        pkt: &ParsedPacket,
+        out_planes: &mut [Vec<f32>],
+    ) -> Result<usize> {
         let mut out_pos = 0usize;
         let coded_ch = if pkt.stereo { 2 } else { 1 };
         let new_silk_rate = if pkt.config < 4 {
@@ -437,7 +448,7 @@ impl OpusStream {
                     SILK_FRAME_DURATION_MS[pkt.config],
                 )?;
 
-                let (o0, o1) = self.stream_out.split_at_mut(1);
+                let (o0, o1) = out_planes.split_at_mut(1);
                 if self.output_channels == 2 {
                     let in_refs: [&[f32]; 2] = [&self.silk_buf[0][..], &self.silk_buf[1][..]];
                     let mut out_refs: [&mut [f32]; 2] = [
@@ -487,6 +498,7 @@ impl OpusStream {
                         0,
                         CELT_BAND_END[pkt.bandwidth] as usize,
                         red_size,
+                        &mut self.celt_scratch,
                     )?;
                     self.celt.flush();
                 }
@@ -497,16 +509,17 @@ impl OpusStream {
                 let start_band = if pkt.mode == OpusMode::Hybrid { 17 } else { 0 };
                 let end_band = CELT_BAND_END[pkt.bandwidth] as usize;
                 if pkt.mode == OpusMode::Celt {
-                    let (o0, o1) = self.stream_out.split_at_mut(1);
+                    let (o0, o1) = out_planes.split_at_mut(1);
                     self.celt.decode_frame(
                         &mut rc,
                         &mut o0[0][out_pos..out_pos + dur],
-                        (self.output_channels == 2).then_some(&mut o1[0][out_pos..out_pos + dur]),
+                        (self.output_channels == 2).then(|| &mut o1[0][out_pos..out_pos + dur]),
                         coded_ch,
                         dur,
                         start_band,
                         end_band,
                         eff_len,
+                        &mut self.celt_scratch,
                     )?;
                 } else {
                     let (cb0, cb1) = self.celt_buf.split_at_mut(1);
@@ -519,10 +532,16 @@ impl OpusStream {
                         start_band,
                         end_band,
                         eff_len,
+                        &mut self.celt_scratch,
                     )?;
-                    for ch in 0..self.output_channels {
+                    for (plane, cb) in out_planes
+                        .iter_mut()
+                        .zip(self.celt_buf.iter())
+                        .take(self.output_channels)
+                    {
+                        let dst = &mut plane[out_pos..out_pos + dur];
                         for i in 0..dur {
-                            self.stream_out[ch][out_pos + i] += self.celt_buf[ch][i];
+                            dst[i] += cb[i];
                         }
                     }
                 }
@@ -545,26 +564,32 @@ impl OpusStream {
                         0,
                         CELT_BAND_END[pkt.bandwidth] as usize,
                         red_size,
+                        &mut self.celt_scratch,
                     )?;
-                    for ch in 0..self.output_channels {
+                    for (plane, rb) in out_planes
+                        .iter_mut()
+                        .zip(self.red_buf.iter())
+                        .take(self.output_channels)
+                    {
                         let base = out_pos + dur.saturating_sub(120);
                         for i in 0..120.min(dur) {
                             let w = CELT_WINDOW2[i];
-                            self.stream_out[ch][base + i] = self.red_buf[ch][120 + i] * w
-                                + self.stream_out[ch][base + i] * (1.0 - w);
+                            plane[base + i] = rb[120 + i] * w + plane[base + i] * (1.0 - w);
                         }
                     }
                 } else {
-                    for ch in 0..self.output_channels {
+                    for (plane, rb) in out_planes
+                        .iter_mut()
+                        .zip(self.red_buf.iter())
+                        .take(self.output_channels)
+                    {
                         let n120 = 120.min(dur);
-                        self.stream_out[ch][out_pos..out_pos + n120]
-                            .copy_from_slice(&self.red_buf[ch][..n120]);
+                        plane[out_pos..out_pos + n120].copy_from_slice(&rb[..n120]);
                         if dur >= 240 {
                             for i in 0..120 {
                                 let w = CELT_WINDOW2[i];
-                                self.stream_out[ch][out_pos + 120 + i] =
-                                    self.stream_out[ch][out_pos + 120 + i] * w
-                                        + self.red_buf[ch][120 + i] * (1.0 - w);
+                                plane[out_pos + 120 + i] =
+                                    plane[out_pos + 120 + i] * w + rb[120 + i] * (1.0 - w);
                             }
                         }
                     }
@@ -582,7 +607,9 @@ pub struct OpusDecoder {
     gain: f32,
     coupled_count: usize,
     channel_mapping: Vec<u8>,
+    direct_single_stream: bool,
     streams: Vec<OpusStream>,
+    stream_scratch: Vec<Vec<Vec<f32>>>,
     planes: Vec<Vec<f32>>,
 }
 
@@ -611,9 +638,20 @@ impl OpusDecoder {
             }
         }
         let gain = 10.0f64.powf(output_gain_db_q8 as f64 / (256.0 * 20.0)) as f32;
-        let streams = (0..sc)
+        let direct_single_stream = sc == 1
+            && ((ch == 1 && cc == 0 && channel_mapping.first() == Some(&0))
+                || (ch == 2 && cc == 1 && channel_mapping.get(..2) == Some(&[0, 1])));
+        let streams: Vec<OpusStream> = (0..sc)
             .map(|i| OpusStream::new(if i < cc { 2 } else { 1 }))
             .collect();
+        let stream_scratch = if direct_single_stream {
+            Vec::new()
+        } else {
+            streams
+                .iter()
+                .map(|s| (0..s.output_channels).map(|_| vec![0.0f32; 5760]).collect())
+                .collect()
+        };
         let planes = (0..ch).map(|_| vec![0.0f32; 5760]).collect();
 
         Ok(Self {
@@ -621,7 +659,9 @@ impl OpusDecoder {
             gain,
             coupled_count: cc,
             channel_mapping: channel_mapping.to_vec(),
+            direct_single_stream,
             streams,
+            stream_scratch,
             planes,
         })
     }
@@ -629,17 +669,38 @@ impl OpusDecoder {
 
 impl PacketDecoder for OpusDecoder {
     fn decode_packet(&mut self, packet: &[u8]) -> Result<usize> {
+        let apply_gain = (self.gain - 1.0).abs() > 1e-6;
+        if self.direct_single_stream {
+            let parsed = parse_opus_packet(packet, false)?;
+            let total_samples =
+                self.streams[0].decode_subpacket(packet, &parsed, &mut self.planes)?;
+            if apply_gain {
+                let g = self.gain;
+                for plane in &mut self.planes {
+                    for s in &mut plane[..total_samples] {
+                        *s *= g;
+                    }
+                }
+            }
+            return Ok(total_samples);
+        }
+
         let mut cursor = 0usize;
         let mut total_samples = 0usize;
         let sc = self.streams.len();
 
-        for (s_idx, stream) in self.streams.iter_mut().enumerate() {
+        for (s_idx, (stream, scratch)) in self
+            .streams
+            .iter_mut()
+            .zip(self.stream_scratch.iter_mut())
+            .enumerate()
+        {
             let self_delim = s_idx + 1 < sc;
             let slice = packet
                 .get(cursor..)
                 .ok_or_else(|| Error::InvalidData("truncated Opus multistream packet".into()))?;
             let parsed = parse_opus_packet(slice, self_delim)?;
-            let decoded = stream.decode_subpacket(slice, &parsed)?;
+            let decoded = stream.decode_subpacket(slice, &parsed, scratch)?;
             if s_idx == 0 {
                 total_samples = decoded;
             }
@@ -647,7 +708,6 @@ impl PacketDecoder for OpusDecoder {
         }
 
         // Map decoded stream channels to output channels and apply OpusHead output gain.
-        let apply_gain = (self.gain - 1.0).abs() > 1e-6;
         for out_ch in 0..self.channels {
             let map_idx = self.channel_mapping.get(out_ch).copied().unwrap_or(255);
             let dst = &mut self.planes[out_ch][..total_samples];
@@ -660,7 +720,7 @@ impl PacketDecoder for OpusDecoder {
             } else {
                 (map_idx as usize - self.coupled_count, 0)
             };
-            let src = &self.streams[s_idx].stream_out[sub_ch][..total_samples];
+            let src = &self.stream_scratch[s_idx][sub_ch][..total_samples];
             if apply_gain {
                 let g = self.gain;
                 for i in 0..total_samples {

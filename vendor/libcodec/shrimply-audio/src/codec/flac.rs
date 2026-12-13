@@ -249,12 +249,12 @@ fn decode_subframe(r: &mut BitReader<'_>, out: &mut [i32], mut bps: u32) -> Resu
                 *c = r.read_signed(prec);
             }
             decode_residual(r, out, order)?;
-            // Use fast 32-bit accumulator when overflow is mathematically impossible.
-            let order_bits = 32 - (order as u32).leading_zeros();
-            if bps + prec + order_bits <= 31 {
-                restore_lpc_i32(out, &coeffs[..order], shift as u32);
+            // Use fast 32-bit accumulator whenever overflow is mathematically impossible.
+            let coeff_l1: i64 = coeffs[..order].iter().map(|&c| (c as i64).abs()).sum();
+            if bps <= 30 && coeff_l1 < (1i64 << (32 - bps)) {
+                restore_lpc::<i32>(out, &coeffs[..order], shift as u32);
             } else {
-                restore_lpc_i64(out, &coeffs[..order], shift as u32);
+                restore_lpc::<i64>(out, &coeffs[..order], shift as u32);
             }
         }
         _ => return Err(Error::InvalidData("reserved FLAC subframe type".into())),
@@ -366,86 +366,116 @@ fn restore_fixed(out: &mut [i32], order: usize) {
     }
 }
 
+trait LpcAcc: Copy {
+    const ZERO: Self;
+    fn from_i32(v: i32) -> Self;
+    fn wrapping_add(self, rhs: Self) -> Self;
+    fn wrapping_mul(self, rhs: Self) -> Self;
+    fn shr_to_i32(self, shift: u32) -> i32;
+}
+
+impl LpcAcc for i32 {
+    const ZERO: Self = 0;
+    #[inline(always)]
+    fn from_i32(v: i32) -> Self {
+        v
+    }
+    #[inline(always)]
+    fn wrapping_add(self, rhs: Self) -> Self {
+        self.wrapping_add(rhs)
+    }
+    #[inline(always)]
+    fn wrapping_mul(self, rhs: Self) -> Self {
+        self.wrapping_mul(rhs)
+    }
+    #[inline(always)]
+    fn shr_to_i32(self, shift: u32) -> i32 {
+        self >> shift
+    }
+}
+
+impl LpcAcc for i64 {
+    const ZERO: Self = 0;
+    #[inline(always)]
+    fn from_i32(v: i32) -> Self {
+        v as i64
+    }
+    #[inline(always)]
+    fn wrapping_add(self, rhs: Self) -> Self {
+        self.wrapping_add(rhs)
+    }
+    #[inline(always)]
+    fn wrapping_mul(self, rhs: Self) -> Self {
+        self.wrapping_mul(rhs)
+    }
+    #[inline(always)]
+    fn shr_to_i32(self, shift: u32) -> i32 {
+        (self >> shift) as i32
+    }
+}
+
 #[inline(always)]
-fn restore_lpc_i32_fixed<const ORDER: usize>(out: &mut [i32], coeffs: &[i32], shift: u32) {
-    let mut c_rev = [0i32; ORDER];
+fn restore_lpc_fixed<A: LpcAcc, const ORDER: usize>(out: &mut [i32], coeffs: &[i32], shift: u32) {
+    let mut c_rev = [A::ZERO; ORDER];
     for j in 0..ORDER {
-        c_rev[j] = coeffs[ORDER - 1 - j];
+        c_rev[j] = A::from_i32(coeffs[ORDER - 1 - j]);
     }
     let n = out.len();
     let mut i = ORDER;
     while i + 1 < n {
         let hist = &out[i - ORDER..i];
-        let mut s0 = hist[0].wrapping_mul(c_rev[0]);
-        let mut s1 = 0i32;
+        let mut s0 = A::from_i32(hist[0]).wrapping_mul(c_rev[0]);
+        let mut s1 = A::ZERO;
         for j in 1..ORDER {
-            let h = hist[j];
+            let h = A::from_i32(hist[j]);
             s0 = s0.wrapping_add(h.wrapping_mul(c_rev[j]));
             s1 = s1.wrapping_add(h.wrapping_mul(c_rev[j - 1]));
         }
-        let y0 = out[i].wrapping_add(s0 >> shift);
+        let y0 = out[i].wrapping_add(s0.shr_to_i32(shift));
         out[i] = y0;
-        s1 = s1.wrapping_add(y0.wrapping_mul(c_rev[ORDER - 1]));
-        out[i + 1] = out[i + 1].wrapping_add(s1 >> shift);
+        s1 = s1.wrapping_add(A::from_i32(y0).wrapping_mul(c_rev[ORDER - 1]));
+        out[i + 1] = out[i + 1].wrapping_add(s1.shr_to_i32(shift));
         i += 2;
     }
     if i < n {
         let hist = &out[i - ORDER..i];
-        let mut s0 = 0i32;
+        let mut s0 = A::ZERO;
         for j in 0..ORDER {
-            s0 = s0.wrapping_add(hist[j].wrapping_mul(c_rev[j]));
+            s0 = s0.wrapping_add(A::from_i32(hist[j]).wrapping_mul(c_rev[j]));
         }
-        out[i] = out[i].wrapping_add(s0 >> shift);
+        out[i] = out[i].wrapping_add(s0.shr_to_i32(shift));
     }
 }
 
 #[inline]
-fn restore_lpc_i32(out: &mut [i32], coeffs: &[i32], shift: u32) {
+fn restore_lpc<A: LpcAcc>(out: &mut [i32], coeffs: &[i32], shift: u32) {
     match coeffs.len() {
-        1 => restore_lpc_i32_fixed::<1>(out, coeffs, shift),
-        2 => restore_lpc_i32_fixed::<2>(out, coeffs, shift),
-        3 => restore_lpc_i32_fixed::<3>(out, coeffs, shift),
-        4 => restore_lpc_i32_fixed::<4>(out, coeffs, shift),
-        5 => restore_lpc_i32_fixed::<5>(out, coeffs, shift),
-        6 => restore_lpc_i32_fixed::<6>(out, coeffs, shift),
-        7 => restore_lpc_i32_fixed::<7>(out, coeffs, shift),
-        8 => restore_lpc_i32_fixed::<8>(out, coeffs, shift),
-        9 => restore_lpc_i32_fixed::<9>(out, coeffs, shift),
-        10 => restore_lpc_i32_fixed::<10>(out, coeffs, shift),
-        11 => restore_lpc_i32_fixed::<11>(out, coeffs, shift),
-        12 => restore_lpc_i32_fixed::<12>(out, coeffs, shift),
+        1 => restore_lpc_fixed::<A, 1>(out, coeffs, shift),
+        2 => restore_lpc_fixed::<A, 2>(out, coeffs, shift),
+        3 => restore_lpc_fixed::<A, 3>(out, coeffs, shift),
+        4 => restore_lpc_fixed::<A, 4>(out, coeffs, shift),
+        5 => restore_lpc_fixed::<A, 5>(out, coeffs, shift),
+        6 => restore_lpc_fixed::<A, 6>(out, coeffs, shift),
+        7 => restore_lpc_fixed::<A, 7>(out, coeffs, shift),
+        8 => restore_lpc_fixed::<A, 8>(out, coeffs, shift),
+        9 => restore_lpc_fixed::<A, 9>(out, coeffs, shift),
+        10 => restore_lpc_fixed::<A, 10>(out, coeffs, shift),
+        11 => restore_lpc_fixed::<A, 11>(out, coeffs, shift),
+        12 => restore_lpc_fixed::<A, 12>(out, coeffs, shift),
         order => {
-            let mut c_rev = [0i32; 32];
+            let mut c_rev = [A::ZERO; 32];
             for j in 0..order {
-                c_rev[j] = coeffs[order - 1 - j];
+                c_rev[j] = A::from_i32(coeffs[order - 1 - j]);
             }
             let c_slice = &c_rev[..order];
             for i in order..out.len() {
                 let hist = &out[i - order..i];
-                let mut sum = 0i32;
+                let mut sum = A::ZERO;
                 for j in 0..order {
-                    sum = sum.wrapping_add(hist[j].wrapping_mul(c_slice[j]));
+                    sum = sum.wrapping_add(A::from_i32(hist[j]).wrapping_mul(c_slice[j]));
                 }
-                out[i] = out[i].wrapping_add(sum >> shift);
+                out[i] = out[i].wrapping_add(sum.shr_to_i32(shift));
             }
         }
-    }
-}
-
-#[inline]
-fn restore_lpc_i64(out: &mut [i32], coeffs: &[i32], shift: u32) {
-    let order = coeffs.len();
-    let mut c_rev = [0i64; 32];
-    for j in 0..order {
-        c_rev[j] = coeffs[order - 1 - j] as i64;
-    }
-    let c_slice = &c_rev[..order];
-    for i in order..out.len() {
-        let hist = &out[i - order..i];
-        let mut sum = 0i64;
-        for j in 0..order {
-            sum += (hist[j] as i64) * c_slice[j];
-        }
-        out[i] = out[i].wrapping_add((sum >> shift) as i32);
     }
 }

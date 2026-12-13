@@ -339,16 +339,12 @@ impl SilkDecoder {
         }
 
         let frame = &mut self.frame[channel];
-        let mut lpc_rev = [0.0f32; 16];
         for i in 0..self.subframes {
             let lpc_coeff = if i < 2 && has_lpc_leadin {
                 &lpc_leadin[..order]
             } else {
                 &lpc_body[..order]
             };
-            for (dst, &src) in lpc_rev[..order].iter_mut().zip(lpc_coeff.iter().rev()) {
-                *dst = src;
-            }
             let dst_base = SILK_HISTORY + i * self.sflength;
             let res_base = SILK_MAX_LAG + i * self.sflength;
             let lpc_base = SILK_HISTORY + i * self.sflength;
@@ -360,17 +356,16 @@ impl SilkDecoder {
                 } else {
                     (-((i - 2) as isize * self.sflength as isize), 1.0f32)
                 };
-                let inv_gain = scale / gain;
                 let start_j = -(sf_pitchlag[i] as isize) - (LTP_ORDER as isize / 2);
                 for j in start_j..out_end {
                     let dj = (dst_base as isize + j) as usize;
                     let hist = &frame.output[dj - order..dj];
                     let mut sum = frame.output[dj];
                     for k in 0..order {
-                        sum -= lpc_rev[k] * hist[k];
+                        sum -= lpc_coeff[k] * hist[order - 1 - k];
                     }
                     let rj = (res_base as isize + j) as usize;
-                    residual[rj] = sum.clamp(-1.0, 1.0) * inv_gain;
+                    residual[rj] = sum.clamp(-1.0, 1.0) * scale / gain;
                 }
                 if out_end != 0 {
                     let rescale = sf_gain[i - 1] / gain;
@@ -384,34 +379,37 @@ impl SilkDecoder {
                 for j in 0..self.sflength {
                     let rj = res_base + j;
                     let lb = rj + LTP_ORDER / 2 - lag;
-                    residual[rj] += t0 * residual[lb]
-                        + t1 * residual[lb - 1]
-                        + t2 * residual[lb - 2]
-                        + t3 * residual[lb - 3]
-                        + t4 * residual[lb - 4];
+                    let mut sum = residual[rj];
+                    sum += t0 * residual[lb];
+                    sum += t1 * residual[lb - 1];
+                    sum += t2 * residual[lb - 2];
+                    sum += t3 * residual[lb - 3];
+                    sum += t4 * residual[lb - 4];
+                    residual[rj] = sum;
                 }
             }
 
-            // LPC synthesis (forward-indexed reversed coefficients for vectorizable dot products).
+            // LPC synthesis (vectorizable 16-tap dot product for WB order=16).
             if order == 16 {
-                let c: &[f32; 16] = &lpc_rev;
+                let mut c_rev = [0.0f32; 16];
+                for (dst, &src) in c_rev.iter_mut().zip(lpc_coeff.iter().rev()) {
+                    *dst = src;
+                }
                 for j in 0..self.sflength {
                     let lj = lpc_base + j;
                     let hist: &[f32; 16] = frame.lpc_history[lj - 16..lj].try_into().unwrap();
-                    let sum = residual[res_base + j] * gain + crate::math::dot_f32_16(hist, c);
+                    let sum = residual[res_base + j] * gain + crate::math::dot_f32_16(hist, &c_rev);
                     frame.lpc_history[lj] = sum;
                     frame.output[dst_base + j] = sum.clamp(-1.0, 1.0);
                 }
             } else {
-                let c = &lpc_rev[..order];
                 for j in 0..self.sflength {
                     let lj = lpc_base + j;
                     let hist = &frame.lpc_history[lj - order..lj];
-                    let mut acc = 0.0f32;
+                    let mut sum = residual[res_base + j] * gain;
                     for k in 0..order {
-                        acc += hist[k] * c[k];
+                        sum += lpc_coeff[k] * hist[order - 1 - k];
                     }
-                    let sum = residual[res_base + j] * gain + acc;
                     frame.lpc_history[lj] = sum;
                     frame.output[dst_base + j] = sum.clamp(-1.0, 1.0);
                 }
@@ -587,39 +585,55 @@ impl SilkDecoder {
             }
         }
 
-        let total = shellblocks << 4;
-        for i in 0..total {
-            for _ in 0..lsbcount[i >> 4] {
-                exc[i] = (exc[i] << 1) | rc.dec_cdf(SILK_MODEL_EXCITATION_LSB) as i32;
-            }
-        }
-
-        let act_v = usize::from(active) + usize::from(voiced);
-        for i in 0..total {
-            if exc[i] != 0 {
-                let pc = pulsecount[i >> 4].min(6);
-                let sign = rc.dec_cdf(&SILK_MODEL_EXCITATION_SIGN[act_v][qoffset_high][pc]);
-                if sign == 0 {
-                    exc[i] = -exc[i];
+        for (b, &lsbs) in lsbcount.iter().enumerate().take(shellblocks) {
+            if lsbs > 0 {
+                let base = b << 4;
+                for slot in &mut exc[base..base + 16] {
+                    for _ in 0..lsbs {
+                        *slot = (*slot << 1) | rc.dec_cdf(SILK_MODEL_EXCITATION_LSB) as i32;
+                    }
                 }
             }
         }
 
+        let act_v = usize::from(active) + usize::from(voiced);
         let qoff = SILK_QUANT_OFFSET[usize::from(voiced)][qoffset_high] as i32;
-        for i in 0..total {
-            let value = exc[i];
-            let mut e = (value * 256) | qoff;
-            if value < 0 {
-                e += 20;
-            } else if value > 0 {
-                e -= 20;
+        const INV_EXCIT: f32 = 1.0 / 8_388_608.0;
+        for b in 0..shellblocks {
+            let base = b << 4;
+            let pc = pulsecount[b];
+            if pc > 0 || lsbcount[b] > 0 {
+                let sign_cdf = &SILK_MODEL_EXCITATION_SIGN[act_v][qoffset_high][pc.min(6)];
+                for i in base..base + 16 {
+                    let mut value = exc[i];
+                    if value != 0 && rc.dec_cdf(sign_cdf) == 0 {
+                        value = -value;
+                    }
+                    let mut e = (value * 256) | qoff;
+                    if value < 0 {
+                        e += 20;
+                    } else if value > 0 {
+                        e -= 20;
+                    }
+                    seed = seed.wrapping_mul(196_314_165).wrapping_add(907_633_515);
+                    if (seed & 0x8000_0000) != 0 {
+                        e = -e;
+                    }
+                    seed = seed.wrapping_add(value as u32);
+                    out[i] = e as f32 * INV_EXCIT;
+                }
+            } else {
+                // Entire 16-sample shellblock is zero: skip sign range decoding completely.
+                for dst in &mut out[base..base + 16] {
+                    seed = seed.wrapping_mul(196_314_165).wrapping_add(907_633_515);
+                    let e = if (seed & 0x8000_0000) != 0 {
+                        -qoff
+                    } else {
+                        qoff
+                    };
+                    *dst = e as f32 * INV_EXCIT;
+                }
             }
-            seed = seed.wrapping_mul(196_314_165).wrapping_add(907_633_515);
-            if (seed & 0x8000_0000) != 0 {
-                e = -e;
-            }
-            seed = seed.wrapping_add(value as u32);
-            out[i] = e as f32 / 8_388_608.0;
         }
     }
 

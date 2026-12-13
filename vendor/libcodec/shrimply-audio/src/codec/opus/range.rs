@@ -7,6 +7,36 @@ const RC_CEIL: u32 = (1 << RC_SYM) - 1;
 const RC_TOP: u32 = 1u32 << 31;
 const RC_BOT: u32 = RC_TOP >> RC_SYM;
 
+/// Exact unsigned division `(x / d)` reciprocal table for all `x <= 2^31` and `d in 1..=256`.
+/// Stores `(multiplier, shift)` such that `((x as u64 * multiplier) >> shift) as u32 == x / d`.
+const RECIP_DIV: [(u64, u32); 257] = {
+    let mut t = [(0u64, 0u32); 257];
+    t[1] = (1, 0);
+    let mut d = 2usize;
+    while d <= 256 {
+        if d.is_power_of_two() {
+            t[d] = (1, d.trailing_zeros());
+        } else {
+            let s = 32 - ((d - 1) as u32).leading_zeros();
+            let shift = 32 + s;
+            let m = ((1u64 << shift) / (d as u64)) + 1;
+            t[d] = (m, shift);
+        }
+        d += 1;
+    }
+    t
+};
+
+#[inline(always)]
+fn div_range_small(range: u32, total: u32) -> u32 {
+    if total <= 256 {
+        let (m, shift) = RECIP_DIV[total as usize];
+        ((range as u64 * m) >> shift) as u32
+    } else {
+        range / total
+    }
+}
+
 #[inline(always)]
 pub fn opus_ilog(v: u32) -> u32 {
     if v == 0 { 0 } else { 32 - v.leading_zeros() }
@@ -19,7 +49,7 @@ pub struct RangeDecoder<'a> {
     /// Backward raw-bit reader state (CELT raw bits at end of frame).
     raw_pos: usize,
     raw_bytes_left: usize,
-    raw_cache_val: u32,
+    raw_cache_val: u64,
     raw_cache_len: u32,
     pub range: u32,
     pub value: u32,
@@ -109,11 +139,25 @@ impl<'a> RangeDecoder<'a> {
     #[inline]
     pub fn dec_cdf(&mut self, cdf: &[u16]) -> usize {
         let total = cdf[0] as u32;
-        // All Opus SILK CDF tables have `total == 256`; shift avoids an expensive division on WASM.
         let scale = if total == 256 {
-            self.range >> 8
+            let s = self.range >> 8;
+            // Division-free fast path for 2-symbol CDFs (signs, LSBs, pulses == 1 shell splits).
+            if cdf[2] == 256 {
+                let split = s.wrapping_mul(256 - cdf[1] as u32);
+                let k = if self.value >= split {
+                    self.value = self.value.wrapping_sub(split);
+                    self.range = self.range.wrapping_sub(split);
+                    0
+                } else {
+                    self.range = split;
+                    1
+                };
+                self.normalize();
+                return k;
+            }
+            s
         } else {
-            self.range / total
+            div_range_small(self.range, total)
         };
         let sym = total - (self.value / scale + 1).min(total);
         let mut k = 0usize;
@@ -146,18 +190,33 @@ impl<'a> RangeDecoder<'a> {
         if count == 0 {
             return 0;
         }
-        while self.raw_bytes_left > 0 && self.raw_cache_len < count {
-            self.raw_pos -= 1;
-            self.raw_bytes_left -= 1;
-            self.raw_cache_val |= (self.data[self.raw_pos] as u32) << self.raw_cache_len;
-            self.raw_cache_len += 8;
+        if self.raw_cache_len < count {
+            if self.raw_bytes_left >= 4 && self.raw_cache_len <= 32 {
+                self.raw_pos -= 4;
+                self.raw_bytes_left -= 4;
+                let word = u32::from_be_bytes([
+                    self.data[self.raw_pos],
+                    self.data[self.raw_pos + 1],
+                    self.data[self.raw_pos + 2],
+                    self.data[self.raw_pos + 3],
+                ]) as u64;
+                self.raw_cache_val |= word << self.raw_cache_len;
+                self.raw_cache_len += 32;
+            } else {
+                while self.raw_bytes_left > 0 && self.raw_cache_len < count {
+                    self.raw_pos -= 1;
+                    self.raw_bytes_left -= 1;
+                    self.raw_cache_val |= (self.data[self.raw_pos] as u64) << self.raw_cache_len;
+                    self.raw_cache_len += 8;
+                }
+            }
         }
         let mask = if count >= 32 {
-            u32::MAX
+            u32::MAX as u64
         } else {
-            (1u32 << count) - 1
+            (1u64 << count) - 1
         };
-        let val = self.raw_cache_val & mask;
+        let val = (self.raw_cache_val & mask) as u32;
         self.raw_cache_val >>= count;
         self.raw_cache_len = self.raw_cache_len.saturating_sub(count);
         self.total_bits += count;
@@ -172,13 +231,32 @@ impl<'a> RangeDecoder<'a> {
         } else {
             size
         };
-        let scale = if total.is_power_of_two() {
-            self.range >> total.trailing_zeros()
+        let scale = div_range_small(self.range, total);
+        let k = if total == 2 {
+            if self.value >= scale { 0 } else { 1 }
+        } else if total <= 4 {
+            let mut q = 0u32;
+            let mut v = self.value;
+            let s2 = scale << 1;
+            if v >= s2 {
+                v -= s2;
+                q = 2;
+            }
+            if v >= scale {
+                q += 1;
+            }
+            total - (q + 1).min(total)
         } else {
-            self.range / total
+            total - (self.value / scale + 1).min(total)
         };
-        let k = total - (self.value / scale + 1).min(total);
-        self.update(scale, k, k + 1, total);
+        let s_hi = scale.wrapping_mul(total - (k + 1));
+        self.value = self.value.wrapping_sub(s_hi);
+        self.range = if k != 0 {
+            scale
+        } else {
+            self.range.wrapping_sub(s_hi)
+        };
+        self.normalize();
         if bits > 8 {
             let v = (k << (bits - 8)) | self.get_raw(bits - 8);
             v.min(size - 1)
@@ -190,10 +268,10 @@ impl<'a> RangeDecoder<'a> {
     #[inline]
     pub fn dec_uint_step(&mut self, k0: u32) -> u32 {
         let total = (k0 + 1) * 3 + k0;
-        let scale = self.range / total;
+        let scale = div_range_small(self.range, total);
         let symbol = total - (self.value / scale + 1).min(total);
         let k = if symbol < (k0 + 1) * 3 {
-            symbol / 3
+            ((symbol as u64 * 0x5555_5556) >> 32) as u32
         } else {
             symbol - (k0 + 1) * 2
         };
@@ -210,13 +288,13 @@ impl<'a> RangeDecoder<'a> {
     pub fn dec_uint_tri(&mut self, qn: u32) -> u32 {
         let half = (qn >> 1) + 1;
         let total = half * half;
-        let scale = self.range / total;
+        let scale = div_range_small(self.range, total);
         let center = total - (self.value / scale + 1).min(total);
         let (k, low, sym) = if center < (total >> 1) {
-            let k = ((8 * center + 1).isqrt() - 1) >> 1;
+            let k = ((((8 * center + 1) as f64).sqrt() as u32) - 1) >> 1;
             (k, (k * (k + 1)) >> 1, k + 1)
         } else {
-            let k = (2 * (qn + 1) - (8 * (total - center - 1) + 1).isqrt()) >> 1;
+            let k = (2 * (qn + 1) - (((8 * (total - center - 1) + 1) as f64).sqrt() as u32)) >> 1;
             let low = total - (((qn + 1 - k) * (qn + 2 - k)) >> 1);
             (k, low, qn + 1 - k)
         };

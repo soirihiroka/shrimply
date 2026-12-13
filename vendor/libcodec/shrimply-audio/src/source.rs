@@ -46,6 +46,27 @@ impl MediaSource {
     pub fn open_file(path: &Path) -> io::Result<Self> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
+        #[cfg(unix)]
+        {
+            // Keep uncompressed PCM containers (WAV/RF64/AIFF/AIFC) file-backed so opening never
+            // allocates or page-faults multi-MB buffers; `pread` reads straight from OS page cache.
+            if len > 256 * 1024 {
+                let mut magic = [0u8; 12];
+                if file.read_exact(&mut magic).is_ok() {
+                    let is_pcm_container = ((&magic[0..4] == b"RIFF" || &magic[0..4] == b"RF64")
+                        && &magic[8..12] == b"WAVE")
+                        || (&magic[0..4] == b"FORM"
+                            && (&magic[8..12] == b"AIFF" || &magic[8..12] == b"AIFC"));
+                    if is_pcm_container {
+                        return Ok(Self {
+                            backing: Backing::File { file, len },
+                            scratch: Vec::new(),
+                        });
+                    }
+                    file.seek(SeekFrom::Start(0))?;
+                }
+            }
+        }
         if len <= IN_MEMORY_THRESHOLD {
             let mut bytes = Vec::with_capacity(len as usize);
             file.read_to_end(&mut bytes)?;

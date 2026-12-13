@@ -18,6 +18,12 @@ pub trait PacketDecoder: Send {
     /// Returns the number of decoded PCM frames per channel.
     fn decode_packet(&mut self, packet: &[u8]) -> Result<usize>;
 
+    /// Decode one packet when the caller will discard the leading `skip_frames` samples
+    /// (lets multi-granule codecs such as MP3 skip unused synthesis windows on seeks).
+    fn decode_packet_skip(&mut self, packet: &[u8], _skip_frames: usize) -> Result<usize> {
+        self.decode_packet(packet)
+    }
+
     /// Borrow decoded planar channel slices (`channels().len()` channels, each length >= returned frames).
     fn channels(&self) -> &[Vec<f32>];
 
@@ -33,7 +39,13 @@ pub trait PacketDecoder: Send {
     /// Optional fast warmup hook for predecessor packets during a seek (skips unused output work).
     /// `remaining_preroll` is the number of preroll packets still to come after this one
     /// (`0` = the final preroll packet immediately before the target packet).
-    fn warmup_packet(&mut self, packet: &[u8], _remaining_preroll: usize) -> Result<()> {
+    /// `target_skip` is the number of leading samples that will be skipped in the target packet.
+    fn warmup_packet(
+        &mut self,
+        packet: &[u8],
+        _remaining_preroll: usize,
+        _target_skip: usize,
+    ) -> Result<()> {
         let _ = self.decode_packet(packet)?;
         Ok(())
     }
@@ -88,12 +100,14 @@ pub fn create_decoder(
             )?))
         }
         CodecId::Vorbis => {
-            let CodecConfig::VorbisHeaders { ident, setup } = config else {
+            let CodecConfig::VorbisSetup(setup) = config else {
                 return Err(Error::InvalidData(
-                    "Vorbis requires ident and setup headers".into(),
+                    "Vorbis requires parsed setup data".into(),
                 ));
             };
-            Ok(Box::new(vorbis::VorbisDecoder::new(ident, setup)?))
+            Ok(Box::new(vorbis::VorbisDecoder::from_setup(
+                std::sync::Arc::clone(setup),
+            )))
         }
         CodecId::Opus => {
             let CodecConfig::OpusHead {

@@ -51,6 +51,7 @@ pub struct Mp3Decoder {
     /// Reusable per-granule spectral buffers (zero allocations per frame).
     xr: [[f32; 576]; 2],
     reorder_tmp: [f32; 576],
+    sb_time: [[f32; 32]; 18],
     planes: Vec<Vec<f32>>,
     /// Fast precomputed IMDCT-12 cosine matrix.
     cos12: [[f32; 6]; 12],
@@ -74,6 +75,7 @@ impl Mp3Decoder {
             synth_offset: [0; 2],
             xr: [[0.0; 576]; 2],
             reorder_tmp: [0.0; 576],
+            sb_time: [[0.0; 32]; 18],
             planes: (0..ch).map(|_| vec![0.0f32; 1152]).collect(),
             cos12,
         }
@@ -116,7 +118,13 @@ impl Mp3Decoder {
         Ok(())
     }
 
-    fn decode_frame_internal(&mut self, packet: &[u8], write_output: bool) -> Result<usize> {
+    fn decode_frame_internal(
+        &mut self,
+        packet: &[u8],
+        write_output: bool,
+        skip_frames: usize,
+        overlap_only_last_gr: bool,
+    ) -> Result<usize> {
         if packet.len() < 4 {
             return Err(Error::InvalidData("MP3 packet too short".into()));
         }
@@ -228,6 +236,7 @@ impl Mp3Decoder {
         let intensity_stereo = is_joint_stereo && (hdr.mode_ext & 1) != 0;
 
         for gr in 0..num_granules {
+            let skip_entire_gr = overlap_only_last_gr && gr + 1 < num_granules;
             let mut max_nonzero = [0usize; 2];
             let mut lsf_is_scale = false;
 
@@ -248,7 +257,7 @@ impl Mp3Decoder {
                         &scfsi[ch],
                         gr,
                     );
-                } else {
+                } else if !skip_entire_gr {
                     lsf_is_scale = read_scalefactors_lsf(
                         &mut mr,
                         &mut granules[gr][ch],
@@ -256,14 +265,16 @@ impl Mp3Decoder {
                     );
                 }
 
-                max_nonzero[ch] = decode_huffman_and_requant(
-                    &mut mr,
-                    &granules[gr][ch],
-                    sr_table_idx,
-                    end_bit,
-                    &mut self.xr[ch],
-                    tabs,
-                );
+                if !skip_entire_gr {
+                    max_nonzero[ch] = decode_huffman_and_requant(
+                        &mut mr,
+                        &granules[gr][ch],
+                        sr_table_idx,
+                        end_bit,
+                        &mut self.xr[ch],
+                        tabs,
+                    );
+                }
 
                 // Advance bit reader to exact `end_bit` boundary for the next channel/granule.
                 let cur_bit = mr.bit_pos();
@@ -274,6 +285,9 @@ impl Mp3Decoder {
                     mr = BitReader::new(main_slice);
                     mr.skip_bits(end_bit);
                 }
+            }
+            if skip_entire_gr {
+                continue;
             }
 
             // Joint stereo processing (M/S and/or Intensity Stereo).
@@ -327,13 +341,16 @@ impl Mp3Decoder {
                 }
 
                 // Hybrid IMDCT (32 subbands x 18 time slots) with overlap-add + frequency inversion.
+                let write_gr = write_output && !(gr == 0 && skip_frames >= 576);
+                let need_synth = !overlap_only_last_gr && (write_output || gr + 1 == num_granules);
                 let active_sbs = if is_short { 32 } else { (nz_sb + 1).min(32) };
-                let mut sb_time = [[0.0f32; 32]; 18];
                 for sb in 0..32 {
                     let ov = &mut self.overlap[ch][sb * 18..(sb + 1) * 18];
                     let mut out18 = [0.0f32; 18];
                     if sb >= active_sbs {
-                        out18.copy_from_slice(ov);
+                        if need_synth {
+                            out18.copy_from_slice(ov);
+                        }
                         ov.fill(0.0);
                     } else {
                         let in_sb = &self.xr[ch][sb * 18..(sb + 1) * 18];
@@ -347,47 +364,51 @@ impl Mp3Decoder {
                         if bt == 2 {
                             imdct_12_x3(in_sb, ov, &mut out18, &self.cos12, &tabs.imdct_win[2]);
                         } else if in_sb.iter().all(|&v| v == 0.0) {
-                            out18.copy_from_slice(ov);
+                            if need_synth {
+                                out18.copy_from_slice(ov);
+                            }
                             ov.fill(0.0);
                         } else {
                             fast_imdct36_windowed(
                                 in_sb,
                                 ov,
-                                &mut out18,
+                                need_synth.then_some(&mut out18),
                                 &tabs.imdct_win[bt as usize],
                             );
                         }
                     }
 
-                    // Frequency inversion for odd subbands at odd time indices.
-                    if (sb & 1) != 0 {
-                        for t in (1..18).step_by(2) {
-                            out18[t] = -out18[t];
+                    if need_synth {
+                        // Frequency inversion for odd subbands at odd time indices.
+                        if (sb & 1) != 0 {
+                            for t in (1..18).step_by(2) {
+                                out18[t] = -out18[t];
+                            }
                         }
-                    }
-                    for t in 0..18 {
-                        sb_time[t][sb] = out18[t];
+                        for t in 0..18 {
+                            self.sb_time[t][sb] = out18[t];
+                        }
                     }
                 }
 
                 // Polyphase synthesis filterbank: 18 slots x 32 samples = 576 PCM samples.
-                if write_output {
+                if write_gr {
                     let out_plane = &mut self.planes[ch][gr_out_off..gr_out_off + 576];
                     for t in 0..18 {
                         let dst: &mut [f32; 32] =
                             (&mut out_plane[t * 32..(t + 1) * 32]).try_into().unwrap();
                         polyphase_synth(
-                            &sb_time[t],
+                            &self.sb_time[t],
                             &mut self.synth_v[ch],
                             &mut self.synth_offset[ch],
                             Some(dst),
                             tabs,
                         );
                     }
-                } else if gr + 1 == num_granules {
-                    // On final warmup granule, only the last 16 slots fill the 1024-sample `synth_v` ring,
-                    // and no 512-tap PCM window multiply is needed because output samples are discarded!
-                    for sb_row in &sb_time[2..18] {
+                } else if need_synth {
+                    // On final warmup granule or skipped granule 0, only the last 16 slots fill
+                    // the 1024-sample `synth_v` ring, and no 512-tap PCM window multiply is needed.
+                    for sb_row in &self.sb_time[2..18] {
                         polyphase_synth(
                             sb_row,
                             &mut self.synth_v[ch],
@@ -406,7 +427,11 @@ impl Mp3Decoder {
 
 impl PacketDecoder for Mp3Decoder {
     fn decode_packet(&mut self, packet: &[u8]) -> Result<usize> {
-        self.decode_frame_internal(packet, true)
+        self.decode_frame_internal(packet, true, 0, false)
+    }
+
+    fn decode_packet_skip(&mut self, packet: &[u8], skip_frames: usize) -> Result<usize> {
+        self.decode_frame_internal(packet, true, skip_frames, false)
     }
 
     fn channels(&self) -> &[Vec<f32>] {
@@ -421,18 +446,24 @@ impl PacketDecoder for Mp3Decoder {
     }
 
     fn preroll_packets(&self, _packet_bytes: &[u8]) -> usize {
-        // 5 reservoir-only donor frames (~15ns memcpy each, enough to fill the 511-byte bit
-        // reservoir even at low bitrates <= 128 kbps) + 1 IMDCT/polyphase warmup frame `k-1`.
+        // 5 reservoir-only donor frames (safe even for 32->320 kbps VBR transitions; ~75ns memcpy total)
+        // + 1 IMDCT/synth warmup frame `k-1`.
         6
     }
 
-    fn warmup_packet(&mut self, packet: &[u8], remaining_preroll: usize) -> Result<()> {
+    fn warmup_packet(
+        &mut self,
+        packet: &[u8],
+        remaining_preroll: usize,
+        target_skip: usize,
+    ) -> Result<()> {
         if remaining_preroll > 0 {
             // Earlier preroll packets ONLY supply bit-reservoir bytes (~15ns memcpy, zero DSP!).
             self.feed_reservoir_only(packet)
         } else {
-            // Final preroll packet (`k-1`): populate IMDCT overlap and `synth_v` ring without PCM output.
-            let _ = self.decode_frame_internal(packet, false)?;
+            // Final preroll packet (`k-1`): when `target_skip >= 576`, granule 0 of target `k`
+            // completely overwrites `synth_v`, so `k-1` only needs granule 1's IMDCT overlap!
+            let _ = self.decode_frame_internal(packet, false, 0, target_skip >= 576)?;
             Ok(())
         }
     }
@@ -614,8 +645,6 @@ fn decode_huffman_and_requant(
     xr: &mut [f32; 576],
     tabs: &tables::Mp3Tables,
 ) -> usize {
-    xr.fill(0.0);
-
     // Region boundaries in frequency lines (always even, <= 576).
     let (r1_end, r2_end) = if g.window_switching && g.block_type == 2 {
         let r1 = if g.mixed_block {
@@ -639,6 +668,7 @@ fn decode_huffman_and_requant(
         (r2_end.min(big_end), big_end, g.table_select[2]),
     ];
 
+    let mut lr = r.clone();
     let mut is_vals = [0i32; 576];
     for &(start, end, tbl_sel) in &regions {
         if start >= end {
@@ -652,17 +682,17 @@ fn decode_huffman_and_requant(
         let mut i = start;
         if linbits == 0 {
             while i < end {
-                if r.bit_pos() >= end_bit {
+                if lr.bit_pos() >= end_bit {
                     break;
                 }
-                let sym = table.decode(r);
-                r.ensure(2);
+                let sym = table.decode(&mut lr);
+                lr.ensure(2);
                 let mut x = (sym >> 4) as i32;
                 let mut y = (sym & 0x0F) as i32;
-                if x != 0 && r.read_bit_fast() != 0 {
+                if x != 0 && lr.read_bit_fast() != 0 {
                     x = -x;
                 }
-                if y != 0 && r.read_bit_fast() != 0 {
+                if y != 0 && lr.read_bit_fast() != 0 {
                     y = -y;
                 }
                 is_vals[i] = x;
@@ -672,22 +702,22 @@ fn decode_huffman_and_requant(
         } else {
             let lb = linbits as u32;
             while i < end {
-                if r.bit_pos() >= end_bit {
+                if lr.bit_pos() >= end_bit {
                     break;
                 }
-                let sym = table.decode(r);
+                let sym = table.decode(&mut lr);
                 let mut x = (sym >> 4) as i32;
                 let mut y = (sym & 0x0F) as i32;
                 if x == 15 {
-                    x += r.read(lb) as i32;
+                    x += lr.read(lb) as i32;
                 }
-                if x != 0 && r.read_bit() != 0 {
+                if x != 0 && lr.read_bit() != 0 {
                     x = -x;
                 }
                 if y == 15 {
-                    y += r.read(lb) as i32;
+                    y += lr.read(lb) as i32;
                 }
-                if y != 0 && r.read_bit() != 0 {
+                if y != 0 && lr.read_bit() != 0 {
                     y = -y;
                 }
                 is_vals[i] = x;
@@ -700,37 +730,39 @@ fn decode_huffman_and_requant(
     // Count1 (quad) region.
     let quad_table = &tabs.quad[g.count1table_select];
     let mut pos = big_end;
-    while pos + 4 <= 576 && r.bit_pos() < end_bit {
-        let sym = quad_table.decode(r);
-        r.ensure(4);
+    while pos + 4 <= 576 && lr.bit_pos() < end_bit {
+        let sym = quad_table.decode(&mut lr);
+        lr.ensure(4);
         let v = ((sym >> 3) & 1) as i32;
         let w = ((sym >> 2) & 1) as i32;
         let x = ((sym >> 1) & 1) as i32;
         let y = (sym & 1) as i32;
-        is_vals[pos] = if v != 0 && r.read_bit_fast() != 0 {
+        is_vals[pos] = if v != 0 && lr.read_bit_fast() != 0 {
             -v
         } else {
             v
         };
-        is_vals[pos + 1] = if w != 0 && r.read_bit_fast() != 0 {
+        is_vals[pos + 1] = if w != 0 && lr.read_bit_fast() != 0 {
             -w
         } else {
             w
         };
-        is_vals[pos + 2] = if x != 0 && r.read_bit_fast() != 0 {
+        is_vals[pos + 2] = if x != 0 && lr.read_bit_fast() != 0 {
             -x
         } else {
             x
         };
-        is_vals[pos + 3] = if y != 0 && r.read_bit_fast() != 0 {
+        is_vals[pos + 3] = if y != 0 && lr.read_bit_fast() != 0 {
             -y
         } else {
             y
         };
         pos += 4;
     }
+    *r = lr;
 
     let max_nz = pos;
+    xr[max_nz..576].fill(0.0);
 
     // Requantize non-zero lines directly using precomputed 2^(0.25*q) LUT (zero `powf()` calls!).
     let sf_q_mult = if g.scalefac_scale == 0 { 2i32 } else { 4i32 };
@@ -812,6 +844,7 @@ fn decode_huffman_and_requant(
 fn requant_slice(src: &[i32], dst: &mut [f32], gain: f32, pow43: &[f32]) {
     for (&v, out) in src.iter().zip(dst.iter_mut()) {
         if v == 0 {
+            *out = 0.0;
             continue;
         }
         let mag = v.unsigned_abs() as usize;

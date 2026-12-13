@@ -248,6 +248,8 @@ pub struct AacTables {
     pub cb78_mag: [[f32; 2]; 64],
     pub cb910_mag: [[f32; 2]; 169],
     pub cb11_pair: [[u8; 2]; 289],
+    /// Precomputed `pow43[a]` for `a < 16` (`-1.0` sentinel for escape `a == 16`).
+    pub cb11_mag: [[f32; 2]; 289],
 }
 
 static AAC_TABLES: OnceLock<AacTables> = OnceLock::new();
@@ -364,8 +366,15 @@ fn build_tables() -> AacTables {
         *slot = [pow43[sym / 13], pow43[sym % 13]];
     }
     let mut cb11_pair = [[0u8; 2]; 289];
-    for (sym, slot) in cb11_pair.iter_mut().enumerate() {
-        *slot = [(sym / 17) as u8, (sym % 17) as u8];
+    let mut cb11_mag = [[0.0f32; 2]; 289];
+    for sym in 0..289 {
+        let a = sym / 17;
+        let b = sym % 17;
+        cb11_pair[sym] = [a as u8, b as u8];
+        cb11_mag[sym] = [
+            if a == 16 { -1.0 } else { pow43[a] },
+            if b == 16 { -1.0 } else { pow43[b] },
+        ];
     }
 
     AacTables {
@@ -383,5 +392,6 @@ fn build_tables() -> AacTables {
         cb78_mag,
         cb910_mag,
         cb11_pair,
+        cb11_mag,
     }
 }

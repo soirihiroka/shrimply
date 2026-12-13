@@ -32,7 +32,7 @@ const NOISE_HCB: u8 = 13;
 const INTENSITY_HCB2: u8 = 14;
 const INTENSITY_HCB: u8 = 15;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct IcsInfo {
     window_sequence: u8,
     window_shape: u8,
@@ -232,7 +232,7 @@ impl AacDecoder {
             self.decode_ics_info(r, &mut ics)?;
             self.states[ch].ics = ics;
         }
-        let ics = self.states[ch].ics.clone();
+        let ics = self.states[ch].ics;
 
         // 1. Section data
         let sect_bits = if ics.window_sequence == EIGHT_SHORT_SEQ {
@@ -332,9 +332,9 @@ impl AacDecoder {
         }
 
         // 6. Spectral data + fused dequantization directly into `self.states[ch].coeffs`.
-        self.states[ch].coeffs.fill(0.0);
         let win_stride = 1024 / ics.num_windows;
         if let Some((num_pulse, start_sfb, offsets, amps)) = pulse {
+            self.states[ch].coeffs.fill(0.0);
             // Rare pulse-data path (long blocks only): decode integers first, add pulses, then dequantize.
             let mut q_buf = [0i32; 1024];
             let mut win_base = 0usize;
@@ -414,16 +414,29 @@ impl AacDecoder {
         }
 
         // Fast zero-copy fused path (99.9% of all AAC frames): Huffman -> pow43 LUT -> * gain in 1 pass!
+        // Only zero bands that are skipped (`ZERO_HCB` / IS) and the tail above `max_sfb`.
+        let tail_start = ics.swb_offset[ics.max_sfb];
+        if tail_start < win_stride {
+            for w in 0..ics.num_windows {
+                let base = w * win_stride;
+                self.states[ch].coeffs[base + tail_start..base + win_stride].fill(0.0);
+            }
+        }
+        let mut lr = r.clone();
         let mut win_base = 0usize;
         for g in 0..ics.num_window_groups {
             let group_wins = ics.group_len[g];
             for sfb in 0..ics.max_sfb {
                 let cb = self.states[ch].sfb_cb[g][sfb];
-                if cb == ZERO_HCB || cb == INTENSITY_HCB || cb == INTENSITY_HCB2 {
-                    continue;
-                }
                 let start = ics.swb_offset[sfb];
                 let end = ics.swb_offset[sfb + 1];
+                if cb == ZERO_HCB || cb == INTENSITY_HCB || cb == INTENSITY_HCB2 {
+                    for w in 0..group_wins {
+                        let base = (win_base + w) * win_stride;
+                        self.states[ch].coeffs[base + start..base + end].fill(0.0);
+                    }
+                    continue;
+                }
                 let sf = self.states[ch].sf[g][sfb];
                 if cb == NOISE_HCB {
                     self.fill_pns_band(ch, win_base, group_wins, win_stride, start, end, sf);
@@ -439,7 +452,7 @@ impl AacDecoder {
                         1 | 2 => {
                             let (chunks, _) = dst.as_chunks_mut::<4>();
                             for chunk in chunks {
-                                let v = tabs.cb12_val[huff.decode(r) as usize];
+                                let v = tabs.cb12_val[huff.decode(&mut lr) as usize];
                                 chunk[0] = v[0] * gain;
                                 chunk[1] = v[1] * gain;
                                 chunk[2] = v[2] * gain;
@@ -449,24 +462,26 @@ impl AacDecoder {
                         3 | 4 => {
                             let (chunks, _) = dst.as_chunks_mut::<4>();
                             for chunk in chunks {
-                                let v = tabs.cb34_mag[huff.decode(r) as usize];
-                                r.ensure(4);
+                                let v = tabs.cb34_mag[huff.decode(&mut lr) as usize];
+                                lr.ensure(4);
                                 for (dst_c, &m) in chunk.iter_mut().zip(v.iter()) {
-                                    if m != 0.0 {
+                                    *dst_c = if m != 0.0 {
                                         let g_val = m * gain;
-                                        *dst_c = if r.read_bit_fast() != 0 {
+                                        if lr.read_bit_fast() != 0 {
                                             -g_val
                                         } else {
                                             g_val
-                                        };
-                                    }
+                                        }
+                                    } else {
+                                        0.0
+                                    };
                                 }
                             }
                         }
                         5 | 6 => {
                             let (chunks, _) = dst.as_chunks_mut::<2>();
                             for chunk in chunks {
-                                let v = tabs.cb56_val[huff.decode(r) as usize];
+                                let v = tabs.cb56_val[huff.decode(&mut lr) as usize];
                                 chunk[0] = v[0] * gain;
                                 chunk[1] = v[1] * gain;
                             }
@@ -479,51 +494,59 @@ impl AacDecoder {
                             };
                             let (chunks, _) = dst.as_chunks_mut::<2>();
                             for chunk in chunks {
-                                let v = mag_tbl[huff.decode(r) as usize];
-                                r.ensure(2);
-                                if v[0] != 0.0 {
+                                let v = mag_tbl[huff.decode(&mut lr) as usize];
+                                lr.ensure(2);
+                                chunk[0] = if v[0] != 0.0 {
                                     let g0 = v[0] * gain;
-                                    chunk[0] = if r.read_bit_fast() != 0 { -g0 } else { g0 };
-                                }
-                                if v[1] != 0.0 {
+                                    if lr.read_bit_fast() != 0 { -g0 } else { g0 }
+                                } else {
+                                    0.0
+                                };
+                                chunk[1] = if v[1] != 0.0 {
                                     let g1 = v[1] * gain;
-                                    chunk[1] = if r.read_bit_fast() != 0 { -g1 } else { g1 };
-                                }
+                                    if lr.read_bit_fast() != 0 { -g1 } else { g1 }
+                                } else {
+                                    0.0
+                                };
                             }
                         }
                         11 => {
                             let (chunks, _) = dst.as_chunks_mut::<2>();
                             for chunk in chunks {
-                                let [a0, b0] = tabs.cb11_pair[huff.decode(r) as usize];
-                                r.ensure(2);
-                                let sa = a0 != 0 && r.read_bit_fast() != 0;
-                                let sb = b0 != 0 && r.read_bit_fast() != 0;
-                                if a0 != 0 {
-                                    let a = if a0 == 16 {
-                                        read_escape(r) as usize
+                                let [m0, m1] = tabs.cb11_mag[huff.decode(&mut lr) as usize];
+                                lr.ensure(2);
+                                let sa = m0 != 0.0 && lr.read_bit_fast() != 0;
+                                let sb = m1 != 0.0 && lr.read_bit_fast() != 0;
+                                chunk[0] = if m0 == 0.0 {
+                                    0.0
+                                } else {
+                                    let p = if m0 < 0.0 {
+                                        let a = read_escape(&mut lr) as usize;
+                                        if a < tabs.pow43.len() {
+                                            tabs.pow43[a]
+                                        } else {
+                                            (a as f64).powf(4.0 / 3.0) as f32
+                                        }
                                     } else {
-                                        a0 as usize
+                                        m0
                                     };
-                                    let p = if a < tabs.pow43.len() {
-                                        tabs.pow43[a]
+                                    if sa { -p * gain } else { p * gain }
+                                };
+                                chunk[1] = if m1 == 0.0 {
+                                    0.0
+                                } else {
+                                    let p = if m1 < 0.0 {
+                                        let b = read_escape(&mut lr) as usize;
+                                        if b < tabs.pow43.len() {
+                                            tabs.pow43[b]
+                                        } else {
+                                            (b as f64).powf(4.0 / 3.0) as f32
+                                        }
                                     } else {
-                                        (a as f64).powf(4.0 / 3.0) as f32
+                                        m1
                                     };
-                                    chunk[0] = if sa { -p * gain } else { p * gain };
-                                }
-                                if b0 != 0 {
-                                    let b = if b0 == 16 {
-                                        read_escape(r) as usize
-                                    } else {
-                                        b0 as usize
-                                    };
-                                    let p = if b < tabs.pow43.len() {
-                                        tabs.pow43[b]
-                                    } else {
-                                        (b as f64).powf(4.0 / 3.0) as f32
-                                    };
-                                    chunk[1] = if sb { -p * gain } else { p * gain };
-                                }
+                                    if sb { -p * gain } else { p * gain }
+                                };
                             }
                         }
                         _ => {}
@@ -532,6 +555,7 @@ impl AacDecoder {
             }
             win_base += group_wins;
         }
+        *r = lr;
         Ok(())
     }
 
@@ -728,7 +752,7 @@ impl AacDecoder {
                                 row[..ics.max_sfb].fill(true);
                             }
                         }
-                        self.states[ch0].ics = ics.clone();
+                        self.states[ch0].ics = ics;
                         self.states[ch1].ics = ics;
                     }
 
@@ -816,7 +840,12 @@ impl PacketDecoder for AacDecoder {
         1
     }
 
-    fn warmup_packet(&mut self, packet: &[u8], _remaining_preroll: usize) -> Result<()> {
+    fn warmup_packet(
+        &mut self,
+        packet: &[u8],
+        _remaining_preroll: usize,
+        _target_skip: usize,
+    ) -> Result<()> {
         let _ = self.decode_frame_internal(packet, false)?;
         Ok(())
     }
@@ -914,12 +943,9 @@ fn decode_spectral_band_int(
     }
 }
 
-#[inline]
+#[inline(always)]
 fn read_escape(r: &mut BitReader<'_>) -> i32 {
-    let mut n = 4u32;
-    while r.read_bit() != 0 && n < 20 {
-        n += 1;
-    }
+    let n = 4 + r.read_unary_ones_capped(16);
     ((1u32 << n) | r.read(n)) as i32
 }
 
@@ -1075,23 +1101,39 @@ fn apply_tns(coeffs: &mut [f32; 1024], ics: &IcsInfo, tns: &TnsData, sr_idx: usi
                 continue;
             }
             let order = filt.order;
+            let lead = order.min(size);
+            let lpc = &filt.lpc[..order];
             if !filt.direction {
-                for i in 0..size {
+                for i in 0..lead {
                     let pos = base + start + i;
                     let mut v = coeffs[pos];
-                    let taps = i.min(order);
-                    for j in 0..taps {
-                        v -= filt.lpc[j] * coeffs[pos - 1 - j];
+                    for (j, &c) in lpc[..i].iter().enumerate() {
+                        v -= c * coeffs[pos - 1 - j];
+                    }
+                    coeffs[pos] = v;
+                }
+                for i in lead..size {
+                    let pos = base + start + i;
+                    let mut v = coeffs[pos];
+                    for (j, &c) in lpc.iter().enumerate() {
+                        v -= c * coeffs[pos - 1 - j];
                     }
                     coeffs[pos] = v;
                 }
             } else {
-                for i in 0..size {
+                for i in 0..lead {
                     let pos = base + end - 1 - i;
                     let mut v = coeffs[pos];
-                    let taps = i.min(order);
-                    for j in 0..taps {
-                        v -= filt.lpc[j] * coeffs[pos + 1 + j];
+                    for (j, &c) in lpc[..i].iter().enumerate() {
+                        v -= c * coeffs[pos + 1 + j];
+                    }
+                    coeffs[pos] = v;
+                }
+                for i in lead..size {
+                    let pos = base + end - 1 - i;
+                    let mut v = coeffs[pos];
+                    for (j, &c) in lpc.iter().enumerate() {
+                        v -= c * coeffs[pos + 1 + j];
                     }
                     coeffs[pos] = v;
                 }

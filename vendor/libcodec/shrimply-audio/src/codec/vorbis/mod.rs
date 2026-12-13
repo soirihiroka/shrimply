@@ -2,6 +2,8 @@
 
 //! Pure-Rust Ogg Vorbis I decoder (LSB-first 2-level Huffman LUTs, FFT IMDCT, 1-packet seek preroll).
 
+use std::sync::Arc;
+
 use crate::bits::LsbBitReader;
 use crate::codec::PacketDecoder;
 use crate::container::{Error, Result};
@@ -296,17 +298,33 @@ fn lookup1_values(entries: usize, dim: usize) -> usize {
     r
 }
 
-/// Fast 2-level LSB-first Huffman lookup table for Vorbis codebooks.
+/// Fast 2-level LSB-first Huffman lookup table entry packed into 4 bytes (2x L1 cache density).
+/// Layout: upper 24 bits = `sym` (or `sub_offset`), low 8 bits = `bits as i8`.
 #[derive(Clone, Copy)]
-struct LsbHuffEntry {
-    /// Positive `bits`: direct symbol hit. Negative `bits`: `-sub_bits`, `sym = sub_offset`.
-    sym: u32,
-    bits: i8,
+#[repr(transparent)]
+struct LsbHuffEntry(u32);
+
+impl LsbHuffEntry {
+    #[inline(always)]
+    const fn new(sym: u32, bits: i8) -> Self {
+        Self((sym << 8) | (bits as u8 as u32))
+    }
+
+    #[inline(always)]
+    const fn sym(self) -> u32 {
+        self.0 >> 8
+    }
+
+    #[inline(always)]
+    const fn bits(self) -> i8 {
+        self.0 as i8
+    }
 }
 
 struct Codebook {
     dimensions: usize,
     root_bits: u32,
+    root_mask: u32,
     table: Vec<LsbHuffEntry>,
     /// Pre-expanded VQ float vectors (`entries * dimensions`) when `lookup_type > 0`.
     vq: Vec<f32>,
@@ -455,9 +473,15 @@ impl Codebook {
             ));
         }
 
+        let root_mask = if root_bits == 0 {
+            0
+        } else {
+            (1u32 << root_bits) - 1
+        };
         Ok(Self {
             dimensions,
             root_bits,
+            root_mask,
             table,
             vq,
         })
@@ -465,28 +489,65 @@ impl Codebook {
 
     #[inline(always)]
     fn decode_scalar(&self, r: &mut LsbBitReader<'_>) -> Option<usize> {
-        if self.root_bits == 0 {
-            return Some(self.table[0].sym as usize);
+        let root_bits = self.root_bits;
+        if r.bits_buffered() < root_bits {
+            r.refill();
+            if r.bits_buffered() < root_bits {
+                return self.decode_scalar_eof(r);
+            }
         }
-        let mut base = 0usize;
+        let idx = (r.buf_raw() as u32 & self.root_mask) as usize;
+        let e = self.table[idx];
+        let eb = e.bits();
+        if eb > 0 {
+            r.consume_buffered(eb as u32);
+            return Some(e.sym() as usize);
+        }
+        self.decode_scalar_slow(r, e)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn decode_scalar_eof(&self, r: &mut LsbBitReader<'_>) -> Option<usize> {
+        let idx = (r.buf_raw() as u32 & self.root_mask) as usize;
+        let e = self.table[idx];
+        let eb = e.bits();
+        if eb > 0 {
+            let need = eb as u32;
+            if r.bits_buffered() < need {
+                return None;
+            }
+            r.consume_buffered(need);
+            return Some(e.sym() as usize);
+        }
+        self.decode_scalar_slow(r, e)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn decode_scalar_slow(&self, r: &mut LsbBitReader<'_>, mut e: LsbHuffEntry) -> Option<usize> {
+        if self.root_bits == 0 {
+            return Some(self.table[0].sym() as usize);
+        }
         let mut bits = self.root_bits;
         loop {
-            let idx = r.peek_buffered(bits) as usize;
-            let e = self.table[base + idx];
-            if e.bits > 0 {
-                let need = e.bits as u32;
+            let eb = e.bits();
+            if eb > 0 {
+                let need = eb as u32;
                 if r.bits_buffered() < need {
                     return None;
                 }
                 r.consume_buffered(need);
-                return Some(e.sym as usize);
+                return Some(e.sym() as usize);
             }
-            if e.bits == 0 || r.bits_buffered() < bits {
+            if eb == 0 || r.bits_buffered() < bits {
                 return None;
             }
             r.consume_buffered(bits);
-            base = e.sym as usize;
-            bits = (-e.bits) as u32;
+            let base = e.sym() as usize;
+            bits = (-eb) as u32;
+            let idx = r.peek_buffered(bits) as usize;
+            e = self.table[base + idx];
         }
     }
 }
@@ -543,28 +604,17 @@ fn build_vorbis_huff(lengths: &[u8]) -> Result<(Vec<LsbHuffEntry>, u32)> {
     }
 
     if used_count == 0 {
-        return Ok((vec![LsbHuffEntry { sym: 0, bits: 0 }], 0));
+        return Ok((vec![LsbHuffEntry::new(0, 0)], 0));
     }
     if used_count == 1 && codes[0].1 == 1 {
         // Single-entry codebook (Vorbis allows a 1-entry tree with length 1).
-        return Ok((
-            vec![
-                LsbHuffEntry {
-                    sym: single_used.unwrap(),
-                    bits: 1,
-                },
-                LsbHuffEntry {
-                    sym: single_used.unwrap(),
-                    bits: 1,
-                },
-            ],
-            1,
-        ));
+        let s = single_used.unwrap();
+        return Ok((vec![LsbHuffEntry::new(s, 1), LsbHuffEntry::new(s, 1)], 1));
     }
 
     let max_len = codes.iter().map(|c| c.1).max().unwrap_or(1) as u32;
-    let root_bits = max_len.min(9);
-    let mut table = vec![LsbHuffEntry { sym: 0, bits: 0 }; 1 << root_bits];
+    let root_bits = max_len.min(10);
+    let mut table = vec![LsbHuffEntry::new(0, 0); 1 << root_bits];
     fill_lsb_level(&mut table, 0, root_bits, 0, &codes);
     Ok((table, root_bits))
 }
@@ -587,10 +637,7 @@ fn fill_lsb_level(
             let step = 1usize << rem;
             let mut idx = (sub & ((1u32 << rem) - 1)) as usize;
             while idx < size {
-                table[base + idx] = LsbHuffEntry {
-                    sym,
-                    bits: rem as i8,
-                };
+                table[base + idx] = LsbHuffEntry::new(sym, rem as i8);
                 idx += step;
             }
         } else {
@@ -605,14 +652,8 @@ fn fill_lsb_level(
         }
         let sub_bits = ov.min(8);
         let sub_base = table.len();
-        table.resize(
-            sub_base + (1usize << sub_bits),
-            LsbHuffEntry { sym: 0, bits: 0 },
-        );
-        table[base + idx] = LsbHuffEntry {
-            sym: sub_base as u32,
-            bits: -(sub_bits as i8),
-        };
+        table.resize(sub_base + (1usize << sub_bits), LsbHuffEntry::new(0, 0));
+        table[base + idx] = LsbHuffEntry::new(sub_base as u32, -(sub_bits as i8));
         let sub_codes: Vec<(u32, u8, u32)> = codes
             .iter()
             .copied()
@@ -642,7 +683,8 @@ enum Floor {
         subclass_books: Vec<Vec<i32>>,
         x_list: Vec<u32>,
         sorted_order: Vec<usize>,
-        neighbors: Vec<(usize, usize)>,
+        /// `(lo_idx, hi_idx, fixed_point_ratio_q32)` where `((ady * ratio) >> 32) == (ady * (x - x_lo)) / (x_hi - x_lo)`.
+        neighbors: Vec<(usize, usize, u64)>,
     },
 }
 
@@ -654,6 +696,9 @@ struct Residue {
     classifications: usize,
     classbook: usize,
     books: Vec<[i32; 8]>,
+    max_pass: usize,
+    /// Pre-expanded classification tuples (`sym * classwords + i`) to avoid per-partition div/mod.
+    class_dec: Vec<u8>,
 }
 
 struct Mapping {
@@ -669,7 +714,7 @@ struct Mode {
     mapping: usize,
 }
 
-struct SetupData {
+pub struct SetupData {
     channels: usize,
     blocksize: [usize; 2],
     codebooks: Vec<Codebook>,
@@ -679,7 +724,23 @@ struct SetupData {
     modes: Vec<Mode>,
 }
 
-fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
+impl std::fmt::Debug for SetupData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VorbisSetup")
+            .field("channels", &self.channels)
+            .field("blocksize", &self.blocksize)
+            .field("modes", &self.modes.len())
+            .finish()
+    }
+}
+
+impl SetupData {
+    pub(crate) fn mode_blockflags(&self) -> Vec<bool> {
+        self.modes.iter().map(|m| m.blockflag).collect()
+    }
+}
+
+pub(crate) fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
     if ident.len() < 30 || &ident[0..7] != b"\x01vorbis" {
         return Err(Error::InvalidData("invalid Vorbis ident header".into()));
     }
@@ -831,8 +892,8 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
                 let mut sorted_order: Vec<usize> = (0..x_list.len()).collect();
                 sorted_order.sort_by_key(|&i| x_list[i]);
 
-                // Precompute low/high neighbors for each x_list index >= 2 (Vorbis I Section 7.2.3).
-                let mut neighbors = vec![(0usize, 0usize); x_list.len()];
+                // Precompute low/high neighbors + exact Q32 ratio for division-free `render_point`.
+                let mut neighbors = vec![(0usize, 0usize, 0u64); x_list.len()];
                 for i in 2..x_list.len() {
                     let x = x_list[i];
                     let mut lo = 0usize;
@@ -846,7 +907,11 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
                             hi = j;
                         }
                     }
-                    neighbors[i] = (lo, hi);
+                    let dx = (x - x_list[lo]) as u64;
+                    let adx = (x_list[hi] - x_list[lo]).max(1) as u64;
+                    let num = dx << 32;
+                    let ratio = num.div_ceil(adx);
+                    neighbors[i] = (lo, hi, ratio);
                 }
                 floors.push(Floor::Floor1 {
                     multiplier,
@@ -926,6 +991,30 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
                 }
             }
         }
+        let mut max_pass = 0usize;
+        for row in &books {
+            for (pass, &b) in row.iter().enumerate() {
+                if b >= 0 {
+                    max_pass = max_pass.max(pass + 1);
+                }
+            }
+        }
+        let classwords = codebooks[classbook].dimensions.max(1);
+        let max_syms = classifications
+            .checked_pow(classwords as u32)
+            .unwrap_or(0)
+            .min(4096);
+        let mut class_dec = Vec::new();
+        if max_syms > 0 && classifications <= 255 {
+            class_dec.resize(max_syms * classwords, 0);
+            for sym in 0..max_syms {
+                let mut tmp = sym;
+                for i in (0..classwords).rev() {
+                    class_dec[sym * classwords + i] = (tmp % classifications) as u8;
+                    tmp /= classifications;
+                }
+            }
+        }
         residues.push(Residue {
             res_type,
             begin,
@@ -934,6 +1023,8 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
             classifications,
             classbook,
             books,
+            max_pass,
+            class_dec,
         });
     }
 
@@ -1053,14 +1144,8 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
     })
 }
 
-/// Extract per-mode `blockflag` booleans for exact Ogg container sample-duration indexing.
-pub fn extract_mode_blockflags(ident: &[u8], setup: &[u8]) -> Result<Vec<bool>> {
-    let data = parse_setup(ident, setup)?;
-    Ok(data.modes.iter().map(|m| m.blockflag).collect())
-}
-
 pub struct VorbisDecoder {
-    setup: SetupData,
+    setup: Arc<SetupData>,
     mode_bits: u32,
     imdct: [Imdct; 2],
     win: [Vec<f32>; 2],
@@ -1076,8 +1161,7 @@ pub struct VorbisDecoder {
 }
 
 impl VorbisDecoder {
-    pub fn new(ident: &[u8], setup_bytes: &[u8]) -> Result<Self> {
-        let setup = parse_setup(ident, setup_bytes)?;
+    pub(crate) fn from_setup(setup: Arc<SetupData>) -> Self {
         let bs0 = setup.blocksize[0];
         let bs1 = setup.blocksize[1];
         let ch = setup.channels;
@@ -1089,7 +1173,7 @@ impl VorbisDecoder {
         let imdct = [Imdct::new(bs0, 1.0), Imdct::new(bs1, 1.0)];
         let win = [vorbis_window(bs0), vorbis_window(bs1)];
 
-        Ok(Self {
+        Self {
             setup,
             mode_bits,
             imdct,
@@ -1101,7 +1185,7 @@ impl VorbisDecoder {
             imdct_tmp: vec![0.0f32; bs1],
             planes: (0..ch).map(|_| vec![0.0f32; bs1]).collect(),
             classifications_tmp: Vec::with_capacity(2048),
-        })
+        }
     }
 }
 
@@ -1161,8 +1245,11 @@ impl PacketDecoder for VorbisDecoder {
         }
 
         // 3. Decode Residues per submap
-        for buf in self.res_buf.iter_mut().take(ch_count) {
-            buf[..n2].fill(0.0);
+        let zero_all = ch_count > 2 && !mapping.coupling_mag.is_empty();
+        for (ch, buf) in self.res_buf.iter_mut().enumerate().take(ch_count) {
+            if zero_all || !no_residue[ch] {
+                buf[..n2].fill(0.0);
+            }
         }
         for s in 0..mapping.submap_residue.len() {
             let mut sub_chs = [0usize; 16];
@@ -1207,19 +1294,11 @@ impl PacketDecoder for VorbisDecoder {
             for k in 0..n2 {
                 let m = first[k];
                 let a = second[k];
-                if m > 0.0 {
-                    if a > 0.0 {
-                        second[k] = m - a;
-                    } else {
-                        first[k] = m + a;
-                        second[k] = m;
-                    }
-                } else if a > 0.0 {
-                    second[k] = m + a;
-                } else {
-                    first[k] = m - a;
-                    second[k] = m;
-                }
+                let sign = if m > 0.0 { 1.0f32 } else { -1.0f32 };
+                let a_pos = a.max(0.0);
+                let a_neg = a.min(0.0);
+                first[k] = m + sign * a_neg;
+                second[k] = m - sign * a_pos;
             }
         }
 
@@ -1254,12 +1333,10 @@ impl PacketDecoder for VorbisDecoder {
                     out.copy_from_slice(prev_buf);
                     prev_buf.fill(0.0);
                 } else {
-                    for (f, &rv) in floor.iter_mut().zip(res.iter()) {
-                        *f *= rv;
-                    }
                     let w = &self.win[bs_idx];
-                    self.imdct[bs_idx].process_windowed_overlap(
+                    self.imdct[bs_idx].process_windowed_overlap_mul(
                         floor,
+                        res,
                         prev_buf,
                         Some(out),
                         &w[..n2],
@@ -1492,17 +1569,15 @@ fn decode_floor(
                 }
             }
 
-            // Step 2: Amplitude value synthesis (Section 7.2.3).
+            // Step 2: Amplitude value synthesis (Section 7.2.3, division-free via precomputed Q32 ratio).
             let values = x_list.len();
             for i in 2..values {
-                let (lo, hi) = neighbors[i];
-                let pred = render_point(
-                    x_list[lo] as i32,
-                    y[lo],
-                    x_list[hi] as i32,
-                    y[hi],
-                    x_list[i] as i32,
-                );
+                let (lo, hi, ratio) = neighbors[i];
+                let y0 = y[lo];
+                let dy = y[hi] - y0;
+                let ady = dy.unsigned_abs() as u64;
+                let off = ((ady * ratio) >> 32) as i32;
+                let pred = if dy < 0 { y0 - off } else { y0 + off };
                 let val = y[i];
                 let highroom = range - pred;
                 let lowroom = pred;
@@ -1551,42 +1626,51 @@ fn decode_floor(
     }
 }
 
-#[inline(always)]
-fn render_point(x0: i32, y0: i32, x1: i32, y1: i32, x: i32) -> i32 {
-    let dy = y1 - y0;
-    let adx = x1 - x0;
-    let ady = dy.abs();
-    let err = ady * (x - x0);
-    let off = err / adx.max(1);
-    if dy < 0 { y0 - off } else { y0 + off }
-}
-
 #[inline]
 fn render_line(x0: usize, y0: i32, x1: usize, y1: i32, out: &mut [f32]) {
     let n = out.len();
     if x0 >= n {
         return;
     }
-    let dy = y1 - y0;
-    let adx = (x1 - x0) as i32;
-    if adx <= 0 {
+    let end = x1.min(n);
+    if end <= x0 {
         return;
     }
+    let dy = y1 - y0;
+    if dy == 0 {
+        out[x0..end].fill(FLOOR1_INVERSE_DB_TABLE[y0.clamp(0, 255) as usize]);
+        return;
+    }
+    let adx = (x1 - x0) as i32;
     let base = dy / adx;
     let ady = dy.abs() - base.abs() * adx;
     let sy = if dy < 0 { base - 1 } else { base + 1 };
     let mut err = 0i32;
     let mut y = y0;
-    out[x0] = FLOOR1_INVERSE_DB_TABLE[y.clamp(0, 255) as usize];
-    for slot in &mut out[(x0 + 1)..x1.min(n)] {
-        err += ady;
-        if err >= adx {
-            err -= adx;
-            y += sy;
-        } else {
-            y += base;
+    if (0..=255).contains(&y0) && (0..=255).contains(&y1) {
+        out[x0] = FLOOR1_INVERSE_DB_TABLE[y as usize];
+        for slot in &mut out[(x0 + 1)..end] {
+            err += ady;
+            if err >= adx {
+                err -= adx;
+                y += sy;
+            } else {
+                y += base;
+            }
+            *slot = FLOOR1_INVERSE_DB_TABLE[(y as usize) & 255];
         }
-        *slot = FLOOR1_INVERSE_DB_TABLE[y.clamp(0, 255) as usize];
+    } else {
+        out[x0] = FLOOR1_INVERSE_DB_TABLE[y.clamp(0, 255) as usize];
+        for slot in &mut out[(x0 + 1)..end] {
+            err += ady;
+            if err >= adx {
+                err -= adx;
+                y += sy;
+            } else {
+                y += base;
+            }
+            *slot = FLOOR1_INVERSE_DB_TABLE[y.clamp(0, 255) as usize];
+        }
     }
 }
 
@@ -1625,23 +1709,32 @@ fn decode_residue(
         classifications.clear();
         classifications.resize(partitions_to_read + classwords, 0);
         if ch_count == 2 {
-            // Hoist stereo channel slice split once outside all passes & partitions!
+            // Hoist stereo channel slice split once and keep bit reader in a local value so
+            // LLVM keeps `buf`/`bits`/`byte_pos` in CPU registers across `c0`/`c1` stores!
             let (lo, hi) = res_buf.split_at_mut(sub_chs[1].max(sub_chs[0]));
             let (c0, c1): (&mut [f32], &mut [f32]) = if sub_chs[0] < sub_chs[1] {
                 (&mut lo[sub_chs[0]], &mut hi[0])
             } else {
                 (&mut hi[0], &mut lo[sub_chs[1]])
             };
-            for pass in 0..8 {
+            let mut lr = r.clone();
+            'stereo_res: for pass in 0..res.max_pass {
                 let mut p = 0usize;
                 while p < partitions_to_read {
                     if pass == 0 {
-                        let Some(mut temp) = class_cb.decode_scalar(r) else {
-                            return;
+                        let Some(mut temp) = class_cb.decode_scalar(&mut lr) else {
+                            break 'stereo_res;
                         };
-                        for i in (0..classwords).rev() {
-                            classifications[p + i] = temp % res.classifications;
-                            temp /= res.classifications;
+                        let dec_base = temp.saturating_mul(classwords);
+                        if dec_base + classwords <= res.class_dec.len() {
+                            for i in 0..classwords {
+                                classifications[p + i] = res.class_dec[dec_base + i] as usize;
+                            }
+                        } else {
+                            for i in (0..classwords).rev() {
+                                classifications[p + i] = temp % res.classifications;
+                                temp /= res.classifications;
+                            }
                         }
                     }
                     for _ in 0..classwords {
@@ -1654,24 +1747,92 @@ fn decode_residue(
                             let offset = actual_begin + p * part_size;
                             let dim = cb.dimensions;
                             if dim == 0 || cb.vq.is_empty() {
-                                return;
+                                break 'stereo_res;
                             }
-                            let mut i = 0usize;
-                            while i < part_size {
-                                let Some(sym) = cb.decode_scalar(r) else {
-                                    return;
-                                };
-                                let Some(vq) = cb.vq.get(sym * dim..sym * dim + dim) else {
-                                    return;
-                                };
-                                let base = offset + i;
-                                if (base & 1) == 0 && (dim & 1) == 0 {
-                                    let half_base = base >> 1;
-                                    for d in 0..(dim >> 1) {
-                                        c0[half_base + d] += vq[d * 2];
-                                        c1[half_base + d] += vq[d * 2 + 1];
+                            if (offset & 1) == 0 && (dim & 1) == 0 && part_size.is_multiple_of(dim)
+                            {
+                                let start_half = offset >> 1;
+                                let end_half = (offset + part_size) >> 1;
+                                let c0_part = &mut c0[start_half..end_half];
+                                let c1_part = &mut c1[start_half..end_half];
+                                let vq_all = &cb.vq;
+                                if dim == 2 {
+                                    for (s0, s1) in c0_part.iter_mut().zip(c1_part.iter_mut()) {
+                                        let Some(sym) = cb.decode_scalar(&mut lr) else {
+                                            break 'stereo_res;
+                                        };
+                                        let base = sym * 2;
+                                        if base + 2 > vq_all.len() {
+                                            break 'stereo_res;
+                                        }
+                                        *s0 += vq_all[base];
+                                        *s1 += vq_all[base + 1];
+                                    }
+                                } else if dim == 4 {
+                                    let (ch0, _) = c0_part.as_chunks_mut::<2>();
+                                    let (ch1, _) = c1_part.as_chunks_mut::<2>();
+                                    for (s0, s1) in ch0.iter_mut().zip(ch1.iter_mut()) {
+                                        let Some(sym) = cb.decode_scalar(&mut lr) else {
+                                            break 'stereo_res;
+                                        };
+                                        let base = sym * 4;
+                                        if base + 4 > vq_all.len() {
+                                            break 'stereo_res;
+                                        }
+                                        s0[0] += vq_all[base];
+                                        s1[0] += vq_all[base + 1];
+                                        s0[1] += vq_all[base + 2];
+                                        s1[1] += vq_all[base + 3];
+                                    }
+                                } else if dim == 8 {
+                                    let (ch0, _) = c0_part.as_chunks_mut::<4>();
+                                    let (ch1, _) = c1_part.as_chunks_mut::<4>();
+                                    for (s0, s1) in ch0.iter_mut().zip(ch1.iter_mut()) {
+                                        let Some(sym) = cb.decode_scalar(&mut lr) else {
+                                            break 'stereo_res;
+                                        };
+                                        let base = sym * 8;
+                                        if base + 8 > vq_all.len() {
+                                            break 'stereo_res;
+                                        }
+                                        s0[0] += vq_all[base];
+                                        s1[0] += vq_all[base + 1];
+                                        s0[1] += vq_all[base + 2];
+                                        s1[1] += vq_all[base + 3];
+                                        s0[2] += vq_all[base + 4];
+                                        s1[2] += vq_all[base + 5];
+                                        s0[3] += vq_all[base + 6];
+                                        s1[3] += vq_all[base + 7];
                                     }
                                 } else {
+                                    let half_dim = dim >> 1;
+                                    let mut idx = 0usize;
+                                    let part_half = c0_part.len();
+                                    while idx < part_half {
+                                        let Some(sym) = cb.decode_scalar(&mut lr) else {
+                                            break 'stereo_res;
+                                        };
+                                        let Some(vq) = vq_all.get(sym * dim..sym * dim + dim)
+                                        else {
+                                            break 'stereo_res;
+                                        };
+                                        for d in 0..half_dim {
+                                            c0_part[idx + d] += vq[d * 2];
+                                            c1_part[idx + d] += vq[d * 2 + 1];
+                                        }
+                                        idx += half_dim;
+                                    }
+                                }
+                            } else {
+                                let mut i = 0usize;
+                                while i < part_size {
+                                    let Some(sym) = cb.decode_scalar(&mut lr) else {
+                                        break 'stereo_res;
+                                    };
+                                    let Some(vq) = cb.vq.get(sym * dim..sym * dim + dim) else {
+                                        break 'stereo_res;
+                                    };
+                                    let base = offset + i;
                                     for (d, &val) in vq.iter().enumerate() {
                                         let idx = base + d;
                                         if (idx & 1) == 0 {
@@ -1680,14 +1841,15 @@ fn decode_residue(
                                             c1[idx >> 1] += val;
                                         }
                                     }
+                                    i += dim;
                                 }
-                                i += dim;
                             }
                         }
                         p += 1;
                     }
                 }
             }
+            *r = lr;
             return;
         }
         for pass in 0..8 {

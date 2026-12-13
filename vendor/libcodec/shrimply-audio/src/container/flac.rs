@@ -179,10 +179,19 @@ pub fn parse_at(source: &mut MediaSource, start: u64) -> Result<TrackIndex> {
 
     let si = streaminfo.ok_or_else(|| Error::InvalidData("FLAC missing STREAMINFO".into()))?;
     let frames_start = pos;
-    let entries = index_flac_frames(source, frames_start, total_len, &si)?;
-    let indexed_samples = entries
+    // Fast header+CRC-8+sequence scan when `STREAMINFO.total_samples` is known;
+    // verify CRC-16 upfront for streamed FLAC (`total_samples == 0`) or on sample-count mismatch.
+    let initial_crc16 = si.total_samples == 0;
+    let mut entries = index_flac_frames(source, frames_start, total_len, &si, initial_crc16)?;
+    let mut indexed_samples = entries
         .last()
         .map_or(0, |e| e.sample_start + e.sample_count as u64);
+    if !initial_crc16 && indexed_samples != si.total_samples {
+        entries = index_flac_frames(source, frames_start, total_len, &si, true)?;
+        indexed_samples = entries
+            .last()
+            .map_or(0, |e| e.sample_start + e.sample_count as u64);
+    }
     let total_samples = if si.total_samples > 0 {
         si.total_samples
     } else {
@@ -349,9 +358,10 @@ fn index_flac_frames(
     start: u64,
     end: u64,
     si: &FlacStreamInfo,
+    verify_crc16: bool,
 ) -> Result<Vec<PacketEntry>> {
     let Some(bytes) = source.as_slice() else {
-        return index_flac_frames_streamed(source, start, end, si);
+        return index_flac_frames_streamed(source, start, end, si, verify_crc16);
     };
     let data = &bytes[start as usize..end as usize];
     let mut entries = Vec::with_capacity(if si.total_samples > 0 && si.min_block_size > 0 {
@@ -401,27 +411,31 @@ fn index_flac_frames(
                 hdr.frame_or_sample == expected_sample
             };
             if matches_seq {
-                // Verify previous frame CRC-16 to guarantee zero false positives on sync bytes inside audio data.
                 let frame_slice = &data[prev_pos..i];
-                if frame_slice.len() >= 8 {
+                let crc_ok = if frame_slice.len() < 8 {
+                    false
+                } else if !verify_crc16 {
+                    true
+                } else {
                     let stored_crc = u16::from_be_bytes([
                         frame_slice[frame_slice.len() - 2],
                         frame_slice[frame_slice.len() - 1],
                     ]);
-                    if crc16(&frame_slice[..frame_slice.len() - 2]) == stored_crc {
-                        entries.last_mut().unwrap().len = (i - prev_pos) as u32;
-                        entries.push(PacketEntry {
-                            offset: start + i as u64,
-                            len: 0,
-                            sample_start: expected_sample,
-                            sample_count: hdr.block_size,
-                        });
-                        prev_pos = i;
-                        expected_frame_idx += 1;
-                        expected_sample += hdr.block_size as u64;
-                        i += min_step;
-                        continue;
-                    }
+                    crc16(&frame_slice[..frame_slice.len() - 2]) == stored_crc
+                };
+                if crc_ok {
+                    entries.last_mut().unwrap().len = (i - prev_pos) as u32;
+                    entries.push(PacketEntry {
+                        offset: start + i as u64,
+                        len: 0,
+                        sample_start: expected_sample,
+                        sample_count: hdr.block_size,
+                    });
+                    prev_pos = i;
+                    expected_frame_idx += 1;
+                    expected_sample += hdr.block_size as u64;
+                    i += min_step;
+                    continue;
                 }
             }
         }
@@ -440,6 +454,7 @@ fn index_flac_frames_streamed(
     start: u64,
     end: u64,
     si: &FlacStreamInfo,
+    verify_crc16: bool,
 ) -> Result<Vec<PacketEntry>> {
     const CHUNK: usize = 256 * 1024;
     let mut entries = Vec::new();
@@ -497,6 +512,8 @@ fn index_flac_frames_streamed(
                     let frame_len = (cand_offset - prev_offset) as usize;
                     let crc_ok = if frame_len < 8 {
                         false
+                    } else if !verify_crc16 {
+                        true
                     } else if prev_offset >= pos {
                         let p_local = (prev_offset - pos) as usize;
                         let frame_bytes = &buf[p_local..local];

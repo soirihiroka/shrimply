@@ -394,8 +394,9 @@ fn build_vorbis_index(
         ));
     }
 
-    // Extract mode blockflags from setup header so we compute exact per-packet sample durations.
-    let mode_blockflags = crate::codec::vorbis::extract_mode_blockflags(ident, setup)?;
+    // Parse Vorbis setup once and reuse across container indexing and decoder construction.
+    let parsed_setup = std::sync::Arc::new(crate::codec::vorbis::parse_setup(ident, setup)?);
+    let mode_blockflags = parsed_setup.mode_blockflags();
     let mode_bits = if mode_blockflags.len() <= 1 {
         0u32
     } else {
@@ -465,10 +466,7 @@ fn build_vorbis_index(
             channels,
             total_samples,
         },
-        config: CodecConfig::VorbisHeaders {
-            ident: ident.clone(),
-            setup: setup.clone(),
-        },
+        config: CodecConfig::VorbisSetup(parsed_setup),
         index: PacketIndex::Packets {
             entries,
             side_data: side_data.to_vec(),
