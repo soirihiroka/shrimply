@@ -62,7 +62,6 @@ impl<'a> Icon<'a> {
         }
         let mut rect = Rect::from_center_size(bounds.center(), Vec2::splat(side));
         if let Some(base) = self.tile {
-            use ika::gpu::scene::Brush;
             let scale = side / 20.;
             let radius = 5. * scale;
             let corners = ika::draw::Corners::smooth(radius, side);
@@ -70,21 +69,6 @@ impl<'a> Icon<'a> {
             let [h, s, v, _] = base.to_hsva();
             let color =
                 Color::<f32>::from(Color::from_hsv(h, (s + 0.12).min(1.), (v + 0.09).min(1.)));
-            let top = color.lerp(Color::WHITE, 0.12);
-            let bottom = color.lerp(Color::BLACK, 0.16);
-            let axis = Brush::linear_axis(
-                rect.min,
-                rect.min + Vec2::Y * side,
-                panko::Affine2::IDENTITY,
-            );
-            let gradient = Brush::linear(
-                vec![
-                    [top.r, top.g, top.b, 1., 0.],
-                    [bottom.r, bottom.g, bottom.b, 1., 1.],
-                ],
-                axis,
-                Default::default(),
-            );
             canvas.offset_shadow(
                 ika_rect(rect),
                 radius,
@@ -93,7 +77,15 @@ impl<'a> Icon<'a> {
                 3. * scale,
                 Color::<f32>::BLACK.alpha_multiply(0.28),
             );
-            canvas.rect_brush(ika_rect(rect), corners, gradient);
+            painter.linear_gradient(
+                rect,
+                true,
+                corners,
+                [
+                    (0., color.lerp(Color::WHITE, 0.12)),
+                    (1., color.lerp(Color::BLACK, 0.16)),
+                ],
+            );
             canvas.border(
                 ika_rect(rect),
                 corners,

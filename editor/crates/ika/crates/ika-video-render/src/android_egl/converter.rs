@@ -3,7 +3,6 @@ use super::{Context, EGL_NONE, ExternalVideo, Handle, Image, TEXTURE_EXTERNAL, c
 use glow::HasContext;
 use ndk::hardware_buffer::{HardwareBuffer, HardwareBufferRef};
 use std::{
-    ffi::c_void,
     os::fd::{FromRawFd, IntoRawFd, OwnedFd},
     ptr::null,
 };
@@ -16,23 +15,11 @@ type DestroyFence = unsafe extern "C" fn(Handle, Handle) -> u32;
 type WaitFence = unsafe extern "C" fn(Handle, Handle, i32) -> u32;
 type ExportFence = unsafe extern "C" fn(Handle, Handle) -> i32;
 
-const VERTEX: &str = r#"
-attribute vec2 position;
-uniform vec4 crop;
-varying highp vec2 uv;
-void main() {
-    uv = crop.xy + (position * 0.5 + 0.5) * crop.zw;
-    gl_Position = vec4(position, 0.0, 1.0);
-}
-"#;
-
-const FRAGMENT: &str = r#"
-#extension GL_OES_EGL_image_external : require
-precision highp float;
-uniform samplerExternalOES frame;
-varying highp vec2 uv;
-void main() { gl_FragColor = texture2D(frame, uv); }
-"#;
+const VERTEX: &str = "attribute vec2 position; uniform vec4 crop; varying highp vec2 uv;
+void main() { uv = crop.xy + (position * 0.5 + 0.5) * crop.zw; gl_Position = vec4(position, 0.0, 1.0); }";
+const FRAGMENT: &str = "#extension GL_OES_EGL_image_external : require
+precision highp float; uniform samplerExternalOES frame; varying highp vec2 uv;
+void main() { gl_FragColor = texture2D(frame, uv); }";
 
 struct Target {
     size: (u32, u32),
@@ -65,18 +52,10 @@ impl Converter {
                 output: video.gl.create_texture()?,
                 framebuffer: video.gl.create_framebuffer()?,
                 video,
-                create_fence: std::mem::transmute::<*const c_void, CreateFence>(Context::entry(
-                    c"eglCreateSyncKHR",
-                )?),
-                destroy_fence: std::mem::transmute::<*const c_void, DestroyFence>(Context::entry(
-                    c"eglDestroySyncKHR",
-                )?),
-                wait_fence: std::mem::transmute::<*const c_void, WaitFence>(Context::entry(
-                    c"eglWaitSyncKHR",
-                )?),
-                export_fence: std::mem::transmute::<*const c_void, ExportFence>(Context::entry(
-                    c"eglDupNativeFenceFDANDROID",
-                )?),
+                create_fence: Context::proc_fn(c"eglCreateSyncKHR")?,
+                destroy_fence: Context::proc_fn(c"eglDestroySyncKHR")?,
+                wait_fence: Context::proc_fn(c"eglWaitSyncKHR")?,
+                export_fence: Context::proc_fn(c"eglDupNativeFenceFDANDROID")?,
                 egl,
             })
         }
@@ -92,27 +71,15 @@ impl Converter {
         self.egl.make_current()?;
         let slot = self.next;
         self.next = (self.next + 1) % self.targets.len();
-        if self.targets[slot]
-            .as_ref()
-            .is_none_or(|target| target.size != size)
-        {
+        if self.targets[slot].as_ref().is_none_or(|t| t.size != size) {
             let buffer = shrimply_gpu_vulkan::allocate_rgba_hardware_buffer([size.0, size.1])?;
             let image = self.egl.image(&buffer)?;
-            self.targets[slot] = Some(Target {
-                size,
-                image,
-                buffer,
-                returned: None,
-            });
+            self.targets[slot] = Some(Target { size, image, buffer, returned: None });
         }
         let source_image = self.egl.image(source)?;
-        let dimensions = source.describe();
-        let (width, height) = (dimensions.width as f32, dimensions.height as f32);
-        let returned = self.targets[slot]
-            .as_mut()
-            .expect("EGL conversion target")
-            .returned
-            .take();
+        let dims = source.describe();
+        let (width, height) = (dims.width as f32, dims.height as f32);
+        let returned = self.targets[slot].as_mut().expect("EGL conversion target").returned.take();
         if let Err(error) = self.queue_wait(returned) {
             self.targets[slot] = None;
             return Err(error);
@@ -151,19 +118,14 @@ impl Converter {
                 gl.finish();
             }
             if error != glow::NO_ERROR {
-                return Err(format!(
-                    "Sample MediaCodec surface in EGL: GL error {error:#x}"
-                ));
+                return Err(format!("Sample MediaCodec surface in EGL: GL error {error:#x}"));
             }
             Ok((slot, target.buffer.clone(), result?))
         }
     }
 
     pub(crate) fn returned(&mut self, slot: usize, fence: Option<OwnedFd>) {
-        self.targets[slot]
-            .as_mut()
-            .expect("EGL conversion target")
-            .returned = fence;
+        self.targets[slot].as_mut().expect("EGL conversion target").returned = fence;
     }
 
     fn queue_wait(&self, fence: Option<OwnedFd>) -> Result<(), String> {
@@ -171,15 +133,9 @@ impl Converter {
             return Ok(());
         };
         let display = self.egl.display;
-        // EGL owns the descriptor once it has been passed to eglCreateSyncKHR.
-        let attributes = [
-            EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
-            ready.into_raw_fd(),
-            EGL_NONE,
-        ];
+        let attrs = [EGL_SYNC_NATIVE_FENCE_FD_ANDROID, ready.into_raw_fd(), EGL_NONE];
         unsafe {
-            let fence =
-                (self.create_fence)(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attributes.as_ptr());
+            let fence = (self.create_fence)(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs.as_ptr());
             check(!fence.is_null(), "Import video acquire fence into EGL")?;
             let waiting = (self.wait_fence)(display, fence, 0) != 0;
             (self.destroy_fence)(display, fence);

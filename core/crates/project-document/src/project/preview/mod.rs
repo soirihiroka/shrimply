@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use panko::Vec2;
+use panko::{Mat3, Vec2, Vec3};
 pub use shrimply_paint_edit_nori::{
     DEFAULT_PAINT_ERASER_SCALE, PAINT_PREVIEW_FACET, PAINT_PREVIEW_STATE, PaintPreviewState,
 };
@@ -10,15 +10,276 @@ use shrimply_paint_edit_nori::{
 };
 use shrimply_preview_provider_nori::drawing::CanvasOperation;
 use shrimply_preview_provider_nori::{
-    PreviewBuilder, PreviewContext, PreviewExtensionKey, PreviewItemGeometry, PreviewProvider,
-    PreviewTarget, PreviewViewport, Rect, SnapProvider2d, SnapScene, SnapTarget2d,
+    Color, Cursor, CursorUpdate, Modifiers, PointerButton, PointerEvent, PreviewBuilder,
+    PreviewCanvas, PreviewContext, PreviewEditOutcome, PreviewEditSink, PreviewExtensionKey,
+    PreviewItemGeometry, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
+    PreviewViewport, Rect, SnapProvider2d, SnapScene, SnapTarget2d, draw_control_line,
+    draw_control_rect, draw_keypoint,
 };
 use shrimply_property_model::timeline_value::{
-    TimelineBase, TimelineExpressionValue, TimelineKeyframe, TimelineValue,
+    TimelineBase, TimelineCurveKeyframe, TimelineExpressionValue, TimelineKeyframe, TimelineValue,
+    TimelineValueType,
 };
 use uuid::Uuid;
 
 use super::{PaintDrawingKeyframe, PaintItem, Project, Time, VisualItem, VisualSource};
+
+pub(super) const SHADOW_CONTROL_COLOR: Color = Color::new(0.86, 0.31, 1.0, 1.0);
+
+pub(super) fn target_mut<T: 'static>(
+    edits: &mut dyn PreviewEditSink,
+    target: PreviewTarget,
+) -> &mut T {
+    edits
+        .target_mut(target)
+        .downcast_mut::<T>()
+        .expect("preview target has the wrong type")
+}
+
+pub(super) fn screen_map(geometry: PreviewItemGeometry, context: &dyn PreviewContext) -> Mat3 {
+    context.viewport().canvas_to_screen * geometry.local_to_canvas
+}
+
+pub(super) fn invert_mat3(map: Mat3) -> Option<Mat3> {
+    let det = map.determinant();
+    (det.is_finite() && det.abs() > f32::EPSILON).then(|| map.inverse())
+}
+
+pub(super) fn screen_to_local(
+    geometry: PreviewItemGeometry,
+    context: &dyn PreviewContext,
+    point: Vec2,
+) -> Option<Vec2> {
+    let local = invert_mat3(screen_map(geometry, context))?.transform_point2(point);
+    local.is_finite().then_some(local)
+}
+
+pub(super) fn shadow_offset(
+    direction_degrees: f32,
+    item_rotation_degrees: f32,
+    distance: f32,
+) -> Vec2 {
+    let angle = (direction_degrees - item_rotation_degrees).to_radians();
+    Vec2::new(angle.cos(), angle.sin()) * distance.max(0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_shadow_control(
+    painter: &PreviewCanvas,
+    map: Mat3,
+    content_bounds: Rect,
+    offset: Vec2,
+    footprint: f32,
+    footprint_color: Color,
+    require_positive_footprint: bool,
+) {
+    let center = map.transform_point2(content_bounds.center());
+    let shadow = map.transform_point2(content_bounds.center() + offset);
+    if !require_positive_footprint || footprint > 0.0 {
+        let pad = Vec2::splat(footprint.max(0.0));
+        draw_control_rect(
+            painter,
+            map,
+            Rect {
+                min: content_bounds.min + offset - pad,
+                max: content_bounds.max + offset + pad,
+            },
+            footprint_color,
+        );
+    }
+    draw_control_line(painter, center, shadow, SHADOW_CONTROL_COLOR);
+    draw_keypoint(painter, shadow, SHADOW_CONTROL_COLOR);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_shadow_drag(
+    offset: Vec2,
+    item_rotation_degrees: f32,
+    distance_editable: bool,
+    direction_editable: bool,
+    distance_prop: &mut TimelineValue<f32>,
+    direction_prop: &mut TimelineValue<f32>,
+    distance_state: &mut f32,
+    direction_state: &mut f32,
+    time: Time,
+    require_nonzero: bool,
+) -> bool {
+    let nonzero = offset.length_squared() > f32::EPSILON;
+    if require_nonzero && !nonzero {
+        return false;
+    }
+    let distance = offset.length();
+    let direction =
+        nonzero.then(|| offset.y.atan2(offset.x).to_degrees() + item_rotation_degrees);
+    let d_changed = distance_editable && set_scalar(distance_prop, time, distance);
+    let r_changed = direction_editable
+        && direction.is_some_and(|dir| set_scalar(direction_prop, time, dir));
+    let changed = d_changed | r_changed;
+    if changed || require_nonzero {
+        if distance_editable {
+            *distance_state = distance;
+        }
+        if direction_editable
+            && let Some(dir) = direction
+        {
+            *direction_state = dir;
+        }
+    }
+    changed
+}
+
+pub(super) fn edit_outcome(changed: bool, committed: bool) -> PreviewEditOutcome {
+    let refresh = PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR;
+    if !changed {
+        PreviewEditOutcome::UNCHANGED
+    } else if committed {
+        PreviewEditOutcome::committed(refresh)
+    } else {
+        PreviewEditOutcome::live(refresh)
+    }
+}
+
+pub(super) trait DragPreview {
+    fn hover(
+        &mut self,
+        point: Vec2,
+        modifiers: Modifiers,
+        context: &dyn PreviewContext,
+    ) -> (Option<Cursor>, bool);
+    fn leave(&mut self) -> Option<PreviewResponse> {
+        Some(PreviewResponse {
+            cursor: CursorUpdate::Clear,
+            ..PreviewResponse::IGNORED
+        })
+    }
+    fn begin(
+        &mut self,
+        point: Vec2,
+        button: PointerButton,
+        modifiers: Modifiers,
+        context: &dyn PreviewContext,
+        edits: &mut dyn PreviewEditSink,
+    ) -> Option<(Cursor, bool)>;
+    fn drag(
+        &mut self,
+        point: Vec2,
+        modifiers: Modifiers,
+        context: &dyn PreviewContext,
+        edits: &mut dyn PreviewEditSink,
+    ) -> bool;
+    fn end(&mut self, point: Vec2, context: &dyn PreviewContext) -> PreviewResponse;
+    fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse;
+}
+
+pub(super) fn dispatch_pointer<P: DragPreview>(
+    handler: &mut P,
+    event: PointerEvent<'_>,
+    context: &dyn PreviewContext,
+    edits: &mut dyn PreviewEditSink,
+) -> PreviewResponse {
+    match event {
+        PointerEvent::Hover(input) => {
+            let (cursor, redraw) =
+                handler.hover(input.sample.position, input.modifiers, context);
+            PreviewResponse {
+                handled: cursor.is_some(),
+                redraw,
+                cursor: cursor.map_or(CursorUpdate::Clear, CursorUpdate::Set),
+                edit: PreviewEditOutcome::UNCHANGED,
+            }
+        }
+        PointerEvent::Leave => handler.leave().unwrap_or(PreviewResponse::IGNORED),
+        PointerEvent::Begin(input) => {
+            let Some((cursor, redraw)) = handler.begin(
+                input.sample.position,
+                input.button,
+                input.modifiers,
+                context,
+                edits,
+            ) else {
+                return PreviewResponse::IGNORED;
+            };
+            PreviewResponse {
+                handled: true,
+                redraw,
+                cursor: CursorUpdate::Set(cursor),
+                edit: PreviewEditOutcome::UNCHANGED,
+            }
+        }
+        PointerEvent::Samples { input, samples } => {
+            let point = samples
+                .last()
+                .map_or(input.sample.position, |sample| sample.position);
+            let changed = handler.drag(point, input.modifiers, context, edits);
+            PreviewResponse::edited(edit_outcome(changed, false))
+        }
+        PointerEvent::End(input) => handler.end(input.sample.position, context),
+        PointerEvent::Cancel => handler.cancel(edits),
+        _ => PreviewResponse::IGNORED,
+    }
+}
+
+pub(super) fn editable<T: TimelineValueType>(value: &TimelineValue<T>) -> bool {
+    !value
+        .expression
+        .as_ref()
+        .is_some_and(|expression| expression.enabled)
+}
+
+pub(super) fn set_scalar(value: &mut TimelineValue<f32>, time: Time, next: f32) -> bool {
+    editable(value)
+        && next.is_finite()
+        && set_curve(value, time, next, |l, r| (l - r).abs() <= f32::EPSILON)
+}
+
+pub(super) fn set_vec2(value: &mut TimelineValue<Vec2>, time: Time, next: Vec2) -> bool {
+    editable(value)
+        && next.is_finite()
+        && set_curve(value, time, next, |l, r| l.distance_squared(*r) <= f32::EPSILON)
+}
+
+pub(super) fn set_vec3(value: &mut TimelineValue<Vec3>, time: Time, next: Vec3) -> bool {
+    editable(value)
+        && next.is_finite()
+        && set_curve(value, time, next, |l, r| l.distance_squared(*r) <= f32::EPSILON)
+}
+
+fn set_curve<T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>>(
+    value: &mut TimelineValue<T>,
+    time: Time,
+    next: T,
+    equal: impl Fn(&T, &T) -> bool,
+) -> bool {
+    match &mut value.base {
+        TimelineBase::Const(current) => {
+            if equal(current, &next) {
+                return false;
+            }
+            *current = next;
+        }
+        TimelineBase::Keyframes(keyframes) => {
+            if let Some(keyframe) = keyframes
+                .iter_mut()
+                .find(|keyframe| keyframe.time.approx_eq(time))
+            {
+                if keyframe.time == time && equal(&keyframe.value, &next) {
+                    return false;
+                }
+                keyframe.time = time;
+                keyframe.value = next;
+            } else {
+                keyframes.push(TimelineCurveKeyframe {
+                    id: Uuid::new_v4(),
+                    time,
+                    value: next,
+                    interpolation_to_next: Default::default(),
+                });
+            }
+            keyframes.sort_by_key(|keyframe| keyframe.time);
+        }
+    }
+    true
+}
 
 mod alpha_mask;
 mod math;

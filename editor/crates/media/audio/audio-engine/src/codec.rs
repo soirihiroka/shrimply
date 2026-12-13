@@ -1,0 +1,432 @@
+use std::borrow::Cow;
+use std::path::Path;
+
+use ffmpeg::packet::Mut as _;
+use ffmpeg::{ChannelLayout, codec, encoder, format, frame};
+use ffmpeg_next as ffmpeg;
+use libc::EAGAIN;
+use shrimply_project_document::project::Time;
+
+use super::CHANNELS;
+
+const OPUS_RATE: u32 = 48_000;
+const OPUS_DEFAULT_FRAME_SIZE: usize = 960;
+
+pub(crate) const F32_PACKED: format::Sample = format::Sample::F32(format::sample::Type::Packed);
+pub(crate) const F32_PLANAR: format::Sample = format::Sample::F32(format::sample::Type::Planar);
+
+pub(crate) fn ensure_default_layout(decoder: &mut ffmpeg::decoder::Audio) {
+    if decoder.channel_layout().is_empty() {
+        decoder.set_channel_layout(ChannelLayout::default(decoder.channels() as i32));
+    }
+}
+
+pub(crate) fn ensure_frame_layout(frame: &mut frame::Audio) {
+    if frame.channel_layout().is_empty() {
+        frame.set_channel_layout(ChannelLayout::default(frame.channels() as i32));
+    }
+}
+
+pub(crate) fn stereo_resampler(
+    decoder: &ffmpeg::decoder::Audio,
+    sample_format: format::Sample,
+    sample_rate: u32,
+) -> Result<ffmpeg::software::resampling::Context, String> {
+    decoder
+        .resampler(sample_format, ChannelLayout::STEREO, sample_rate)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn flush_resampler(
+    resampler: &mut ffmpeg::software::resampling::Context,
+    sample_format: format::Sample,
+    sample_rate: u32,
+    mut on_frame: impl FnMut(&frame::Audio) -> Result<bool, String>,
+) -> Result<(), String> {
+    while let Some(delay_before) = resampler.delay() {
+        if delay_before.output <= 0 {
+            break;
+        }
+        let mut flushed =
+            frame::Audio::new(sample_format, delay_before.output as usize, ChannelLayout::STEREO);
+        flushed.set_rate(sample_rate);
+        let delay = resampler
+            .flush(&mut flushed)
+            .map_err(|error| format!("could not flush audio resampler: {error}"))?;
+        if !on_frame(&flushed)? {
+            break;
+        }
+        match delay {
+            Some(remaining) if remaining.output < delay_before.output => {}
+            Some(remaining) => {
+                tracing::debug!(
+                    before = delay_before.output,
+                    after = remaining.output,
+                    "Audio resampler retained a non-draining filter delay"
+                );
+                break;
+            }
+            None => break,
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn append_frame_f32(
+    frame: &frame::Audio,
+    skip_frames: usize,
+    sanitize: bool,
+    out: &mut impl Extend<f32>,
+) -> Result<usize, String> {
+    let clean = |s: f32| if sanitize && !s.is_finite() { 0.0 } else { s };
+    let count = frame.samples();
+    let start = skip_frames.min(count);
+    match frame.format() {
+        F32_PACKED => {
+            for &(l, r) in &frame.plane::<(f32, f32)>(0)[start..count] {
+                out.extend([clean(l), clean(r)]);
+            }
+        }
+        F32_PLANAR => {
+            if frame.planes() < CHANNELS {
+                return Err(format!("expected {CHANNELS} audio planes, got {}", frame.planes()));
+            }
+            let (left, right) = (frame.plane::<f32>(0), frame.plane::<f32>(1));
+            for i in start..count {
+                out.extend([clean(left[i]), clean(right[i])]);
+            }
+        }
+        format::Sample::I16(format::sample::Type::Packed) => {
+            let scale = (i16::MAX as f32).recip();
+            for &(l, r) in &frame.plane::<(i16, i16)>(0)[start..count] {
+                out.extend([l as f32 * scale, r as f32 * scale]);
+            }
+        }
+        format::Sample::I16(format::sample::Type::Planar) => {
+            if frame.planes() < CHANNELS {
+                return Err(format!("expected {CHANNELS} audio planes, got {}", frame.planes()));
+            }
+            let scale = (i16::MAX as f32).recip();
+            let (left, right) = (frame.plane::<i16>(0), frame.plane::<i16>(1));
+            for i in start..count {
+                out.extend([left[i] as f32 * scale, right[i] as f32 * scale]);
+            }
+        }
+        other => return Err(format!("Unsupported audio frame format {other:?}")),
+    }
+    Ok(count)
+}
+
+pub(crate) fn decode_stereo(
+    input_path: &Path,
+    output_rate: Option<u32>,
+    maximum_samples: Option<usize>,
+) -> Result<(Vec<f32>, u32), String> {
+    ffmpeg::init().map_err(|error| error.to_string())?;
+    let mut input = shrimply_media_info::demux::open(input_path)
+        .map_err(|error| format!("could not open {}: {error}", input_path.display()))?;
+    let (stream_index, parameters) = {
+        let stream = input
+            .streams()
+            .find(|s| s.parameters().medium() == ffmpeg::media::Type::Audio)
+            .ok_or_else(|| format!("{} has no audio stream", input_path.display()))?;
+        (stream.index(), stream.parameters())
+    };
+    let mut decoder = codec::context::Context::from_parameters(parameters)
+        .map_err(|error| error.to_string())?
+        .decoder()
+        .audio()
+        .map_err(|error| error.to_string())?;
+    ensure_default_layout(&mut decoder);
+    let output_rate = output_rate.unwrap_or_else(|| decoder.rate().max(1));
+    let mut resampler = stereo_resampler(&decoder, F32_PACKED, output_rate)?;
+    let mut samples = Vec::new();
+    let mut decoded = frame::Audio::empty();
+    let mut drain = |decoder: &mut ffmpeg::decoder::Audio,
+                     resampler: &mut ffmpeg::software::resampling::Context,
+                     samples: &mut Vec<f32>|
+     -> Result<(), String> {
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            ensure_frame_layout(&mut decoded);
+            let mut stereo = frame::Audio::empty();
+            resampler
+                .run(&decoded, &mut stereo)
+                .map_err(|error| format!("could not resample audio: {error}"))?;
+            append_frame_f32(&stereo, 0, false, samples)?;
+            if maximum_samples.is_some_and(|max| samples.len() >= max) {
+                break;
+            }
+        }
+        Ok(())
+    };
+
+    for (stream, packet) in input.packets() {
+        if stream.index() != stream_index {
+            continue;
+        }
+        decoder.send_packet(&packet).map_err(|e| e.to_string())?;
+        drain(&mut decoder, &mut resampler, &mut samples)?;
+        if maximum_samples.is_some_and(|max| samples.len() >= max) {
+            break;
+        }
+    }
+    if maximum_samples.is_none_or(|max| samples.len() < max) {
+        decoder.send_eof().map_err(|e| e.to_string())?;
+        drain(&mut decoder, &mut resampler, &mut samples)?;
+        flush_resampler(&mut resampler, F32_PACKED, output_rate, |frame| {
+            append_frame_f32(frame, 0, false, &mut samples)?;
+            Ok(maximum_samples.is_none_or(|max| samples.len() < max))
+        })?;
+    }
+    if samples.is_empty() {
+        return Err(format!("{} decoded no audio", input_path.display()));
+    }
+    if let Some(max) = maximum_samples {
+        samples.truncate(max);
+    }
+    Ok((samples, output_rate))
+}
+
+pub(crate) fn transcode_to_opus(
+    input_path: &Path,
+    output_path: &Path,
+    output_rate: Option<u32>,
+    bit_rate: usize,
+) -> Result<Time, String> {
+    let (samples, sample_rate) = decode_stereo(input_path, output_rate, None)?;
+    encode_opus(output_path, &samples, sample_rate, bit_rate)?;
+    let frames = i64::try_from(samples.len() / CHANNELS)
+        .map_err(|_| "generated audio is too long".to_string())?;
+    Ok(Time::from_fraction(frames, i64::from(sample_rate)))
+}
+
+pub(crate) fn encode_opus(
+    path: &Path,
+    samples: &[f32],
+    input_rate: u32,
+    bit_rate: usize,
+) -> Result<(), String> {
+    ffmpeg::init().map_err(|error| format!("Could not initialize FFmpeg: {error}"))?;
+    let codec = encoder::find_by_name("libopus")
+        .ok_or_else(|| "FFmpeg libopus encoder not found".to_string())?;
+    let audio_codec = codec.audio().map_err(|e| e.to_string())?;
+    let encoder_format = preferred_opus_format(audio_codec)?;
+    let encoder_rate = audio_codec
+        .rates()
+        .and_then(|mut rates| rates.find(|&r| r == OPUS_RATE as i32))
+        .map(|r| r as u32)
+        .unwrap_or(OPUS_RATE);
+
+    let mut output = format::output(path)
+        .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
+    let mut enc_ctx = codec::Context::new_with_codec(codec)
+        .encoder()
+        .audio()
+        .map_err(|error| format!("Could not configure Opus encoder: {error}"))?;
+    if output
+        .format()
+        .flags()
+        .contains(format::flag::Flags::GLOBAL_HEADER)
+    {
+        enc_ctx.set_flags(codec::flag::Flags::GLOBAL_HEADER);
+    }
+    enc_ctx.set_rate(encoder_rate as i32);
+    enc_ctx.set_channel_layout(ChannelLayout::STEREO);
+    enc_ctx.set_format(encoder_format);
+    enc_ctx.set_bit_rate(bit_rate);
+    enc_ctx.set_time_base((1, encoder_rate as i32));
+    let mut encoder = enc_ctx
+        .open_as(codec)
+        .map_err(|error| format!("Could not open Opus encoder: {error}"))?;
+
+    let stream_index = {
+        let mut stream = output
+            .add_stream_with(encoder.as_ref())
+            .map_err(|error| format!("Could not add Opus stream: {error}"))?;
+        stream.set_time_base((1, encoder_rate as i32));
+        stream.index()
+    };
+    output
+        .write_header()
+        .map_err(|error| format!("Could not write {} header: {error}", path.display()))?;
+    let stream_time_base = output
+        .stream(stream_index)
+        .expect("Opus stream disappeared")
+        .time_base();
+
+    let resampled = if input_rate != encoder_rate {
+        Cow::Owned(resample_stereo_f32(samples, input_rate, encoder_rate)?)
+    } else {
+        Cow::Borrowed(samples)
+    };
+    let frame_size = usize::try_from(encoder.frame_size())
+        .ok()
+        .filter(|&size| size > 0)
+        .unwrap_or(OPUS_DEFAULT_FRAME_SIZE);
+    let mut pts = 0_i64;
+    for chunk in resampled.chunks(frame_size * CHANNELS) {
+        let frames = chunk.len() / CHANNELS;
+        if frames == 0 {
+            continue;
+        }
+        let mut frame = frame::Audio::new(encoder_format, frame_size, ChannelLayout::STEREO);
+        frame.set_rate(encoder_rate);
+        frame.set_pts(Some(pts));
+        fill_encoder_frame(&mut frame, chunk, frames)?;
+        encoder
+            .send_frame(&frame)
+            .map_err(|error| format!("Could not encode Opus frame: {error}"))?;
+        write_packets(&mut encoder, &mut output, stream_index, stream_time_base)?;
+        pts += frame_size as i64;
+    }
+    encoder
+        .send_eof()
+        .map_err(|error| format!("Could not finalize Opus encoder: {error}"))?;
+    write_packets(&mut encoder, &mut output, stream_index, stream_time_base)?;
+    output
+        .write_trailer()
+        .map_err(|error| format!("Could not write {} trailer: {error}", path.display()))
+}
+
+fn resample_stereo_f32(
+    samples: &[f32],
+    input_rate: u32,
+    output_rate: u32,
+) -> Result<Vec<f32>, String> {
+    let mut resampler = ffmpeg::software::resampling::Context::get(
+        F32_PACKED,
+        ChannelLayout::STEREO,
+        input_rate,
+        F32_PACKED,
+        ChannelLayout::STEREO,
+        output_rate,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for chunk in samples.chunks(OPUS_DEFAULT_FRAME_SIZE * CHANNELS) {
+        let frames = chunk.len() / CHANNELS;
+        if frames == 0 {
+            continue;
+        }
+        let mut input = frame::Audio::new(F32_PACKED, frames, ChannelLayout::STEREO);
+        input.set_rate(input_rate);
+        fill_encoder_frame(&mut input, chunk, frames)?;
+        let cap = (frames as u128 * output_rate as u128)
+            .div_ceil(input_rate.max(1) as u128)
+            .saturating_add(256)
+            .min(usize::MAX as u128) as usize;
+        let mut resampled = frame::Audio::new(F32_PACKED, cap, ChannelLayout::STEREO);
+        resampled.set_rate(output_rate);
+        resampler
+            .run(&input, &mut resampled)
+            .map_err(|error| format!("could not resample audio: {error}"))?;
+        append_frame_f32(&resampled, 0, false, &mut out)?;
+    }
+    flush_resampler(&mut resampler, F32_PACKED, output_rate, |frame| {
+        append_frame_f32(frame, 0, false, &mut out)?;
+        Ok(true)
+    })?;
+    Ok(out)
+}
+
+fn preferred_opus_format(codec: ffmpeg::codec::Audio) -> Result<format::Sample, String> {
+    let formats: Vec<_> = codec
+        .formats()
+        .ok_or("Opus encoder did not report supported sample formats")?
+        .collect();
+    [
+        F32_PACKED,
+        F32_PLANAR,
+        format::Sample::I16(format::sample::Type::Packed),
+        format::Sample::I16(format::sample::Type::Planar),
+    ]
+    .into_iter()
+    .find(|fmt| formats.contains(fmt))
+    .ok_or_else(|| "Opus encoder does not support f32 or i16 audio".to_string())
+}
+
+fn fill_encoder_frame(
+    frame: &mut frame::Audio,
+    samples: &[f32],
+    valid_frames: usize,
+) -> Result<(), String> {
+    let sample_at = |i: usize| -> (f32, f32) {
+        if i < valid_frames {
+            (
+                samples[i * CHANNELS].clamp(-1.0, 1.0),
+                samples[i * CHANNELS + 1].clamp(-1.0, 1.0),
+            )
+        } else {
+            (0.0, 0.0)
+        }
+    };
+    let to_i16 = |s: f32| (s * i16::MAX as f32) as i16;
+    let total = frame.samples();
+    match frame.format() {
+        F32_PACKED => {
+            for (i, dst) in frame.plane_mut::<(f32, f32)>(0).iter_mut().take(total).enumerate() {
+                *dst = sample_at(i);
+            }
+        }
+        F32_PLANAR => {
+            for i in 0..total {
+                let (l, r) = sample_at(i);
+                frame.plane_mut::<f32>(0)[i] = l;
+                frame.plane_mut::<f32>(1)[i] = r;
+            }
+        }
+        format::Sample::I16(format::sample::Type::Packed) => {
+            for (i, dst) in frame.plane_mut::<(i16, i16)>(0).iter_mut().take(total).enumerate() {
+                let (l, r) = sample_at(i);
+                *dst = (to_i16(l), to_i16(r));
+            }
+        }
+        format::Sample::I16(format::sample::Type::Planar) => {
+            for i in 0..total {
+                let (l, r) = sample_at(i);
+                frame.plane_mut::<i16>(0)[i] = to_i16(l);
+                frame.plane_mut::<i16>(1)[i] = to_i16(r);
+            }
+        }
+        other => return Err(format!("Unsupported Opus encoder format {other:?}")),
+    }
+    Ok(())
+}
+
+fn write_packets(
+    encoder: &mut ffmpeg::codec::encoder::audio::Encoder,
+    output: &mut format::context::Output,
+    stream_index: usize,
+    stream_time_base: ffmpeg::Rational,
+) -> Result<(), String> {
+    loop {
+        let mut packet = ffmpeg::Packet::empty();
+        match encoder.receive_packet(&mut packet) {
+            Ok(()) => {
+                packet.set_stream(stream_index);
+                packet.rescale_ts(encoder.time_base(), stream_time_base);
+                if packet.size() == 0 {
+                    let result = unsafe {
+                        ffmpeg::sys::av_interleaved_write_frame(
+                            output.as_mut_ptr(),
+                            packet.as_mut_ptr(),
+                        )
+                    };
+                    if result != 0 {
+                        return Err(format!(
+                            "Could not write Opus packet: {}",
+                            ffmpeg::Error::from(result)
+                        ));
+                    }
+                } else {
+                    packet
+                        .write_interleaved(output)
+                        .map_err(|error| format!("Could not write Opus packet: {error}"))?;
+                }
+            }
+            Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => return Ok(()),
+            Err(ffmpeg::Error::Eof) => return Ok(()),
+            Err(error) => return Err(format!("Could not receive Opus packet: {error}")),
+        }
+    }
+}

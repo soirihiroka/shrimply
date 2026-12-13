@@ -1,14 +1,8 @@
 use rayon::prelude::*;
 
-#[derive(Clone, Debug)]
-pub(crate) struct BeatTrack {
-    pub(crate) beat_frames: Vec<u64>,
-    pub(crate) period_frames: u64,
-    pub(crate) bar_phase: Option<u8>,
-    pub(crate) confidence: f32,
-}
+use super::beat::BeatAnalysis;
 
-pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatTrack> {
+pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatAnalysis> {
     use easyfft::dyn_size::realfft::DynRealFft;
 
     const FFT_SIZE: usize = 2_048;
@@ -19,30 +13,27 @@ pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatTrac
     if sample_rate == 0 || samples.len() < FFT_SIZE * 2 {
         return None;
     }
-
-    let window = (0..FFT_SIZE)
-        .map(|index| {
-            0.5 - 0.5 * (std::f32::consts::TAU * index as f32 / (FFT_SIZE - 1) as f32).cos()
-        })
-        .collect::<Vec<_>>();
+    let window: Vec<f32> = (0..FFT_SIZE)
+        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (FFT_SIZE - 1) as f32).cos())
+        .collect();
     let max_bin = (8_000_u64 * FFT_SIZE as u64 / u64::from(sample_rate))
         .clamp(1, (FFT_SIZE / 2) as u64) as usize;
     let mut previous = vec![0.0_f32; max_bin + 1];
     let mut onset = Vec::with_capacity(samples.len() / HOP_SIZE);
     let mut frame = vec![0.0_f32; FFT_SIZE];
     for start in (0..=samples.len() - FFT_SIZE).step_by(HOP_SIZE) {
-        for (destination, (&sample, &weight)) in frame
+        for (dst, (&s, &w)) in frame
             .iter_mut()
             .zip(samples[start..start + FFT_SIZE].iter().zip(&window))
         {
-            *destination = sample * weight;
+            *dst = s * w;
         }
         let spectrum = frame.real_fft();
         let mut flux = 0.0_f32;
-        for (index, bin) in spectrum.iter().take(max_bin + 1).enumerate() {
-            let magnitude = bin.norm_sqr().ln_1p();
-            flux += (magnitude - previous[index]).max(0.0);
-            previous[index] = magnitude;
+        for (i, bin) in spectrum.iter().take(max_bin + 1).enumerate() {
+            let mag = bin.norm_sqr().ln_1p();
+            flux += (mag - previous[i]).max(0.0);
+            previous[i] = mag;
         }
         onset.push(flux / (max_bin + 1) as f32);
     }
@@ -50,109 +41,87 @@ pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatTrac
         return None;
     }
 
-    let mut normalized = onset
+    let mut normalized: Vec<f32> = onset
         .par_iter()
         .enumerate()
-        .map(|(index, value)| {
-            let start = index.saturating_sub(8);
-            let end = (index + 9).min(onset.len());
-            (*value - median(&onset[start..end])).max(0.0)
+        .map(|(i, &val)| {
+            let slice = &onset[i.saturating_sub(8)..(i + 9).min(onset.len())];
+            let mut buf = [0.0_f32; 17];
+            buf[..slice.len()].copy_from_slice(slice);
+            (val - median_in_place(&mut buf[..slice.len()])).max(0.0)
         })
-        .collect::<Vec<_>>();
+        .collect();
     let peak = normalized.iter().copied().fold(0.0_f32, f32::max);
     if peak <= f32::EPSILON {
         return None;
     }
-    for value in &mut normalized {
-        *value /= peak;
+    for v in &mut normalized {
+        *v /= peak;
     }
 
-    let frames_per_minute = u64::from(sample_rate) * 60;
-    let min_lag = (frames_per_minute / (MAX_BPM as u64 * HOP_SIZE as u64)).max(1) as usize;
-    let max_lag = (frames_per_minute / (MIN_BPM as u64 * HOP_SIZE as u64))
+    let frames_per_min = u64::from(sample_rate) * 60;
+    let min_lag = (frames_per_min / (MAX_BPM as u64 * HOP_SIZE as u64)).max(1) as usize;
+    let max_lag = (frames_per_min / (MIN_BPM as u64 * HOP_SIZE as u64))
         .min(normalized.len().saturating_sub(1) as u64) as usize;
     if min_lag > max_lag {
         return None;
     }
 
-    let correlations = (min_lag..=max_lag)
+    let mut corr_values: Vec<f32> = (min_lag..=max_lag)
         .into_par_iter()
         .map(|lag| {
-            let correlation = normalized[lag..]
-                .iter()
-                .zip(&normalized[..normalized.len() - lag])
-                .map(|(right, left)| right * left)
-                .sum::<f32>()
-                / (normalized.len() - lag) as f32;
-            let bpm = frames_per_minute as f32 / (lag * HOP_SIZE) as f32;
-            let prior = (-0.5 * (bpm / 120.0).log2().powi(2) / 0.5_f32.powi(2)).exp();
-            (lag, correlation * prior)
+            let bpm = frames_per_min as f32 / (lag * HOP_SIZE) as f32;
+            autocorr(&normalized, lag) * log_gauss(bpm / 120.0, 0.5)
         })
-        .collect::<Vec<_>>();
-    let correlation_median = median(
-        &correlations
-            .iter()
-            .map(|(_, value)| *value)
-            .collect::<Vec<_>>(),
-    );
-    let &(period, correlation_peak) = correlations
-        .iter()
-        .max_by(|(_, left), (_, right)| left.total_cmp(right))?;
+        .collect();
+    let best_idx = argmax(&corr_values)?;
+    let period = min_lag + best_idx;
+    let correlation_peak = corr_values[best_idx];
     if correlation_peak <= f32::EPSILON {
         return None;
     }
+    let correlation_median = median_in_place(&mut corr_values);
     let period_curve =
         dynamic_period_curve(&normalized, sample_rate, HOP_SIZE, min_lag, max_lag, period);
 
     let mut cumulative = normalized.clone();
     let mut predecessor = vec![None; normalized.len()];
-    for index in 0..normalized.len() {
-        let expected_period = period_curve[index];
-        let earliest = (expected_period / 2).max(1);
-        let latest = expected_period.saturating_mul(2);
-        let first = index.saturating_sub(latest);
-        let last = index.saturating_sub(earliest);
+    for i in 0..normalized.len() {
+        let expected = period_curve[i];
+        let first = i.saturating_sub(expected.saturating_mul(2));
+        let last = i.saturating_sub((expected / 2).max(1));
         if first >= last {
             continue;
         }
         if let Some((best, score)) = (first..=last)
-            .map(|candidate| {
-                let ratio = (index - candidate) as f32 / expected_period as f32;
-                let score = cumulative[candidate] - 8.0 * ratio.log2().powi(2);
-                (candidate, score)
+            .map(|c| {
+                let ratio = (i - c) as f32 / expected as f32;
+                (c, cumulative[c] - 8.0 * ratio.log2().powi(2))
             })
-            .max_by(|(_, left), (_, right)| left.total_cmp(right))
+            .max_by(|(_, l), (_, r)| l.total_cmp(r))
             && score > 0.0
         {
-            cumulative[index] += score;
-            predecessor[index] = Some(best);
+            cumulative[i] += score;
+            predecessor[i] = Some(best);
         }
     }
 
-    let mut cursor = cumulative
-        .iter()
-        .enumerate()
-        .max_by(|(_, left), (_, right)| left.total_cmp(right))?
-        .0;
+    let mut cursor = argmax(&cumulative)?;
     let mut beat_indices = Vec::new();
     loop {
         beat_indices.push(cursor);
-        let Some(previous) = predecessor[cursor] else {
+        let Some(prev) = predecessor[cursor] else {
             break;
         };
-        cursor = previous;
+        cursor = prev;
     }
     beat_indices.reverse();
-    while beat_indices
-        .first()
-        .is_some_and(|index| normalized[*index] < 0.05)
-    {
-        beat_indices.remove(0);
-    }
-    while beat_indices
-        .last()
-        .is_some_and(|index| normalized[*index] < 0.05)
-    {
+    let lead = beat_indices
+        .iter()
+        .position(|&i| normalized[i] >= 0.05)
+        .unwrap_or(beat_indices.len());
+    beat_indices.drain(..lead);
+    while beat_indices.last().is_some_and(|&i| normalized[i] < 0.05) {
         beat_indices.pop();
     }
     if beat_indices.len() < 4 {
@@ -160,36 +129,30 @@ pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatTrac
     }
 
     let prominence = ((correlation_peak - correlation_median) / correlation_peak).clamp(0.0, 1.0);
-    let onset_support = beat_indices
-        .iter()
-        .map(|index| normalized[*index])
-        .sum::<f32>()
+    let onset_support = beat_indices.iter().map(|&i| normalized[i]).sum::<f32>()
         / beat_indices.len() as f32;
-    let confidence = (prominence + onset_support) * 0.5;
     let phase_scores = std::array::from_fn::<_, 4, _>(|phase| {
         let (sum, count) = beat_indices
             .iter()
             .enumerate()
-            .filter(|(index, _)| index % 4 == phase)
-            .map(|(_, beat)| normalized[*beat])
-            .fold((0.0_f32, 0_u32), |(sum, count), value| {
-                (sum + value, count + 1)
-            });
+            .filter(|(i, _)| i % 4 == phase)
+            .fold((0.0_f32, 0_u32), |(s, c), (_, &b)| (s + normalized[b], c + 1));
         sum / count.max(1) as f32
     });
-    let mut phases = (0..4).collect::<Vec<_>>();
-    phases.sort_by(|left, right| phase_scores[*right].total_cmp(&phase_scores[*left]));
+    let mut phases = [0, 1, 2, 3];
+    phases.sort_by(|&l, &r| phase_scores[r].total_cmp(&phase_scores[l]));
     let bar_phase =
         (phase_scores[phases[0]] >= phase_scores[phases[1]] * 1.1).then_some(phases[0] as u8);
 
-    Some(BeatTrack {
+    Some(BeatAnalysis {
+        sample_rate,
         beat_frames: beat_indices
             .into_iter()
-            .map(|index| (index * HOP_SIZE) as u64)
+            .map(|i| (i * HOP_SIZE) as u64)
             .collect(),
         period_frames: (period * HOP_SIZE) as u64,
         bar_phase,
-        confidence,
+        confidence: (prominence + onset_support) * 0.5,
     })
 }
 
@@ -201,126 +164,113 @@ fn dynamic_period_curve(
     max_lag: usize,
     global_period: usize,
 ) -> Vec<usize> {
-    const WINDOW_SECONDS: usize = 8;
-    const STEP_SECONDS: usize = 1;
-    const TEMPO_SMOOTHNESS: f32 = 2.0;
-    const GLOBAL_PRIOR_WEIGHT: f32 = 0.2;
-
-    let frames_per_second = (sample_rate as usize / hop_size).max(1);
-    let anchor_step = frames_per_second.saturating_mul(STEP_SECONDS);
-    let half_window = frames_per_second.saturating_mul(WINDOW_SECONDS) / 2;
-    let mut anchors = (0..onset.len()).step_by(anchor_step).collect::<Vec<_>>();
+    let fps = (sample_rate as usize / hop_size).max(1);
+    let half_window = fps.saturating_mul(8) / 2;
+    let mut anchors: Vec<usize> = (0..onset.len()).step_by(fps).collect();
     if anchors.last().copied() != Some(onset.len() - 1) {
         anchors.push(onset.len() - 1);
     }
-    let lags = (min_lag..=max_lag).collect::<Vec<_>>();
-    if anchors.len() < 2 || lags.is_empty() {
+    let lag_count = max_lag + 1 - min_lag;
+    if anchors.len() < 2 || lag_count == 0 {
         return vec![global_period; onset.len()];
     }
 
-    let scores = anchors
+    let scores: Vec<Vec<f32>> = anchors
         .par_iter()
         .map(|&anchor| {
-            let window_start = anchor.saturating_sub(half_window);
-            let window_end = anchor.saturating_add(half_window).min(onset.len());
-            let mut row = lags
-                .iter()
-                .map(|&lag| {
-                    let first = window_start.saturating_add(lag);
-                    if first >= window_end {
-                        return 0.0;
-                    }
-                    onset[first..window_end]
-                        .iter()
-                        .zip(&onset[window_start..window_end - lag])
-                        .map(|(right, left)| right * left)
-                        .sum::<f32>()
-                        / (window_end - first) as f32
-                })
-                .collect::<Vec<_>>();
+            let window = &onset[anchor.saturating_sub(half_window)..anchor.saturating_add(half_window).min(onset.len())];
+            let mut row: Vec<f32> = (min_lag..=max_lag).map(|lag| autocorr(window, lag)).collect();
             let peak = row.iter().copied().fold(0.0_f32, f32::max);
-            for (score, &lag) in row.iter_mut().zip(&lags) {
+            for (i, score) in row.iter_mut().enumerate() {
                 if peak > f32::EPSILON {
                     *score /= peak;
                 }
-                let global_prior = (-0.5 * (lag as f32 / global_period as f32).log2().powi(2)
-                    / 0.75_f32.powi(2))
-                .exp();
-                *score += GLOBAL_PRIOR_WEIGHT * global_prior;
+                *score += 0.2 * log_gauss((min_lag + i) as f32 / global_period as f32, 0.75);
             }
             row
         })
-        .collect::<Vec<_>>();
+        .collect();
 
     let mut cumulative = scores[0].clone();
-    let mut predecessors = vec![vec![0_u16; lags.len()]; anchors.len()];
+    let mut predecessors = vec![vec![0_u16; lag_count]; anchors.len()];
     for anchor in 1..anchors.len() {
-        let (next, predecessor): (Vec<_>, Vec<_>) = lags
-            .par_iter()
-            .enumerate()
-            .map(|(lag_index, &lag)| {
-                let (previous, score) = lags
-                    .iter()
-                    .enumerate()
-                    .map(|(previous_index, &previous_lag)| {
-                        let ratio = lag as f32 / previous_lag as f32;
-                        let score =
-                            cumulative[previous_index] - TEMPO_SMOOTHNESS * ratio.log2().powi(2);
-                        (previous_index, score)
+        let (next, pred): (Vec<_>, Vec<_>) = (0..lag_count)
+            .into_par_iter()
+            .map(|i| {
+                let lag = (min_lag + i) as f32;
+                let (prev, score) = (0..lag_count)
+                    .map(|p| {
+                        let ratio = lag / (min_lag + p) as f32;
+                        (p, cumulative[p] - 2.0 * ratio.log2().powi(2))
                     })
-                    .max_by(|(_, left), (_, right)| left.total_cmp(right))
-                    .expect("tempo lag candidates are not empty");
-                (scores[anchor][lag_index] + score, previous as u16)
+                    .max_by(|(_, l), (_, r)| l.total_cmp(r))
+                    .expect("tempo lag candidates non-empty");
+                (scores[anchor][i] + score, prev as u16)
             })
             .unzip();
-        predecessors[anchor] = predecessor;
+        predecessors[anchor] = pred;
         cumulative = next;
     }
 
-    let mut lag_index = cumulative
-        .iter()
-        .enumerate()
-        .max_by(|(_, left), (_, right)| left.total_cmp(right))
-        .map(|(index, _)| index)
-        .unwrap_or_default();
+    let mut lag_idx = argmax(&cumulative).unwrap_or_default();
     let mut anchor_periods = vec![global_period; anchors.len()];
     for anchor in (0..anchors.len()).rev() {
-        anchor_periods[anchor] = lags[lag_index];
+        anchor_periods[anchor] = min_lag + lag_idx;
         if anchor > 0 {
-            lag_index = usize::from(predecessors[anchor][lag_index]);
+            lag_idx = usize::from(predecessors[anchor][lag_idx]);
         }
     }
 
     let mut curve = vec![global_period; onset.len()];
-    for anchor in 0..anchors.len() - 1 {
-        let start = anchors[anchor];
-        let end = anchors[anchor + 1];
-        let left = anchor_periods[anchor] as f32;
-        let right = anchor_periods[anchor + 1] as f32;
+    for a in 0..anchors.len() - 1 {
+        let (start, end) = (anchors[a], anchors[a + 1]);
+        let (left, right) = (anchor_periods[a] as f32, anchor_periods[a + 1] as f32);
         let span = (end - start).max(1) as f32;
         for (offset, period) in curve[start..=end].iter_mut().enumerate() {
-            let mix = offset as f32 / span;
-            *period = (left + (right - left) * mix).round().max(1.0) as usize;
+            *period = (left + (right - left) * (offset as f32 / span)).round().max(1.0) as usize;
         }
     }
     curve
 }
 
-fn median(values: &[f32]) -> f32 {
+fn autocorr(slice: &[f32], lag: usize) -> f32 {
+    if lag >= slice.len() {
+        return 0.0;
+    }
+    slice[lag..]
+        .iter()
+        .zip(&slice[..slice.len() - lag])
+        .map(|(a, b)| a * b)
+        .sum::<f32>()
+        / (slice.len() - lag) as f32
+}
+
+fn log_gauss(ratio: f32, sigma: f32) -> f32 {
+    (-0.5 * (ratio.log2() / sigma).powi(2)).exp()
+}
+
+fn argmax(values: &[f32]) -> Option<usize> {
+    values
+        .iter()
+        .enumerate()
+        .max_by(|(_, l), (_, r)| l.total_cmp(r))
+        .map(|(i, _)| i)
+}
+
+fn median_in_place(values: &mut [f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
     }
-    let mut values = values.to_vec();
-    let middle = values.len() / 2;
-    values.select_nth_unstable_by(middle, f32::total_cmp);
+    let mid = values.len() / 2;
+    values.select_nth_unstable_by(mid, f32::total_cmp);
     if values.len().is_multiple_of(2) {
-        let left = values[..middle]
+        let left = values[..mid]
             .iter()
             .copied()
             .max_by(f32::total_cmp)
-            .unwrap_or(values[middle]);
-        (left + values[middle]) * 0.5
+            .unwrap_or(values[mid]);
+        (left + values[mid]) * 0.5
     } else {
-        values[middle]
+        values[mid]
     }
 }

@@ -11,6 +11,7 @@ use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{
     MeshFlowAdaptiveWeights, Project, Time, VideoItem, VideoItemContent, VideoStabilizationMethod,
 };
+use shrimply_resource_pipeline::analysis::AnalysisRegistry;
 
 const CACHE_VERSION: i64 = 5;
 const CHUNK_SECONDS: u32 = 10;
@@ -18,10 +19,8 @@ const CHUNK_OVERLAP_SECONDS: u32 = 1;
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 const GENERATION_DEBOUNCE: Duration = Duration::from_millis(300);
 
-static JOBS: LazyLock<Mutex<HashMap<CacheKey, Arc<AtomicBool>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static FAILED: LazyLock<Mutex<HashMap<CacheKey, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static JOBS: LazyLock<AnalysisRegistry<CacheKey, Option<String>>> =
+    LazyLock::new(AnalysisRegistry::new);
 static MEMORY: LazyLock<Mutex<HashMap<CacheKey, Arc<StabilizationChunk>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static GENERATION_LOCK: Mutex<()> = Mutex::new(());
@@ -92,45 +91,39 @@ pub fn request_at(item: &VideoItem, source_position: Time) {
         return;
     };
     cancel_obsolete_jobs(&key);
-    if cached(&key).is_some()
-        || FAILED
-            .lock()
-            .expect("video stabilization failure lock died")
-            .contains_key(&key)
-    {
+    if cached(&key).is_some() || JOBS.status(&key).flatten().is_some() {
         return;
     }
-    let cancellation = Arc::new(AtomicBool::new(false));
-    {
-        let mut jobs = JOBS.lock().expect("video stabilization job lock died");
-        if jobs
-            .get(&key)
-            .is_some_and(|job| !job.load(Ordering::Relaxed))
-        {
-            return;
-        }
-        jobs.insert(key.clone(), cancellation.clone());
-    }
+    let Some((run_id, cancellation)) = JOBS.try_start_without_conflict(
+        key.clone(),
+        None,
+        (),
+        |active_key, job| active_key == &key && !job.cancel.is_cancelled(),
+    ) else {
+        return;
+    };
     let options = options(item);
     thread::Builder::new()
         .name("video-stabilization".to_string())
         .spawn(move || {
             thread::sleep(GENERATION_DEBOUNCE);
-            let result = if cancellation.load(Ordering::Relaxed) {
+            let result = if cancellation.is_cancelled() {
                 Ok(false)
             } else {
-                generate(&key, options, &cancellation)
+                generate(&key, options, cancellation.flag())
             };
-            if let Err(error) = result
-                && !cancellation.load(Ordering::Relaxed)
-            {
-                tracing::error!(input = %key.base.source.path().display(), chunk = key.chunk_index, "Video stabilization failed: {error}");
-                FAILED
-                    .lock()
-                    .expect("video stabilization failure lock died")
-                    .insert(key.clone(), error);
-            }
-            finish_job(&key, &cancellation);
+            let error = match result {
+                Err(error) if !cancellation.is_cancelled() => {
+                    tracing::error!(
+                        input = %key.base.source.path().display(),
+                        chunk = key.chunk_index,
+                        "Video stabilization failed: {error}"
+                    );
+                    Some(error)
+                }
+                _ => None,
+            };
+            JOBS.finish(&key, run_id, |_| error.map(|error| (Some(error), ())));
         })
         .expect("spawn video stabilization");
 }
@@ -158,12 +151,7 @@ pub fn frame_state(item: &VideoItem, source_position: Time) -> FrameState {
         Ok(key) => key,
         Err(error) => return FrameState::Failed(error),
     };
-    if let Some(error) = FAILED
-        .lock()
-        .expect("video stabilization failure lock died")
-        .get(&key)
-        .cloned()
-    {
+    if let Some(error) = JOBS.status(&key).flatten() {
         return FrameState::Failed(error);
     }
     let Some(chunk) = cached(&key) else {
@@ -215,12 +203,8 @@ pub fn frame_state(item: &VideoItem, source_position: Time) -> FrameState {
 }
 
 pub fn is_generating(item: &VideoItem) -> bool {
-    cache_base(item).is_ok_and(|base| {
-        JOBS.lock()
-            .expect("video stabilization job lock died")
-            .iter()
-            .any(|(key, cancellation)| key.base == base && !cancellation.load(Ordering::Relaxed))
-    })
+    cache_base(item)
+        .is_ok_and(|base| JOBS.any_active(|key, job| key.base == base && !job.cancel.is_cancelled()))
 }
 
 pub fn is_ready(item: &VideoItem) -> bool {
@@ -228,49 +212,26 @@ pub fn is_ready(item: &VideoItem) -> bool {
 }
 
 pub fn has_failed(item: &VideoItem) -> bool {
-    cache_base(item).is_ok_and(|base| {
-        FAILED
-            .lock()
-            .expect("video stabilization failure lock died")
-            .keys()
-            .any(|key| key.base == base)
-    })
+    cache_base(item).is_ok_and(|base| JOBS.any_terminal_key(|key| key.base == base))
 }
 
 pub fn cancel(item: &VideoItem) {
     let Ok(base) = cache_base(item) else {
         return;
     };
-    for (key, cancellation) in JOBS
-        .lock()
-        .expect("video stabilization job lock died")
-        .iter()
-    {
-        if key.base == base {
-            cancellation.store(true, Ordering::Relaxed);
-        }
-    }
+    JOBS.cancel_where(|key, _| (key.base == base).then_some(()));
 }
 
 pub fn rebuild(item: &VideoItem, source_position: Time) {
     let Ok(key) = cache_key(item, source_position) else {
         return;
     };
-    if let Some(cancellation) = JOBS
-        .lock()
-        .expect("video stabilization job lock died")
-        .get(&key)
-    {
-        cancellation.store(true, Ordering::Relaxed);
-    }
+    JOBS.cancel_where(|active_key, _| (active_key == &key).then_some(()));
     MEMORY
         .lock()
         .expect("video stabilization memory lock died")
         .remove(&key);
-    FAILED
-        .lock()
-        .expect("video stabilization failure lock died")
-        .remove(&key);
+    JOBS.remove_terminal(&key);
     if let Ok(cache) = Cache::open()
         && let Err(error) = cache.remove(&key)
     {
@@ -383,28 +344,12 @@ fn generate(
 }
 
 fn cancel_obsolete_jobs(key: &CacheKey) {
-    for (job_key, cancellation) in JOBS
-        .lock()
-        .expect("video stabilization job lock died")
-        .iter()
-    {
-        if job_key.base.source.asset() == key.base.source.asset()
+    JOBS.cancel_where(|job_key, _| {
+        (job_key.base.source.asset() == key.base.source.asset()
             && job_key.base.track_id == key.base.track_id
-            && job_key.base != key.base
-        {
-            cancellation.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
-fn finish_job(key: &CacheKey, cancellation: &Arc<AtomicBool>) {
-    let mut jobs = JOBS.lock().expect("video stabilization job lock died");
-    if jobs
-        .get(key)
-        .is_some_and(|current| Arc::ptr_eq(current, cancellation))
-    {
-        jobs.remove(key);
-    }
+            && job_key.base != key.base)
+            .then_some(())
+    });
 }
 
 fn cached(key: &CacheKey) -> Option<Arc<StabilizationChunk>> {

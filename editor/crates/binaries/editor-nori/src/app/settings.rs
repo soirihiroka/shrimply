@@ -4,8 +4,16 @@ mod properties;
 pub(crate) use properties::ProjectSetting;
 
 use super::*;
-use preferences::{PreferencePage, shortcuts::Platform};
+use preferences::{
+    PreferenceId, PreferencePage,
+    remote::{FormTarget, SettingsCommand, SettingsDocument},
+    shortcuts::Platform,
+};
+use serde_json::{Value, json};
 use shrimply_settings_ffi::shortcuts::ShortcutSettings;
+use std::borrow::Cow;
+
+pub(crate) use model::{Panel, Row as SettingRow, RowControl};
 
 pub(super) const PLATFORM: Platform = if cfg!(target_os = "macos") {
     Platform::AppKit
@@ -21,39 +29,42 @@ pub(super) fn shortcuts_dialog(
     model::panel_dialog(Page::Shortcuts(key), &SHORTCUTS.snapshot(store))
 }
 
-pub(super) fn shortcut_prompt(page: Page, model: &Value) -> Dialog {
-    let mut dialog = if model["shortcut"] == true {
-        let mut apply = Choice::new(
-            model::text(model, "confirm_label"),
-            Command::SettingsApply(model["command"].clone()),
+pub(super) fn shortcut_prompt(page: Page, model: &FormTarget) -> Dialog {
+    let mut dialog = match model {
+        FormTarget::Shortcut(prompt) => {
+            let mut apply = Choice::new(
+                &prompt.confirm_label,
+                Command::SettingsApply(
+                    SettingsCommand::ShortcutSet {
+                        key: prompt.command_key.clone(),
+                        chord: None,
+                    }
+                    .to_value(),
+                ),
+            )
+            .enabled(false);
+            apply.primary = true;
+            Dialog::new(
+                &prompt.title,
+                vec![
+                    apply,
+                    model::action_choice(&prompt.clear),
+                    model::action_choice(&prompt.reset),
+                ],
+            )
+            .message(&prompt.instruction)
+        }
+        FormTarget::Confirm(prompt) => Dialog::new(
+            &prompt.title,
+            prompt.choices.iter().map(model::action_choice).collect(),
         )
-        .enabled(false);
-        apply.primary = true;
-        Dialog::new(
-            model::text(model, "title"),
-            vec![
-                apply,
-                model::action_choice(&model["clear"]),
-                model::action_choice(&model["reset"]),
-            ],
-        )
-        .message(model::text(model, "instruction"))
-    } else {
-        Dialog::new(
-            model::text(model, "title"),
-            App::settings_choice_items(&model["choices"]),
-        )
-        .message(model::text(model, "body"))
+        .message(&prompt.body),
+        FormTarget::Editor(_) => unreachable!("shortcut prompt requires shortcut or confirm model"),
     };
     dialog.settings_return = Some(page);
     dialog.cancel = true;
     dialog
 }
-
-use serde_json::{Value, json};
-use std::borrow::Cow;
-
-pub(crate) use model::{Panel, Row as SettingRow, RowControl};
 
 impl Choice {
     pub(crate) fn tag(&self) -> &str {
@@ -78,6 +89,7 @@ impl Choice {
             None
         }
     }
+
     pub(crate) fn combo(&self) -> bool {
         match self.action {
             ChoiceAction::Run(Command::Settings(page)) => page.is_dropdown(),
@@ -85,6 +97,7 @@ impl Choice {
             _ => false,
         }
     }
+
     pub(crate) fn setting_value(
         &self,
         appearance: Appearance,
@@ -142,6 +155,7 @@ impl Page {
     pub fn is_dropdown(self) -> bool {
         matches!(self, Self::Theme | Self::ColorScheme)
     }
+
     pub const fn id(self) -> &'static str {
         match self {
             Self::Category(PreferencePage::Appearance) => "appearance",
@@ -207,13 +221,18 @@ impl Accent {
 
 #[derive(Clone)]
 pub(super) enum NumberTarget {
-    Setting(Value),
+    Preference(PreferenceId),
+    Export(Value),
     Caption(usize),
 }
+
 impl NumberTarget {
     fn command(&self, value: String) -> Command {
         match self {
-            Self::Setting(request) => {
+            Self::Preference(id) => {
+                Command::SettingsApply(SettingsCommand::SetNumber { id: *id, value }.to_value())
+            }
+            Self::Export(request) => {
                 let mut request = request.clone();
                 request["values"] = json!([value]);
                 Command::SettingsApply(request)
@@ -238,22 +257,24 @@ impl Dialog {
         self.search_scroll = std::mem::take(&mut previous.search_scroll);
     }
 
-    fn set_results(&mut self, query: String, document: &Value) {
+    fn set_results(&mut self, query: String, document: &SettingsDocument) {
         let panel = self.panel.as_ref().expect("open category panel");
         self.search_scroll.reset();
         self.search_query = query;
-        self.search_results = model::items(&document["search_results"])
+        self.search_results = document
+            .search_results
+            .as_deref()
+            .unwrap_or(&[])
             .iter()
             .filter_map(|result| {
-                let id = result["category"].as_str()?;
-                let page = panel.pages.iter().find(|p| p.id == id)?.page;
+                let page = panel.pages.iter().find(|p| p.id == result.category)?.page;
                 Some(SettingsSearchResult {
-                    label: model::text(result, "label").into(),
-                    context: model::text(result, "context").into(),
-                    icon: model::text(result, "icon").into(),
+                    label: result.label.clone(),
+                    context: result.context.clone(),
+                    icon: result.icon.clone(),
                     page,
-                    section: result["section"].as_u64().unwrap_or(0) as usize,
-                    row: result["row"].as_u64().map(|n| n as usize),
+                    section: result.section,
+                    row: result.row,
                 })
             })
             .collect();
@@ -301,7 +322,7 @@ impl App {
                     && let Err(error) = self
                         .settings
                         .bridge
-                        .apply(&store, &json!({"action":"server_config_close"}))
+                        .apply(&store, SettingsCommand::ServerConfigClose)
                 {
                     self.report(error);
                     return;
@@ -528,11 +549,12 @@ impl App {
             shrimply_settings_ffi::category_search(SHORTCUTS.snapshot(&self.preferences), &query)
         } else {
             let store = self.preferences.clone();
-            let Ok(document) = self
-                .settings
-                .bridge
-                .apply(&store, &json!({"action":"category_search","query":query}))
-            else {
+            let Ok(document) = self.settings.bridge.apply(
+                &store,
+                SettingsCommand::CategorySearch {
+                    query: query.clone(),
+                },
+            ) else {
                 return;
             };
             document
@@ -559,7 +581,13 @@ impl App {
     }
 
     fn open_settings_dropdown(&mut self, page: Page, choices: Vec<Choice>) {
-        let Some(anchor) = self.ui.dialog.as_ref().and_then(|dialog| dialog.choices.iter().position(|choice| matches!(choice.action, ChoiceAction::Run(Command::Settings(candidate)) if candidate == page))) else { return; };
+        let Some(anchor) = self.ui.dialog.as_ref().and_then(|dialog| {
+            dialog.choices.iter().position(|choice| {
+                matches!(choice.action, ChoiceAction::Run(Command::Settings(candidate)) if candidate == page)
+            })
+        }) else {
+            return;
+        };
         self.present_dropdown(Action::Choice(anchor), choices);
     }
 
@@ -606,6 +634,16 @@ impl App {
             dialog.update_export(&request);
             return Ok(());
         }
+        let command: SettingsCommand =
+            serde_json::from_value(request).map_err(|error| error.to_string())?;
+        self.apply_settings_command(command, path)
+    }
+
+    fn apply_settings_command(
+        &mut self,
+        command: SettingsCommand,
+        path: Option<&std::path::Path>,
+    ) -> Result<(), String> {
         let store = self.preferences.clone();
         if let Some(page @ Page::Shortcuts(_)) = self
             .ui
@@ -614,14 +652,14 @@ impl App {
             .and_then(|d| d.panel.as_ref())
             .map(|p| p.category)
         {
-            SHORTCUTS.apply(&store, &request)?;
+            SHORTCUTS.apply(&store, &command)?;
             let mut dialog = model::panel_dialog(page, &SHORTCUTS.snapshot(&store));
             self.restore_settings_panel(&mut dialog);
             self.ui.dialog = Some(dialog);
             return Ok(());
         }
         #[cfg(target_arch = "wasm32")]
-        if request["action"] == "http_cache_clear" {
+        if matches!(command, SettingsCommand::HttpCacheClear) {
             let decoders = match &mut self.screen {
                 Screen::Editor(editor) => [
                     Some(&mut editor.media.video),
@@ -638,18 +676,21 @@ impl App {
             self.show_settings(Page::Category(PreferencePage::Cache));
             return Ok(());
         }
-        let document = if let Some(code) = request["copy_code"].as_str() {
-            self.submit_clipboard(clipboard::Request::Write(clipboard::CopyText::Selection(
-                code.to_owned(),
-            )));
-            self.settings.bridge.snapshot(&store)
-        } else if let Some(url) = request["browser_link"].as_str() {
-            commands::open_external(url)?;
-            self.settings.bridge.snapshot(&store)
-        } else {
-            self.settings
+        let document = match command {
+            SettingsCommand::CopyCode { code } => {
+                self.submit_clipboard(clipboard::Request::Write(clipboard::CopyText::Selection(
+                    code,
+                )));
+                self.settings.bridge.snapshot(&store)
+            }
+            SettingsCommand::OpenBrowserLink { url } => {
+                commands::open_external(&url)?;
+                self.settings.bridge.snapshot(&store)
+            }
+            command => self
+                .settings
                 .bridge
-                .apply_with_path(&store, &request, path)?
+                .apply_with_path(&store, command, path)?,
         };
         if self.ui.presenter.is_some() {
             if let Some(page) = self.settings.page {
@@ -658,7 +699,7 @@ impl App {
             return Ok(());
         }
         let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        if document["server_config"].is_object()
+        if document.server_config.is_some()
             && self
                 .ui
                 .dialog
@@ -670,29 +711,25 @@ impl App {
             return Ok(());
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(picker) = document
-            .get("source_picker")
-            .filter(|picker| picker.is_object())
-        {
+        if let Some(picker) = &document.source_picker {
             // The XDG portal needs the directory mode before opening.
-            let mixed = picker["mixed"] == true;
-            let mode = if picker["folder"] == true || (mixed && cfg!(target_os = "linux")) {
+            let mode = if picker.folder || (picker.mixed && cfg!(target_os = "linux")) {
                 nori_sys::Selection::Folder
-            } else if mixed {
+            } else if picker.mixed {
                 #[cfg(target_os = "macos")]
                 {
                     nori_sys::Selection::FileOrFolder
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    return self.browse_location(picker.clone(), category);
+                    return self.browse_location(picker.to_value(), category);
                 }
             } else {
                 nori_sys::Selection::Open
             };
             self.choose_file(
-                PathAction::Settings(picker.clone()),
-                nori_sys::FileDialog::new().set_title(model::text(picker, "title")),
+                PathAction::Settings(picker.to_value()),
+                nori_sys::FileDialog::new().set_title(&picker.title),
                 mode,
                 None,
             );
@@ -762,11 +799,14 @@ impl App {
             return false;
         }
         let document = self.settings.bridge.snapshot(&store);
-        let login = &document["copilot_login"];
-        if let Some(url) = login["browser"].as_str() {
-            let mut reply = login["browser_reply"].clone();
-            reply["success"] = json!(commands::open_external(url).is_ok());
-            if let Err(error) = self.settings_apply(reply) {
+        if let Some(login) = &document.copilot_login
+            && let Some(url) = &login.browser
+        {
+            let reply = SettingsCommand::DesktopCopilotBrowserOpened {
+                login: login.login,
+                success: commands::open_external(url).is_ok(),
+            };
+            if let Err(error) = self.apply_settings_command(reply, None) {
                 self.report(error);
             }
             return true;
@@ -780,47 +820,30 @@ impl App {
 
     pub(super) fn apply_color(
         &mut self,
-        mut request: Value,
+        id: PreferenceId,
         input: Option<&str>,
     ) -> Result<(), String> {
         let color =
             panko::parse_css_color(input.unwrap_or_default().trim()).ok_or("Enter a CSS color")?;
-        request["values"] = json!([
-            color.r.to_string(),
-            color.g.to_string(),
-            color.b.to_string(),
-            color.a.to_string()
-        ]);
-        self.settings_apply(request)
+        self.apply_settings_command(SettingsCommand::SetColor { id, color }, None)
     }
 
-    pub(super) fn edit_color(&mut self, title: String, value: String, request: Value) {
+    pub(super) fn edit_color(&mut self, title: String, color: Color<u8>, id: PreferenceId) {
         let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
         self.ui.dialog = Some(
-            Dialog::new(
-                title,
-                vec![Choice::new("Apply", Command::ApplyColor(request))],
-            )
-            .return_to(category)
-            .color(
-                panko::parse_css_color(&value).expect("settings RGBA"),
-                true,
-                false,
-            ),
+            Dialog::new(title, vec![Choice::new("Apply", Command::ApplyColor(id))])
+                .return_to(category)
+                .color(color, true, false),
         );
     }
 
-    pub(super) fn open_settings_choices(&mut self, title: String, values: Value) {
+    pub(super) fn open_settings_choices(&mut self, title: String, values: Vec<Choice>) {
         let page = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        self.ui.dialog =
-            Some(Dialog::new(title, Self::settings_choice_items(&values)).return_to(page));
+        self.ui.dialog = Some(Dialog::new(title, values).return_to(page));
     }
 
-    pub(super) fn settings_choice_items(values: &Value) -> Vec<Choice> {
-        model::items(values)
-            .iter()
-            .map(model::action_choice)
-            .collect()
+    pub(super) fn settings_choice_items(values: &[Choice]) -> Vec<Choice> {
+        values.to_vec()
     }
 
     pub(super) fn dismiss_settings(&mut self) -> Result<bool, String> {
@@ -863,13 +886,13 @@ impl App {
             {
                 self.settings
                     .bridge
-                    .apply(&store, &json!({"action":"server_config_close"}))?;
+                    .apply(&store, SettingsCommand::ServerConfigClose)?;
                 self.pop_modal();
                 return Ok(true);
             }
             self.settings
                 .bridge
-                .apply(&store, &json!({"action":"preferences_close"}))?;
+                .apply(&store, SettingsCommand::PreferencesClose)?;
             self.settings.page = None;
             self.settings.offset = 0.0;
         }

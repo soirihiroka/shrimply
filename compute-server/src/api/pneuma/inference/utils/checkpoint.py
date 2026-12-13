@@ -7,9 +7,7 @@ from pydantic import ConfigDict, TypeAdapter
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
-from api.pneuma.inference.configs.v2_config import get_v2_config
-from api.pneuma.inference.configs.v3_config import get_v3_config
-from api.pneuma.inference.configs.v32_config import get_v32_config
+from api.pneuma.inference.configs.config import get_version_config
 from api.pneuma.inference.utils.checkpoint_paths import safetensors_json_pair
 from api.pneuma.inference.utils.types import ModelVersion, WeightMap
 from api.pneuma.inference.utils.types.checkpoint import SynthesizerConfigValue
@@ -125,14 +123,9 @@ def _parse_config(value: LegacyValue) -> list[SynthesizerConfigValue]:
 def _expected_legacy_config(
     version: ModelVersion,
 ) -> list[SynthesizerConfigValue]:
-    if version == "v3.2":
-        config = get_v32_config()
-    elif version == "v3":
-        config = get_v3_config()
-    elif version == "v2":
-        config = get_v2_config()
-    else:
+    if version == "v3.3":
         raise ValueError("V3.3 has no legacy inference checkpoint format.")
+    config = get_version_config(version)
     return [
         config.data.filter_length // 2 + 1,
         32,

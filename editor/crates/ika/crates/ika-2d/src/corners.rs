@@ -102,12 +102,9 @@ pub fn box_contains(bounds: Rect, corners: Corners, [x, y]: [f32; 2]) -> bool {
     if radius == 0. {
         return true;
     }
-    let dx = (bounds.min.x + radius - x)
-        .max(x - (bounds.max.x - radius))
-        .max(0.);
-    let dy = (bounds.min.y + radius - y)
-        .max(y - (bounds.max.y - radius))
-        .max(0.);
+    let inset = |v: f32, min: f32, max: f32| (min + radius - v).max(v - (max - radius)).max(0.);
+    let dx = inset(x, bounds.min.x, bounds.max.x);
+    let dy = inset(y, bounds.min.y, bounds.max.y);
     match corners {
         Corners::Round(_) => dx * dx + dy * dy <= radius * radius,
         Corners::Continuous(_) => fourth_power_sum(dx / radius, dy / radius) <= 1.,

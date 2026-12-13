@@ -10,7 +10,6 @@ mod charts;
 mod checker;
 mod code_view;
 mod collections;
-mod colors;
 pub mod dataframe;
 pub mod documentation;
 pub mod editing;
@@ -26,7 +25,6 @@ mod lists;
 mod math {
     pub(crate) mod random;
 }
-mod curves;
 mod media;
 mod native;
 mod native_types;
@@ -46,7 +44,7 @@ pub mod watch;
 pub use animation_plan::presentation::{PageStop, Presentation};
 pub use checker::{Checked as CheckedModule, NativeMethod};
 pub use ebi_core as core;
-use ebi_core::{Animation, Diagnostic, ReflectedInput, Span, Type, Value, digest};
+use ebi_core::{Animation, Diagnostic, ReflectedInput, Span, Type, Value, digest_json};
 pub use eval::state::ExecutionState;
 pub use lint::{AnalyzedModule, LintDiagnostic, LintReport, LintSeverity};
 use serde::Serialize;
@@ -61,6 +59,20 @@ use web_time::Instant;
 
 const MISSING_ENTRY_OUTPUT: &str =
     "place an element or animation in the entry script, or return an animation";
+
+pub(crate) fn elapsed_micros(started: Instant) -> u64 {
+    started.elapsed().as_micros().try_into().unwrap_or(u64::MAX)
+}
+
+fn diag(code: &str, message: impl Into<String>, source: &str) -> Diagnostic {
+    Diagnostic::new(code, message, source, Span::default())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Overrides<'a> {
+    Typed(&'a BTreeMap<String, Value>),
+    Json(&'a BTreeMap<String, serde_json::Value>),
+}
 
 fn layout_diagnostic(
     error: ebi_core::plan::LayoutError,
@@ -239,20 +251,20 @@ impl Prepared {
             let current =
                 source::resource_snapshot(sources, path).map(|(_, fingerprint)| fingerprint);
             let path = source::dependency_path(path);
-            let current = current.map_err(|error| Diagnostic::new(
-                "S203",
-                format!("dependency '{path}' changed or disappeared: {error}; refresh the source before using this revision"),
-                &self.source,
-                Span::default(),
-            ))?;
+            let current = current.map_err(|error| {
+                diag(
+                    "S203",
+                    format!("dependency '{path}' changed or disappeared: {error}; refresh the source before using this revision"),
+                    &self.source,
+                )
+            })?;
             if &current != expected {
-                return Err(Diagnostic::new(
+                return Err(diag(
                     "S203",
                     format!(
                         "dependency '{path}' changed; the prepared revision is stale. Refresh once the edit is complete."
                     ),
                     &self.source,
-                    Span::default(),
                 ));
             }
             observed(index as u64 + 1, total, path);
@@ -280,7 +292,7 @@ impl Prepared {
     ) -> Result<Self, Diagnostic> {
         viewport
             .validate()
-            .map_err(|message| Diagnostic::new("S304", message, &self.source, Span::default()))?;
+            .map_err(|message| diag("S304", message, &self.source))?;
         let mut base = self.plan_base.as_ref().clone();
         base.width = viewport.width;
         base.height = viewport.height;
@@ -294,29 +306,22 @@ impl Prepared {
             self.plan_limits.max_time_map_bytes,
             true,
         )
-        .map_err(|message| Diagnostic::new("S303", message, &self.source, Span::default()))?;
+        .map_err(|message| diag("S303", message, &self.source))?;
         self.validate_contracts(&lowered.animation)?;
         let mut result = self.clone();
         result.animation = lowered.animation;
         result.plan_base = Arc::new(base);
         result.temporal_layout = lowered.layout;
         result.time_map = time_map;
-        result.fingerprint = digest(
-            &serde_json::to_vec(&(&self.plan_fingerprint, viewport, available))
-                .expect("layout inputs serialize"),
-        );
+        result.fingerprint = digest_json(&(&self.plan_fingerprint, viewport, available))
+            .expect("layout inputs serialize");
         result.statistics = Statistics::default();
         Ok(result)
     }
     /// Reflow into an external viewport and revalidate required visual contracts.
     pub fn animation_for_viewport(&self, width: u32, height: u32) -> Result<Animation, Diagnostic> {
         if width == 0 || height == 0 {
-            return Err(Diagnostic::new(
-                "S350",
-                "viewport dimensions must be positive",
-                "",
-                Span::default(),
-            ));
+            return Err(diag("S350", "viewport dimensions must be positive", ""));
         }
         let mut animation = self.animation.clone();
         animation.width = width;
@@ -449,7 +454,7 @@ impl DurationReport {
     pub fn from_prepared(prepared: Prepared) -> Result<Self, Diagnostic> {
         let animation = prepared.animation;
         let frames = ebi_core::math::frame_count(animation.duration, animation.rate)
-            .map_err(|e| Diagnostic::new("S304", e, "", Span::default()))?;
+            .map_err(|e| diag("S304", e, ""))?;
         Ok(Self {
             duration: animation.duration,
             indefinite: animation.indefinite,
@@ -522,18 +527,12 @@ impl Engine {
         entry: &str,
         prepare: impl FnOnce(&mut Self, &progress::Reporter) -> Result<T, Diagnostic>,
     ) -> Result<T, Diagnostic> {
-        self.parsed.configure(
-            self.limits.max_cache_bytes,
-            self.limits
-                .max_cache_entries
-                .min(self.limits.max_modules.saturating_mul(2)),
-        );
-        self.checked.configure(
-            self.limits.max_cache_bytes,
-            self.limits
-                .max_cache_entries
-                .min(self.limits.max_modules.saturating_mul(2)),
-        );
+        let entries = self
+            .limits
+            .max_cache_entries
+            .min(self.limits.max_modules.saturating_mul(2));
+        self.parsed.configure(self.limits.max_cache_bytes, entries);
+        self.checked.configure(self.limits.max_cache_bytes, entries);
         let reporter = progress::Reporter::new(self.progress_observer.clone(), entry);
         let result = prepare(self, &reporter);
         reporter.finish(result.as_ref().err());
@@ -552,15 +551,36 @@ impl Engine {
         self.states.clear();
         self.font_environment = None;
     }
+    pub(crate) fn prepare_with(
+        &mut self,
+        entry: &str,
+        sources: &dyn Sources,
+        overrides: Overrides<'_>,
+        measure_only: bool,
+    ) -> Result<Prepared, Diagnostic> {
+        self.with_progress(entry, |engine, reporter| {
+            engine.prepare_inputs(entry, sources, overrides, measure_only, reporter)
+        })
+    }
+    pub(crate) fn duration_with(
+        &mut self,
+        entry: &str,
+        sources: &dyn Sources,
+        overrides: Overrides<'_>,
+    ) -> Result<DurationReport, Diagnostic> {
+        self.with_progress(entry, |engine, reporter| {
+            engine
+                .prepare_inputs(entry, sources, overrides, true, reporter)
+                .and_then(DurationReport::from_prepared)
+        })
+    }
     pub fn prepare(
         &mut self,
         entry: &str,
         sources: &dyn Sources,
         overrides: &BTreeMap<String, Value>,
     ) -> Result<Prepared, Diagnostic> {
-        self.with_progress(entry, |engine, reporter| {
-            engine.prepare_inputs(entry, sources, overrides, None, false, reporter)
-        })
+        self.prepare_with(entry, sources, Overrides::Typed(overrides), false)
     }
     pub fn prepare_json(
         &mut self,
@@ -568,16 +588,7 @@ impl Engine {
         sources: &dyn Sources,
         overrides: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Prepared, Diagnostic> {
-        self.with_progress(entry, |engine, reporter| {
-            engine.prepare_inputs(
-                entry,
-                sources,
-                &BTreeMap::new(),
-                Some(overrides),
-                false,
-                reporter,
-            )
-        })
+        self.prepare_with(entry, sources, Overrides::Json(overrides), false)
     }
     /// Build the pure plan and resolve its temporal layout without lowering or rendering it.
     pub fn duration_json(
@@ -586,18 +597,7 @@ impl Engine {
         sources: &dyn Sources,
         overrides: &BTreeMap<String, serde_json::Value>,
     ) -> Result<DurationReport, Diagnostic> {
-        self.with_progress(entry, |engine, reporter| {
-            engine
-                .prepare_inputs(
-                    entry,
-                    sources,
-                    &BTreeMap::new(),
-                    Some(overrides),
-                    true,
-                    reporter,
-                )
-                .and_then(DurationReport::from_prepared)
-        })
+        self.duration_with(entry, sources, Overrides::Json(overrides))
     }
     pub fn duration(
         &mut self,
@@ -605,18 +605,13 @@ impl Engine {
         sources: &dyn Sources,
         overrides: &BTreeMap<String, Value>,
     ) -> Result<DurationReport, Diagnostic> {
-        self.with_progress(entry, |engine, reporter| {
-            engine
-                .prepare_inputs(entry, sources, overrides, None, true, reporter)
-                .and_then(DurationReport::from_prepared)
-        })
+        self.duration_with(entry, sources, Overrides::Typed(overrides))
     }
     fn prepare_inputs(
         &mut self,
         entry: &str,
         sources: &dyn Sources,
-        overrides: &BTreeMap<String, Value>,
-        json: Option<&BTreeMap<String, serde_json::Value>>,
+        overrides: Overrides<'_>,
         measure_only: bool,
         reporter: &progress::Reporter,
     ) -> Result<Prepared, Diagnostic> {
@@ -638,14 +633,11 @@ impl Engine {
             hashes: Default::default(),
         };
         let mut statistics = Statistics::default();
-        self.viewport
-            .validate()
-            .map_err(|e| Diagnostic::new("S300", e, entry, Span::default()))?;
+        self.viewport.validate().map_err(|e| diag("S300", e, entry))?;
         let mut loaded = vec![];
         let type_budget = std::cell::Cell::new(self.limits.max_type_bytes);
         let result = (|| {
-            let entry = source::resolve("", entry)
-                .map_err(|e| Diagnostic::new("S201", e, entry, Span::default()))?;
+            let entry = source::resolve("", entry).map_err(|e| diag("S201", e, entry))?;
             self.load(
                 &entry,
                 &mut snapshot,
@@ -709,15 +701,14 @@ impl Engine {
                     .iter()
                     .flat_map(|module| module.checked.reflected.values().cloned()),
             )?;
-            let converted = if let Some(json) = json {
-                inputs.normalize(json, |ty, value| {
+            let converted = match overrides {
+                Overrides::Json(json) => inputs.normalize(json, |ty, value| {
                     ebi_data::validate(value, ty, self.limits.data)
-                })?
-            } else {
-                inputs.normalize(overrides, |ty, value| {
+                })?,
+                Overrides::Typed(overrides) => inputs.normalize(overrides, |ty, value| {
                     ebi_core::validate_value(ty, value)?;
                     Ok(value.clone())
-                })?
+                })?,
             };
             let mut prepared = eval::evaluate(
                 &loaded,
@@ -754,10 +745,9 @@ impl Engine {
                         .map_or(after.revision, |before| before.revision),
                     ..after
                 });
-                prepared.fingerprint = digest(
-                    &serde_json::to_vec(&(&prepared.fingerprint, self.font_environment))
-                        .expect("native font environment serializes"),
-                );
+                prepared.fingerprint =
+                    digest_json(&(&prepared.fingerprint, self.font_environment))
+                        .expect("native font environment serializes");
             }
             prepared.plan_fingerprint = prepared.fingerprint.clone();
             prepared.dependencies = snapshot.fingerprints();
@@ -781,8 +771,7 @@ impl Engine {
                 Some(path),
             );
         })?;
-        prepared.statistics.prepare_micros =
-            started.elapsed().as_micros().try_into().unwrap_or(u64::MAX);
+        prepared.statistics.prepare_micros = elapsed_micros(started);
         if prepared.statistics.prepare_micros > self.limits.warn_prepare_micros {
             prepared.performance.push(PerformanceWarning{code:"P002".into(),message:format!("preparation took {}us (budget {}us); {} expressions evaluated, {} expression cache hits, {} assets decoded; {} statements restored. Inspect the reported source hotspots and cache-key/native/query timings.",prepared.statistics.prepare_micros,self.limits.warn_prepare_micros,prepared.statistics.evaluated_expressions,prepared.statistics.reused_expressions,prepared.statistics.decoded_assets,prepared.statistics.restored_statements),source:entry.into(),span:Span::default(),operations:prepared.statistics.operations});
         }
@@ -804,20 +793,14 @@ impl Engine {
             return Ok(());
         }
         if active.iter().any(|v| v == id) {
-            return Err(Diagnostic::new(
+            return Err(diag(
                 "S202",
                 format!("cyclic module import: {} -> {id}", active.join(" -> ")),
                 id,
-                Span::default(),
             ));
         }
         if loaded.len() + active.len() >= self.limits.max_modules {
-            return Err(Diagnostic::new(
-                "S202",
-                "module count limit exceeded",
-                id,
-                Span::default(),
-            ));
+            return Err(diag("S202", "module count limit exceeded", id));
         }
         reporter.emit(
             progress::Phase::Sources,
@@ -825,32 +808,22 @@ impl Engine {
             None,
             Some(id),
         );
-        let bytes = snapshot
-            .read(id)
-            .map_err(|e| Diagnostic::new("S201", e, id, Span::default()))?;
+        let bytes = snapshot.read(id).map_err(|e| diag("S201", e, id))?;
         if bytes.len() > self.limits.max_source_bytes {
-            return Err(Diagnostic::new(
-                "S201",
-                "source byte limit exceeded",
-                id,
-                Span::default(),
-            ));
+            return Err(diag("S201", "source byte limit exceeded", id));
         }
-        let hash = digest(
-            &serde_json::to_vec(&(snapshot.fingerprint(id), self.limits.max_parse_steps))
-                .map_err(|e| Diagnostic::new("S201", e.to_string(), id, Span::default()))?,
-        );
+        let hash = digest_json(&(snapshot.fingerprint(id), self.limits.max_parse_steps))
+            .map_err(|e| diag("S201", e, id))?;
         let module = if let Some(module) = self.parsed.get(&hash) {
             statistics.reused_modules += 1;
             module.clone()
         } else {
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|e| Diagnostic::new("S201", e.to_string(), id, Span::default()))?;
+            let text = std::str::from_utf8(&bytes).map_err(|e| diag("S201", e.to_string(), id))?;
             let started = Instant::now();
             let module = Arc::new(parser::parse(id, text, self.limits.max_parse_steps)?);
             statistics.parse_micros = statistics
                 .parse_micros
-                .saturating_add(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
+                .saturating_add(elapsed_micros(started));
             if self.limits.max_cache_entries > 0
                 && let Some(retained) = cache::parsed::retained_bytes(
                     &module,
@@ -928,17 +901,15 @@ impl Engine {
         } else {
             self.mode
         };
-        let check_key = digest(
-            &serde_json::to_vec(&(
-                ebi_core::SEMANTICS_VERSION,
-                id,
-                &hash,
-                &import_keys,
-                mode,
-                &self.limits,
-            ))
-            .expect("serializable compiler inputs"),
-        );
+        let check_key = digest_json(&(
+            ebi_core::SEMANTICS_VERSION,
+            id,
+            &hash,
+            &import_keys,
+            mode,
+            &self.limits,
+        ))
+        .expect("serializable compiler inputs");
         let cached = self
             .checked
             .get(&check_key)
@@ -960,17 +931,15 @@ impl Engine {
             )?);
             statistics.check_micros = statistics
                 .check_micros
-                .saturating_add(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
+                .saturating_add(elapsed_micros(started));
             statistics.checked_modules += 1;
             let cache_started = Instant::now();
-            let interface_key = digest(
-                &serde_json::to_vec(&(
-                    &checked.exports,
-                    &checked.dynamic_exports,
-                    &checked.schemas,
-                ))
-                .expect("serializable module interface"),
-            );
+            let interface_key = digest_json(&(
+                &checked.exports,
+                &checked.dynamic_exports,
+                &checked.schemas,
+            ))
+            .expect("serializable module interface");
             if self.limits.max_cache_entries > 0
                 && let Some(bytes) = cache::checked::retained_bytes(
                     &checked,
@@ -988,13 +957,9 @@ impl Engine {
                     bytes,
                 );
             }
-            statistics.compiler_cache_micros = statistics.compiler_cache_micros.saturating_add(
-                cache_started
-                    .elapsed()
-                    .as_micros()
-                    .try_into()
-                    .unwrap_or(u64::MAX),
-            );
+            statistics.compiler_cache_micros = statistics
+                .compiler_cache_micros
+                .saturating_add(elapsed_micros(cache_started));
             (checked, interface_key)
         };
         active.pop();

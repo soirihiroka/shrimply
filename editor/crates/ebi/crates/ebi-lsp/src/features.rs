@@ -10,20 +10,74 @@ use ebi_lang::{
 use serde_json::{Value, json};
 use std::{borrow::Borrow, collections::BTreeMap};
 
-pub(crate) fn formatting(
-    workspace: &Workspace,
-    uri: &str,
-    options: &Value,
-) -> Result<Value, String> {
-    let document = &workspace
-        .documents
-        .get(uri)
-        .ok_or("document is not open")?
-        .document;
+mod docs;
+mod markup;
+mod navigation;
+
+pub(crate) use ebi_lang::editing::native_signature;
+pub(crate) use navigation::definition;
+
+fn contains(span: Span, offset: usize) -> bool { span.start <= offset && offset < span.end }
+fn contains_end(span: Span, offset: usize) -> bool { span.start <= offset && offset <= span.end }
+fn span_len(span: Span) -> usize { span.end - span.start }
+fn completion_list(items: Vec<Value>) -> Value { json!({"isIncomplete":false,"items":items}) }
+fn location_json(uri: &str, document: &Document, span: Span) -> Value { json!({"uri":uri,"range":document.range(span)}) }
+fn markdown(value: impl AsRef<str>) -> Value { json!({"kind":"markdown","value":value.as_ref()}) }
+
+pub(crate) fn binding_prefix(kind: BindingKind) -> &'static str {
+    match kind {
+        BindingKind::Let => "",
+        BindingKind::Mut => "mut ",
+        BindingKind::Sig => "sig ",
+    }
+}
+
+pub(crate) fn append_hover(hover: &mut Value, document: &Document, span: Span, detail: String) {
+    if detail.is_empty() {
+        return;
+    }
+    if hover.is_null() {
+        *hover = json!({"contents":markdown(detail),"range":document.range(span)});
+    } else if let Some(value) = hover["contents"]["value"].as_str() {
+        hover["contents"]["value"] = format!("{value}\n\n{detail}").into();
+    }
+}
+
+fn with_docs(mut item: Value, documentation: Option<impl AsRef<str>>) -> Value {
+    if let Some(documentation) = documentation {
+        item["documentation"] = markdown(documentation);
+    }
+    item
+}
+
+fn join_docs(sections: impl Iterator<Item = String>) -> Option<String> {
+    let docs: Vec<_> = sections.collect();
+    (!docs.is_empty()).then(|| docs.join("\n\n---\n\n"))
+}
+
+fn candidate_docs(candidates: &[(Signature, docs::Docs)]) -> Option<String> {
+    join_docs(candidates.iter().filter_map(|(_, docs)| docs.markdown(true)))
+}
+
+fn static_value_items(document: &Document, span: Span, expected: &Type, color_constructor: bool) -> Option<Value> {
+    let values = ebi_lang::editing::static_values(expected, color_constructor);
+    (!values.is_empty()).then(|| {
+        completion_list(
+            values
+                .into_iter()
+                .map(|value| {
+                    let quoted = ebi_lang::core::template::quote_string(&value);
+                    json!({"label":quoted,"kind":20,"detail":expected.to_string(),"textEdit":{"range":document.range(span),"newText":quoted}})
+                })
+                .collect(),
+        )
+    })
+}
+
+pub(crate) fn formatting(workspace: &Workspace, uri: &str, options: &Value) -> Result<Value, String> {
+    let document = &workspace.open_doc(uri)?.document;
     let defaults = ebi_lang::formatter::FormatOptions::default();
-    let tab_size = options["tabSize"]
-        .as_u64()
-        .unwrap_or(defaults.indent_width as u64);
+    let tab_size = options["tabSize"].as_u64().unwrap_or(defaults.indent_width as u64);
     let options = ebi_lang::formatter::FormatOptions {
         indent_width: usize::try_from(tab_size).map_err(|_| "tabSize exceeds platform limits")?,
         use_tabs: options["insertSpaces"].as_bool() == Some(false),
@@ -39,148 +93,116 @@ pub(crate) fn formatting(
     if formatted == document.text {
         return Ok(json!([]));
     }
-    Ok(
-        json!([{"range":document.range(Span {start:0,end:document.text.len(),..Default::default()}),"newText":formatted}]),
-    )
+    Ok(json!([{"range":document.range(Span {start:0,end:document.text.len(),..Default::default()}),"newText":formatted}]))
 }
 
-fn find_symbol(
-    module: &AnalyzedModule,
-    length: usize,
-    name: &str,
-    offset: usize,
-) -> Option<Symbol> {
+fn find_symbol(module: &AnalyzedModule, length: usize, name: &str, offset: usize) -> Option<Symbol> {
     select_symbol(symbols(module, length), name, offset)
 }
-fn select_symbol<T: Borrow<Symbol>>(
-    symbols: impl IntoIterator<Item = T>,
-    name: &str,
-    offset: usize,
-) -> Option<T> {
+
+fn select_symbol<T: Borrow<Symbol>>(symbols: impl IntoIterator<Item = T>, name: &str, offset: usize) -> Option<T> {
     symbols
         .into_iter()
-        .filter(|symbol| symbol.borrow().name == name && visible(symbol.borrow(), offset))
-        .min_by_key(|symbol| symbol_precedence(symbol.borrow()))
+        .filter(|s| s.borrow().name == name && visible(s.borrow(), offset))
+        .min_by_key(|s| symbol_precedence(s.borrow()))
 }
 
 fn symbol_precedence(symbol: &Symbol) -> (usize, usize) {
-    (
-        symbol.scope.end - symbol.scope.start,
-        usize::MAX - symbol.span.start,
-    )
+    (span_len(symbol.scope), usize::MAX - symbol.span.start)
 }
+
 fn expressions(module: &Module, visitor: &mut impl FnMut(&Expr)) {
     for statement in &module.statements {
         statement.visit_all_expressions(visitor);
     }
 }
 
-fn expression_at(module: &Module, offset: usize) -> Option<Expr> {
+fn smallest_expr(module: &Module, offset: usize, mut predicate: impl FnMut(&Expr) -> bool) -> Option<Expr> {
     let mut best: Option<Expr> = None;
-    expressions(module, &mut |expression| {
-        if expression.span.end > expression.span.start
-            && expression.span.start <= offset
-            && offset <= expression.span.end
-            && matches!(expression.kind, ExprKind::Name(_) | ExprKind::Member(_, _))
-            && !matches!(&expression.kind, ExprKind::Member(base, _) if offset < base.span.end)
-            && best.as_ref().is_none_or(|best| {
-                expression.span.end - expression.span.start < best.span.end - best.span.start
-            })
+    expressions(module, &mut |expr| {
+        if expr.span.end > expr.span.start
+            && contains_end(expr.span, offset)
+            && predicate(expr)
+            && best.as_ref().is_none_or(|b| span_len(expr.span) < span_len(b.span))
         {
-            best = Some(expression.clone());
+            best = Some(expr.clone());
         }
     });
     best
 }
-pub(crate) use ebi_lang::editing::native_signature;
 
-fn builtin_signature(name: &str) -> Option<(String, Vec<(String, String)>)> {
-    prelude::builtin(name).map(|builtin| native_signature(builtin, false))
+fn expression_at(module: &Module, offset: usize) -> Option<Expr> {
+    smallest_expr(module, offset, |expr| {
+        matches!(expr.kind, ExprKind::Name(_) | ExprKind::Member(_, _))
+            && !matches!(&expr.kind, ExprKind::Member(base, _) if offset < base.span.end)
+    })
 }
-fn native_method(
-    module: &AnalyzedModule,
-    length: usize,
-    callee: &Expr,
-    offset: usize,
-) -> Option<&'static prelude::Builtin> {
-    if let Some(canonical) = module
-        .checked
-        .native_methods
-        .get(&(callee.span.start, callee.span.end))
-    {
+
+fn native_method(module: &AnalyzedModule, length: usize, callee: &Expr, offset: usize) -> Option<&'static prelude::Builtin> {
+    if let Some(canonical) = module.checked.native_methods.get(&(callee.span.start, callee.span.end)) {
         return prelude::builtin(&canonical.name);
     }
-    // Incomplete calls have not been checked yet; their receiver is still known
-    // from the completed declarations retained by the canonical parser.
     if let ExprKind::Member(base, name) = &callee.kind
         && let Some(receiver) = argument_type(module, length, base, offset)
     {
-        return ebi_lang::prelude::methods_for(&receiver)
-            .find(|builtin| builtin.name.rsplit('.').next() == Some(name.as_str()));
+        return prelude::methods_for(&receiver).find(|b| b.name.rsplit('.').next() == Some(name.as_str()));
     }
     None
 }
 
-fn ty(module: &AnalyzedModule, length: usize, name: &str, offset: usize) -> Option<Type> {
-    find_symbol(module, length, name, offset)
-        .and_then(|symbol| symbol.ty)
-        .or_else(|| prelude::values().get(name).map(|value| value.value.ty()))
+fn resolve_native(module: &AnalyzedModule, length: usize, callee: &Expr, offset: usize) -> Option<(&'static prelude::Builtin, bool)> {
+    match &callee.kind {
+        ExprKind::Name(name) => prelude::builtin(name).map(|b| (b, false)),
+        _ => native_method(module, length, callee, offset).map(|b| (b, true)),
+    }
 }
 
-fn callable_type(
-    module: &AnalyzedModule,
-    length: usize,
-    callee: &Expr,
-    offset: usize,
-) -> Option<(String, Type)> {
+fn ty(module: &AnalyzedModule, length: usize, name: &str, offset: usize) -> Option<Type> {
+    find_symbol(module, length, name, offset)
+        .and_then(|s| s.ty)
+        .or_else(|| prelude::values().get(name).map(|v| v.value.ty()))
+}
+
+fn callable_type(module: &AnalyzedModule, length: usize, callee: &Expr, offset: usize) -> Option<(String, Type)> {
     match &callee.kind {
         ExprKind::Name(name) => Some((name.clone(), ty(module, length, name, offset)?)),
         ExprKind::Member(base, name) => {
-            let ExprKind::Name(base) = &base.kind else {
-                return None;
-            };
-            let Type::Record(mut fields) = ty(module, length, base, offset)? else {
-                return None;
-            };
+            let ExprKind::Name(base) = &base.kind else { return None; };
+            let Type::Record(mut fields) = ty(module, length, base, offset)? else { return None; };
             Some((format!("{base}.{name}"), fields.remove(name)?))
         }
         _ => None,
     }
 }
+
 fn argument_value(expr: &Expr) -> Option<ebi_lang::core::Value> {
     use ebi_lang::core::{Number, TemplatePart, Value};
     match &expr.kind {
-        ExprKind::String(value) => Some(Value::String(value.clone().into())),
-        ExprKind::Number(value) => Some(Value::Number(Number::parse(value).ok()?)),
-        ExprKind::Bool(value) => Some(Value::Bool(*value)),
+        ExprKind::String(v) => Some(Value::String(v.clone().into())),
+        ExprKind::Number(v) => Some(Value::Number(Number::parse(v).ok()?)),
+        ExprKind::Bool(v) => Some(Value::Bool(*v)),
         ExprKind::Template(parts) => {
             let mut text = String::new();
             for part in parts {
-                if let TemplatePart::Text(value) = part {
-                    text.push_str(value);
-                } else {
-                    return None;
-                }
+                let TemplatePart::Text(v) = part else { return None; };
+                text.push_str(v);
             }
             Some(Value::String(text.into()))
         }
         _ => None,
     }
 }
-fn argument_type(
-    module: &AnalyzedModule,
-    length: usize,
-    expr: &Expr,
-    offset: usize,
-) -> Option<Type> {
+
+fn argument_type(module: &AnalyzedModule, length: usize, expr: &Expr, offset: usize) -> Option<Type> {
     module
         .checked
         .result_types
         .get(&(expr.span.start, expr.span.end))
         .cloned()
         .or_else(|| callable_type(module, length, expr, offset).map(|(_, ty)| ty))
-        .or_else(|| argument_value(expr).map(|value| value.ty()))
+        .or_else(|| argument_value(expr).map(|v| v.ty()))
 }
+
 fn signature_cost(
     module: &AnalyzedModule,
     length: usize,
@@ -190,23 +212,20 @@ fn signature_cost(
     skip_active: bool,
 ) -> Option<(usize, usize)> {
     use ebi_lang::core::math::cast::Cast;
-    let mut positional = 0;
-    let mut cost = (0, 0);
+    let (mut positional, mut cost) = (0, (0, 0));
     for (index, (label, value)) in call.arguments.iter().enumerate() {
-        let parameter = if let Some(label) = label {
-            signature
-                .parameters
-                .iter()
-                .find(|parameter| parameter.name == *label)
-        } else {
-            let parameter = signature.parameters.get(positional);
-            positional += 1;
-            parameter
+        let param = match label {
+            Some(label) => signature.parameters.iter().find(|p| p.name == *label),
+            None => {
+                let p = signature.parameters.get(positional);
+                positional += 1;
+                p
+            }
         };
         if skip_active && index == call.index {
             continue;
         }
-        let expected = &parameter?.ty;
+        let expected = &param?.ty;
         if expected.unresolved() {
             continue;
         }
@@ -221,9 +240,7 @@ fn signature_cost(
                 }
             }
             None => {
-                let Some(actual) = argument_type(module, length, value, offset) else {
-                    continue;
-                };
+                let Some(actual) = argument_type(module, length, value, offset) else { continue; };
                 if expected.overlaps(&actual) {
                     continue;
                 }
@@ -231,227 +248,138 @@ fn signature_cost(
             }
         };
         let (casts, text) = Cast::cheapest(expected, &actual)?.cost();
-        cost.0 += casts;
-        cost.1 += text;
+        cost = (cost.0 + casts, cost.1 + text);
     }
     Some(cost)
 }
 
-mod markup;
-use markup::attribute_position as markup_position;
-
-fn literal_completion(
-    workspace: &Workspace,
-    uri: &str,
-    offset: usize,
-    syntax: &crate::workspace::Syntax,
-) -> Option<Value> {
-    if syntax
-        .highlights
-        .iter()
-        .any(|span| span.kind.as_ref() == "comment" && span.start <= offset && offset < span.end)
-    {
+fn literal_completion(workspace: &Workspace, uri: &str, offset: usize, syntax: &crate::workspace::Syntax) -> Option<Value> {
+    if syntax.highlights.iter().any(|s| s.kind.as_ref() == "comment" && s.start <= offset && offset < s.end) {
         return None;
     }
     let document = &workspace.documents.get(uri)?.document;
-    let expected = syntax
+    let ((expected, color_constructor), span) = syntax
         .markup
         .iter()
         .rev()
         .find_map(|opening| {
-            let attribute = opening.attributes.iter().find(|attribute| {
-                attribute
-                    .value
-                    .is_some_and(|span| span.start <= offset && offset <= span.end)
-            })?;
-            let parameter = prelude::builtin(&opening.name)?
-                .parameters
-                .iter()
-                .find(|parameter| parameter.name == attribute.name)?;
-            Some(((parameter.ty.clone(), false), attribute.value?))
+            let attr = opening.attributes.iter().find(|a| a.value.is_some_and(|s| contains_end(s, offset)))?;
+            let param = prelude::builtin(&opening.name)?.parameters.iter().find(|p| p.name == attr.name)?;
+            Some(((param.ty.clone(), false), attr.value?))
         })
         .or_else(|| {
             let (analysis, module) = workspace.module(uri)?;
             let call = call_position(analysis, module, offset)?;
-            let native = match &call.callee.kind {
-                ExprKind::Name(name) => prelude::builtin(name).map(|native| (native, false)),
-                _ => native_method(module, document.text.len(), &call.callee, offset)
-                    .map(|native| (native, true)),
-            };
-            let expected = if let Some((native, receiver)) = native {
-                let mut parameters = native.parameters.iter().skip(usize::from(receiver));
-                let parameter = match call.named {
-                    Some(name) => parameters.find(|parameter| parameter.name == name),
-                    None => parameters.nth(call.index),
+            let expected = if let Some((native, receiver)) = resolve_native(module, document.text.len(), &call.callee, offset) {
+                let mut params = native.parameters.iter().skip(usize::from(receiver));
+                let param = match call.named.as_deref() {
+                    Some(name) => params.find(|p| p.name == name),
+                    None => params.nth(call.index),
                 }?;
-                (parameter.ty.clone(), native.name == "Color")
+                (param.ty.clone(), native.name == "Color")
             } else {
-                let (_, callable) =
-                    callable_type(module, document.text.len(), &call.callee, offset)?;
+                let (_, callable) = callable_type(module, document.text.len(), &call.callee, offset)?;
                 let ty = Type::union(
                     callable
                         .signatures()
                         .iter()
-                        .filter(|signature| {
-                            signature_cost(
-                                module,
-                                document.text.len(),
-                                &call,
-                                signature,
-                                offset,
-                                true,
-                            )
-                            .is_some()
-                        })
-                        .filter_map(|signature| {
+                        .filter(|sig| signature_cost(module, document.text.len(), &call, sig, offset, true).is_some())
+                        .filter_map(|sig| {
                             match &call.named {
-                                Some(name) => signature
-                                    .parameters
-                                    .iter()
-                                    .find(|parameter| parameter.name == *name),
-                                None => signature.parameters.get(call.index),
+                                Some(name) => sig.parameters.iter().find(|p| p.name == *name),
+                                None => sig.parameters.get(call.index),
                             }
-                            .map(|parameter| parameter.ty.clone())
+                            .map(|p| p.ty.clone())
                         }),
                 )
                 .ok()?;
                 (ty, false)
             };
-            Some((
-                expected,
-                call.value.unwrap_or(Span {
-                    start: offset,
-                    end: offset,
-                    ..Default::default()
-                }),
-            ))
+            Some((expected, call.value.unwrap_or(Span { start: offset, end: offset, ..Default::default() })))
         })?;
-    let ((expected, color_constructor), span) = expected;
-    if offset < span.start || offset > span.end {
-        return None;
-    }
-    let values = ebi_lang::editing::static_values(&expected, color_constructor);
-    if values.is_empty() {
-        return None;
-    }
-    Some(
-        json!({"isIncomplete":false,"items":values.into_iter().map(|value| {
-        let quoted=ebi_lang::core::template::quote_string(&value);
-        json!({"label":quoted,"kind":20,"detail":expected.to_string(),"textEdit":{"range":document.range(span),"newText":quoted}})
-    }).collect::<Vec<_>>()}),
-    )
+    contains_end(span, offset)
+        .then(|| static_value_items(document, span, &expected, color_constructor))
+        .flatten()
 }
 
-pub(crate) fn completion(
-    workspace: &Workspace,
-    uri: &str,
-    position: &Value,
-    trigger: Option<&str>,
-) -> Result<Value, String> {
-    let document = &workspace
-        .documents
-        .get(uri)
-        .ok_or("document is not open")?
-        .document;
-    let offset = document.offset(position)?;
-    let syntax = workspace.documents[uri].syntax();
-    if let Some(items) = markup::completion(document, &syntax, offset, workspace.snippet_support) {
+pub(crate) fn completion(workspace: &Workspace, uri: &str, position: &Value, trigger: Option<&str>) -> Result<Value, String> {
+    let (opened, offset) = workspace.doc_at(uri, position)?;
+    let document = &opened.document;
+    let syntax = opened.syntax();
+    if let Some(items) = markup::completion(document, &syntax, offset, workspace.snippet_support)
+        .or_else(|| literal_completion(workspace, uri, offset, &syntax))
+    {
         return Ok(items);
     }
-    if let Some(items) = literal_completion(workspace, uri, offset, &syntax) {
-        return Ok(items);
-    }
-    if markup::non_code(&syntax, offset) {
-        return Ok(json!({"isIncomplete":false,"items":[]}));
-    }
-    if trigger.is_some_and(|character| character != ".") {
-        return Ok(json!({"isIncomplete":false,"items":[]}));
+    if markup::non_code(&syntax, offset) || trigger.is_some_and(|c| c != ".") {
+        return Ok(completion_list(vec![]));
     }
     let mut items = BTreeMap::new();
     if let Some((analysis, module)) = workspace.module(uri) {
         let mut locals = BTreeMap::<_, Vec<_>>::new();
-        for symbol in symbols(module, document.text.len())
-            .into_iter()
-            .filter(|symbol| visible(symbol, offset))
-        {
+        for symbol in symbols(module, document.text.len()).into_iter().filter(|s| visible(s, offset)) {
             locals.entry(symbol.name.clone()).or_default().push(symbol);
         }
-        for (name, declarations) in locals {
-            let symbol = declarations
-                .iter()
-                .min_by_key(|symbol| symbol_precedence(symbol))
-                .expect("nonempty declarations");
-            let documentation = join_docs(
-                declarations
+        for (name, decls) in locals {
+            let sym = decls.iter().min_by_key(|s| symbol_precedence(s)).expect("nonempty declarations");
+            let docs = join_docs(
+                decls
                     .iter()
-                    .filter(|declaration| {
-                        declaration.kind == symbol.kind && declaration.scope == symbol.scope
-                    })
-                    .filter_map(|declaration| {
-                        docs::declaration(&module.ast, &document.text, declaration)?.markdown(true)
-                    }),
+                    .filter(|d| d.kind == sym.kind && d.scope == sym.scope)
+                    .filter_map(|d| docs::declaration(&module.ast, &document.text, d)?.markdown(true)),
             );
-            items.insert(name.clone(), with_docs(json!({"label":name,"kind":if symbol.kind == SymbolKind::Function {3} else {6},"detail":symbol.ty.as_ref().map(ToString::to_string).unwrap_or_else(||"declared in this scope".into())}), documentation));
+            let detail = sym.ty.as_ref().map(ToString::to_string).unwrap_or_else(|| "declared in this scope".into());
+            items.insert(
+                name.clone(),
+                with_docs(json!({"label":name,"kind":if sym.kind == SymbolKind::Function {3} else {6},"detail":detail}), docs),
+            );
         }
-        // Identifier-prefix inspection chooses a namespace; all fields and types
-        // still come from compiler metadata rather than a second source parser.
         let prefix = &document.text[..offset];
-        let start = prefix
-            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .map_or(0, |index| index + 1);
+        let ident_start = |s: &str| s.rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_')).map_or(0, |i| i + 1);
+        let start = ident_start(prefix);
         if prefix[..start].ends_with('.') {
             let end = start - 1;
-            let begin = prefix[..end]
-                .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                .map_or(0, |index| index + 1);
-            let base = &prefix[begin..end];
+            let base = &prefix[ident_start(&prefix[..end])..end];
             if let Some(receiver) = ty(module, document.text.len(), base, offset) {
-                let mut members = prelude::methods_for(&receiver)
-                    .map(|builtin| with_docs(json!({"label":builtin.name.rsplit('.').next().unwrap_or(builtin.name),"kind":2,"detail":native_signature(builtin,true).0}), docs::markdown(builtin.documentation)))
-                    .collect::<Vec<_>>();
+                let mut members: Vec<_> = prelude::methods_for(&receiver)
+                    .map(|b| with_docs(json!({"label":b.name.rsplit('.').next().unwrap_or(b.name),"kind":2,"detail":native_signature(b,true).0}), docs::markdown(b.documentation)))
+                    .collect();
                 if let Type::Record(fields) = &receiver {
                     let imported = find_symbol(module, document.text.len(), base, offset)
-                        .filter(|symbol| symbol.kind == SymbolKind::Module)
-                        .and_then(|_| {
-                            navigation::imported_module(workspace, analysis, module, base)
-                        })
-                        .and_then(|(module, uri)| Some((module, workspace.document_text(&uri)?)));
+                        .filter(|s| s.kind == SymbolKind::Module)
+                        .and_then(|_| navigation::imported_source(workspace, analysis, module, base));
                     members.extend(fields.iter().map(|(name, ty)| {
-                        let documentation = if let Some((module, source)) = &imported {
-                            candidate_docs(&docs::clauses(module, source, name, source.len()))
-                        } else {
-                            prelude::documentation(&format!("{base}.{name}")).and_then(docs::markdown)
+                        let docs = match &imported {
+                            Some((m, _, src)) => candidate_docs(&docs::clauses(m, src, name, src.len())),
+                            None => prelude::documentation(&format!("{base}.{name}")).and_then(docs::markdown),
                         };
-                        with_docs(json!({"label":name,"kind":if ty.signatures().is_empty() {5} else {3},"detail":ty.to_string()}), documentation)
+                        with_docs(json!({"label":name,"kind":if ty.signatures().is_empty() {5} else {3},"detail":ty.to_string()}), docs)
                     }));
                 }
                 if matches!(receiver, Type::DataFrame { .. }) {
                     members.push(json!({"label":"columns","kind":5,"detail":"List<String>"}));
                 }
-                return Ok(json!({"isIncomplete":false,"items":members}));
+                return Ok(completion_list(members));
             }
         }
     }
-    for builtin in prelude::builtins() {
-        items.entry(builtin.name.into()).or_insert_with(|| {
-            with_docs(
-                json!({"label":builtin.name,"kind":3,"detail":native_signature(builtin,false).0}),
-                docs::markdown(builtin.documentation),
-            )
+    for b in prelude::builtins() {
+        items.entry(b.name.into()).or_insert_with(|| {
+            with_docs(json!({"label":b.name,"kind":3,"detail":native_signature(b,false).0}), docs::markdown(b.documentation))
         });
     }
-    for (name, definition) in prelude::types() {
-        items.entry((*name).into()).or_insert_with(||with_docs(json!({"label":name,"kind":7,"detail":definition.definition.instantiate(vec![]).map(|ty|ty.to_string()).unwrap_or_else(|_|format!("type {name}"))}), docs::markdown(definition.documentation)));
-    }
-    for (name, value) in prelude::values() {
+    for (name, def) in prelude::types() {
         items.entry((*name).into()).or_insert_with(|| {
-            with_docs(
-                json!({"label":name,"kind":21,"detail":value.value.ty().to_string()}),
-                docs::markdown(value.documentation),
-            )
+            let detail = def.definition.instantiate(vec![]).map(|ty| ty.to_string()).unwrap_or_else(|_| format!("type {name}"));
+            with_docs(json!({"label":name,"kind":7,"detail":detail}), docs::markdown(def.documentation))
         });
     }
-    Ok(json!({"isIncomplete":false,"items":items.into_values().collect::<Vec<_>>()}))
+    for (name, val) in prelude::values() {
+        items.entry((*name).into()).or_insert_with(|| {
+            with_docs(json!({"label":name,"kind":21,"detail":val.value.ty().to_string()}), docs::markdown(val.documentation))
+        });
+    }
+    Ok(completion_list(items.into_values().collect()))
 }
 
 pub(crate) fn reflected_at(
@@ -459,29 +387,24 @@ pub(crate) fn reflected_at(
     uri: &str,
     position: &Value,
 ) -> Option<std::sync::Arc<ebi_lang::core::reflection::Declaration>> {
-    let document = &workspace.documents.get(uri)?.document;
-    let offset = document.offset(position).ok()?;
+    let (opened, offset) = workspace.doc_at(uri, position).ok()?;
+    let len = opened.document.text.len();
     let (_, module) = workspace.module(uri)?;
-    let symbol = symbols(module, document.text.len())
+    let symbol = symbols(module, len)
         .into_iter()
-        .find(|symbol| symbol.selection.start <= offset && offset < symbol.selection.end)
-        .or_else(|| {
-            let expression = expression_at(&module.ast, offset)?;
-            let ExprKind::Name(name) = expression.kind else {
-                return None;
-            };
-            find_symbol(module, document.text.len(), &name, offset)
+        .find(|s| contains(s.selection, offset))
+        .or_else(|| match expression_at(&module.ast, offset)?.kind {
+            ExprKind::Name(name) => find_symbol(module, len, &name, offset),
+            _ => None,
         });
     module
         .checked
         .reflected
         .values()
         .find(|input| {
-            input.span.start <= offset && offset < input.span.end
-                || symbol.as_ref().is_some_and(|symbol| {
-                    symbol.name == input.name
-                        && symbol.span.start <= input.span.start
-                        && input.span.end <= symbol.span.end
+            contains(input.span, offset)
+                || symbol.as_ref().is_some_and(|s| {
+                    s.name == input.name && s.span.start <= input.span.start && input.span.end <= s.span.end
                 })
         })
         .cloned()
@@ -491,63 +414,6 @@ pub(crate) fn reflected_at(
 pub(crate) struct AnimationLocation {
     pub span: Span,
     pub binding: Option<String>,
-}
-pub(crate) fn animation_at(
-    workspace: &Workspace,
-    uri: &str,
-    position: &Value,
-) -> Option<AnimationLocation> {
-    let document = &workspace.documents.get(uri)?.document;
-    let offset = document.offset(position).ok()?;
-    let (_, module) = workspace.module(uri)?;
-    if let Some(symbol) = symbols(module, document.text.len())
-        .into_iter()
-        .find(|symbol| {
-            symbol.selection.start <= offset
-                && offset < symbol.selection.end
-                && symbol.ty == Some(Type::Animation)
-        })
-    {
-        return Some(AnimationLocation {
-            span: symbol.span,
-            binding: Some(symbol.name),
-        });
-    }
-    let mut result: Option<AnimationLocation> = None;
-    expressions(&module.ast, &mut |expression| {
-        let selected = match &expression.kind {
-            ExprKind::Call { callee, .. } => {
-                callee.span.start <= offset && offset < callee.span.end
-            }
-            ExprKind::Name(_) => expression.span.start <= offset && offset < expression.span.end,
-            _ => false,
-        };
-        if selected
-            && module
-                .checked
-                .result_types
-                .get(&(expression.span.start, expression.span.end))
-                == Some(&Type::Animation)
-            && result.as_ref().is_none_or(|found| {
-                expression.span.end - expression.span.start < found.span.end - found.span.start
-            })
-        {
-            if let ExprKind::Name(name) = &expression.kind
-                && let Some(symbol) = find_symbol(module, document.text.len(), name, offset)
-            {
-                result = Some(AnimationLocation {
-                    span: symbol.span,
-                    binding: Some(name.clone()),
-                });
-            } else {
-                result = Some(AnimationLocation {
-                    span: expression.span,
-                    binding: None,
-                });
-            }
-        }
-    });
-    result
 }
 
 impl AnimationLocation {
@@ -560,202 +426,143 @@ impl AnimationLocation {
             })
     }
 }
-pub(crate) fn animation_sizes<'a>(
-    receipts: impl Iterator<Item = &'a ebi_lang::core::plan::Receipt>,
-) -> Vec<String> {
+
+pub(crate) fn animation_at(workspace: &Workspace, uri: &str, position: &Value) -> Option<AnimationLocation> {
+    let (opened, offset) = workspace.doc_at(uri, position).ok()?;
+    let len = opened.document.text.len();
+    let (_, module) = workspace.module(uri)?;
+    if let Some(s) = symbols(module, len)
+        .into_iter()
+        .find(|s| contains(s.selection, offset) && s.ty == Some(Type::Animation))
+    {
+        return Some(AnimationLocation { span: s.span, binding: Some(s.name) });
+    }
+    let expr = smallest_expr(&module.ast, offset, |e| {
+        let selected = match &e.kind {
+            ExprKind::Call { callee, .. } => contains(callee.span, offset),
+            ExprKind::Name(_) => contains(e.span, offset),
+            _ => false,
+        };
+        selected && module.checked.result_types.get(&(e.span.start, e.span.end)) == Some(&Type::Animation)
+    })?;
+    if let ExprKind::Name(name) = &expr.kind
+        && let Some(sym) = find_symbol(module, len, name, offset)
+    {
+        Some(AnimationLocation { span: sym.span, binding: Some(name.clone()) })
+    } else {
+        Some(AnimationLocation { span: expr.span, binding: None })
+    }
+}
+
+pub(crate) fn animation_sizes<'a>(receipts: impl Iterator<Item = &'a ebi_lang::core::plan::Receipt>) -> Vec<String> {
     const MAX_CONTEXTS: usize = 16;
     let mut sizes = BTreeMap::<String, usize>::new();
     for receipt in receipts {
-        let mut summary = format!(
-            "Duration: **{}**; sizing: `{}`",
-            receipt.resolved, receipt.requested
-        );
+        let mut summary = format!("Duration: **{}**; sizing: `{}`", receipt.resolved, receipt.requested);
         if let Some(parent) = receipt.parent {
-            summary.push_str(&format!(
-                "; parent: **{}**",
-                ebi_lang::core::plan::Extent::Finite(parent)
-            ));
+            summary.push_str(&format!("; parent: **{}**", ebi_lang::core::plan::Extent::Finite(parent)));
         }
         *sizes.entry(summary).or_default() += 1;
     }
     let count = sizes.len();
-    let mut descriptions = sizes
+    let mut descriptions: Vec<_> = sizes
         .into_iter()
         .take(MAX_CONTEXTS)
-        .map(|(summary, placements)| {
-            if placements > 1 {
-                format!("{summary} ({placements} placements)")
-            } else {
-                summary
-            }
-        })
-        .collect::<Vec<_>>();
+        .map(|(summary, n)| if n > 1 { format!("{summary} ({n} placements)") } else { summary })
+        .collect();
     if count > MAX_CONTEXTS {
-        descriptions.push(format!(
-            "{} additional sizing contexts",
-            count - MAX_CONTEXTS
-        ));
+        descriptions.push(format!("{} additional sizing contexts", count - MAX_CONTEXTS));
     }
     descriptions
 }
-pub(crate) fn animation_hover(
-    workspace: &mut Workspace,
-    uri: &str,
-    position: &Value,
-    hover: &mut Value,
-) {
-    let Some(location) = animation_at(workspace, uri, position) else {
-        return;
-    };
-    let source = workspace
-        .module(uri)
-        .map(|(analysis, _)| analysis.entry.clone());
-    let Some(layout) = workspace.animation_layout(uri) else {
-        return;
-    };
-    let descriptions = animation_sizes(layout.receipts.iter().filter(|receipt| {
-        receipt.origin.as_ref().is_some_and(|origin| {
-            source.as_deref() == Some(origin.location.source.as_ref()) && location.matches(origin)
-        })
+
+pub(crate) fn animation_hover(workspace: &mut Workspace, uri: &str, position: &Value, hover: &mut Value) {
+    let Some(location) = animation_at(workspace, uri, position) else { return; };
+    let source = workspace.module(uri).map(|(a, _)| a.entry.clone());
+    let Some(layout) = workspace.animation_layout(uri) else { return; };
+    let descriptions = animation_sizes(layout.receipts.iter().filter(|r| {
+        r.origin.as_ref().is_some_and(|o| source.as_deref() == Some(o.location.source.as_ref()) && location.matches(o))
     }));
     let detail = if descriptions.is_empty() {
         layout.constraint.unwrap_or_default().to_owned()
     } else {
         descriptions.join("\n\n")
     };
-    if detail.is_empty() {
-        return;
-    }
-    let document = &workspace.documents[uri].document;
-    if hover.is_null() {
-        *hover = json!({"contents":{"kind":"markdown","value":detail},"range":document.range(location.span)});
-    } else if let Some(value) = hover["contents"]["value"].as_str() {
-        hover["contents"]["value"] = format!("{value}\n\n{detail}").into();
-    }
+    append_hover(hover, &workspace.documents[uri].document, location.span, detail);
 }
 
 pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Result<Value, String> {
-    let document = &workspace
-        .documents
-        .get(uri)
-        .ok_or("document is not open")?
-        .document;
-    let offset = document.offset(position)?;
-    let syntax = workspace.documents[uri].syntax();
+    let (opened, offset) = workspace.doc_at(uri, position)?;
+    let document = &opened.document;
+    let syntax = opened.syntax();
     if let Some((builtin, span)) = markup::native_tag_at(&syntax, offset)
-        && let Some(documentation) = docs::markdown(builtin.documentation)
+        && let Some(docs) = docs::markdown(builtin.documentation)
     {
         let label = native_signature(builtin, false).0;
-        let value = markdown(format!("```ebi\n{label}\n```\n\n{documentation}"));
-        return Ok(json!({"contents":value,"range":document.range(span)}));
+        return Ok(json!({"contents":markdown(format!("```ebi\n{label}\n```\n\n{docs}")),"range":document.range(span)}));
     }
-    if let Some((opening, span)) = markup_position(&syntax, offset)
-        && let Some(attribute) = opening
-            .attributes
-            .iter()
-            .find(|attribute| attribute.utility && attribute.span == span)
+    if let Some((opening, span)) = markup::attribute_position(&syntax, offset)
+        && let Some(attr) = opening.attributes.iter().find(|a| a.utility && a.span == span)
     {
-        let value = ebi_lang::utilities::describe(&opening.name, &attribute.name)
-            .map(|utility| utility.markdown())
+        let value = ebi_lang::utilities::describe(&opening.name, &attr.name)
+            .map(|u| u.markdown())
             .unwrap_or_else(std::convert::identity);
-        return Ok(
-            json!({"contents":{"kind":"markdown","value":value},"range":document.range(span)}),
-        );
+        return Ok(json!({"contents":markdown(value),"range":document.range(span)}));
     }
     let Some((analysis, module)) = workspace.module(uri) else {
         return Ok(Value::Null);
     };
-    let declaration = symbols(module, document.text.len())
-        .into_iter()
-        .find(|symbol| {
-            symbol.selection.end > symbol.selection.start
-                && symbol.selection.start <= offset
-                && offset < symbol.selection.end
-                && document
-                    .text
-                    .get(symbol.selection.start..symbol.selection.end)
-                    == Some(symbol.name.as_str())
-        });
-    let (label, documentation, range) = if let Some(symbol) = declaration {
-        let documentation = docs::declaration(&module.ast, &document.text, &symbol)
-            .and_then(|docs| docs.markdown(true));
-        let clause = (symbol.kind == SymbolKind::Function)
-            .then(|| declaration_signature(module, &symbol.name, symbol.span))
-            .flatten();
-        let display_type = clause
-            .map(|signature| Type::Function(signature.clone()))
-            .or(symbol.ty);
-        let label = display_type
-            .map(|ty| format!("{}: {ty}", symbol.name))
-            .unwrap_or(symbol.name);
-        (Some(label), documentation, symbol.selection)
-    } else if let Some(expression) = expression_at(&module.ast, offset) {
-        let (label, documentation) = if let Some(builtin) =
-            native_method(module, document.text.len(), &expression, offset)
-        {
-            (
-                Some(native_signature(builtin, true).0),
-                docs::markdown(builtin.documentation),
-            )
+    let len = document.text.len();
+    let declaration = symbols(module, len).into_iter().find(|s| {
+        contains(s.selection, offset) && document.text.get(s.selection.start..s.selection.end) == Some(s.name.as_str())
+    });
+    let (label, documentation, range) = if let Some(sym) = declaration {
+        let docs = docs::declaration(&module.ast, &document.text, &sym).and_then(|d| d.markdown(true));
+        let display_type = (sym.kind == SymbolKind::Function)
+            .then(|| declaration_signature(module, &sym.name, sym.span))
+            .flatten()
+            .map(|sig| Type::Function(sig.clone()))
+            .or(sym.ty);
+        let label = display_type.map(|ty| format!("{}: {ty}", sym.name)).unwrap_or(sym.name);
+        (Some(label), docs, sym.selection)
+    } else if let Some(expr) = expression_at(&module.ast, offset) {
+        let (label, docs) = if let Some(b) = native_method(module, len, &expr, offset) {
+            (Some(native_signature(b, true).0), docs::markdown(b.documentation))
         } else {
-            let documentation = candidate_docs(&docs::callable(
-                workspace,
-                analysis,
-                module,
-                &document.text,
-                &expression,
-            ));
-            let callable = callable_type(module, document.text.len(), &expression, offset);
-            let (native_label, native_docs) = match &expression.kind {
-                ExprKind::Name(name)
-                    if find_symbol(module, document.text.len(), name, offset).is_none() =>
-                {
-                    (
-                        builtin_signature(name).map(|(label, _)| label),
-                        prelude::documentation(name),
-                    )
-                }
-                ExprKind::Member(base, name) => {
-                    let docs = match &base.kind {
-                        ExprKind::Name(base)
-                            if find_symbol(module, document.text.len(), base, offset).is_none() =>
-                        {
-                            prelude::documentation(&format!("{base}.{name}"))
-                        }
-                        _ => None,
-                    };
-                    (None, docs)
-                }
+            let docs = candidate_docs(&docs::callable(workspace, analysis, module, &document.text, &expr));
+            let callable = callable_type(module, len, &expr, offset);
+            let (native_label, native_docs) = match &expr.kind {
+                ExprKind::Name(name) if find_symbol(module, len, name, offset).is_none() => (
+                    prelude::builtin(name).map(|b| native_signature(b, false).0),
+                    prelude::documentation(name),
+                ),
+                ExprKind::Member(base, name) => match &base.kind {
+                    ExprKind::Name(base) if find_symbol(module, len, base, offset).is_none() => {
+                        (None, prelude::documentation(&format!("{base}.{name}")))
+                    }
+                    _ => (None, None),
+                },
                 _ => (None, None),
             };
             (
                 native_label.or_else(|| callable.map(|(name, ty)| format!("{name}: {ty}"))),
-                documentation.or_else(|| native_docs.and_then(docs::markdown)),
+                docs.or_else(|| native_docs.and_then(docs::markdown)),
             )
         };
-        (label, documentation, expression.span)
-    } else if let Some(reference) = syntax
-        .type_references
-        .iter()
-        .find(|reference| reference.span.start <= offset && offset < reference.span.end)
-        && find_symbol(module, document.text.len(), &reference.name, offset).is_none()
+        (label, docs, expr.span)
+    } else if let Some(r) = syntax.type_references.iter().find(|r| contains(r.span, offset))
+        && find_symbol(module, len, &r.name, offset).is_none()
     {
-        (
-            Some(reference.name.clone()),
-            prelude::documentation(&reference.name).and_then(docs::markdown),
-            reference.span,
-        )
+        (Some(r.name.clone()), prelude::documentation(&r.name).and_then(docs::markdown), r.span)
     } else {
         return Ok(Value::Null);
     };
-    let mut contents = label
-        .map(|label| format!("```ebi\n{label}\n```"))
-        .unwrap_or_default();
-    if let Some(documentation) = documentation {
+    let mut contents = label.map(|l| format!("```ebi\n{l}\n```")).unwrap_or_default();
+    if let Some(docs) = documentation {
         if !contents.is_empty() {
             contents.push_str("\n\n");
         }
-        contents.push_str(&documentation);
+        contents.push_str(&docs);
     }
     Ok(if contents.is_empty() {
         Value::Null
@@ -764,61 +571,35 @@ pub(crate) fn hover(workspace: &Workspace, uri: &str, position: &Value) -> Resul
     })
 }
 
-mod docs;
-mod navigation;
-
-fn markdown(value: impl AsRef<str>) -> Value {
-    json!({"kind":"markdown","value":value.as_ref()})
-}
-
-fn with_docs(mut item: Value, documentation: Option<impl AsRef<str>>) -> Value {
-    if let Some(documentation) = documentation {
-        item["documentation"] = markdown(documentation);
-    }
-    item
-}
-
-fn candidate_docs(candidates: &[(Signature, docs::Docs)]) -> Option<String> {
-    join_docs(
-        candidates
-            .iter()
-            .filter_map(|(_, docs)| docs.markdown(true)),
-    )
-}
-
-fn join_docs(sections: impl Iterator<Item = String>) -> Option<String> {
-    let docs = sections.collect::<Vec<_>>();
-    (!docs.is_empty()).then(|| docs.join("\n\n---\n\n"))
-}
-
-pub(crate) use navigation::definition;
-
 pub(crate) fn document_symbols(workspace: &Workspace, uri: &str) -> Result<Value, String> {
-    let document = &workspace
-        .documents
-        .get(uri)
-        .ok_or("document is not open")?
-        .document;
+    let document = &workspace.open_doc(uri)?.document;
     let Some((_, module)) = workspace.module(uri) else {
         return Ok(json!([]));
     };
-    Ok(json!(symbols(module,document.text.len()).into_iter().filter(|symbol|symbol.root).map(|symbol| {
-        let clause=(symbol.kind == SymbolKind::Function).then(||declaration_signature(module,&symbol.name,symbol.span)).flatten();
-        let detail=clause.map(|signature|Type::Function(signature.clone()).to_string()).or_else(||symbol.ty.map(|ty|ty.to_string())).unwrap_or_default();
-        json!({"name":symbol.name,"kind":document_symbol_kind(symbol.kind),"detail":detail,"range":document.range(symbol.span),"selectionRange":document.range(symbol.selection)})
-    }).collect::<Vec<_>>()))
-}
-
-fn document_symbol_kind(kind: SymbolKind) -> u32 {
-    match kind {
-        SymbolKind::Module => 2,
-        SymbolKind::Enum => 10,
-        SymbolKind::Function => 12,
-        SymbolKind::Variable => 13,
-        SymbolKind::Constant => 14,
-        SymbolKind::EnumVariant => 22,
-        SymbolKind::TypeAlias | SymbolKind::TypeParameter => 26,
-    }
+    Ok(json!(
+        symbols(module, document.text.len())
+            .into_iter()
+            .filter(|s| s.root)
+            .map(|s| {
+                let detail = (s.kind == SymbolKind::Function)
+                    .then(|| declaration_signature(module, &s.name, s.span))
+                    .flatten()
+                    .map(|sig| Type::Function(sig.clone()).to_string())
+                    .or_else(|| s.ty.map(|ty| ty.to_string()))
+                    .unwrap_or_default();
+                let kind = match s.kind {
+                    SymbolKind::Module => 2,
+                    SymbolKind::Enum => 10,
+                    SymbolKind::Function => 12,
+                    SymbolKind::Variable => 13,
+                    SymbolKind::Constant => 14,
+                    SymbolKind::EnumVariant => 22,
+                    SymbolKind::TypeAlias | SymbolKind::TypeParameter => 26,
+                };
+                json!({"name":s.name,"kind":kind,"detail":detail,"range":document.range(s.span),"selectionRange":document.range(s.selection)})
+            })
+            .collect::<Vec<_>>()
+    ))
 }
 
 struct CallPosition {
@@ -829,38 +610,17 @@ struct CallPosition {
     named: Option<String>,
     value: Option<Span>,
 }
-fn call_position(
-    analysis: &crate::workspace::Analysis,
-    module: &AnalyzedModule,
-    offset: usize,
-) -> Option<CallPosition> {
-    let mut call: Option<Expr> = None;
-    expressions(&module.ast, &mut |expression| {
-        if matches!(&expression.kind,ExprKind::Call {callee,..} if callee.span.end>callee.span.start)
-            && expression.span.start <= offset
-            && offset <= expression.span.end
-            && call.as_ref().is_none_or(|best| {
-                expression.span.end - expression.span.start < best.span.end - best.span.start
-            })
-        {
-            call = Some(expression.clone());
-        }
-    });
-    if let Some(Expr {
-        kind: ExprKind::Call { callee, args, .. },
-        span,
-        ..
-    }) = call
-    {
-        let index = args
-            .iter()
-            .position(|(_, value)| offset <= value.span.end)
-            .unwrap_or(args.len());
+
+fn call_position(analysis: &crate::workspace::Analysis, module: &AnalyzedModule, offset: usize) -> Option<CallPosition> {
+    if let Some(Expr { kind: ExprKind::Call { callee, args, .. }, span, .. }) = smallest_expr(&module.ast, offset, |e| {
+        matches!(&e.kind, ExprKind::Call { callee, .. } if callee.span.end > callee.span.start)
+    }) {
+        let index = args.iter().position(|(_, v)| offset <= v.span.end).unwrap_or(args.len());
         Some(CallPosition {
             callee: *callee,
             index,
-            named: args.get(index).and_then(|(name, _)| name.clone()),
-            value: args.get(index).map(|(_, value)| value.span),
+            named: args.get(index).and_then(|(n, _)| n.clone()),
+            value: args.get(index).map(|(_, v)| v.span),
             span,
             arguments: args,
         })
@@ -868,86 +628,55 @@ fn call_position(
         analysis
             .pending_calls
             .iter()
-            .filter(|pending| pending.span.start <= offset && offset <= pending.span.end)
-            .min_by_key(|pending| pending.span.end - pending.span.start)
-            .map(|pending| CallPosition {
-                callee: pending.callee.clone(),
-                span: pending.span,
+            .filter(|p| contains_end(p.span, offset))
+            .min_by_key(|p| span_len(p.span))
+            .map(|p| CallPosition {
+                callee: p.callee.clone(),
+                span: p.span,
                 arguments: Default::default(),
-                index: pending.argument,
-                named: pending.argument_name.clone(),
-                value: pending.argument_span,
+                index: p.argument,
+                named: p.argument_name.clone(),
+                value: p.argument_span,
             })
     }
 }
 
-pub(crate) fn signature(
-    workspace: &Workspace,
-    uri: &str,
-    position: &Value,
-) -> Result<Value, String> {
-    let document = &workspace
-        .documents
-        .get(uri)
-        .ok_or("document is not open")?
-        .document;
-    let offset = document.offset(position)?;
-    let Some((analysis, module)) = workspace.module(uri) else {
-        return Ok(Value::Null);
-    };
-    let Some(call) = call_position(analysis, module, offset) else {
-        return Ok(Value::Null);
-    };
-    let native = match &call.callee.kind {
-        ExprKind::Name(name) => prelude::builtin(name).map(|builtin| (builtin, false)),
-        _ => native_method(module, document.text.len(), &call.callee, offset)
-            .map(|builtin| (builtin, true)),
-    };
+pub(crate) fn signature(workspace: &Workspace, uri: &str, position: &Value) -> Result<Value, String> {
+    let (opened, offset) = workspace.doc_at(uri, position)?;
+    let document = &opened.document;
+    let Some((analysis, module)) = workspace.module(uri) else { return Ok(Value::Null); };
+    let Some(call) = call_position(analysis, module, offset) else { return Ok(Value::Null); };
+    let len = document.text.len();
     let mut active_signature = 0;
-    let entries = if let Some((builtin, receiver)) = native {
+    let entries = if let Some((builtin, receiver)) = resolve_native(module, len, &call.callee, offset) {
         let documentation = docs::Docs::parse(builtin.documentation);
         let (_, mut parameters) = native_signature(builtin, receiver);
-        let bindings = module
-            .checked
-            .call_types
-            .get(&(call.span.start, call.span.end));
+        let bindings = module.checked.call_types.get(&(call.span.start, call.span.end));
         for (index, (name, label)) in parameters.iter_mut().enumerate() {
             if builtin.parameters[index + usize::from(receiver)].ty != Type::Unknown {
                 continue;
             }
-            let argument = call
+            let arg = call
                 .arguments
                 .iter()
                 .find(|(key, _)| key.as_ref() == Some(name))
-                .or_else(|| {
-                    call.arguments
-                        .iter()
-                        .filter(|(key, _)| key.is_none())
-                        .nth(index)
-                });
-            if let Some((_, argument)) = argument
-                && let Some(mut actual) =
-                    argument_type(module, document.text.len(), argument, offset)
+                .or_else(|| call.arguments.iter().filter(|(k, _)| k.is_none()).nth(index));
+            if let Some((_, arg)) = arg
+                && let Some(mut actual) = argument_type(module, len, arg, offset)
             {
                 if let Some(bindings) = bindings {
-                    for signature in actual.signatures_mut() {
-                        for parameter in &mut signature.parameters {
-                            parameter.ty = parameter.ty.substitute(bindings);
+                    for sig in actual.signatures_mut() {
+                        for p in &mut sig.parameters {
+                            p.ty = p.ty.substitute(bindings);
                         }
-                        *signature.result = signature.result.substitute(bindings);
-                        signature
-                            .generics
-                            .retain(|generic| !bindings.contains_key(&generic.name));
+                        *sig.result = sig.result.substitute(bindings);
+                        sig.generics.retain(|g| !bindings.contains_key(&g.name));
                     }
                 }
                 *label = format!("{name}: {actual}");
             }
         }
-        let name = if receiver {
-            builtin.name.rsplit('.').next().unwrap_or(builtin.name)
-        } else {
-            builtin.name
-        };
+        let name = if receiver { builtin.name.rsplit('.').next().unwrap_or(builtin.name) } else { builtin.name };
         let result = module
             .checked
             .result_types
@@ -955,24 +684,12 @@ pub(crate) fn signature(
             .or_else(|| (builtin.result != Type::Unknown).then_some(&builtin.result));
         let label = format!(
             "{name}({}){}",
-            parameters
-                .iter()
-                .map(|(_, label)| label.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
+            parameters.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join(", "),
             result.map(|ty| format!(" -> {ty}")).unwrap_or_default()
         );
-        vec![signature_information(
-            label,
-            &parameters,
-            call.index,
-            call.named.as_deref(),
-            Some(&documentation),
-        )]
+        vec![signature_information(label, &parameters, call.index, call.named.as_deref(), Some(&documentation))]
     } else {
-        let Some((name, callable)) =
-            callable_type(module, document.text.len(), &call.callee, offset)
-        else {
+        let Some((name, callable)) = callable_type(module, len, &call.callee, offset) else {
             return Ok(Value::Null);
         };
         let documented = docs::callable(workspace, analysis, module, &document.text, &call.callee);
@@ -981,50 +698,28 @@ pub(crate) fn signature(
             .signatures()
             .iter()
             .enumerate()
-            .filter_map(|(index, signature)| {
-                Some((
-                    index,
-                    signature_cost(module, document.text.len(), &call, signature, offset, false)?,
-                ))
-            })
+            .filter_map(|(i, sig)| Some((i, signature_cost(module, len, &call, sig, offset, false)?)))
             .min_by_key(|(_, cost)| *cost)
-            .map_or(0, |(index, _)| index);
+            .map_or(0, |(i, _)| i);
         callable
             .signatures()
             .iter()
-            .map(|signature| {
-                let parameters = signature
+            .map(|sig| {
+                let parameters: Vec<_> = sig
                     .parameters
                     .iter()
-                    .map(|parameter| {
-                        (
-                            parameter.name.clone(),
-                            format!(
-                                "{}{}: {}",
-                                match parameter.kind {
-                                    BindingKind::Let => "",
-                                    BindingKind::Mut => "mut ",
-                                    BindingKind::Sig => "sig ",
-                                },
-                                parameter.name,
-                                parameter.ty
-                            ),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let docs = documented
-                    .iter()
-                    .find(|(declared, _)| declared == signature)
-                    .map(|(_, docs)| docs);
+                    .map(|p| (p.name.clone(), format!("{}{}: {}", binding_prefix(p.kind), p.name, p.ty)))
+                    .collect();
+                let docs = documented.iter().find(|(d, _)| d == sig).map(|(_, d)| d);
                 signature_information(
-                    format!("{name}: {}", Type::Function(signature.clone())),
+                    format!("{name}: {}", Type::Function(sig.clone())),
                     &parameters,
                     call.index,
                     call.named.as_deref(),
                     docs.or(native_docs.as_ref()),
                 )
             })
-            .collect::<Vec<_>>()
+            .collect()
     };
     if entries.is_empty() {
         return Ok(Value::Null);
@@ -1032,6 +727,7 @@ pub(crate) fn signature(
     let active = entries[active_signature]["activeParameter"].clone();
     Ok(json!({"signatures":entries,"activeSignature":active_signature,"activeParameter":active}))
 }
+
 fn signature_information(
     label: String,
     parameters: &[(String, String)],
@@ -1040,40 +736,19 @@ fn signature_information(
     docs: Option<&docs::Docs>,
 ) -> Value {
     let active = named
-        .and_then(|name| {
-            parameters
-                .iter()
-                .position(|(parameter, _)| parameter == name)
-        })
+        .and_then(|n| parameters.iter().position(|(p, _)| p == n))
         .unwrap_or(index)
         .min(parameters.len().saturating_sub(1));
-    let parameters = parameters
+    let params: Vec<_> = parameters
         .iter()
-        .map(|(name, label)| {
-            with_docs(
-                json!({"label":label}),
-                docs.and_then(|docs| docs.parameter(name)),
-            )
-        })
-        .collect::<Vec<_>>();
-    with_docs(
-        json!({"label":label,"parameters":parameters,"activeParameter":active}),
-        docs.and_then(|docs| docs.markdown(false)),
-    )
+        .map(|(n, l)| with_docs(json!({"label":l}), docs.and_then(|d| d.parameter(n))))
+        .collect();
+    with_docs(json!({"label":label,"parameters":params,"activeParameter":active}), docs.and_then(|d| d.markdown(false)))
 }
 
-pub(crate) fn inlay_hints(
-    workspace: &mut Workspace,
-    uri: &str,
-    range: &Value,
-) -> Result<Value, String> {
-    let document = &workspace
-        .documents
-        .get(uri)
-        .ok_or("document is not open")?
-        .document;
-    let start = document.offset(&range["start"])?;
-    let end = document.offset(&range["end"])?;
+pub(crate) fn inlay_hints(workspace: &mut Workspace, uri: &str, range: &Value) -> Result<Value, String> {
+    let document = &workspace.open_doc(uri)?.document;
+    let (start, end) = (document.offset(&range["start"])?, document.offset(&range["end"])?);
     if end < start {
         return Err("inlay hint range ends before it starts".into());
     }
@@ -1085,68 +760,48 @@ pub(crate) fn inlay_hints(
         if span.end < start || span.end > end {
             continue;
         }
-        let position = document.position(span.end);
-        let mut hint = json!({"position":position,"label":format!(": {}",ebi_lang::editing::type_display::compact(&module.checked,ty)),"kind":1,"paddingRight":false,
-            "tooltip":{"kind":"markdown","value":crate::type_display::tooltip(module,ty)}});
+        let pos = document.position(span.end);
+        let mut hint = json!({
+            "position":pos,
+            "label":format!(": {}",ebi_lang::editing::type_display::compact(&module.checked,ty)),
+            "kind":1,"paddingRight":false,
+            "tooltip":markdown(crate::type_display::tooltip(module,ty))
+        });
         if let Some(annotation) = crate::type_display::annotation(module, ty) {
-            hint["textEdits"] = json!([{"range":{"start":position,"end":position},"newText":format!(": {annotation}")}]);
+            hint["textEdits"] = json!([{"range":{"start":pos,"end":pos},"newText":format!(": {annotation}")}]);
         }
         hints.insert((span.end, 0), hint);
     }
     let program_end = document.text.trim_end().len();
     let program_position = document.position(program_end);
-    let entry = module.checked.output_type == Some(Type::Animation);
-    if entry
+    if module.checked.output_type == Some(Type::Animation)
         && start <= program_end
         && program_end <= end
         && let Some(layout) = workspace.animation_layout(uri)
     {
-        let size = layout
-            .duration
-            .map(|duration| duration.to_string())
-            .unwrap_or_else(|| {
-                if layout
-                    .constraint
-                    .is_some_and(|constraint| constraint.contains("match_parent"))
-                {
-                    "match_parent".into()
-                } else {
-                    "unresolved".into()
-                }
-            });
-        hints.insert((program_end,1),json!({"position":program_position,"label":format!("duration: {size}"),"paddingLeft":true,"tooltip":"Total duration of the script's unassigned top-level animations."}));
+        let size = layout.duration.map(|d| d.to_string()).unwrap_or_else(|| {
+            if layout.constraint.is_some_and(|c| c.contains("match_parent")) { "match_parent" } else { "unresolved" }.into()
+        });
+        hints.insert(
+            (program_end, 1),
+            json!({"position":program_position,"label":format!("duration: {size}"),"paddingLeft":true,"tooltip":"Total duration of the script's unassigned top-level animations."}),
+        );
     }
     Ok(json!(hints.into_values().collect::<Vec<_>>()))
 }
 
-/// Standard LSP token names; Zed and VS Code map these to their native themes.
 pub(crate) const TOKEN_TYPES: &[&str] = &[
-    "namespace",
-    "type",
-    "function",
-    "variable",
-    "parameter",
-    "property",
-    "string",
-    "number",
-    "keyword",
-    "comment",
-    "operator",
+    "namespace", "type", "function", "variable", "parameter", "property", "string", "number", "keyword", "comment", "operator",
 ];
 
 pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value, String> {
-    let document = &workspace
-        .documents
-        .get(uri)
-        .ok_or("document is not open")?
-        .document;
+    let opened = workspace.open_doc(uri)?;
+    let document = &opened.document;
     let Some((_, module)) = workspace.module(uri) else {
         return Ok(json!({"data":[]}));
     };
     let mut tokens = BTreeMap::<(usize, usize), (usize, u32)>::new();
-    let opened = &workspace.documents[uri];
-    let syntax = opened.syntax();
-    for span in &syntax.highlights {
+    for span in &opened.syntax().highlights {
         let kind = match span.kind.as_ref() {
             "type" => 1,
             "function" | "tag" => 2,
@@ -1160,57 +815,29 @@ pub(crate) fn semantic_tokens(workspace: &Workspace, uri: &str) -> Result<Value,
         };
         tokens.insert((span.start, span.end), (kind, 0));
     }
-    let declarations = symbols(module, document.text.len());
-    for symbol in &declarations {
-        if symbol.selection.end > symbol.selection.start
-            && symbol.selection.end - symbol.selection.start == symbol.name.len()
-        {
-            let kind = match symbol.kind {
+    for s in symbols(module, document.text.len()) {
+        if s.selection.end > s.selection.start && span_len(s.selection) == s.name.len() {
+            let kind = match s.kind {
                 SymbolKind::Module => 0,
                 SymbolKind::TypeAlias | SymbolKind::TypeParameter | SymbolKind::Enum => 1,
                 SymbolKind::Function => 2,
                 _ => 3,
             };
-            tokens.insert((symbol.selection.start, symbol.selection.end), (kind, 1));
+            tokens.insert((s.selection.start, s.selection.end), (kind, 1));
         }
     }
-    let mut absolute = Vec::new();
-    let mut covered_until = 0;
+    let (mut data, mut covered, mut line, mut character) = (Vec::new(), 0, 0u64, 0u64);
     for ((start, end), (kind, modifiers)) in tokens {
-        if start < covered_until
-            || end <= start
-            || !document.text.is_char_boundary(start)
-            || !document.text.is_char_boundary(end)
-        {
+        if start < covered || end <= start || !document.text.is_char_boundary(start) || !document.text.is_char_boundary(end) {
             continue;
         }
         for (offset, text) in document.span_lines(start, end) {
-            let position = document.position(offset);
-            absolute.push((
-                position["line"].as_u64().unwrap(),
-                position["character"].as_u64().unwrap(),
-                text.encode_utf16().count(),
-                kind,
-                modifiers,
-            ));
+            let pos = document.position(offset);
+            let (nl, nc) = (pos["line"].as_u64().unwrap(), pos["character"].as_u64().unwrap());
+            data.extend([nl - line, if nl == line { nc - character } else { nc }, text.encode_utf16().count() as u64, kind as u64, u64::from(modifiers)]);
+            (line, character) = (nl, nc);
         }
-        covered_until = end;
-    }
-    let mut data = Vec::new();
-    let (mut line, mut character) = (0, 0);
-    for (next_line, next_character, length, kind, modifiers) in absolute {
-        data.extend([
-            next_line - line,
-            if next_line == line {
-                next_character - character
-            } else {
-                next_character
-            },
-            length as u64,
-            kind as u64,
-            u64::from(modifiers),
-        ]);
-        (line, character) = (next_line, next_character);
+        covered = end;
     }
     Ok(json!({"data":data}))
 }

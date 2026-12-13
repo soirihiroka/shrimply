@@ -35,30 +35,7 @@ pub fn tag_editor(tags: &[String]) -> Value {
         "tags":tags.iter().map(|tag|json!({"value":tag,"remove_label":text_args("Remove tag %{tag}",&[("tag",tag.clone())])})).collect::<Vec<_>>()})
 }
 
-pub fn choice_label(label: &str, selected: Option<&str>) -> String {
-    selected.map_or_else(
-        || {
-            text(if label.is_empty() {
-                "Add modifier"
-            } else {
-                label
-            })
-            .into_owned()
-        },
-        |selected| {
-            text_args(
-                "%{label}: %{value}",
-                &[
-                    ("label", text(label).into_owned()),
-                    ("value", text(selected).into_owned()),
-                ],
-            )
-        },
-    )
-}
-
 /// Supply the native widget contract and stable child identities recursively.
-/// Descriptions retain explicit read-only, disabled, and localized values.
 pub fn normalize_control(control: &mut Value, id: &str) {
     control["id"] = json!(id);
     for (key, value) in [

@@ -219,6 +219,56 @@ pub(crate) fn has_shadow(offset: panko::Vec2, width: f32, blur: f32) -> bool {
     !(offset.length_squared() <= f32::EPSILON && width <= 0. && blur <= 0.)
 }
 
+pub(crate) fn draw_shadow(
+    canvas: &Canvas,
+    path: &ika::draw::Path,
+    color: panko::Color,
+    offset: panko::Vec2,
+    width: f32,
+    blur: f32,
+) {
+    if color.a <= 0. || !has_shadow(offset, width, blur) {
+        return;
+    }
+    canvas.save();
+    canvas.translate(offset);
+    canvas.blur(blur, || {
+        crate::vector_effects::silhouette(canvas, path, color, width)
+    });
+    canvas.restore();
+}
+
+pub(crate) fn apply_transition_outset(
+    decoration: &mut [f32; 4],
+    canvas_size: CanvasSize,
+    transition: Option<GeneratedTransition>,
+    include_morph: bool,
+) {
+    use VisualTransitionKind::*;
+    let Some(kind) = transition.map(|t| t.kind) else {
+        return;
+    };
+    let trace_outset = match kind {
+        FacetAssembly => canvas_size.width.max(canvas_size.height).max(1) as f32 * 0.3,
+        Coalesce | SoftRefraction | MorphologicalResolve | Diffusion | ReverseDiffusion => {
+            canvas_size.width.max(canvas_size.height).max(1) as f32 * 0.05
+        }
+        Write | Create | ContourCurrent | LivingFill => canvas_size.height.max(1) as f32 / 1080.0,
+        Morph if include_morph => canvas_size.height.max(1) as f32 / 1080.0,
+        _ => return,
+    };
+    for edge in decoration {
+        *edge = edge.max(trace_outset);
+    }
+}
+
+pub(crate) fn shadow_offset(distance: f32, direction: f32, rotation_degrees: f32) -> panko::Vec2 {
+    panko_media::rotate_degrees(
+        panko_media::polar_degrees(distance.max(0.0), direction),
+        -rotation_degrees,
+    )
+}
+
 pub(crate) fn size(size: CanvasSize) -> [u32; 2] {
     [size.width.max(1), size.height.max(1)]
 }

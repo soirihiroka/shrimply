@@ -86,25 +86,21 @@ impl Codec {
         if self == Self::Opus {
             return rates.map_or_else(
                 || vec![DEFAULT_SAMPLE_RATE],
-                |rates| rates.map(|rate| rate as u32).collect(),
+                |rates| rates.map(|r| r as u32).collect(),
             );
         }
-        // Stereo MP3 at the export bitrate requires MPEG-1 sample rates.
+        // Stereo MP3 at the export bitrate requires MPEG-1 sample rates;
+        // managed Vorbis does not accept the same bitrates at 96 kHz.
         let advertised: &[u32] = match self {
             Self::Mp3 => &[32_000, 44_100, DEFAULT_SAMPLE_RATE],
-            // Managed Vorbis does not accept the same bitrates at 96 kHz.
             Self::Vorbis => &[44_100, DEFAULT_SAMPLE_RATE],
             _ => &[44_100, DEFAULT_SAMPLE_RATE, 96_000],
         };
         rates.map_or_else(
             || advertised.to_vec(),
             |rates| {
-                let rates: Vec<_> = rates.map(|rate| rate as u32).collect();
-                advertised
-                    .iter()
-                    .copied()
-                    .filter(|rate| rates.contains(rate))
-                    .collect()
+                let rates: Vec<_> = rates.map(|r| r as u32).collect();
+                advertised.iter().copied().filter(|r| rates.contains(r)).collect()
             },
         )
     }
@@ -131,10 +127,7 @@ impl Codec {
         if let Some(Bitrate::Choices(choices)) = bitrate_control
             && !choices.contains(&bitrate_kbps)
         {
-            return Err(format!(
-                "{} does not support {bitrate_kbps} kbps",
-                self.label()
-            ));
+            return Err(format!("{} does not support {bitrate_kbps} kbps", self.label()));
         }
         let bitrate = bitrate_kbps
             .checked_mul(1_000)
@@ -155,15 +148,26 @@ impl Codec {
                 },
             );
         }
-        open_encoder(
-            codec,
-            sample_rate,
-            sample_format,
-            bitrate_control.map(|_| bitrate as usize),
-            global_header,
-            options,
-        )
-        .map(Encoder::Ffmpeg)
+        let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
+            .encoder()
+            .audio()
+            .map_err(|error| format!("Configure {} audio encoder: {error}", codec.name()))?;
+        encoder.set_rate(sample_rate as i32);
+        encoder.set_channel_layout(ffmpeg::channel_layout::ChannelLayout::STEREO);
+        encoder.set_format(sample_format);
+        encoder.set_time_base(ffmpeg::Rational(1, sample_rate as i32));
+        if bitrate_control.is_some() {
+            encoder.set_bit_rate(bitrate as usize);
+        }
+        if global_header {
+            unsafe {
+                (*encoder.as_mut_ptr()).flags |= sys::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+            }
+        }
+        encoder
+            .open_as_with(codec, options)
+            .map(Encoder::Ffmpeg)
+            .map_err(|error| format!("Open {} audio encoder: {error}", codec.name()))
     }
 }
 
@@ -197,30 +201,13 @@ impl Format {
             Self::Ogg => ("ogg", "Ogg", "audio/ogg", "ogg", &[Vorbis, Opus, Flac]),
             Self::Opus => ("opus", "Opus", "audio/ogg", "ogg", &[Opus]),
         };
-        Container {
-            extension,
-            label,
-            mime,
-            muxer,
-            codecs,
-        }
+        Container { extension, label, mime, muxer, codecs }
     }
 
-    pub fn label(self) -> &'static str {
-        self.container().label
-    }
-
-    pub fn mime_type(self) -> &'static str {
-        self.container().mime
-    }
-
-    pub fn extension(self) -> &'static str {
-        self.container().extension
-    }
-
-    pub fn audio_codecs(self) -> &'static [Codec] {
-        self.container().codecs
-    }
+    pub fn label(self) -> &'static str { self.container().label }
+    pub fn mime_type(self) -> &'static str { self.container().mime }
+    pub fn extension(self) -> &'static str { self.container().extension }
+    pub fn audio_codecs(self) -> &'static [Codec] { self.container().codecs }
 }
 
 #[derive(Clone, Copy)]
@@ -299,13 +286,7 @@ fn export_inner(
     open: impl FnOnce() -> Result<ffmpeg::format::context::Output, String>,
     progress: &mut impl FnMut(ExportProgress) -> bool,
 ) -> Result<(), String> {
-    let ExportSettings {
-        format,
-        codec,
-        sample_rate,
-        bitrate_kbps,
-        opus_bitrate_mode,
-    } = settings;
+    let ExportSettings { format, codec, sample_rate, bitrate_kbps, opus_bitrate_mode } = settings;
     if !format.audio_codecs().contains(&codec) {
         return Err("The audio codec is incompatible with this container".into());
     }
@@ -315,7 +296,7 @@ fn export_inner(
     ffmpeg::init().map_err(|error| format!("Could not initialize FFmpeg: {error}"))?;
     let total_frames = project.duration().as_sample_frame(sample_rate);
     if total_frames == 0 {
-        return Err("The selected audio has no duration.".to_string());
+        return Err("The selected audio has no duration.".into());
     }
 
     let mut rate = crate::video::progress::Rate::new();
@@ -353,44 +334,13 @@ fn export_inner(
             stream_time_base,
         )
         .map_err(|error| format!("Could not write {format:?} audio data: {error}"))?;
-        let Some(next) = packets.next(&mut report)? else {
-            break;
-        };
+        let Some(next) = packets.next(&mut report)? else { break };
         packet = next;
     }
     crate::verify_assets_current(assets)?;
     output
         .write_trailer()
         .map_err(|error| format!("Could not finalize the {format:?} file: {error}"))
-}
-
-fn open_encoder(
-    codec: ffmpeg::Codec,
-    sample_rate: u32,
-    sample_format: ffmpeg::format::Sample,
-    bitrate: Option<usize>,
-    global_header: bool,
-    options: ffmpeg::Dictionary<'_>,
-) -> Result<ffmpeg::codec::encoder::audio::Encoder, String> {
-    let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-        .encoder()
-        .audio()
-        .map_err(|error| format!("Configure {} audio encoder: {error}", codec.name()))?;
-    encoder.set_rate(sample_rate as i32);
-    encoder.set_channel_layout(ffmpeg::channel_layout::ChannelLayout::STEREO);
-    encoder.set_format(sample_format);
-    encoder.set_time_base(ffmpeg::Rational(1, sample_rate as i32));
-    if let Some(bitrate) = bitrate {
-        encoder.set_bit_rate(bitrate);
-    }
-    if global_header {
-        unsafe {
-            (*encoder.as_mut_ptr()).flags |= ffmpeg::sys::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-        }
-    }
-    encoder
-        .open_as_with(codec, options)
-        .map_err(|error| format!("Open {} audio encoder: {error}", codec.name()))
 }
 
 pub(crate) enum Encoder {
@@ -423,39 +373,29 @@ impl Encoder {
         }
         .map_err(|error| format!("Could not add audio stream: {error}"))?;
         stream.set_time_base(self.time_base());
-        if let Self::Shrimply {
-            codec,
-            rate,
-            bitrate,
-            ..
-        } = self
-        {
+        if let Self::Shrimply { codec, rate, bitrate, .. } = self {
             let configuration = codec.configuration();
             // The AVStream owns codecpar, including the padded FFmpeg allocation.
             unsafe {
                 let mut parameters = stream.parameters();
-                let parameters = &mut *parameters.as_mut_ptr();
-                parameters.extradata = sys::av_mallocz(
+                let p = &mut *parameters.as_mut_ptr();
+                p.extradata = sys::av_mallocz(
                     configuration.len() + sys::AV_INPUT_BUFFER_PADDING_SIZE as usize,
                 )
                 .cast();
-                if parameters.extradata.is_null() {
+                if p.extradata.is_null() {
                     return Err("Could not allocate Shrimply AAC configuration".into());
                 }
-                std::ptr::copy_nonoverlapping(
-                    configuration.as_ptr(),
-                    parameters.extradata,
-                    configuration.len(),
-                );
-                parameters.extradata_size = configuration.len() as i32;
-                parameters.codec_type = sys::AVMediaType::AVMEDIA_TYPE_AUDIO;
-                parameters.codec_id = sys::AVCodecID::AV_CODEC_ID_AAC;
-                parameters.profile = sys::AV_PROFILE_AAC_LOW;
-                parameters.sample_rate = *rate as i32;
-                parameters.bit_rate = i64::from(*bitrate);
-                parameters.frame_size = shrimply_aac::FRAME_SAMPLES as i32;
-                parameters.initial_padding = parameters.frame_size;
-                sys::av_channel_layout_default(&mut parameters.ch_layout, CHANNELS as i32);
+                std::ptr::copy_nonoverlapping(configuration.as_ptr(), p.extradata, configuration.len());
+                p.extradata_size = configuration.len() as i32;
+                p.codec_type = sys::AVMediaType::AVMEDIA_TYPE_AUDIO;
+                p.codec_id = sys::AVCodecID::AV_CODEC_ID_AAC;
+                p.profile = sys::AV_PROFILE_AAC_LOW;
+                p.sample_rate = *rate as i32;
+                p.bit_rate = i64::from(*bitrate);
+                p.frame_size = shrimply_aac::FRAME_SAMPLES as i32;
+                p.initial_padding = p.frame_size;
+                sys::av_channel_layout_default(&mut p.ch_layout, CHANNELS as i32);
             }
         }
         Ok(stream.index())
@@ -474,6 +414,7 @@ pub(crate) struct AudioPackets<'a> {
     mixer: streaming::OfflineProjectMix<'a>,
     assets: &'a [shrimply_project_document::project::AssetSnapshot],
     samples: VecDeque<f32>,
+    reusable_frame: Option<ffmpeg::frame::Audio>,
     frame_size: usize,
     submitted: u64,
     draining: bool,
@@ -503,6 +444,7 @@ impl<'a> AudioPackets<'a> {
             encoder,
             assets,
             samples: VecDeque::new(),
+            reusable_frame: None,
             submitted: 0,
             draining: false,
             mix_ns: 0,
@@ -528,15 +470,13 @@ impl<'a> AudioPackets<'a> {
             }
             while !self.draining && self.samples.len() < self.frame_size * CHANNELS {
                 crate::ensure_assets_current(self.assets)?;
-                let started = Instant::now();
+                let mix_started = Instant::now();
                 let total_frames = self.mixer.total_frames();
                 let samples = self
                     .mixer
                     .next_chunk(|_, _| progress(self.submitted, total_frames))?;
-                self.mix_ns += started.elapsed().as_nanos();
-                let Some(samples) = samples else {
-                    break;
-                };
+                self.mix_ns += mix_started.elapsed().as_nanos();
+                let Some(samples) = samples else { break };
                 self.samples.extend(samples);
             }
             let frames = self.frame_size.min(self.samples.len() / CHANNELS);
@@ -552,16 +492,25 @@ impl<'a> AudioPackets<'a> {
                     continue;
                 }
                 Encoder::Ffmpeg(codec) => {
-                    let mut frame = ffmpeg::frame::Audio::new(
-                        codec.format(),
-                        frames,
-                        ffmpeg::channel_layout::ChannelLayout::STEREO,
-                    );
-                    frame.set_rate(codec.rate());
+                    let can_reuse = self.reusable_frame.as_mut().is_some_and(|frame| {
+                        frame.samples() == frames
+                            && unsafe { sys::av_frame_is_writable(frame.as_mut_ptr()) != 0 }
+                    });
+                    let frame = if can_reuse {
+                        self.reusable_frame.as_mut().unwrap()
+                    } else {
+                        let mut frame = ffmpeg::frame::Audio::new(
+                            codec.format(),
+                            frames,
+                            ffmpeg::channel_layout::ChannelLayout::STEREO,
+                        );
+                        frame.set_rate(codec.rate());
+                        self.reusable_frame.insert(frame)
+                    };
                     frame.set_pts(Some(source_pts));
-                    fill_frame(&mut frame, samples);
+                    fill_frame(frame, samples);
                     codec
-                        .send_frame(&frame)
+                        .send_frame(frame)
                         .map_err(|error| format!("Encode audio frame: {error}"))?;
                     None
                 }
@@ -630,42 +579,28 @@ fn aac_packet(data: &[u8], pts: i64, total: i64) -> Result<ffmpeg::Packet, Strin
 }
 
 fn fill_frame(frame: &mut ffmpeg::frame::Audio, samples: &[f32]) {
+    use ffmpeg::format::{Sample, sample::Type};
+    let to_i16 = |s: f32| (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
     match frame.format() {
-        ffmpeg::format::Sample::I16(ffmpeg::format::sample::Type::Packed) => {
-            for (sample, stereo) in frame
-                .plane_mut::<(i16, i16)>(0)
-                .iter_mut()
-                .zip(samples.as_chunks::<CHANNELS>().0.iter())
-            {
-                *sample = (to_i16(stereo[0]), to_i16(stereo[1]));
+        Sample::I16(Type::Packed) => {
+            for (dst, s) in frame.plane_mut::<(i16, i16)>(0).iter_mut().zip(samples.as_chunks::<CHANNELS>().0) {
+                *dst = (to_i16(s[0]), to_i16(s[1]));
             }
         }
-        ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar) => {
-            for channel in 0..CHANNELS {
-                for (sample, value) in frame
-                    .plane_mut::<f32>(channel)
-                    .iter_mut()
-                    .zip(samples[channel..].iter().step_by(CHANNELS))
-                {
-                    *sample = value.clamp(-1.0, 1.0);
+        Sample::F32(Type::Planar) => {
+            for ch in 0..CHANNELS {
+                for (dst, v) in frame.plane_mut::<f32>(ch).iter_mut().zip(samples[ch..].iter().step_by(CHANNELS)) {
+                    *dst = v.clamp(-1.0, 1.0);
                 }
             }
         }
-        ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed) => {
-            for (sample, stereo) in frame
-                .plane_mut::<(f32, f32)>(0)
-                .iter_mut()
-                .zip(samples.as_chunks::<CHANNELS>().0.iter())
-            {
-                *sample = (stereo[0].clamp(-1.0, 1.0), stereo[1].clamp(-1.0, 1.0));
+        Sample::F32(Type::Packed) => {
+            for (dst, s) in frame.plane_mut::<(f32, f32)>(0).iter_mut().zip(samples.as_chunks::<CHANNELS>().0) {
+                *dst = (s[0].clamp(-1.0, 1.0), s[1].clamp(-1.0, 1.0));
             }
         }
         _ => unreachable!(),
     }
-}
-
-fn to_i16(sample: f32) -> i16 {
-    (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16
 }
 
 #[cfg(test)]
@@ -708,23 +643,15 @@ mod tests {
             .repeat_strategy(RepeatStrategy::Empty)
             .file(&source_path)
             .build();
-        let second_item = item.clone();
         let project = Project {
             name: "Audio export test".to_string(),
             audio_tracks: vec![
-                AudioTrack {
-                    items: vec![item],
-                    ..Default::default()
-                },
-                AudioTrack {
-                    items: vec![second_item],
-                    ..Default::default()
-                },
+                AudioTrack { items: vec![item.clone()], ..Default::default() },
+                AudioTrack { items: vec![item], ..Default::default() },
             ],
             ..Default::default()
         };
-        let mixed =
-            streaming::mix_project_offline(&project, DEFAULT_SAMPLE_RATE, |_, _| true).unwrap();
+        let mixed = streaming::mix_project_offline(&project, DEFAULT_SAMPLE_RATE, |_, _| true).unwrap();
         assert!(mixed.iter().any(|sample| !(-1.0..=1.0).contains(sample)));
         for (format, encoder_name, container_name) in [
             (Format::Wav, "pcm_s16le", "wav"),
@@ -736,28 +663,16 @@ mod tests {
             let path = directory.join(format!("audio.{}", format.extension()));
             export_with_progress(&project, &path, format, |_| true).unwrap();
             if matches!(format, Format::Wav) {
-                assert_eq!(
-                    u64::from(hound::WavReader::open(&path).unwrap().duration()),
-                    sample_frames
-                );
+                assert_eq!(u64::from(hound::WavReader::open(&path).unwrap().duration()), sample_frames);
             }
             let input = ffmpeg::format::input(&path).unwrap();
             assert_eq!(input.format().name(), container_name);
             let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
             let parameters = stream.parameters();
-            let expected_codec = ffmpeg::codec::encoder::find_by_name(encoder_name)
-                .unwrap()
-                .id();
-            assert_eq!(parameters.id(), expected_codec);
+            assert_eq!(parameters.id(), ffmpeg::codec::encoder::find_by_name(encoder_name).unwrap().id());
             unsafe {
-                assert_eq!(
-                    (*parameters.as_ptr()).sample_rate,
-                    DEFAULT_SAMPLE_RATE as i32
-                );
-                assert_eq!(
-                    (*parameters.as_ptr()).ch_layout.nb_channels,
-                    CHANNELS as i32
-                );
+                assert_eq!((*parameters.as_ptr()).sample_rate, DEFAULT_SAMPLE_RATE as i32);
+                assert_eq!((*parameters.as_ptr()).ch_layout.nb_channels, CHANNELS as i32);
                 if matches!(format, Format::Wav | Format::Flac) {
                     assert_eq!(
                         (*parameters.as_ptr())
@@ -782,14 +697,7 @@ mod tests {
         while let Some(packet) = packets.next(|_, _| true).unwrap() {
             assert_eq!(packet.pts(), Some(pts));
             pts += packet.duration();
-            crate::write_packet(
-                &mut output,
-                packet,
-                index,
-                packets.encoder.time_base(),
-                time_base,
-            )
-            .unwrap();
+            crate::write_packet(&mut output, packet, index, packets.encoder.time_base(), time_base).unwrap();
         }
         assert_eq!(pts, sample_frames as i64);
         output.write_trailer().unwrap();
@@ -798,10 +706,7 @@ mod tests {
         let mut input = ffmpeg::format::input(&path).unwrap();
         let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
         assert_eq!(stream.parameters().id(), ffmpeg::codec::Id::AAC);
-        assert_eq!(
-            stream.time_base(),
-            ffmpeg::Rational(1, DEFAULT_SAMPLE_RATE as i32)
-        );
+        assert_eq!(stream.time_base(), ffmpeg::Rational(1, DEFAULT_SAMPLE_RATE as i32));
         assert_eq!(stream.duration(), sample_frames as i64);
         let mut decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())
             .unwrap()
@@ -820,10 +725,7 @@ mod tests {
         while decoder.receive_frame(&mut frame).is_ok() {
             decoded += frame.samples() as u64;
         }
-        assert!(
-            (sample_frames..sample_frames + shrimply_aac::FRAME_SAMPLES as u64).contains(&decoded)
-        );
-
+        assert!((sample_frames..sample_frames + shrimply_aac::FRAME_SAMPLES as u64).contains(&decoded));
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

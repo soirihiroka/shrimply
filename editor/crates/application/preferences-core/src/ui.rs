@@ -1,14 +1,13 @@
 use super::*;
+use serde::{Deserialize, Serialize};
 
 pub const SETTINGS_TITLE: &str = "Settings";
-pub const SETTINGS_WIDE_WIDTH: u32 = 780;
-pub const SETTINGS_SIDEBAR_WIDTH: u32 = 200;
 
 const VISUAL_DURATION_UNITS_PER_SECOND: i64 = 10;
 const GPU_MEMORY_UNITS_PER_GIB: i64 = 4;
 const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum PreferencePage {
     Appearance,
     Performance,
@@ -29,58 +28,41 @@ impl PreferencePage {
         Self::Servers,
     ];
 
-    pub fn id(self) -> &'static str {
+    const fn meta(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
-            Self::Appearance => "appearance",
-            Self::Performance => "performance",
-            Self::Cache => "cache",
-            Self::Trust => "trust",
-            Self::Integrations => "integrations",
-            Self::Servers => "servers",
+            Self::Appearance => ("appearance", "Appearance", "appearance-symbolic", "#7956BE"),
+            Self::Performance => (
+                "performance",
+                "Performance",
+                "speedometer-symbolic",
+                "#B95728",
+            ),
+            Self::Cache => ("cache", "Cache", "folder-download-symbolic", "#007184"),
+            Self::Trust => ("trust", "Trust", "security-high-symbolic", "#218051"),
+            Self::Integrations => (
+                "integrations",
+                "Integrations",
+                "application-x-executable-symbolic",
+                "#7651A6",
+            ),
+            Self::Servers => ("servers", "Servers", "network-server-symbolic", "#336AC6"),
         }
+    }
+
+    pub fn id(self) -> &'static str {
+        self.meta().0
     }
 
     pub fn title(self) -> &'static str {
-        match self {
-            Self::Appearance => "Appearance",
-            Self::Performance => "Performance",
-            Self::Cache => "Cache",
-            Self::Trust => "Trust",
-            Self::Integrations => "Integrations",
-            Self::Servers => "Servers",
-        }
+        self.meta().1
     }
 
     pub fn icon(self) -> &'static str {
-        match self {
-            Self::Appearance => "appearance-symbolic",
-            Self::Performance => "speedometer-symbolic",
-            Self::Cache => "folder-download-symbolic",
-            Self::Trust => "security-high-symbolic",
-            Self::Integrations => "application-x-executable-symbolic",
-            Self::Servers => "network-server-symbolic",
-        }
+        self.meta().2
     }
 
     pub fn color(self) -> &'static str {
-        match self {
-            Self::Appearance => "#7956BE",
-            Self::Performance => "#B95728",
-            Self::Cache => "#007184",
-            Self::Trust => "#218051",
-            Self::Integrations => "#7651A6",
-            Self::Servers => "#336AC6",
-        }
-    }
-
-    pub fn options(self, group: &str) -> impl Iterator<Item = PreferenceId> + '_ {
-        PreferenceId::ALL.into_iter().filter(move |id| {
-            let presentation = id.presentation();
-            presentation.in_settings
-                && presentation.available
-                && presentation.category == self
-                && presentation.group == group
-        })
+        self.meta().3
     }
 
     pub fn groups(self) -> &'static [&'static str] {
@@ -105,7 +87,6 @@ pub struct ComputeDevicePresentation {
 pub struct ComputeServerPresentation {
     pub summary: String,
     pub version: String,
-    pub version_detail: Option<String>,
     pub protocol: String,
     pub torch: String,
     pub cuda: String,
@@ -186,8 +167,6 @@ pub fn present_compute_server(status: &ServerStatus) -> ComputeServerPresentatio
     ComputeServerPresentation {
         summary,
         version,
-        version_detail: (!status.server.git_hash.is_empty())
-            .then(|| status.server.git_hash.clone()),
         protocol: format!("{}.{}", status.protocol.major, status.protocol.minor),
         torch: status.torch.version.clone(),
         cuda: match (&status.torch.cuda_runtime, status.torch.cuda_available) {
@@ -224,199 +203,68 @@ pub fn present_compute_server(status: &ServerStatus) -> ComputeServerPresentatio
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PreferenceId {
-    CaptionFontSize,
-    CaptionBackgroundColor,
-    DefaultTextFontFamily,
-    DefaultVisualDuration,
-    TimelineSnapRadius,
-    PreviewZoomPan,
-    PreviewControlsVisible,
-    TextSelectionColor,
-    PreviewPadding,
-    PreviewShadowSize,
-    PreviewUpsampleMethod,
-    PreviewDownsampleMethod,
-    PreviewVideoRecording,
-    TemporalDecoderPoolSize,
-    GpuHostMemory,
-    BlenderBinary,
+macro_rules! define_preference_ids {
+    (
+        $( $variant:ident => ($key:literal, $page:ident, $group:literal, $label:literal, $subtitle:literal, [$($choice:literal),*]) ),* $(,)?
+    ) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+        pub enum PreferenceId {
+            $( $variant, )*
+        }
+
+        impl PreferenceId {
+            pub const ALL: [Self; 16] = [ $( Self::$variant, )* ];
+
+            pub fn key(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $key, )*
+                }
+            }
+
+            pub fn presentation(self) -> PreferencePresentation {
+                let (category, group, label, subtitle, choices): (
+                    PreferencePage,
+                    &'static str,
+                    &'static str,
+                    &'static str,
+                    &'static [&'static str],
+                ) = match self {
+                    $( Self::$variant => (PreferencePage::$page, $group, $label, $subtitle, &[$($choice),*]), )*
+                };
+                PreferencePresentation {
+                    label,
+                    subtitle,
+                    group,
+                    choices,
+                    category,
+                    in_settings: self != Self::PreviewControlsVisible,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    available: self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED,
+                    #[cfg(target_arch = "wasm32")]
+                    available: self != Self::BlenderBinary,
+                }
+            }
+        }
+    };
 }
 
-impl PreferenceId {
-    pub const ALL: [Self; 16] = [
-        Self::CaptionFontSize,
-        Self::CaptionBackgroundColor,
-        Self::DefaultTextFontFamily,
-        Self::DefaultVisualDuration,
-        Self::TimelineSnapRadius,
-        Self::PreviewZoomPan,
-        Self::PreviewControlsVisible,
-        Self::TextSelectionColor,
-        Self::PreviewPadding,
-        Self::PreviewShadowSize,
-        Self::PreviewUpsampleMethod,
-        Self::PreviewDownsampleMethod,
-        Self::PreviewVideoRecording,
-        Self::TemporalDecoderPoolSize,
-        Self::GpuHostMemory,
-        Self::BlenderBinary,
-    ];
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|id| id.key() == key)
-    }
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::CaptionFontSize => "caption-font-size",
-            Self::CaptionBackgroundColor => "caption-background-color",
-            Self::DefaultTextFontFamily => "default-text-font-family",
-            Self::DefaultVisualDuration => "default-visual-duration",
-            Self::TimelineSnapRadius => "timeline-snap-radius",
-            Self::PreviewZoomPan => "preview-zoom-pan",
-            Self::PreviewControlsVisible => "preview-controls-visible",
-            Self::TextSelectionColor => "text-selection-color",
-            Self::PreviewPadding => "preview-padding",
-            Self::PreviewShadowSize => "preview-shadow-size",
-            Self::PreviewUpsampleMethod => "preview-upsample-method",
-            Self::PreviewDownsampleMethod => "preview-downsample-method",
-            Self::PreviewVideoRecording => "preview-video-recording",
-            Self::TemporalDecoderPoolSize => "temporal-decoder-pool-size",
-            Self::GpuHostMemory => "gpu-host-memory",
-            Self::BlenderBinary => "blender-binary",
-        }
-    }
-
-    pub fn presentation(self) -> PreferencePresentation {
-        let (category, label, subtitle, group, choices) = match self {
-            Self::CaptionFontSize => (
-                PreferencePage::Appearance,
-                "Font Size",
-                "",
-                "Captions",
-                &[][..],
-            ),
-            Self::CaptionBackgroundColor => (
-                PreferencePage::Appearance,
-                "Background Color",
-                "",
-                "Captions",
-                &[][..],
-            ),
-            Self::DefaultTextFontFamily => (
-                PreferencePage::Appearance,
-                "Default Text Font",
-                "",
-                "Text",
-                &[][..],
-            ),
-            Self::DefaultVisualDuration => (
-                PreferencePage::Appearance,
-                "Default Visual Duration",
-                "",
-                "Timeline",
-                &[][..],
-            ),
-            Self::TimelineSnapRadius => (
-                PreferencePage::Appearance,
-                "Snap Attraction Radius",
-                "Distance in pixels for timeline, beat, and preview snapping",
-                "Timeline",
-                &[][..],
-            ),
-            Self::PreviewControlsVisible => (
-                PreferencePage::Appearance,
-                "Show Preview Controls",
-                "",
-                "Preview",
-                &[][..],
-            ),
-            Self::TextSelectionColor => (
-                PreferencePage::Appearance,
-                "Text Selection Color",
-                "",
-                "Preview",
-                &[][..],
-            ),
-            Self::PreviewZoomPan => (
-                PreferencePage::Appearance,
-                "Preview zoom and pan",
-                "Scroll to zoom; middle-drag to pan; middle-click to fit.",
-                "Preview",
-                &[][..],
-            ),
-            Self::PreviewPadding => (
-                PreferencePage::Appearance,
-                "Padding",
-                "Space around the video frame in pixels",
-                "Preview",
-                &[][..],
-            ),
-            Self::PreviewShadowSize => (
-                PreferencePage::Appearance,
-                "Shadow Size",
-                "Drop shadow extent around the video frame in pixels",
-                "Preview",
-                &[][..],
-            ),
-            Self::PreviewUpsampleMethod => (
-                PreferencePage::Appearance,
-                "Preview Upsample Method",
-                "Filter used when the preview is larger than the video",
-                "Preview",
-                &["Nearest", "Bilinear"][..],
-            ),
-            Self::PreviewDownsampleMethod => (
-                PreferencePage::Appearance,
-                "Preview Downsample Method",
-                "Filter used when the preview is smaller than the video",
-                "Preview",
-                &["Nearest", "Bilinear", "Trilinear"][..],
-            ),
-            Self::PreviewVideoRecording => (
-                PreferencePage::Appearance,
-                "Show Video Recording in Preview",
-                "Composite active video recordings into the preview while recording",
-                "Preview",
-                &[][..],
-            ),
-            Self::TemporalDecoderPoolSize => (
-                PreferencePage::Performance,
-                "Temporal Decoder Pool Size",
-                "Maximum number of active video decoder sessions",
-                "Decoding",
-                &[][..],
-            ),
-            Self::GpuHostMemory => (
-                PreferencePage::Performance,
-                "GPU Host Memory Budget",
-                "Maximum system RAM available for CUDA spill and reconstructible GPU resources",
-                "Memory",
-                &[][..],
-            ),
-            Self::BlenderBinary => (
-                PreferencePage::Integrations,
-                "Blender Binary",
-                "",
-                "Blender",
-                &[][..],
-            ),
-        };
-        PreferencePresentation {
-            label,
-            subtitle,
-            group,
-            choices,
-            category,
-            in_settings: self != Self::PreviewControlsVisible,
-            #[cfg(not(target_arch = "wasm32"))]
-            available: self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED,
-            #[cfg(target_arch = "wasm32")]
-            available: self != Self::BlenderBinary,
-        }
-    }
+define_preference_ids! {
+    CaptionFontSize => ("caption-font-size", Appearance, "Captions", "Font Size", "", []),
+    CaptionBackgroundColor => ("caption-background-color", Appearance, "Captions", "Background Color", "", []),
+    DefaultTextFontFamily => ("default-text-font-family", Appearance, "Text", "Default Text Font", "", []),
+    DefaultVisualDuration => ("default-visual-duration", Appearance, "Timeline", "Default Visual Duration", "", []),
+    TimelineSnapRadius => ("timeline-snap-radius", Appearance, "Timeline", "Snap Attraction Radius", "Distance in pixels for timeline, beat, and preview snapping", []),
+    PreviewZoomPan => ("preview-zoom-pan", Appearance, "Preview", "Preview zoom and pan", "Scroll to zoom; middle-drag to pan; middle-click to fit.", []),
+    PreviewControlsVisible => ("preview-controls-visible", Appearance, "Preview", "Show Preview Controls", "", []),
+    TextSelectionColor => ("text-selection-color", Appearance, "Preview", "Text Selection Color", "", []),
+    PreviewPadding => ("preview-padding", Appearance, "Preview", "Padding", "Space around the video frame in pixels", []),
+    PreviewShadowSize => ("preview-shadow-size", Appearance, "Preview", "Shadow Size", "Drop shadow extent around the video frame in pixels", []),
+    PreviewUpsampleMethod => ("preview-upsample-method", Appearance, "Preview", "Preview Upsample Method", "Filter used when the preview is larger than the video", ["Nearest", "Bilinear"]),
+    PreviewDownsampleMethod => ("preview-downsample-method", Appearance, "Preview", "Preview Downsample Method", "Filter used when the preview is smaller than the video", ["Nearest", "Bilinear", "Trilinear"]),
+    PreviewVideoRecording => ("preview-video-recording", Appearance, "Preview", "Show Video Recording in Preview", "Composite active video recordings into the preview while recording", []),
+    TemporalDecoderPoolSize => ("temporal-decoder-pool-size", Performance, "Decoding", "Temporal Decoder Pool Size", "Maximum number of active video decoder sessions", []),
+    GpuHostMemory => ("gpu-host-memory", Performance, "Memory", "GPU Host Memory Budget", "Maximum system RAM available for CUDA spill and reconstructible GPU resources", []),
+    BlenderBinary => ("blender-binary", Integrations, "Blender", "Blender Binary", "", []),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -447,14 +295,22 @@ pub struct IntegerRange {
     pub scale: i64,
 }
 
-pub fn integer_range(id: PreferenceId) -> Option<IntegerRange> {
-    let range = match id {
-        PreferenceId::CaptionFontSize => IntegerRange {
-            minimum: MIN_CAPTION_FONT_SIZE as i64,
-            maximum: MAX_CAPTION_FONT_SIZE as i64,
+impl IntegerRange {
+    const fn unit(minimum: i64, maximum: i64) -> Self {
+        Self {
+            minimum,
+            maximum,
             step: 1,
             scale: 1,
-        },
+        }
+    }
+}
+
+pub fn integer_range(id: PreferenceId) -> Option<IntegerRange> {
+    let range = match id {
+        PreferenceId::CaptionFontSize => {
+            IntegerRange::unit(MIN_CAPTION_FONT_SIZE as i64, MAX_CAPTION_FONT_SIZE as i64)
+        }
         PreferenceId::DefaultVisualDuration => IntegerRange {
             minimum: panko_core::fraction_scaled_integer(
                 MIN_VISUAL_DURATION.seconds,
@@ -467,42 +323,20 @@ pub fn integer_range(id: PreferenceId) -> Option<IntegerRange> {
             step: 1,
             scale: VISUAL_DURATION_UNITS_PER_SECOND,
         },
-        PreferenceId::TimelineSnapRadius => IntegerRange {
-            minimum: i64::from(MIN_TIMELINE_SNAP_RADIUS_PX),
-            maximum: i64::from(MAX_TIMELINE_SNAP_RADIUS_PX),
-            step: 1,
-            scale: 1,
-        },
-        PreferenceId::PreviewPadding => IntegerRange {
-            minimum: 0,
-            maximum: i64::from(MAX_PREVIEW_PADDING_PX),
-            step: 1,
-            scale: 1,
-        },
-        PreferenceId::PreviewShadowSize => IntegerRange {
-            minimum: 0,
-            maximum: i64::from(MAX_PREVIEW_SHADOW_SIZE_PX),
-            step: 1,
-            scale: 1,
-        },
-        PreferenceId::PreviewUpsampleMethod => IntegerRange {
-            minimum: 0,
-            maximum: 1,
-            step: 1,
-            scale: 1,
-        },
-        PreferenceId::PreviewDownsampleMethod => IntegerRange {
-            minimum: 0,
-            maximum: 2,
-            step: 1,
-            scale: 1,
-        },
-        PreferenceId::TemporalDecoderPoolSize => IntegerRange {
-            minimum: i64::from(MIN_TEMPORAL_DECODER_POOL_SIZE),
-            maximum: i64::from(MAX_TEMPORAL_DECODER_POOL_SIZE),
-            step: 1,
-            scale: 1,
-        },
+        PreferenceId::TimelineSnapRadius => IntegerRange::unit(
+            i64::from(MIN_TIMELINE_SNAP_RADIUS_PX),
+            i64::from(MAX_TIMELINE_SNAP_RADIUS_PX),
+        ),
+        PreferenceId::PreviewPadding => IntegerRange::unit(0, i64::from(MAX_PREVIEW_PADDING_PX)),
+        PreferenceId::PreviewShadowSize => {
+            IntegerRange::unit(0, i64::from(MAX_PREVIEW_SHADOW_SIZE_PX))
+        }
+        PreferenceId::PreviewUpsampleMethod => IntegerRange::unit(0, 1),
+        PreferenceId::PreviewDownsampleMethod => IntegerRange::unit(0, 2),
+        PreferenceId::TemporalDecoderPoolSize => IntegerRange::unit(
+            i64::from(MIN_TEMPORAL_DECODER_POOL_SIZE),
+            i64::from(MAX_TEMPORAL_DECODER_POOL_SIZE),
+        ),
         PreferenceId::GpuHostMemory => IntegerRange {
             minimum: 0,
             maximum: panko_core::fraction_scaled_integer(
@@ -661,16 +495,6 @@ pub fn set_value(
         _ => return Err("Preference value has the wrong type"),
     }
     Ok(())
-}
-
-pub fn compute_servers(store: &SharedPreferences) -> (Vec<String>, usize) {
-    let snapshot = snapshot(store);
-    let selected = snapshot
-        .compute_server_urls
-        .iter()
-        .position(|url| url == &snapshot.compute_server_url)
-        .unwrap_or_default();
-    (snapshot.compute_server_urls, selected)
 }
 
 pub fn add_compute_server(store: &SharedPreferences, value: &str) -> Result<(), &'static str> {

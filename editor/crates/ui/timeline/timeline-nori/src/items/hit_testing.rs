@@ -122,48 +122,15 @@ pub fn hit_item_at(project: &Project, view: TimelineViewState, x: f64, y: f64) -
     let (kind, track_index, _) = track_at_y(project, y)?;
     let time = Time::from_seconds_f64(x_to_time(x, view));
 
-    match kind {
-        TrackKind::Comment => timeline_search::overlapping(
-            &project.comment_tracks.get(track_index)?.items,
-            time,
-            time,
-        )
-        .next()
-        .map(|(item_index, _)| ItemKey {
-            kind,
-            track_index,
-            item_index,
-        }),
-        TrackKind::Caption => timeline_search::overlapping(
-            &project.caption_tracks.get(track_index)?.items,
-            time,
-            time,
-        )
-        .next()
-        .map(|(item_index, _)| ItemKey {
-            kind,
-            track_index,
-            item_index,
-        }),
-        TrackKind::Video => {
-            timeline_search::overlapping(&project.video_tracks.get(track_index)?.items, time, time)
-                .next()
-                .map(|(item_index, _)| ItemKey {
-                    kind,
-                    track_index,
-                    item_index,
-                })
-        }
-        TrackKind::Audio => {
-            timeline_search::overlapping(&project.audio_tracks.get(track_index)?.items, time, time)
-                .next()
-                .map(|(item_index, _)| ItemKey {
-                    kind,
-                    track_index,
-                    item_index,
-                })
-        }
-    }
+    dispatch_track_kind!(kind, |T| {
+        timeline_search::overlapping(T::tracks(project).get(track_index)?.items(), time, time)
+            .next()
+            .map(|(item_index, _)| ItemKey {
+                kind,
+                track_index,
+                item_index,
+            })
+    })
 }
 
 pub fn hit_gap_at(
@@ -199,86 +166,62 @@ pub fn hit_resize_handle_at(
         return None;
     }
 
-    let items: Vec<_> = match kind {
-        TrackKind::Comment => project
-            .comment_tracks
-            .get(track_index)?
-            .items
-            .iter()
-            .enumerate()
-            .map(|(item_index, item)| (item_index, item.start, item.end))
-            .collect(),
-        TrackKind::Caption => project
-            .caption_tracks
-            .get(track_index)?
-            .items
-            .iter()
-            .enumerate()
-            .map(|(item_index, item)| (item_index, item.start, item.end))
-            .collect(),
-        TrackKind::Video => project
-            .video_tracks
-            .get(track_index)?
-            .items
-            .iter()
-            .enumerate()
-            .map(|(item_index, item)| (item_index, item.start, item.end))
-            .collect(),
-        TrackKind::Audio => project
-            .audio_tracks
-            .get(track_index)?
-            .items
-            .iter()
-            .enumerate()
-            .map(|(item_index, item)| (item_index, item.start, item.end))
-            .collect(),
-    };
-
+    let min_time = Time::from_seconds_f64(x_to_time(x - handle_width - 1.0, view));
+    let max_time = Time::from_seconds_f64(x_to_time(x + handle_width + 1.0, view));
     let mut hit: Option<(ItemKey, ItemEdge, f64, f64)> = None;
-    for (item_index, start, end) in items {
-        let start_x =
-            timeline_x(view) + (start.as_secs_f64() - view.scroll_seconds) / view.seconds_per_pixel;
-        let end_x =
-            timeline_x(view) + (end.as_secs_f64() - view.scroll_seconds) / view.seconds_per_pixel;
-        let start_distance = (x - start_x).abs();
-        let end_distance = (x - end_x).abs();
-        let (edge, edge_distance, edge_x) = if start_distance <= end_distance {
-            (ItemEdge::Start, start_distance, start_x)
-        } else {
-            (ItemEdge::End, end_distance, end_x)
-        };
-        if (matches!(edge, ItemEdge::Start) && x < edge_x)
-            || (matches!(edge, ItemEdge::End) && x > edge_x)
-        {
-            continue;
-        }
-        if edge_distance > handle_width || x < start_x - handle_width || x > end_x + handle_width {
-            continue;
-        }
-        let key = ItemKey {
-            kind,
-            track_index,
-            item_index,
-        };
-        let replace = match hit {
-            None => true,
-            Some((_, hit_edge, hit_edge_x, hit_distance)) => {
-                let same_distance = (edge_distance - hit_distance).abs() <= f64::EPSILON;
-                let same_edge_x = (edge_x - hit_edge_x).abs() <= f64::EPSILON;
-                edge_distance < hit_distance
-                    || (same_distance
-                        && same_edge_x
-                        && match (hit_edge, edge) {
-                            (ItemEdge::End, ItemEdge::Start) => x > edge_x,
-                            (ItemEdge::Start, ItemEdge::End) => x < edge_x,
-                            _ => false,
-                        })
+    dispatch_track_kind!(kind, |T| {
+        for (item_index, item) in timeline_search::overlapping(
+            T::tracks(project).get(track_index)?.items(),
+            min_time,
+            max_time,
+        ) {
+            let start_x = timeline_x(view)
+                + (item.start().as_secs_f64() - view.scroll_seconds) / view.seconds_per_pixel;
+            let end_x = timeline_x(view)
+                + (item.end().as_secs_f64() - view.scroll_seconds) / view.seconds_per_pixel;
+            let start_distance = (x - start_x).abs();
+            let end_distance = (x - end_x).abs();
+            let (edge, edge_distance, edge_x) = if start_distance <= end_distance {
+                (ItemEdge::Start, start_distance, start_x)
+            } else {
+                (ItemEdge::End, end_distance, end_x)
+            };
+            if (matches!(edge, ItemEdge::Start) && x < edge_x)
+                || (matches!(edge, ItemEdge::End) && x > edge_x)
+            {
+                continue;
             }
-        };
-        if replace {
-            hit = Some((key, edge, edge_x, edge_distance));
+            if edge_distance > handle_width
+                || x < start_x - handle_width
+                || x > end_x + handle_width
+            {
+                continue;
+            }
+            let key = ItemKey {
+                kind,
+                track_index,
+                item_index,
+            };
+            let replace = match hit {
+                None => true,
+                Some((_, hit_edge, hit_edge_x, hit_distance)) => {
+                    let same_distance = (edge_distance - hit_distance).abs() <= f64::EPSILON;
+                    let same_edge_x = (edge_x - hit_edge_x).abs() <= f64::EPSILON;
+                    edge_distance < hit_distance
+                        || (same_distance
+                            && same_edge_x
+                            && match (hit_edge, edge) {
+                                (ItemEdge::End, ItemEdge::Start) => x > edge_x,
+                                (ItemEdge::Start, ItemEdge::End) => x < edge_x,
+                                _ => false,
+                            })
+                }
+            };
+            if replace {
+                hit = Some((key, edge, edge_x, edge_distance));
+            }
         }
-    }
+    });
     hit.map(|(key, edge, _, _)| (key, edge))
 }
 
@@ -411,42 +354,7 @@ pub fn hit_clip_transition_at(
     }
     let top_strip = local_y <= TRANSITION_TOP_STRIP_HEIGHT;
     let track = key.track();
-    let items = match project.track(&track)? {
-        crate::project::TrackRef::Video(track) => track
-            .items
-            .iter()
-            .map(|item| ClipItemInfo {
-                id: item.id,
-                start: item.start,
-                end: item.end,
-                intro_empty: item.transitions.intro.is_none(),
-                outro_empty: item.transitions.outro.is_none(),
-                to_next: item
-                    .transitions
-                    .to_next
-                    .as_ref()
-                    .map(|value| (value.target_item_id, value.duration)),
-            })
-            .collect::<Vec<_>>(),
-        crate::project::TrackRef::Audio(track) => track
-            .items
-            .iter()
-            .map(|item| ClipItemInfo {
-                id: item.id,
-                start: item.start,
-                end: item.end,
-                intro_empty: item.transitions.intro.is_none(),
-                outro_empty: item.transitions.outro.is_none(),
-                to_next: item
-                    .transitions
-                    .to_next
-                    .as_ref()
-                    .map(|value| (value.target_item_id, value.duration)),
-            })
-            .collect::<Vec<_>>(),
-        crate::project::TrackRef::Comment(_) => return None,
-        crate::project::TrackRef::Caption(_) => return None,
-    };
+    let items = clip_item_infos(project.track(&track)?)?;
     let index = items.iter().position(|item| item.id == key.item_id())?;
     for outgoing_index in [index.checked_sub(1), Some(index)].into_iter().flatten() {
         let Some(outgoing) = items.get(outgoing_index) else {
@@ -515,6 +423,33 @@ pub fn hit_clip_transition_at(
         }
     }
     None
+}
+
+fn clip_item_infos(track: crate::project::TrackRef<'_>) -> Option<Vec<ClipItemInfo>> {
+    macro_rules! collect_infos {
+        ($items:expr) => {
+            $items
+                .iter()
+                .map(|item| ClipItemInfo {
+                    id: item.id,
+                    start: item.start,
+                    end: item.end,
+                    intro_empty: item.transitions.intro.is_none(),
+                    outro_empty: item.transitions.outro.is_none(),
+                    to_next: item
+                        .transitions
+                        .to_next
+                        .as_ref()
+                        .map(|value| (value.target_item_id, value.duration)),
+                })
+                .collect()
+        };
+    }
+    match track {
+        crate::project::TrackRef::Video(track) => Some(collect_infos!(track.items)),
+        crate::project::TrackRef::Audio(track) => Some(collect_infos!(track.items)),
+        crate::project::TrackRef::Comment(_) | crate::project::TrackRef::Caption(_) => None,
+    }
 }
 
 #[derive(Clone, Copy)]

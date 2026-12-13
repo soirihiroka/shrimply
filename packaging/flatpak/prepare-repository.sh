@@ -8,7 +8,7 @@ set -euo pipefail
 : "${GITHUB_SHA:?}"
 : "${GITHUB_REPOSITORY:?}"
 
-declare -A apps=([gtk]=dev.shrimply.Shrimply [nori]=dev.shrimply.Shrimply.Nori)
+declare -A apps=([nori]=dev.shrimply.Shrimply.Nori)
 branch=master
 arch=x86_64
 runtime_repo=https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -35,7 +35,7 @@ flatpak build-update-repo \
   --gpg-sign="${fingerprint}" \
   --gpg-import="${public_key}" \
   --title='Shrimply Dev' \
-  --comment='Pre-alpha GTK and Nori builds from main' \
+  --comment='Pre-alpha Nori builds from main' \
   --homepage="${FLATPAK_PAGES_URL%/}/" \
   --default-branch="${branch}" \
   --generate-static-deltas --prune --prune-depth=0 \
@@ -50,7 +50,7 @@ encoded_key="$(base64 --wrap=0 < "${FLATPAK_PAGES_DIR}/shrimply.gpg")"
 cat > "${FLATPAK_PAGES_DIR}/shrimply-dev.flatpakrepo" <<EOF
 [Flatpak Repo]
 Title=Shrimply Dev
-Comment=Pre-alpha GTK and Nori builds from main
+Comment=Pre-alpha Nori builds from main
 Url=${repo_url}
 Homepage=${FLATPAK_PAGES_URL%/}/
 DefaultBranch=${branch}
@@ -72,13 +72,8 @@ for variant in "${!apps[@]}"; do
   test "$(ostree --repo="$verify_repo" rev-parse "app/$ref")" = "$commit"
   commits+=("$ref=$commit")
 
-  if [[ $variant == gtk ]]; then
-    channel=dev
-    title="Shrimply Dev"
-  else
-    channel=nori
-    title="Shrimply Nori Dev"
-  fi
+  channel=nori
+  title="Shrimply Nori Dev"
   cat > "$FLATPAK_PAGES_DIR/shrimply-$channel.flatpakref" <<EOF
 [Flatpak Ref]
 Title=${title}
@@ -94,6 +89,7 @@ EOF
 done
 echo "commits=${commits[*]}" >> "$GITHUB_OUTPUT"
 
+cp "${FLATPAK_PAGES_DIR}/shrimply-nori.flatpakref" "${FLATPAK_PAGES_DIR}/shrimply-dev.flatpakref"
 for extension in flatpakref flatpakrepo; do
   cp "${FLATPAK_PAGES_DIR}/shrimply-dev.${extension}" \
     "${FLATPAK_PAGES_DIR}/shrimply-prerelease.${extension}"
@@ -106,14 +102,12 @@ cat > "${FLATPAK_PAGES_DIR}/index.html" <<EOF
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shrimply Dev</title>
 <h1>Shrimply Dev</h1>
-<p>Pre-alpha GTK and Nori builds for x86_64 Linux, updated from main.
+<p>Pre-alpha Nori builds for x86_64 Linux, updated from main.
 Use a compatible AMD, Intel, or NVIDIA GPU with Vulkan 1.3 and OpenGL drivers.</p>
-<p><a href="shrimply-dev.flatpakref">Install Shrimply GTK</a> ·
-<a href="shrimply-nori.flatpakref">Install Shrimply Nori</a> ·
+<p><a href="shrimply-nori.flatpakref">Install Shrimply Nori</a> ·
 <a href="shrimply-dev.flatpakrepo">Add Flatpak repository</a> ·
 <a href="https://github.com/${GITHUB_REPOSITORY}/releases">Download bundles</a></p>
-<pre>flatpak install --user ${FLATPAK_PAGES_URL%/}/shrimply-dev.flatpakref
-flatpak install --user ${FLATPAK_PAGES_URL%/}/shrimply-nori.flatpakref</pre>
+<pre>flatpak install --user ${FLATPAK_PAGES_URL%/}/shrimply-nori.flatpakref</pre>
 <p>Source: <a href="https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}">${GITHUB_SHA}</a></p>
 </html>
 EOF

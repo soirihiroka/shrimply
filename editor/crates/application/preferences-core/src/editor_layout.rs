@@ -119,23 +119,16 @@ pub fn update_editor_layout(
     update: impl FnOnce(&mut EditorLayout),
 ) -> Result<EditorLayout, String> {
     let mut state = store.borrow_mut();
-    let mut layout = state.editor_layout;
+    let mut layout = state.snapshot.editor_layout;
     update(&mut layout);
     layout.validate()?;
-    if layout == state.editor_layout {
+    if layout == state.snapshot.editor_layout {
         return Ok(layout);
     }
     if let Some(conn) = &state.conn {
         write_string(conn, KEY, &layout.json().to_string()).map_err(|error| error.to_string())?;
     }
-    state.editor_layout = layout;
+    state.snapshot.editor_layout = layout;
     notify_listeners(state);
     Ok(layout)
-}
-
-/// Native remote adapters pass only the shared preference fields they changed.
-pub fn set_editor_layout(store: &SharedPreferences, patch: &Value) -> Result<EditorLayout, String> {
-    let mut layout = store.borrow().editor_layout;
-    layout.apply(patch)?;
-    update_editor_layout(store, |current| *current = layout)
 }

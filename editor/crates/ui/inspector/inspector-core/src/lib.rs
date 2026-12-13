@@ -29,6 +29,7 @@ pub mod manim_parameters;
 mod model;
 pub mod model_catalog;
 pub mod paint;
+pub(crate) mod present;
 pub mod preview;
 pub mod project;
 mod refresh;
@@ -70,7 +71,7 @@ pub use keyframe_graph::{GraphPoint, GraphSegment, InspectorGraphKind, ScalarGra
 pub use layered::LayeredState;
 pub use model::{
     AudioCacheStatus, AudioModifierChoice, AudioModifierKeyframeMove, CacheControlPresentation,
-    CacheStatus, CameraAnalysis, INSPECTOR_MIN_WIDTH, InspectorAnalysisBackend,
+    CacheStatus, CameraAnalysis, InspectorAnalysisBackend,
     InspectorCapabilities, InspectorCommit, InspectorController, InspectorDetail,
     InspectorExpressionOutput, InspectorRuntime, InspectorSnapshot, TimelineModeChange,
     VisualCacheBake, VisualCacheStatus, cache_control_presentation,
@@ -88,10 +89,8 @@ pub use video::{
     VideoCard, VideoCardScope, VideoPresentation, VideoReset, VideoStreamPresentation,
 };
 pub use visual_modifiers::{
-    OpacityModifierPresentation, TransformModifierPresentation,
-    VisualModifierAlphaMaskPresentation, VisualModifierBodyPresentation, VisualModifierChoice,
-    VisualModifierPresentation, default_visual_modifier_effect, visual_modifier_catalog,
-    visual_modifier_presentations,
+    VisualModifierAlphaMaskPresentation, VisualModifierChoice, VisualModifierPresentation,
+    default_visual_modifier_effect, visual_modifier_catalog, visual_modifier_presentations,
 };
 
 pub mod voice_models;

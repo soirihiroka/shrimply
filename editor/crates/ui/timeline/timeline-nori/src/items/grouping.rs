@@ -1,11 +1,6 @@
 use super::*;
 use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
 
-pub fn item_group_id(project: &Project, key: ItemKey) -> Option<u64> {
-    let address = crate::selection_state::item_address(project, key)?;
-    item_address_group_id(project, &address)
-}
-
 pub fn item_address_group_id(project: &Project, address: &ItemAddress) -> Option<u64> {
     match project.item(address)? {
         ItemRef::Comment(item) => item.group_id,
@@ -150,72 +145,12 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
             .or_default()
             .insert(key.item_index);
     }
-    let mut sequence_video_tracks = Vec::new();
-    let mut sequence_audio_tracks = Vec::new();
-    let mut visual_proxy = None;
-    let mut audio_proxy = None;
-
-    for (track_index, track) in project.video_tracks.iter().enumerate() {
-        let Some(indices) = items_by_track.get(&(TrackKind::Video, track_index)) else {
-            continue;
-        };
-        let mut nested = track.clone();
-        nested.id = Uuid::new_v4();
-        nested.items = nested
-            .items
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, mut item)| {
-                indices.contains(&index).then(|| {
-                    item.start = item.start.saturating_sub(origin);
-                    item.end = item.end.saturating_sub(origin);
-                    item
-                })
-            })
-            .collect();
-        if visual_proxy.is_none() {
-            visual_proxy = nested.items.first().cloned();
-        }
-        sequence_video_tracks.push(nested);
-    }
-    for (track_index, track) in project.audio_tracks.iter().enumerate() {
-        let Some(indices) = items_by_track.get(&(TrackKind::Audio, track_index)) else {
-            continue;
-        };
-        let mut nested = track.clone();
-        nested.id = Uuid::new_v4();
-        nested.items = nested
-            .items
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, mut item)| {
-                indices.contains(&index).then(|| {
-                    item.start = item.start.saturating_sub(origin);
-                    item.end = item.end.saturating_sub(origin);
-                    item
-                })
-            })
-            .collect();
-        if audio_proxy.is_none() {
-            audio_proxy = nested.items.first().cloned();
-        }
-        sequence_audio_tracks.push(nested);
-    }
-
-    for track_index in (0..project.video_tracks.len()).rev() {
-        project.video_tracks[track_index].items.retain(|item| {
-            !sequence_video_tracks
-                .iter()
-                .any(|track| track.items.iter().any(|nested| nested.id == item.id))
-        });
-    }
-    for track_index in (0..project.audio_tracks.len()).rev() {
-        project.audio_tracks[track_index].items.retain(|item| {
-            !sequence_audio_tracks
-                .iter()
-                .any(|track| track.items.iter().any(|nested| nested.id == item.id))
-        });
-    }
+    let (sequence_video_tracks, visual_proxy) =
+        extract_folded_tracks(&project.video_tracks, &items_by_track, origin);
+    let (sequence_audio_tracks, audio_proxy) =
+        extract_folded_tracks(&project.audio_tracks, &items_by_track, origin);
+    remove_folded_items(&mut project.video_tracks, &sequence_video_tracks);
+    remove_folded_items(&mut project.audio_tracks, &sequence_audio_tracks);
 
     let video_requires_enabled_track = sequence_video_tracks.iter().any(|track| track.enabled);
     let audio_requires_enabled_track = sequence_audio_tracks.iter().any(|track| track.enabled);
@@ -264,33 +199,20 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
         item.content = VideoItemContent::FoldedSequence(reference);
         item.file = Default::default();
         item.track_id = 0;
-        let indices = source_tracks(TrackKind::Video);
-        let preferred_index = indices[0];
-        let target = indices.into_iter().find(|index| {
-            project.video_tracks.get(*index).is_some_and(|track| {
+        selection.push(insert_folded_proxy(
+            &mut project.video_tracks,
+            &source_tracks(TrackKind::Video),
+            item,
+            |track| {
                 (!video_requires_enabled_track || track.enabled)
                     && !timeline_search::collides(&track.items, origin, end)
-            })
-        });
-        let (index, item_index) = if let Some(index) = target {
-            let item_index = insert_sorted(&mut project.video_tracks[index].items, item);
-            (index, item_index)
-        } else {
-            project.video_tracks.insert(
-                preferred_index,
-                VisualTrack {
-                    id: Uuid::new_v4(),
-                    enabled: true,
-                    items: vec![item],
-                },
-            );
-            (preferred_index, 0)
-        };
-        selection.push(ItemKey {
-            kind: TrackKind::Video,
-            track_index: index,
-            item_index,
-        });
+            },
+            |item| VisualTrack {
+                id: Uuid::new_v4(),
+                enabled: true,
+                items: vec![item],
+            },
+        ));
     }
     if let Some(mut item) = audio_proxy {
         item.id = Uuid::new_v4();
@@ -308,37 +230,98 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
         item.source = AudioSource::FoldedSequence(reference);
         item.file = Default::default();
         item.track_id = 0;
-        let indices = source_tracks(TrackKind::Audio);
-        let preferred_index = indices[0];
-        let target = indices.into_iter().find(|index| {
-            project.audio_tracks.get(*index).is_some_and(|track| {
+        selection.push(insert_folded_proxy(
+            &mut project.audio_tracks,
+            &source_tracks(TrackKind::Audio),
+            item,
+            |track| {
                 (!audio_requires_enabled_track || track.enabled)
                     && track.gain_db == 0.0
                     && !timeline_search::collides(&track.items, origin, end)
-            })
-        });
-        let (index, item_index) = if let Some(index) = target {
-            let item_index = insert_sorted(&mut project.audio_tracks[index].items, item);
-            (index, item_index)
-        } else {
-            project.audio_tracks.insert(
-                preferred_index,
-                AudioTrack {
-                    id: Uuid::new_v4(),
-                    enabled: true,
-                    gain_db: 0.0,
-                    items: vec![item],
-                },
-            );
-            (preferred_index, 0)
-        };
-        selection.push(ItemKey {
-            kind: TrackKind::Audio,
-            track_index: index,
-            item_index,
-        });
+            },
+            |item| AudioTrack {
+                id: Uuid::new_v4(),
+                enabled: true,
+                gain_db: 0.0,
+                items: vec![item],
+            },
+        ));
     }
     Some(selection)
+}
+
+fn extract_folded_tracks<T: TimelineTrack + Clone>(
+    tracks: &[T],
+    items_by_track: &HashMap<(TrackKind, usize), HashSet<usize>>,
+    origin: Time,
+) -> (Vec<T>, Option<T::Item>) {
+    let mut nested_tracks = Vec::new();
+    let mut proxy = None;
+    for (track_index, track) in tracks.iter().enumerate() {
+        let Some(indices) = items_by_track.get(&(T::KIND, track_index)) else {
+            continue;
+        };
+        let mut nested = track.clone();
+        nested.set_id(Uuid::new_v4());
+        let extracted = std::mem::take(nested.items_mut())
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, mut item)| {
+                indices.contains(&index).then(|| {
+                    item.set_times(
+                        item.start().saturating_sub(origin),
+                        item.end().saturating_sub(origin),
+                    );
+                    item
+                })
+            })
+            .collect();
+        *nested.items_mut() = extracted;
+        if proxy.is_none() {
+            proxy = nested.items().first().cloned();
+        }
+        nested_tracks.push(nested);
+    }
+    (nested_tracks, proxy)
+}
+
+fn remove_folded_items<T: TimelineTrack>(tracks: &mut [T], folded: &[T]) {
+    for track in tracks.iter_mut().rev() {
+        track.items_mut().retain(|item| {
+            !folded.iter().any(|nested_track| {
+                nested_track
+                    .items()
+                    .iter()
+                    .any(|nested| nested.id() == item.id())
+            })
+        });
+    }
+}
+
+fn insert_folded_proxy<T: TimelineTrack>(
+    tracks: &mut Vec<T>,
+    indices: &[usize],
+    item: T::Item,
+    can_reuse: impl Fn(&T) -> bool,
+    new_track: impl FnOnce(T::Item) -> T,
+) -> ItemKey {
+    let preferred_index = indices[0];
+    let target = indices
+        .iter()
+        .copied()
+        .find(|&index| tracks.get(index).is_some_and(&can_reuse));
+    let (track_index, item_index) = if let Some(index) = target {
+        let item_index = insert_sorted(tracks[index].items_mut(), item);
+        (index, item_index)
+    } else {
+        tracks.insert(preferred_index, new_track(item));
+        (preferred_index, 0)
+    };
+    ItemKey {
+        kind: T::KIND,
+        track_index,
+        item_index,
+    }
 }
 
 pub fn expand_grouped_selection(project: &Project, selection: &[ItemKey]) -> Vec<ItemKey> {

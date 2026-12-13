@@ -34,19 +34,6 @@ impl InspectorController {
         {
             self.ensure_visual_modifier(target, path, id)?;
         }
-        let transform = matches!(
-            (
-                crate::transform::TransformField::from_path(path),
-                control.kind
-            ),
-            (
-                Some(crate::transform::TransformField::Vec2(_)),
-                ControlKind::LayeredVector2
-            ) | (
-                Some(crate::transform::TransformField::Scalar(_)),
-                ControlKind::LayeredNumber
-            )
-        );
         let required = if modifier {
             layered
         } else if path.starts_with("/content/generator/") {
@@ -55,33 +42,16 @@ impl InspectorController {
             crate::generated::is_timeline_control(control)
                 || (layered
                     && (mask
-                        || transform
+                        || crate::transform::TransformField::from_path(path).is_some()
                         || crate::paint::is_timeline_path(path)
                         || path.starts_with("/content/model/")
                         || path.starts_with("/content/camera/")
                         || crate::scene_3d::is_timeline_path(path)))
         };
-        if !required {
-            return Ok(());
+        if required && let Some(id) = control.timeline_id {
+            self.ensure_timeline(target, path, id)?;
         }
-        let Some(id) = control.timeline_id else {
-            return Ok(());
-        };
-        if modifier {
-            match control.kind {
-                ControlKind::LayeredNumber => self.ensure_visual_modifier_number(target, path, id),
-                ControlKind::LayeredText => self.ensure_visual_modifier_text(target, path, id),
-                ControlKind::LayeredVector2 => {
-                    self.ensure_visual_modifier_vector2(target, path, id)
-                }
-                ControlKind::LayeredVector3 => {
-                    self.ensure_visual_modifier_vector3(target, path, id)
-                }
-                _ => self.ensure_timeline(target, path, id),
-            }
-        } else {
-            self.ensure_timeline(target, path, id)
-        }
+        Ok(())
     }
 
     pub(super) fn set_basic_alpha_mask(
@@ -118,9 +88,7 @@ impl InspectorController {
             _ => None,
         }
     }
-}
 
-impl InspectorController {
     pub fn populate_background_control(
         &self,
         target: &InspectorTarget,

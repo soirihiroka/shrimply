@@ -38,13 +38,11 @@ const EFFECTS_DURATION: Duration = Duration::from_millis(150);
 pub(super) const FAST_SPATIAL: Timing = Timing {
     duration: SPATIAL_DURATION,
     easing: |progress| {
-        let omega = 800.0_f64.sqrt();
-        let damping_ratio = 0.6;
-        let seconds = SPATIAL_DURATION.as_secs_f64() * progress;
-        let decay = damping_ratio * omega;
-        let oscillation = omega * (1.0 - damping_ratio * damping_ratio).sqrt();
-        let (sin, cos) = (oscillation * seconds).sin_cos();
-        1.0 - (-decay * seconds).exp() * (cos + decay / oscillation * sin)
+        damped_response(
+            SPATIAL_DURATION.as_secs_f64() * progress,
+            800.0_f64.sqrt(),
+            0.6,
+        )
     },
 };
 

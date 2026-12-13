@@ -1,9 +1,6 @@
 use std::{
     fs,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{LazyLock, Mutex, OnceLock, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -21,6 +18,10 @@ use shrimply_3dgs_core::{
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{
     ItemAddress, Project, Time, TrackAddress, VideoItem, fraction_denominator, fraction_numerator,
+};
+use shrimply_resource_pipeline::{
+    CancelToken,
+    analysis::{AnalysisRegistry, RunId, Transition},
 };
 use uuid::Uuid;
 
@@ -224,17 +225,12 @@ struct CachedTrack {
     samples: Vec<TrackSample>,
 }
 
-#[derive(Clone)]
-struct JobState {
+struct JobMeta {
     source: TrackingCameraSource,
-    status: AnalysisStatus,
-    analysis_id: Uuid,
-    cancellation: Arc<AtomicBool>,
     compute_cancellation: shrimply_compute_client::CancellationToken,
 }
 
-struct State {
-    jobs: HashMap<Uuid, JobState>,
+struct TrackStore {
     tracks: HashMap<Uuid, CachedTrack>,
     database_error: Option<String>,
 }
@@ -244,17 +240,15 @@ struct Job {
     camera_address: ItemAddress,
     source: TrackingCameraSource,
     server_url: String,
-    analysis_id: Uuid,
-    cancellation: Arc<AtomicBool>,
+    run_id: RunId,
+    cancellation: CancelToken,
     compute_cancellation: shrimply_compute_client::CancellationToken,
     renderer_factory: AnalysisFrameRendererFactory,
 }
 
-struct Service {
-    state: Arc<Mutex<State>>,
-}
-
-static SERVICE: OnceLock<Service> = OnceLock::new();
+static JOBS: LazyLock<AnalysisRegistry<Uuid, AnalysisStatus, JobMeta>> =
+    LazyLock::new(AnalysisRegistry::new);
+static TRACKS: OnceLock<Mutex<TrackStore>> = OnceLock::new();
 
 pub fn analyze(
     project: Project,
@@ -264,7 +258,6 @@ pub fn analyze(
     renderer_factory: AnalysisFrameRendererFactory,
 ) {
     let camera_item_id = camera_address.item_id();
-    let service = service();
     let compute_cancellation = match shrimply_compute_client::CancellationToken::new(&server_url) {
         Ok(cancellation) => cancellation,
         Err(error) => {
@@ -273,118 +266,83 @@ pub fn analyze(
         }
     };
     let analysis_id = compute_cancellation.job_id();
-    let cancellation = Arc::new(AtomicBool::new(false));
-    {
-        let mut state = service
-            .state
-            .lock()
-            .expect("camera reconstruction state poisoned");
-        if state.jobs.get(&camera_item_id).is_some_and(|job| {
-            matches!(
-                job.status,
-                AnalysisStatus::Queued
-                    | AnalysisStatus::Loading
-                    | AnalysisStatus::Analyzing { .. }
-                    | AnalysisStatus::Cancelling
-            )
-        }) {
-            return;
-        }
-        state.jobs.insert(
-            camera_item_id,
-            JobState {
-                source: source.clone(),
-                status: AnalysisStatus::Analyzing {
-                    message: "Preparing frames…".to_string(),
-                    completed_frames: 0,
-                    total_frames: 0,
-                },
-                analysis_id,
-                cancellation: cancellation.clone(),
-                compute_cancellation: compute_cancellation.clone(),
-            },
-        );
-    }
+    let Some((run_id, cancellation)) = JOBS.try_start(
+        camera_item_id,
+        AnalysisStatus::Analyzing {
+            message: "Preparing frames…".to_string(),
+            completed_frames: 0,
+            total_frames: 0,
+        },
+        JobMeta {
+            source: source.clone(),
+            compute_cancellation: compute_cancellation.clone(),
+        },
+    ) else {
+        return;
+    };
     let job = Job {
         project,
         camera_address,
         source,
         server_url,
-        analysis_id,
+        run_id,
         cancellation,
         compute_cancellation,
         renderer_factory,
     };
-    let state = service.state.clone();
     if let Err(error) = std::thread::Builder::new()
         .name(format!("camera-reconstruction-{analysis_id}"))
-        .spawn(move || process_job(job, state))
-        && let Some(current) = service
-            .state
-            .lock()
-            .expect("camera reconstruction state poisoned")
-            .jobs
-            .get_mut(&camera_item_id)
-            .filter(|current| current.analysis_id == analysis_id)
+        .spawn(move || process_job(job))
     {
-        current.status = AnalysisStatus::Failed {
-            error: format!("could not start camera analysis: {error}"),
-        };
+        JOBS.finish(&camera_item_id, run_id, |job| {
+            Some((
+                AnalysisStatus::Failed {
+                    error: format!("could not start camera analysis: {error}"),
+                },
+                job.meta,
+            ))
+        });
     }
 }
 
 pub(crate) fn cancel_all() {
-    let Some(service) = SERVICE.get() else { return };
-    let state = service
-        .state
-        .lock()
-        .expect("camera reconstruction state poisoned");
-    for job in state.jobs.values() {
-        job.cancellation.store(true, Ordering::Release);
-        job.compute_cancellation.cancel();
+    for cancellation in JOBS.cancel_where(|_, job| Some(job.meta.compute_cancellation.clone())) {
+        cancellation.cancel();
     }
 }
 
 pub fn cancel(camera_item_id: Uuid, source: &TrackingCameraSource) {
-    let compute_cancellation = {
-        let mut state = service()
-            .state
-            .lock()
-            .expect("camera reconstruction state poisoned");
-        let Some(job) = state.jobs.get_mut(&camera_item_id).filter(|job| {
-            job.source == *source
-                && matches!(
-                    job.status,
-                    AnalysisStatus::Queued
-                        | AnalysisStatus::Loading
-                        | AnalysisStatus::Analyzing { .. }
-                )
-        }) else {
-            return;
-        };
-        job.cancellation.store(true, Ordering::Release);
-        job.status = if matches!(job.status, AnalysisStatus::Queued) {
-            AnalysisStatus::Cancelled
+    let Some(compute_cancellation) = JOBS.transition_active(&camera_item_id, |job| {
+        if job.meta.source != *source
+            || !matches!(
+                job.status,
+                AnalysisStatus::Queued
+                    | AnalysisStatus::Loading
+                    | AnalysisStatus::Analyzing { .. }
+            )
+        {
+            return None;
+        }
+        job.cancel.cancel();
+        let transition = if matches!(job.status, AnalysisStatus::Queued) {
+            Transition::Finish(AnalysisStatus::Cancelled)
         } else {
-            AnalysisStatus::Cancelling
+            Transition::Keep(AnalysisStatus::Cancelling)
         };
-        job.compute_cancellation.clone()
+        Some((transition, job.meta.compute_cancellation.clone()))
+    }) else {
+        return;
     };
     compute_cancellation.cancel();
 }
 
 pub fn status(camera_item_id: Uuid, source: &TrackingCameraSource) -> AnalysisStatus {
-    let state = service()
-        .state
+    if let Some(status) = JOBS.status_where(&camera_item_id, |meta| meta.source == *source) {
+        return status;
+    }
+    let state = tracks()
         .lock()
         .expect("camera reconstruction state poisoned");
-    if let Some(job) = state
-        .jobs
-        .get(&camera_item_id)
-        .filter(|job| job.source == *source)
-    {
-        return job.status.clone();
-    }
     if let Some(track) = state.tracks.get(&camera_item_id) {
         if track.source == *source && track.cache_version == CACHE_VERSION {
             return AnalysisStatus::Ready {
@@ -402,8 +360,7 @@ pub fn status(camera_item_id: Uuid, source: &TrackingCameraSource) -> AnalysisSt
 }
 
 pub fn has_matching_cache(camera_item_id: Uuid, source: &TrackingCameraSource) -> bool {
-    service()
-        .state
+    tracks()
         .lock()
         .expect("camera reconstruction state poisoned")
         .tracks
@@ -416,8 +373,7 @@ pub fn sample(
     source: &TrackingCameraSource,
     local_time: Time,
 ) -> Option<ReconstructedCameraSample> {
-    let state = service()
-        .state
+    let state = tracks()
         .lock()
         .expect("camera reconstruction state poisoned");
     let track = state.tracks.get(&camera_item_id)?;
@@ -506,83 +462,70 @@ fn motion(sample: &TrackSample) -> InterpolatedCameraMotion {
     }
 }
 
-fn service() -> &'static Service {
-    SERVICE.get_or_init(|| {
+fn tracks() -> &'static Mutex<TrackStore> {
+    TRACKS.get_or_init(|| {
         let (tracks, database_error) = match load_database() {
             Ok(tracks) => (tracks, None),
             Err(error) => (HashMap::new(), Some(error)),
         };
-        let state = Arc::new(Mutex::new(State {
-            jobs: HashMap::new(),
+        Mutex::new(TrackStore {
             tracks,
             database_error,
-        }));
-        Service { state }
+        })
     })
 }
 
-fn process_job(job: Job, state: Arc<Mutex<State>>) {
+fn process_job(job: Job) {
     let camera_item_id = job.camera_address.item_id();
-    {
-        let mut state = state.lock().expect("camera reconstruction state poisoned");
-        let Some(current) = state
-            .jobs
-            .get_mut(&camera_item_id)
-            .filter(|current| current.analysis_id == job.analysis_id)
-        else {
-            return;
-        };
-        if job.cancellation.load(Ordering::Acquire) {
-            current.status = AnalysisStatus::Cancelled;
-            return;
+    let started = JOBS.transition_active(&camera_item_id, |current| {
+        if current.run_id != job.run_id {
+            return None;
         }
-        current.status = AnalysisStatus::Analyzing {
-            message: "Preparing frames…".to_string(),
-            completed_frames: 0,
-            total_frames: 0,
-        };
-    }
-    let result = run_analysis(&job, &state);
-    let mut state = state.lock().expect("camera reconstruction state poisoned");
-    if state
-        .jobs
-        .get(&camera_item_id)
-        .is_none_or(|current| current.analysis_id != job.analysis_id)
-    {
+        if job.cancellation.is_cancelled() {
+            Some((Transition::Finish(AnalysisStatus::Cancelled), false))
+        } else {
+            Some((
+                Transition::Keep(AnalysisStatus::Analyzing {
+                    message: "Preparing frames…".to_string(),
+                    completed_frames: 0,
+                    total_frames: 0,
+                }),
+                true,
+            ))
+        }
+    });
+    if started != Some(true) {
         return;
     }
-    if job.cancellation.load(Ordering::Acquire) {
-        state
-            .jobs
-            .get_mut(&camera_item_id)
-            .expect("camera analysis job disappeared")
-            .status = AnalysisStatus::Cancelled;
+    let result = run_analysis(&job);
+    if job.cancellation.is_cancelled() {
+        JOBS.finish(&camera_item_id, job.run_id, |current| {
+            Some((AnalysisStatus::Cancelled, current.meta))
+        });
         return;
     }
-    match result {
+    let final_status = match result {
         Ok(track) => {
             let sample_count = track.samples.len();
-            if let Err(error) = store_track(camera_item_id, &track) {
-                tracing::error!(
-                    %camera_item_id,
-                    source_track_id = %job.source.track_id,
-                    error,
-                    "could not store camera reconstruction"
-                );
-                state
-                    .jobs
-                    .get_mut(&camera_item_id)
-                    .expect("camera analysis job disappeared")
-                    .status = AnalysisStatus::Failed { error };
-                return;
+            match store_track(camera_item_id, &track) {
+                Ok(()) => {
+                    let mut store = tracks()
+                        .lock()
+                        .expect("camera reconstruction state poisoned");
+                    store.database_error = None;
+                    store.tracks.insert(camera_item_id, track);
+                    AnalysisStatus::Ready { sample_count }
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %camera_item_id,
+                        source_track_id = %job.source.track_id,
+                        error,
+                        "could not store camera reconstruction"
+                    );
+                    AnalysisStatus::Failed { error }
+                }
             }
-            state.database_error = None;
-            state.tracks.insert(camera_item_id, track);
-            state
-                .jobs
-                .get_mut(&camera_item_id)
-                .expect("camera analysis job disappeared")
-                .status = AnalysisStatus::Ready { sample_count };
         }
         Err(error) => {
             tracing::error!(
@@ -596,19 +539,25 @@ fn process_job(job: Job, state: Arc<Mutex<State>>) {
             } else {
                 error
             };
-            state
-                .jobs
-                .get_mut(&camera_item_id)
-                .expect("camera analysis job disappeared")
-                .status = AnalysisStatus::Failed {
+            AnalysisStatus::Failed {
                 error: display_error,
-            };
+            }
         }
-    }
+    };
+    JOBS.finish(&camera_item_id, job.run_id, |current| {
+        let status = if matches!(final_status, AnalysisStatus::Ready { .. }) {
+            final_status
+        } else if current.cancel.is_cancelled() {
+            AnalysisStatus::Cancelled
+        } else {
+            final_status
+        };
+        Some((status, current.meta))
+    });
 }
 
-fn run_analysis(job: &Job, state: &Mutex<State>) -> Result<CachedTrack, String> {
-    if job.cancellation.load(Ordering::Acquire) {
+fn run_analysis(job: &Job) -> Result<CachedTrack, String> {
+    if job.cancellation.is_cancelled() {
         return Err(ANALYSIS_CANCELLED.to_string());
     }
     if !(1..=60).contains(&job.source.settings.analysis_fps) {
@@ -709,7 +658,7 @@ fn run_analysis(job: &Job, state: &Mutex<State>) -> Result<CachedTrack, String> 
         .map_err(|error| format!("could not create source-track renderer: {error}"))?;
     let mut visible_frames = 0_u64;
     for sample_index in 0..frame_count {
-        if job.cancellation.load(Ordering::Acquire) {
+        if job.cancellation.is_cancelled() {
             return Err(ANALYSIS_CANCELLED.to_string());
         }
         let numerator = i64::try_from(sample_index)
@@ -721,7 +670,7 @@ fn run_analysis(job: &Job, state: &Mutex<State>) -> Result<CachedTrack, String> 
             &analysis_project,
             position,
             &source_track_address,
-            &job.cancellation,
+            job.cancellation.flag(),
         )?;
         visible_frames += u64::from(jpeg.is_some());
         shrimply_compute_client::write_tracking_3d_archive_frame(
@@ -729,19 +678,15 @@ fn run_analysis(job: &Job, state: &Mutex<State>) -> Result<CachedTrack, String> 
             sample_index,
             jpeg.as_deref().unwrap_or_default(),
         )?;
-        let mut state = state.lock().expect("camera reconstruction state poisoned");
-        if let Some(current) = state
-            .jobs
-            .get_mut(&camera_item_id)
-            .filter(|current| current.analysis_id == job.analysis_id)
-            .filter(|current| matches!(current.status, AnalysisStatus::Analyzing { .. }))
-        {
-            current.status = AnalysisStatus::Analyzing {
-                message: "Preparing frames…".to_string(),
-                completed_frames: sample_index + 1,
-                total_frames: frame_count,
-            };
-        }
+        JOBS.update_active(&camera_item_id, job.run_id, |current| {
+            if matches!(current.status, AnalysisStatus::Analyzing { .. }) {
+                current.status = AnalysisStatus::Analyzing {
+                    message: "Preparing frames…".to_string(),
+                    completed_frames: sample_index + 1,
+                    total_frames: frame_count,
+                };
+            }
+        });
     }
     drop(renderer);
     drop(rendering);
@@ -751,45 +696,33 @@ fn run_analysis(job: &Job, state: &Mutex<State>) -> Result<CachedTrack, String> 
     let mut reconstructed = Vec::new();
     let mut server_error = None;
     let mut result_count = None;
-    if job.cancellation.load(Ordering::Acquire) {
+    if job.cancellation.is_cancelled() {
         return Err(ANALYSIS_CANCELLED.to_string());
     }
-    {
-        let mut state = state.lock().expect("camera reconstruction state poisoned");
-        if let Some(current) = state
-            .jobs
-            .get_mut(&camera_item_id)
-            .filter(|current| current.analysis_id == job.analysis_id)
-        {
-            current.status = AnalysisStatus::Analyzing {
-                message: "Sending request…".to_string(),
-                completed_frames: 0,
-                total_frames: 0,
-            };
-        }
-    }
+    JOBS.update_active(&camera_item_id, job.run_id, |current| {
+        current.status = AnalysisStatus::Analyzing {
+            message: "Sending request…".to_string(),
+            completed_frames: 0,
+            total_frames: 0,
+        };
+    });
     shrimply_compute_client::analyze_tracking_3d(
         &job.server_url,
         &job.compute_cancellation,
         archive.path(),
         |event| {
-            if job.cancellation.load(Ordering::Acquire) {
+            if job.cancellation.is_cancelled() {
                 return false;
             }
             match event {
                 shrimply_compute_client::Tracking3dEvent::Queued { position } => {
-                    let mut state = state.lock().expect("camera reconstruction state poisoned");
-                    if let Some(current) = state
-                        .jobs
-                        .get_mut(&camera_item_id)
-                        .filter(|current| current.analysis_id == job.analysis_id)
-                    {
+                    JOBS.update_active(&camera_item_id, job.run_id, |current| {
                         current.status = AnalysisStatus::Analyzing {
                             message: shrimply_compute_client::queued_status(position),
                             completed_frames: 0,
                             total_frames: 0,
                         };
-                    }
+                    });
                     true
                 }
                 shrimply_compute_client::Tracking3dEvent::Progress {
@@ -797,23 +730,19 @@ fn run_analysis(job: &Job, state: &Mutex<State>) -> Result<CachedTrack, String> 
                     completed_frames,
                     total_frames,
                 } => {
-                    let mut state = state.lock().expect("camera reconstruction state poisoned");
-                    if let Some(current) = state
-                        .jobs
-                        .get_mut(&camera_item_id)
-                        .filter(|current| current.analysis_id == job.analysis_id)
-                        .filter(|_| !job.cancellation.load(Ordering::Acquire))
-                    {
-                        current.status = if message.starts_with("Loading ") {
-                            AnalysisStatus::Loading
-                        } else {
-                            AnalysisStatus::Analyzing {
-                                message,
-                                completed_frames,
-                                total_frames,
-                            }
-                        };
-                    }
+                    JOBS.update_active(&camera_item_id, job.run_id, |current| {
+                        if !job.cancellation.is_cancelled() {
+                            current.status = if message.starts_with("Loading ") {
+                                AnalysisStatus::Loading
+                            } else {
+                                AnalysisStatus::Analyzing {
+                                    message,
+                                    completed_frames,
+                                    total_frames,
+                                }
+                            };
+                        }
+                    });
                     true
                 }
                 shrimply_compute_client::Tracking3dEvent::Camera(camera) => {
@@ -831,7 +760,7 @@ fn run_analysis(job: &Job, state: &Mutex<State>) -> Result<CachedTrack, String> 
             }
         },
     )?;
-    if job.cancellation.load(Ordering::Acquire) {
+    if job.cancellation.is_cancelled() {
         return Err(ANALYSIS_CANCELLED.to_string());
     }
     if let Some(error) = server_error {

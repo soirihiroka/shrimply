@@ -9,7 +9,6 @@ pub struct InspectorListState {
     project: Option<TargetListState>,
     items: HashMap<ItemAddress, TargetListState>,
     tracks: HashMap<TrackAddress, TargetListState>,
-    scroll_positions: HashMap<InspectorTarget, f64>,
 }
 
 #[derive(Default)]
@@ -29,7 +28,14 @@ impl InspectorListState {
     }
 
     pub fn expanded(&self, target: &InspectorTarget, key: &str) -> bool {
-        self.expanded_or(target, key, default_expanded(key))
+        self.expanded_or(
+            target,
+            key,
+            matches!(
+                key,
+                "live-input" | "transform" | "text" | "caption-text" | "tts" | "ebi-parameters"
+            ),
+        )
     }
 
     pub fn expanded_or(&self, target: &InspectorTarget, key: &str, default: bool) -> bool {
@@ -43,20 +49,6 @@ impl InspectorListState {
         self.target_state_mut(target)
             .expanded_items
             .insert(key.to_string(), expanded);
-    }
-
-    pub fn scroll_position(&self, target: &InspectorTarget) -> f64 {
-        self.scroll_positions
-            .get(target)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    pub fn set_scroll_position(&mut self, target: &InspectorTarget, position: f64) {
-        if position.is_finite() {
-            self.scroll_positions
-                .insert(target.clone(), position.max(0.0));
-        }
     }
 
     fn target_state(&self, target: &InspectorTarget) -> Option<&TargetListState> {
@@ -82,11 +74,4 @@ impl InspectorListState {
             InspectorTarget::Track(address) => self.tracks.entry(address.clone()).or_default(),
         }
     }
-}
-
-fn default_expanded(key: &str) -> bool {
-    matches!(
-        key,
-        "live-input" | "transform" | "text" | "caption-text" | "tts" | "ebi-parameters"
-    )
 }

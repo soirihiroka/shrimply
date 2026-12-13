@@ -14,12 +14,13 @@ pub struct Query {
     pub input_fingerprint: String,
 }
 
-fn columns(frame: &Frame, alias: Option<&str>) -> Vec<String> {
+fn columns(frame: &Frame) -> String {
     frame
         .schema
         .keys()
-        .map(|name| alias.map_or_else(|| quote(name), |alias| format!("{alias}.{}", quote(name))))
-        .collect()
+        .map(|name| quote(name))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 struct Compiler {
     clauses: Vec<String>,
@@ -95,7 +96,7 @@ impl Compiler {
                 let rowid=["rowid","_rowid_","oid"].into_iter().find(|alias|!frame.schema.keys().any(|name|name.eq_ignore_ascii_case(alias))).ok_or("DataFrame input shadows all SQLite rowid aliases (rowid, _rowid_, oid); rename one column to preserve stable row order")?;
                 format!(
                     "SELECT {}, {rowid} AS {index} FROM {}",
-                    columns(frame, None).join(","),
+                    columns(frame),
                     quote(&name)
                 )
             }
@@ -140,7 +141,7 @@ impl Compiler {
                 order.push(index.clone());
                 format!(
                     "SELECT {}, row_number() OVER(ORDER BY {}) AS {index} FROM {table}",
-                    columns(input, None).join(","),
+                    columns(input),
                     order.join(",")
                 )
             }
@@ -158,7 +159,8 @@ impl Compiler {
                 columns: aggregated,
             } => {
                 let table = self.frame(input)?;
-                let mut projected = groups.iter().map(|name| quote(name)).collect::<Vec<_>>();
+                let quoted_groups: Vec<_> = groups.iter().map(|name| quote(name)).collect();
+                let mut projected = quoted_groups.clone();
                 for (output, column, operation) in aggregated {
                     let column = quote(column);
                     let expression = match operation.as_str() {
@@ -174,24 +176,20 @@ impl Compiler {
                     };
                     projected.push(format!("{expression} AS {}", quote(output)));
                 }
-                let order = if groups.is_empty() {
+                let order = if quoted_groups.is_empty() {
                     "1".into()
                 } else {
-                    groups
-                        .iter()
-                        .map(|name| quote(name))
-                        .collect::<Vec<_>>()
-                        .join(",")
+                    quoted_groups.join(",")
                 };
                 projected.push(format!("row_number() OVER(ORDER BY {order}) AS {index}"));
-                let grouped = if groups.is_empty() {
+                let grouped = if quoted_groups.is_empty() {
                     String::new()
                 } else {
                     format!(
                         " WHERE {} GROUP BY {order}",
-                        groups
+                        quoted_groups
                             .iter()
-                            .map(|name| format!("{} IS NOT NULL", quote(name)))
+                            .map(|col| format!("{col} IS NOT NULL"))
                             .collect::<Vec<_>>()
                             .join(" AND ")
                     )
@@ -219,7 +217,10 @@ impl Compiler {
                 // Pandas matches missing join keys with other missing keys.
                 let condition = on
                     .iter()
-                    .map(|name| format!("l.{} IS r.{}", quote(name), quote(name)))
+                    .map(|name| {
+                        let col = quote(name);
+                        format!("l.{col} IS r.{col}")
+                    })
                     .collect::<Vec<_>>()
                     .join(" AND ");
                 format!(
@@ -262,18 +263,12 @@ pub fn compile(frame: &Frame, series: Option<&Series>, limits: Limits) -> Result
         frame.same_rows(&series.frame)?;
         (
             format!("{} AS value", compiler.expression(&series.expression)?),
-            Type::List(
-                Box::new(series.ty.as_ref().clone()),
-                ebi_core::ListLength::Unknown,
-            ),
+            Type::list(series.ty.as_ref().clone()),
         )
     } else {
         (
-            columns(frame, None).join(","),
-            Type::List(
-                Box::new(Type::Record(frame.schema.as_ref().clone())),
-                ebi_core::ListLength::Unknown,
-            ),
+            columns(frame),
+            Type::list(Type::Record(frame.schema.as_ref().clone())),
         )
     };
     let sql = format!(
@@ -286,13 +281,10 @@ pub fn compile(frame: &Frame, series: Option<&Series>, limits: Limits) -> Result
     }
     Ok(Query {
         sql,
-        tables: Value::Record(compiler.tables.into_iter().collect()),
-        parameters: Value::Record(compiler.parameters.into_iter().collect()),
+        tables: Value::record(compiler.tables),
+        parameters: Value::record(compiler.parameters),
         result,
-        input_fingerprint: ebi_core::digest(
-            &serde_json::to_vec(&(compiler.source_keys, limits))
-                .map_err(|error| error.to_string())?,
-        ),
+        input_fingerprint: ebi_core::digest_json(&(compiler.source_keys, limits))?,
     })
 }
 

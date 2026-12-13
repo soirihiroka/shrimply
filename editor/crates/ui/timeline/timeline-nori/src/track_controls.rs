@@ -1,23 +1,5 @@
 use super::*;
 
-pub fn for_each_visible_track_row(
-    project: &Project,
-    view: TimelineViewState,
-    height: f64,
-    mut f: impl FnMut(&items::TrackRow, usize),
-) {
-    let (start_row, end_row) = visible_row_range(view, RULER_HEIGHT..height);
-    let rows = items::track_rows(project);
-    for (row, track) in rows
-        .iter()
-        .enumerate()
-        .take(end_row.min(rows.len()))
-        .skip(start_row)
-    {
-        f(track, row);
-    }
-}
-
 pub fn visible_row_range(view: TimelineViewState, bounds: std::ops::Range<f64>) -> (usize, usize) {
     let top = (bounds.start - RULER_HEIGHT + view.scroll_y).max(0.0);
     let bottom = (bounds.end - RULER_HEIGHT + view.scroll_y).max(top);

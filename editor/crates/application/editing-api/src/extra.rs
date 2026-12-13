@@ -60,33 +60,35 @@ pub fn duplicate(
     request: &DuplicateClipRequest,
 ) -> Result<MutationResult, String> {
     let address = &request.address;
-    let mut item = match project.item(address).ok_or("clip was not found")? {
-        ItemRef::Comment(item) => ProjectItem::Comment(item.clone()),
-        ItemRef::Caption(item) => ProjectItem::Caption(item.clone()),
-        ItemRef::Video(item) => ProjectItem::Video(Box::new(item.clone())),
-        ItemRef::Audio(item) => ProjectItem::Audio(Box::new(item.clone())),
-    };
     let id = Uuid::new_v4();
-    match &mut item {
-        ProjectItem::Comment(item) => {
+    let item = match project.item(address).ok_or("clip was not found")? {
+        ItemRef::Comment(item) => {
+            let mut item = item.clone();
             item.id = id;
             item.group_id = None;
+            ProjectItem::Comment(item)
         }
-        ProjectItem::Caption(item) => {
+        ItemRef::Caption(item) => {
+            let mut item = item.clone();
             item.id = id;
             item.group_id = None;
+            ProjectItem::Caption(item)
         }
-        ProjectItem::Video(item) => {
+        ItemRef::Video(item) => {
+            let mut item = item.clone();
             item.id = id;
             item.group_id = None;
-            Project::regenerate_video_property_ids(item);
+            Project::regenerate_video_property_ids(&mut item);
+            ProjectItem::Video(Box::new(item))
         }
-        ProjectItem::Audio(item) => {
+        ItemRef::Audio(item) => {
+            let mut item = item.clone();
             item.id = id;
             item.group_id = None;
-            Project::regenerate_audio_property_ids(item);
+            Project::regenerate_audio_property_ids(&mut item);
+            ProjectItem::Audio(Box::new(item))
         }
-    }
+    };
     let destination = request
         .destination
         .clone()
@@ -133,15 +135,11 @@ pub fn duplicate(
         .into_iter()
         .filter(|clip| !remaining.contains(&clip.address))
         .collect();
-    Ok(MutationResult {
-        changed_item_ids: vec![id],
-        deleted_addresses: deleted_presentations
-            .iter()
-            .map(|clip| clip.address.clone())
-            .collect(),
+    Ok(MutationResult::with_deleted(
+        vec![id],
         deleted_presentations,
-        ..Default::default()
-    })
+        Vec::new(),
+    ))
 }
 
 pub fn reorder(

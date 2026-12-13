@@ -362,63 +362,6 @@ fn enum_text(value: impl serde::Serialize) -> String {
         .to_string()
 }
 
-pub(super) fn number<'a>(
-    value: &'a Shape3dModifier,
-    field: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<f32>> {
-    let timeline = match field {
-        "effect/effect/config/corner_radius" => &value.corner_radius,
-        "effect/effect/config/edge_roundness" => &value.edge_roundness,
-        "effect/effect/config/smoothness" => &value.smoothness,
-        "effect/effect/config/star_points" => &value.star_points,
-        "effect/effect/config/star_inner_radius_percent" => &value.star_inner_radius_percent,
-        "effect/effect/config/arrow_shaft_width_percent" => &value.arrow_shaft_width_percent,
-        "effect/effect/config/arrow_head_length_percent" => &value.arrow_head_length_percent,
-        "effect/effect/config/cross_arm_thickness_percent" => &value.cross_arm_thickness_percent,
-        "effect/effect/config/disk_inner_radius_percent" => &value.disk_inner_radius_percent,
-        "effect/effect/config/disk_completion_degrees" => &value.disk_completion_degrees,
-        "effect/effect/config/torus_inner_radius_percent" => &value.torus_inner_radius_percent,
-        "effect/effect/config/material/metallic" => &value.material.metallic,
-        "effect/effect/config/material/roughness" => &value.material.roughness,
-        "effect/effect/config/material/subsurface" => &value.material.subsurface,
-        "effect/effect/config/material/clearcoat" => &value.material.clearcoat,
-        "effect/effect/config/material/sheen" => &value.material.sheen,
-        "effect/effect/config/material/transmission" => &value.material.transmission,
-        "effect/effect/config/material/ior" => &value.material.ior,
-        _ => return None,
-    };
-    (timeline.id == timeline_id).then_some(timeline)
-}
-
-pub(super) fn vector3<'a>(
-    value: &'a Shape3dModifier,
-    field: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<panko::Vec3>> {
-    let timeline = match field {
-        "effect/effect/config/size" => &value.size,
-        "effect/effect/config/transform/position" => &value.transform.position,
-        "effect/effect/config/transform/anchor" => &value.transform.anchor,
-        "effect/effect/config/transform/rotation_degrees" => &value.transform.rotation_degrees,
-        "effect/effect/config/transform/scale" => &value.transform.scale,
-        _ => return None,
-    };
-    (timeline.id == timeline_id).then_some(timeline)
-}
-
-pub(super) fn color<'a>(
-    value: &'a Shape3dModifier,
-    field: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<shrimply_property_model::Color<u8>>,
-> {
-    (field == "effect/effect/config/material/base_color"
-        && value.material.base_color.id == timeline_id)
-        .then_some(&value.material.base_color)
-}
-
 pub(super) fn set_field(
     item: &mut VideoItem,
     path: &str,

@@ -1,14 +1,11 @@
 #include "modules/scene-parameter.slang"
 import render_3d_abi;
-import render_3d_budget;
 import render_3d_composite;
-import render_3d_environment;
 import render_3d_ground;
 import render_3d_material;
 import render_3d_normals;
 import render_3d_outline;
 import render_3d_pbr;
-import render_3d_ray;
 import render_3d_sampling;
 import render_3d_toon;
 
@@ -77,8 +74,12 @@ RWTexture2D<float4> denoiser_depth_normal;
 Texture2D<float4> denoised_texture;
 Texture2D<float4> denoised_background_texture;
 Texture2D<float4> denoised_alpha_texture;
-
 #endif
+
+#define OBJ_COMPOSITE_TEXTURE composite_texture
+#define OBJ_MATERIALS materials
+#define OBJ_MATERIAL_TYPE ComputeMaterial
+#define OBJ_BASE_COLOR(m) (m).base_color
 
 PbrSettings material_pbr(ComputeMaterial material)
 {
@@ -98,108 +99,7 @@ PbrSettings material_pbr(ComputeMaterial material)
     return result;
 }
 
-float2 vertex_uv(uint vertex, uint set)
-{
-    return set == 0 ? tex_coords_0[vertex].xy : tex_coords_1[vertex].xy;
-}
-
-float4 sample_material_texture(
-    TextureMapping mapping,
-    uint first,
-    float3 barycentric)
-{
-    if (mapping.settings.x == 0)
-        return float4(1.0);
-    float2 atlas_uv = material_texture_coordinates(
-        mapping,
-        vertex_uv(first, mapping.settings.y),
-        vertex_uv(first + 1, mapping.settings.y),
-        vertex_uv(first + 2, mapping.settings.y),
-        barycentric);
-    if (mapping.rotation_filter.y == 0.0)
-        return material_texture.SampleLevel(material_sampler, atlas_uv, 0.0);
-    uint width;
-    uint height;
-    material_texture.GetDimensions(width, height);
-    int2 texture_pixel = int2(clamp(
-        floor(atlas_uv * float2(width, height)),
-        float2(0.0),
-        float2(width - 1, height - 1)));
-    return material_texture.Load(int3(texture_pixel, 0));
-}
-
-float4 surface_base_color(
-    uint first,
-    float3 barycentric,
-    ComputeMaterial material)
-{
-    float4 vertex_color = material_vertex_color(
-        vertex_colors[first],
-        vertex_colors[first + 1],
-        vertex_colors[first + 2],
-        barycentric);
-    return material_base_color(
-        material.base_color,
-        vertex_color,
-        sample_material_texture(material.base_color_texture, first, barycentric));
-}
-
-uint2 hit_offsets(uint instance_index, uint geometry_index)
-{
-    MeshInstance instance = mesh_instances[instance_index];
-    return geometry_index == 0
-        ? instance.geometry_offsets.xy
-        : instance.geometry_offsets.zw;
-}
-
-float candidate_surface_alpha(
-    uint instance_index,
-    uint geometry_index,
-    uint primitive_index,
-    float2 coordinates,
-    out uint material_index,
-    out uint alpha_mode,
-    out float alpha_cutoff)
-{
-    uint2 offsets = hit_offsets(instance_index, geometry_index);
-    uint first = offsets.x + primitive_index * 3;
-    material_index = offsets.y + primitive_index;
-    ComputeMaterial material = materials[material_index];
-    alpha_mode = material.flags.x != 0 ? material.flags.y : 0;
-    alpha_cutoff = material.metallic_roughness_normal_alpha.w;
-    if (material.flags.x == 0)
-        return scene.base_color.a;
-    float3 barycentric = float3(
-        1.0 - coordinates.x - coordinates.y,
-        coordinates.x,
-        coordinates.y);
-    return surface_base_color(first, barycentric, material).a;
-}
-
-bool candidate_hit_accepted(
-    uint instance_index,
-    uint geometry_index,
-    uint primitive_index,
-    float2 coordinates)
-{
-    uint material_index;
-    uint alpha_mode;
-    float alpha_cutoff;
-    float alpha = candidate_surface_alpha(
-        instance_index,
-        geometry_index,
-        primitive_index,
-        coordinates,
-        material_index,
-        alpha_mode,
-        alpha_cutoff);
-    return material_hit_accepted(
-        material_index,
-        coordinates,
-        alpha_mode,
-        alpha,
-        alpha_cutoff);
-}
+#include "modules/obj-common.slang"
 
 float3 shadow_visibility(
     float3 world_position,
@@ -207,19 +107,7 @@ float3 shadow_visibility(
     float3 world_direction,
     float maximum)
 {
-    float3 world_origin = world_position + world_normal * RAY_MINIMUM;
-    float3 object_origin = mul(
-        scene.model_inverse,
-        float4(world_origin, 1.0)).xyz;
-    float3 object_target = mul(
-        scene.model_inverse,
-        float4(world_origin + world_direction * maximum, 1.0)).xyz;
-    float3 object_delta = object_target - object_origin;
-    RayDesc ray;
-    ray.Origin = object_origin;
-    ray.Direction = normalize(object_delta);
-    ray.TMin = RAY_MINIMUM;
-    ray.TMax = max(length(object_delta) - RAY_MINIMUM, RAY_MINIMUM);
+    RayDesc ray = make_shadow_ray(scene, world_position, world_normal, world_direction, maximum);
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     query.TraceRayInline(scene_acceleration, RAY_FLAG_NONE, 0xff, ray);
     float3 visibility = float3(1.0);
@@ -227,147 +115,17 @@ float3 shadow_visibility(
     {
         if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
             continue;
-        uint instance_index = query.CandidateInstanceIndex();
-        uint geometry_index = query.CandidateGeometryIndex();
-        uint primitive_index = query.CandidatePrimitiveIndex();
-        float2 coordinates = query.CandidateTriangleBarycentrics();
-        uint2 offsets = hit_offsets(instance_index, geometry_index);
-        uint first = offsets.x + primitive_index * 3;
-        uint material_index = offsets.y + primitive_index;
-        ComputeMaterial material = materials[material_index];
-        float3 barycentric = float3(
-            1.0 - coordinates.x - coordinates.y,
-            coordinates.x,
-            coordinates.y);
-        float4 base_color = material.flags.x != 0
-            ? surface_base_color(first, barycentric, material)
-            : scene.base_color;
-        float coverage = material_shadow_coverage(
-            material.flags.x != 0 ? material.flags.y : 0,
-            base_color.a,
-            material.metallic_roughness_normal_alpha.w);
-        float4 metallic_roughness = sample_material_texture(
-            material.metallic_roughness_texture,
-            first,
-            barycentric);
-        float metallic = material_metallic(
-            material.flags.x != 0,
-            material.metallic_roughness_normal_alpha.x,
-            metallic_roughness,
-            scene.material.x);
-        MeshInstance instance = mesh_instances[instance_index];
-        float3 object_normal = normalize(cross(
-            positions[first + 1].xyz - positions[first].xyz,
-            positions[first + 2].xyz - positions[first].xyz));
-        float3 world_normal = normalize(mul(
-            mul(scene.normal, instance.normal),
-            float4(object_normal, 0.0)).xyz);
-        visibility *= material_shadow_transmittance(
-            base_color,
-            coverage,
-            metallic,
-            dot(world_normal, world_direction),
-            material_pbr(material));
+        visibility *= surface_shadow_transmittance(
+            query.CandidateInstanceIndex(),
+            query.CandidateGeometryIndex(),
+            query.CandidatePrimitiveIndex(),
+            query.CandidateTriangleBarycentrics(),
+            world_direction);
         if (max(visibility.r, max(visibility.g, visibility.b)) <= RAY_MINIMUM)
             query.CommitNonOpaqueTriangleHit();
     }
     return query.CommittedStatus() == COMMITTED_NOTHING ? visibility : 0.0;
 }
-
-struct GroundShadowTracer : IGroundShadowTracer
-{
-    float visibility(
-        float3 world_position,
-        float3 normal,
-        float3 direction,
-        float maximum)
-    {
-        return saturate(luminance(shadow_visibility(
-            world_position,
-            normal,
-            direction,
-            maximum)));
-    }
-};
-
-struct ToonShadowTracer : IToonShadowTracer
-{
-    float visibility(
-        float3 world_position,
-        float3 normal,
-        float3 direction,
-        float maximum)
-    {
-        return saturate(luminance(shadow_visibility(
-            world_position,
-            normal,
-            direction,
-            maximum)));
-    }
-};
-
-float ground_shadow_occlusion(float3 world_position, float3 normal, inout uint seed)
-{
-    GroundShadowTracer tracer;
-    return integrate_ground_shadow(scene, world_position, normal, seed, tracer);
-}
-
-struct ComputeCompositeSampler : ICompositeSampler
-{
-    uint2 composite_dimensions()
-    {
-        uint width;
-        uint height;
-        composite_texture.GetDimensions(width, height);
-        return uint2(width, height);
-    }
-
-    float4 composite_sample(float2 uv, float lod)
-    {
-        return composite_texture.SampleLevel(environment_sampler, uv, lod);
-    }
-
-    float3 environment_sample(float3 direction, float lod)
-    {
-        return environment_texture.SampleLevel(
-            environment_sampler,
-            environment_coordinates(scene.environment_inverse_rotation, direction),
-            lod).rgb;
-    }
-};
-
-float3 sample_environment(
-    float3 world_origin,
-    float3 direction,
-    float lod,
-    out bool composed_hit)
-{
-    ComputeCompositeSampler sampler;
-    return shared_sample_environment(
-        scene,
-        sampler,
-        world_origin,
-        direction,
-        lod,
-        composed_hit);
-}
-
-struct ComputePbrEnvironmentTracer : IPbrEnvironmentTracer
-{
-    float3 radiance(float3 world_origin, float3 direction, out bool composed_hit)
-    {
-        return sample_environment(world_origin, direction, 0.0, composed_hit);
-    }
-
-    float3 visibility(float3 world_position, float3 normal, float3 direction)
-    {
-        return shadow_visibility(
-            world_position,
-            normal,
-            direction,
-            RAY_MAXIMUM);
-    }
-};
 
 uint pack_color(float4 color)
 {
@@ -377,11 +135,7 @@ uint pack_color(float4 color)
 
 float4 unpack_color(uint color)
 {
-    return float4(
-        color & 0xffu,
-        (color >> 8) & 0xffu,
-        (color >> 16) & 0xffu,
-        color >> 24) / 255.0;
+    return float4(color & 0xffu, (color >> 8) & 0xffu, (color >> 16) & 0xffu, color >> 24) / 255.0;
 }
 
 [shader("compute")]
@@ -396,126 +150,10 @@ void obj_composite_upload_compute(uint3 thread_id : SV_DispatchThreadID)
         composite_pixels[pixel.y * dimensions.x + pixel.x]);
 }
 
-struct ComputeSurface
+bool trace_surface_hit(RayDesc ray, out ComputeSurface surface, out float ray_distance)
 {
-    float3 world_position;
-    float3 normal;
-    float4 mesh_base_color;
-    float3 base_color;
-    float metallic;
-    float roughness;
-    uint material_index;
-};
-
-ComputeSurface load_surface(
-    uint instance_index,
-    uint geometry_index,
-    uint primitive_index,
-    float2 coordinates)
-{
-    float3 barycentric = float3(
-        1.0 - coordinates.x - coordinates.y,
-        coordinates.x,
-        coordinates.y);
-    MeshInstance instance = mesh_instances[instance_index];
-    uint2 offsets = hit_offsets(instance_index, geometry_index);
-    uint first = offsets.x + primitive_index * 3;
-    uint material_index = offsets.y + primitive_index;
-    float3 triangle_positions[3] = {
-        positions[first].xyz,
-        positions[first + 1].xyz,
-        positions[first + 2].xyz
-    };
-    float3 triangle_normals[3] = {
-        normals[first].xyz,
-        normals[first + 1].xyz,
-        normals[first + 2].xyz
-    };
-    ComputeMaterial material = materials[material_index];
-    NormalMode normal_mode = material.flags.w != 0
-        ? NormalMode(material.surface.x)
-        : scene.normal_mode;
-    float3 object_normal = surface_normal(
-        normal_mode,
-        triangle_positions,
-        triangle_normals,
-        barycentric);
-    float3 normal = normalize(mul(
-        mul(scene.normal, instance.normal),
-        float4(object_normal, 0.0)).xyz);
-    float4 sampled_normal = sample_material_texture(
-        material.normal_texture,
-        first,
-        barycentric);
-    if (material.normal_texture.settings.x != 0)
-    {
-        float4 object_tangent = tangents[first] * barycentric.x
-            + tangents[first + 1] * barycentric.y
-            + tangents[first + 2] * barycentric.z;
-        float3 tangent = normalize(mul(
-            mul(scene.model, instance.model),
-            float4(object_tangent.xyz, 0.0)).xyz);
-        float handedness = object_tangent.w < 0.0 ? -1.0 : 1.0;
-        normal = apply_normal_map(
-            normal,
-            tangent,
-            handedness,
-            sampled_normal.xyz,
-            material.metallic_roughness_normal_alpha.z);
-    }
-    float3 object_position = triangle_positions[0] * barycentric.x
-        + triangle_positions[1] * barycentric.y
-        + triangle_positions[2] * barycentric.z;
-    float3 scene_position = mul(instance.model, float4(object_position, 1.0)).xyz;
-    float4 mesh_base_color = surface_base_color(first, barycentric, material);
-    float4 metallic_roughness = sample_material_texture(
-        material.metallic_roughness_texture,
-        first,
-        barycentric);
-    ComputeSurface result;
-    result.world_position = mul(scene.model, float4(scene_position, 1.0)).xyz;
-    result.normal = normal;
-    result.mesh_base_color = mesh_base_color;
-    result.base_color = material.flags.x != 0
-        ? mesh_base_color.rgb
-        : scene.base_color.rgb;
-    result.metallic = material_metallic(
-        material.flags.x != 0,
-        material.metallic_roughness_normal_alpha.x,
-        metallic_roughness,
-        scene.material.x);
-    result.roughness = material_roughness(
-        material.flags.x != 0,
-        material.metallic_roughness_normal_alpha.y,
-        metallic_roughness,
-        scene.material.y);
-    result.material_index = material_index;
-    return result;
-}
-
-OutlineSurface trace_outline_surface(
-    float2 position,
-    uint2 dimensions,
-    uint sample_index)
-{
-    CameraRay camera = camera_ray(
-        scene,
-        position,
-        dimensions,
-        false,
-        sample_index);
-    if (!camera.valid)
-    {
-        OutlineSurface invalid = {
-            0u,
-            float3(0.0),
-            RAY_MAXIMUM,
-            0.0
-        };
-        return invalid;
-    }
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
-    query.TraceRayInline(scene_acceleration, RAY_FLAG_NONE, 0xff, camera.object_ray);
+    query.TraceRayInline(scene_acceleration, RAY_FLAG_NONE, 0xff, ray);
     while (query.Proceed())
     {
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE
@@ -528,19 +166,26 @@ OutlineSurface trace_outline_surface(
     }
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
     {
-        OutlineSurface miss = {
-            0u,
-            float3(0.0),
-            RAY_MAXIMUM,
-            0.0
-        };
-        return miss;
+        ray_distance = RAY_MAXIMUM;
+        return false;
     }
-    ComputeSurface surface = load_surface(
+    surface = load_surface(
         query.CommittedInstanceIndex(),
         query.CommittedGeometryIndex(),
         query.CommittedPrimitiveIndex(),
         query.CommittedTriangleBarycentrics());
+    ray_distance = query.CommittedRayT();
+    return true;
+}
+
+OutlineSurface trace_outline_surface(float2 position, uint2 dimensions, uint sample_index)
+{
+    OutlineSurface miss = { 0u, float3(0.0), RAY_MAXIMUM, 0.0 };
+    CameraRay camera = camera_ray(scene, position, dimensions, false, sample_index);
+    ComputeSurface surface;
+    float ray_distance;
+    if (!camera.valid || !trace_surface_hit(camera.object_ray, surface, ray_distance))
+        return miss;
     float3 view = -camera.world_direction;
     if (dot(surface.normal, view) < 0.0)
         surface.normal = -surface.normal;
@@ -580,52 +225,15 @@ struct ComputeRegionOutlineStorage : IRegionOutlineStorage
     }
 };
 
-bool trace_surface_hit(
-    RayDesc ray,
-    out ComputeSurface surface,
-    out float ray_distance)
-{
-    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
-    query.TraceRayInline(scene_acceleration, RAY_FLAG_NONE, 0xff, ray);
-    while (query.Proceed())
-    {
-        if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE
-            && candidate_hit_accepted(
-                query.CandidateInstanceIndex(),
-                query.CandidateGeometryIndex(),
-                query.CandidatePrimitiveIndex(),
-                query.CandidateTriangleBarycentrics()))
-            query.CommitNonOpaqueTriangleHit();
-    }
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
-    {
-        ray_distance = RAY_MAXIMUM;
-        return false;
-    }
-    surface = load_surface(
-        query.CommittedInstanceIndex(),
-        query.CommittedGeometryIndex(),
-        query.CommittedPrimitiveIndex(),
-        query.CommittedTriangleBarycentrics());
-    ray_distance = query.CommittedRayT();
-    return true;
-}
-
 struct ComputeToonTextureTracer : IToonTextureTracer
 {
     ToonTextureSample sample(float2 position, uint2 dimensions)
     {
+        ToonTextureSample result = { false, float3(0.0), float3(0.0), RAY_MAXIMUM };
         CameraRay camera = camera_ray(scene, position, dimensions, false, 0u);
-        ToonTextureSample result;
-        result.hit = false;
-        result.color = float3(0.0);
-        result.normal = float3(0.0);
-        result.depth = RAY_MAXIMUM;
-        if (!camera.valid)
-            return result;
         ComputeSurface surface;
         float ray_distance;
-        if (!trace_surface_hit(camera.object_ray, surface, ray_distance))
+        if (!camera.valid || !trace_surface_hit(camera.object_ray, surface, ray_distance))
             return result;
         float3 view = -camera.world_direction;
         if (dot(surface.normal, view) < 0.0)
@@ -638,171 +246,43 @@ struct ComputeToonTextureTracer : IToonTextureTracer
     }
 };
 
-void sample_surface_environment(
-    float3 world_position,
-    float3 normal,
-    float3 view,
-    float roughness,
-    out float3 diffuse,
-    out float3 reflection)
-{
-    uint width;
-    uint height;
-    uint levels;
-    if (scene.environment.source == EnvironmentSource::Composite)
-        composite_texture.GetDimensions(0, width, height, levels);
-    else
-        environment_texture.GetDimensions(0, width, height, levels);
-    float max_lod = float(max(levels, 1u) - 1u);
-    bool diffuse_composed_hit;
-    diffuse = sample_environment(
-        world_position,
-        normal,
-        max_lod,
-        diffuse_composed_hit);
-    diffuse *= diffuse_composed_hit ? 1.0 : scene.environment.intensity;
-    bool reflection_composed_hit;
-    reflection = sample_environment(
-        world_position,
-        reflect(-view, normal),
-        roughness * max_lod,
-        reflection_composed_hit);
-    reflection *= reflection_composed_hit ? 1.0 : scene.environment.intensity;
-}
-
 float3 pbr_direct_lighting(ComputeSurface surface, float3 world_direction, inout uint seed)
 {
-    SCENE_ARRAY_VIEW(SunLight, scene, sun_lights);
-    SCENE_ARRAY_VIEW(PointLight, scene, point_lights);
-
-    ComputeMaterial material = materials[surface.material_index];
-    float3 world_position = surface.world_position;
-    float3 normal = surface.normal;
-    float3 base_color = surface.base_color;
-    float metallic = surface.metallic;
-    float roughness = surface.roughness;
     float3 view = -world_direction;
-    if (dot(normal,view)<0.0) normal = -normal;
-    PbrSettings surface_pbr = material_pbr(material);
+    if (dot(surface.normal, view) < 0.0)
+        surface.normal = -surface.normal;
+    PbrSettings surface_pbr = material_pbr(materials[surface.material_index]);
     bool path_tracing = scene.pbr.path_tracing != PathTracingMode::Off;
     bool stochastic_transport = OBJECT_TRANSPORT && (path_tracing || surface_pbr.transmission > 0.0);
-    float3 shaded = path_tracing ? float3(0.0) : base_color * 0.02;
-    uint light_samples = stochastic_transport
-        ? 1u
-        : uint(scene.pbr.light_sampling_quality);
-    for (uint light_index = 0; light_index < scene.sun_light_count; ++light_index)
-    {
-        SunLight light = SCENE_ARRAY_AT(scene, sun_lights, light_index);
-        float3 light_color = float3(0.0);
-        for (uint light_sample = 0; light_sample < light_samples; ++light_sample)
-        {
-            float3 world_light = sample_cone(
-                normalize(-light.direction_angular_radius.xyz),
-                light.direction_angular_radius.w,
-                seed);
-            float3 visibility = shadow_visibility(
-                world_position,
-                normal,
-                world_light,
-                RAY_MAXIMUM);
-            light_color += pbr_light(
-                normal,
-                view,
-                world_light,
-                light.color_intensity.rgb * light.color_intensity.w * visibility,
-                base_color,
-                metallic,
-                roughness,
-                float3(1.0),
-                surface_pbr);
-        }
-        shaded += light_color / float(light_samples);
-    }
-    for (uint light_index = 0; light_index < scene.point_light_count; ++light_index)
-    {
-        PointLight light = SCENE_ARRAY_AT(scene, point_lights, light_index);
-        float3 light_color = float3(0.0);
-        for (uint light_sample = 0; light_sample < light_samples; ++light_sample)
-        {
-            float3 sampled_position = light.position_radius.xyz
-                + sample_unit_sphere(seed) * light.position_radius.w;
-            float3 delta = sampled_position - world_position;
-            float distance_squared = dot(delta, delta);
-            float distance = sqrt(distance_squared);
-            if (distance >= light.range_padding.x)
-                continue;
-            float3 visibility = shadow_visibility(
-                world_position,
-                normal,
-                delta / max(distance, RAY_MINIMUM),
-                distance);
-            float falloff = pow(1.0 - distance / light.range_padding.x, 2.0)
-                / max(distance_squared, 0.01);
-            light_color += pbr_light(
-                normal,
-                view,
-                delta / max(distance, RAY_MINIMUM),
-                light.color_intensity.rgb * light.color_intensity.w
-                    * falloff * visibility,
-                base_color,
-                metallic,
-                roughness,
-                float3(1.0),
-                surface_pbr);
-        }
-        shaded += light_color / float(light_samples);
-    }
-    return shaded;
+    uint light_samples = stochastic_transport ? 1u : uint(scene.pbr.light_sampling_quality);
+    SharedShadowTracer tracer;
+    return integrate_pbr_direct_lights(
+        scene, surface.world_position, surface.normal, view,
+        surface.base_color, surface.metallic, surface.roughness,
+        surface_pbr, light_samples, path_tracing, seed, tracer);
 }
 
 ComputeSurface prepare_lighting_surface(ComputeSurface surface, float3 world_direction, uint2 pixel)
 {
     ComputeMaterial material = materials[surface.material_index];
-    float3 world_position = surface.world_position;
-    float3 normal = surface.normal;
-    float3 base_color = surface.base_color;
-    float3 view = -world_direction;
-    if (dot(normal,view)<0.0) normal = -normal;
+    if (dot(surface.normal, -world_direction) < 0.0)
+        surface.normal = -surface.normal;
     if (OBJECT_SHADING_MODEL == ShadingModel::Toon
         && scene.toon.texture_filter == ToonTextureFilter::Kuwahara
         && material.flags.x != 0
         && material.base_color_texture.settings.x != 0)
     {
         ComputeToonTextureTracer tracer;
-        base_color = toon_screen_space_kuwahara(
-            base_color,
-            normal,
-            length(scene.camera_position.xyz - world_position),
+        surface.base_color = toon_screen_space_kuwahara(
+            surface.base_color,
+            surface.normal,
+            length(scene.camera_position.xyz - surface.world_position),
             float2(pixel) + 0.5,
             uint2(output_size.width, output_size.height),
             scene.toon,
             tracer);
     }
-
-    surface.normal = normal;
-    surface.base_color = base_color;
     return surface;
-}
-
-ToonDirectLighting surface_toon_direct(ComputeSurface surface, float3 direction)
-{
-    ToonShadowTracer tracer;
-    return integrate_toon_direct_lights(scene,surface.world_position,surface.normal,-direction,scene.toon,tracer);
-}
-
-float3 surface_toon_color(ComputeSurface surface, float3 direction, uint2 pixel,
-    float3 diffuse, float3 reflection, ToonDirectLighting lighting)
-{
-    return toon_surface_color(surface.base_color,surface.normal,-direction,float2(pixel)+0.5,
-        diffuse*0.25,reflection*surface.metallic,scene.toon,lighting);
-}
-
-float3 surface_static_environment(ComputeSurface surface, float3 direction,
-    PbrSettings settings, float3 diffuse, float3 reflection)
-{
-    float3 fresnel = pbr_fresnel(surface.base_color,surface.metallic,
-        saturate(dot(surface.normal,-direction)),settings.ior);
-    return diffuse*surface.base_color*(1.0-surface.metallic) + reflection*fresnel;
 }
 
 float3 surface_display_color(float3 color, uint path_bounce)
@@ -811,8 +291,7 @@ float3 surface_display_color(float3 color, uint path_bounce)
     {
         color *= scene.material.z;
         if (scene.pbr.denoising == 0u)
-            color = float3(linear_to_srgb(aces_tone_map(color.r)),
-                linear_to_srgb(aces_tone_map(color.g)),linear_to_srgb(aces_tone_map(color.b)));
+            color = tone_map_srgb(color);
     }
     return color;
 }
@@ -840,7 +319,6 @@ struct GroundTransportContinuation
 // Transport lighting and advancement share one implementation across backends.
 // A wavefront host dispatches the same two steps that the monolithic wrapper loops.
 #include "modules/obj-compute-transport.slang"
-
 #include "modules/obj-compute-sampling.slang"
 
 void object_finish_pixel(uint2 pixel, uint2 dimensions, float4 color, float4 background)
@@ -848,94 +326,8 @@ void object_finish_pixel(uint2 pixel, uint2 dimensions, float4 color, float4 bac
     if (scene.toon.outline_mode != OutlineMode::Off
         && scene.toon.outline_method != OutlineMethod::RegionBoundary)
     {
-        float2 center_position = float2(pixel) + 0.5;
-        float2 outline_offset;
-        float width_variation;
-        outline_variation(
-            center_position,
-            scene.toon,
-            outline_offset,
-            width_variation);
-        float2 outline_position = center_position + outline_offset;
-        OutlineSurface surface = trace_outline_surface(
-            outline_position,
-            dimensions,
-            0u);
-        float width = varied_outline_width(width_variation, scene.toon);
-        uint probe_count = uint(scene.toon.outline_quality);
         ComputeOutlineTracer tracer;
-        float coverage = 0.0;
-        switch (scene.toon.outline_method)
-        {
-        case OutlineMethod::RayTraced:
-            coverage = radial_outline(
-                outline_position,
-                dimensions,
-                surface,
-                scene.toon.outline_mode,
-                width,
-                probe_count,
-                scene.toon,
-                tracer);
-            break;
-        case OutlineMethod::Fresnel:
-            break;
-        case OutlineMethod::Hybrid:
-            coverage = radial_outline(
-                outline_position,
-                dimensions,
-                surface,
-                scene.toon.outline_mode,
-                width,
-                probe_count,
-                scene.toon,
-                tracer);
-            break;
-        case OutlineMethod::Sobel:
-            coverage = sobel_outline(
-                outline_position,
-                dimensions,
-                surface,
-                scene.toon.outline_mode,
-                width,
-                scene.toon,
-                tracer);
-            break;
-        case OutlineMethod::RobertsCross:
-            coverage = roberts_cross_outline(
-                outline_position,
-                dimensions,
-                surface,
-                scene.toon.outline_mode,
-                width,
-                scene.toon,
-                tracer);
-            break;
-        case OutlineMethod::DifferenceOfGaussians:
-            coverage = difference_of_gaussians_outline(
-                outline_position,
-                dimensions,
-                surface,
-                scene.toon.outline_mode,
-                outline_clamp_width(
-                    scene.toon.dog_inner_radius + width_variation),
-                probe_count,
-                scene.toon,
-                tracer);
-            break;
-        default:
-            break;
-        }
-        if ((scene.toon.outline_method == OutlineMethod::Fresnel
-                || scene.toon.outline_method == OutlineMethod::Hybrid)
-            && surface.hit != 0)
-            coverage = max(
-                coverage,
-                toon_outline_fresnel(surface.facing, width));
-        color = composite_outline(
-            color,
-            outline_binary_coverage(coverage, scene.toon),
-            scene.toon);
+        color = apply_traced_outline(color, float2(pixel) + 0.5, dimensions, scene.toon, tracer);
     }
     if (OBJECT_SHADING_MODEL == ShadingModel::Toon)
         color.rgb = toon_palette_quantize(color.rgb, scene.toon.color_levels);
@@ -975,10 +367,7 @@ void object_finish_pixel(uint2 pixel, uint2 dimensions, float4 color, float4 bac
     if (scene.toon.outline_mode != OutlineMode::Off
         && scene.toon.outline_method == OutlineMethod::RegionBoundary)
     {
-        OutlineSurface guide = trace_outline_surface(
-            float2(pixel) + 0.5,
-            dimensions,
-            0u);
+        OutlineSurface guide = trace_outline_surface(float2(pixel) + 0.5, dimensions, 0u);
         outline_guide[pixel_index] = guide.hit != 0
             ? float4(guide.normal, guide.depth)
             : float4(0.0, 0.0, 0.0, RAY_MAXIMUM);
@@ -995,22 +384,18 @@ void obj_compute(uint3 thread_id : SV_DispatchThreadID)
         return;
 
     SamplingBudget budget = scene.sampling;
-    SampleMoments moments;
-    moments.color = float4(0.0);
-    moments.background = float4(0.0);
-    moments.squared_error = float4(0.0);
-    moments.count = 0u;
-    for (uint sample_index=0u; sample_index<budget.maximum_samples; ++sample_index)
+    SampleMoments moments = { float4(0.0), float4(0.0), float4(0.0), 0u };
+    for (uint sample_index = 0u; sample_index < budget.maximum_samples; ++sample_index)
     {
-        float2 offset = sample_offset(budget,scene.toon.anti_aliasing,sample_index,pixel);
+        float2 offset = sample_offset(budget, scene.toon.anti_aliasing, sample_index, pixel);
         float4 sample_background;
-        float4 sample_color = render_sample(float2(pixel)+0.5+offset,pixel,dimensions,
-            random_seed(pixel,sample_index),sample_background);
-        if (accumulate_sample(moments,budget,sample_color,sample_background)) break;
+        float4 sample_color = render_sample(
+            float2(pixel) + 0.5 + offset, pixel, dimensions,
+            random_seed(pixel, sample_index), sample_background);
+        if (accumulate_sample(moments, budget, sample_color, sample_background))
+            break;
     }
-    float4 color = moments.color;
-    float4 background = moments.background;
-    object_finish_pixel(pixel,dimensions,color,background);
+    object_finish_pixel(pixel, dimensions, moments.color, moments.background);
 }
 
 [shader("compute")]
@@ -1021,19 +406,11 @@ void obj_denoise_composite_compute(uint3 thread_id : SV_DispatchThreadID)
     uint2 dimensions = uint2(output_size.width, output_size.height);
     if (pixel.x >= dimensions.x || pixel.y >= dimensions.y)
         return;
-    float4 beauty = denoised_texture[OUTPUT_TEXEL(pixel)];
-    float4 background = denoised_background_texture[OUTPUT_TEXEL(pixel)];
-    float3 color = float3(
-        aces_tone_map(beauty.r),
-        aces_tone_map(beauty.g),
-        aces_tone_map(beauty.b));
-    color = saturate(color + background.rgb);
-    color = float3(
-        linear_to_srgb(color.r),
-        linear_to_srgb(color.g),
-        linear_to_srgb(color.b));
-    output_pixels[pixel.y * dimensions.x + pixel.x]
-        = pack_color(float4(color, denoised_alpha_texture[OUTPUT_TEXEL(pixel)].r));
+    float3 color = display_radiance(
+        denoised_texture[OUTPUT_TEXEL(pixel)].rgb,
+        denoised_background_texture[OUTPUT_TEXEL(pixel)].rgb);
+    output_pixels[pixel.y * dimensions.x + pixel.x] = pack_color(
+        float4(color, denoised_alpha_texture[OUTPUT_TEXEL(pixel)].r));
 }
 
 [shader("compute")]
@@ -1045,13 +422,8 @@ void obj_outline_distance_compute(uint3 thread_id : SV_DispatchThreadID)
     if (pixel.x >= dimensions.x || pixel.y >= dimensions.y)
         return;
     ComputeRegionOutlineStorage storage;
-    outline_distance[pixel.y * dimensions.x + pixel.x]
-        = region_horizontal_outline_distances(
-            float2(pixel) + 0.5,
-            dimensions,
-            scene.toon.outline_mode,
-            scene.toon,
-            storage);
+    outline_distance[pixel.y * dimensions.x + pixel.x] = region_horizontal_outline_distances(
+        float2(pixel) + 0.5, dimensions, scene.toon.outline_mode, scene.toon, storage);
 }
 
 [shader("compute")]
@@ -1062,21 +434,8 @@ void obj_outline_compute(uint3 thread_id : SV_DispatchThreadID)
     uint2 dimensions = uint2(output_size.width, output_size.height);
     if (pixel.x >= dimensions.x || pixel.y >= dimensions.y)
         return;
-    float2 center_position = float2(pixel) + 0.5;
-    float2 outline_offset;
-    float width_variation;
-    outline_variation(
-        center_position,
-        scene.toon,
-        outline_offset,
-        width_variation);
     ComputeRegionOutlineStorage storage;
-    float coverage = region_boundary_outline(
-        center_position + outline_offset,
-        dimensions,
-        scene.toon.outline_mode,
-        varied_outline_width(width_variation, scene.toon),
-        storage);
+    float coverage = sample_region_outline(float2(pixel) + 0.5, dimensions, scene.toon, storage);
     if (coverage == 0.0)
         return;
     uint pixel_index = pixel.y * dimensions.x + pixel.x;
@@ -1098,5 +457,4 @@ void obj_outline_compute(uint3 thread_id : SV_DispatchThreadID)
 }
 
 #include "modules/obj-compute-surface.slang"
-
 #include "modules/obj-wavefront.slang"

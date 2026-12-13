@@ -2,7 +2,6 @@ use crate::{
     Frame, Pointer, Theme,
     canvas::{Color, Rect, Vec2, ika_rect},
 };
-use ika::draw::Corners;
 use nori_theme::ModalTransition;
 use panko::Affine2;
 use std::time::Duration;
@@ -165,17 +164,13 @@ impl Modal {
             Rect::from_center_size(parent.center(), self.size.min(available))
         };
         // Freeze the entrance at dismissal so an interrupted transition never jumps.
-        let (opened, opening) = self.elapsed.map_or((1., false), |elapsed| {
-            style.motion.sample(
-                0.,
-                1.,
-                elapsed.saturating_sub(self.exit_elapsed.unwrap_or_default()),
-            )
-        });
-        let opened = opened * (1. - self.sheet_pull.unwrap_or_default());
-        let (progress, animating) = self.exit_elapsed.map_or((opened, opening), |elapsed| {
-            style.exit.sample(opened, 0., elapsed)
-        });
+        let (opened, progress, animating) = crate::math::open_exit_progress(
+            style.motion,
+            style.exit,
+            self.elapsed,
+            self.exit_elapsed,
+            self.sheet_pull.unwrap_or_default(),
+        );
         let progress = progress as f32;
         let opacity = progress.clamp(0.0, 1.0);
         frame.controls.animating |= animating;
@@ -188,12 +183,6 @@ impl Modal {
         );
         let palette = frame.theme.palette();
         let radius = self.alert_radius.unwrap_or(palette.dialog_radius);
-        let canvas = frame.painter.canvas();
-        canvas.save();
-        canvas.clip_rect(ika_rect(parent), Corners::Round(0.0));
-        if opacity < 1.0 {
-            canvas.save_layer(opacity);
-        }
         let center = surface.center();
         let (scale, slide) = if compact {
             (1., (1. - opacity) * surface.height())
@@ -211,44 +200,44 @@ impl Modal {
             0.0,
             center * (1.0 - scale) + Vec2::new(0.0, slide),
         );
-        frame.with_modal_transform(transform, |frame| {
-            let shell = if compact {
-                Rect::from_min_max(surface.min, surface.max + Vec2::new(0.0, radius))
-            } else {
-                surface
-            };
-            if !compact && style.shadow > 0.0 {
-                let shadow = Color::<f32>::from(Color::from_rgb_u32(0x000006));
-                for (sigma, opacity) in [(style.shadow, 0.03), (style.shadow * (5. / 14.), 0.10)] {
+        frame.with_opacity_layer(Some(parent), opacity, |frame| {
+            frame.with_modal_transform(transform, |frame| {
+                let shell = if compact {
+                    Rect::from_min_max(surface.min, surface.max + Vec2::new(0.0, radius))
+                } else {
+                    surface
+                };
+                let canvas = frame.painter.canvas();
+                if !compact && style.shadow > 0.0 {
+                    let shadow = Color::<f32>::from(Color::from_rgb_u32(0x000006));
+                    for (sigma, opacity) in [(style.shadow, 0.03), (style.shadow * (5. / 14.), 0.10)]
+                    {
+                        canvas.outer_shadow(
+                            ika_rect(shell),
+                            radius,
+                            2.,
+                            sigma * 2.,
+                            shadow.alpha_multiply(opacity * style.shadow_strength),
+                        );
+                    }
                     canvas.outer_shadow(
                         ika_rect(shell),
                         radius,
-                        2.,
-                        sigma * 2.,
-                        shadow.alpha_multiply(opacity * style.shadow_strength),
+                        1.,
+                        0.,
+                        shadow.alpha_multiply(0.05 * style.shadow_strength),
                     );
                 }
-                canvas.outer_shadow(
-                    ika_rect(shell),
+                frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
+                canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
+                draw(frame, surface);
+                frame.painter.rect_stroke(
+                    shell.outset(Vec2::splat(-0.5)),
                     radius,
-                    1.,
-                    0.,
-                    shadow.alpha_multiply(0.05 * style.shadow_strength),
+                    crate::canvas::Stroke::new(1.0, Color::<f32>::WHITE.alpha_multiply(0.07)),
+                    crate::canvas::StrokeKind::Inside,
                 );
-            }
-            frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
-            canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
-            draw(frame, surface);
-            frame.painter.rect_stroke(
-                shell.outset(Vec2::splat(-0.5)),
-                radius,
-                crate::canvas::Stroke::new(1.0, Color::<f32>::WHITE.alpha_multiply(0.07)),
-                crate::canvas::StrokeKind::Inside,
-            );
+            });
         });
-        if opacity < 1.0 {
-            canvas.restore();
-        }
-        canvas.restore();
     }
 }

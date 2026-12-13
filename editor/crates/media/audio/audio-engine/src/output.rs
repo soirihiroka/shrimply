@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -6,8 +7,7 @@ use cpal::traits::DeviceTrait;
 use panko_core::{Fraction, Time, time_from_sample_frame};
 use shrimply_project_document::project::scaled_time_delta;
 
-use super::CHANNELS;
-use super::SharedAudioLevels;
+use super::{CHANNELS, SharedAudioLevels};
 
 const RECOVERABLE_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(1);
 const STREAM_INIT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -19,7 +19,7 @@ const PREROLL: Duration = Duration::from_millis(super::worker::CHUNK_MS);
 pub(super) struct PlaybackWindow {
     transport: Option<Arc<Transport>>,
     start_frame: u64,
-    samples: Vec<f32>,
+    samples: VecDeque<f32>,
 }
 
 pub(super) type SharedPlaybackWindow = Arc<RwLock<Arc<PlaybackWindow>>>;
@@ -84,9 +84,22 @@ impl OutputState {
         }
     }
 
+    pub(super) fn read_window(&self) -> Arc<PlaybackWindow> {
+        self.window
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(super) fn update_window(&self, f: impl FnOnce(&mut PlaybackWindow)) {
+        let mut next = (*self.read_window()).clone();
+        f(&mut next);
+        *self.window.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
+    }
+
     pub(super) fn observe_failure(&self, report_render_error: bool) -> Option<PlaybackFailure> {
         let mut failure = self.failure.lock().expect("audio failure lock poisoned");
-        if failure.as_ref().is_some_and(|failure| failure.render_error) {
+        if failure.as_ref().is_some_and(|f| f.render_error) {
             // Starting another transport can recover from a decode or mix error.
             return report_render_error.then(|| failure.take()).flatten();
         }
@@ -101,7 +114,7 @@ impl OutputState {
         end_frame: u64,
     ) -> Arc<Transport> {
         let mut failure = self.failure.lock().expect("audio failure lock poisoned");
-        if failure.as_ref().is_some_and(|failure| failure.render_error) {
+        if failure.as_ref().is_some_and(|f| f.render_error) {
             *failure = None;
         }
         let transport = Arc::new(Transport {
@@ -115,11 +128,12 @@ impl OutputState {
             cursor_frame: AtomicU64::new(start_frame),
             end_frame,
         });
-        let mut current = self
+        if let Some(old) = self
             .transport
             .lock()
-            .expect("audio transport lock poisoned");
-        if let Some(old) = current.replace(transport.clone()) {
+            .expect("audio transport lock poisoned")
+            .replace(transport.clone())
+        {
             old.active.store(false, Ordering::Release);
         }
         transport
@@ -145,13 +159,7 @@ impl OutputState {
         let TransportKind::Playback { position, speed } = transport.kind else {
             return None;
         };
-        let anchor = *transport
-            .clock
-            .lock()
-            .expect("audio playback clock poisoned");
-        // The newest submitted buffer may still be queued in the device.
-        // Between callbacks the clock keeps running, even if the graph
-        // disconnects. On reconnection write_output skips the silent gap.
+        let anchor = *transport.clock.lock().expect("audio playback clock poisoned");
         let offset = time_from_sample_frame(anchor.frame - transport.start_frame, sample_rate);
         let elapsed = offset
             .saturating_add(Time::from_duration(
@@ -169,7 +177,7 @@ impl PlaybackWindow {
         Self {
             transport: None,
             start_frame: 0,
-            samples: Vec::new(),
+            samples: VecDeque::new(),
         }
     }
 
@@ -184,7 +192,6 @@ impl PlaybackWindow {
         if samples.is_empty() {
             return;
         }
-
         if self
             .transport
             .as_ref()
@@ -192,13 +199,16 @@ impl PlaybackWindow {
         {
             self.transport = Some(transport.clone());
             self.start_frame = start_frame;
-            self.samples = samples;
+            self.samples = samples.into();
         } else {
             self.merge_chunk(start_frame, samples);
         }
-
-        self.trim_before(keep_before_frame);
-        self.trim_to_max_frames(max_frames);
+        let before = keep_before_frame
+            .saturating_sub(self.start_frame)
+            .min((self.samples.len() / CHANNELS) as u64) as usize;
+        self.drain_frames(before);
+        let excess = (self.samples.len() / CHANNELS).saturating_sub(max_frames);
+        self.drain_frames(excess);
     }
 
     fn merge_chunk(&mut self, start_frame: u64, samples: Vec<f32>) {
@@ -209,29 +219,25 @@ impl PlaybackWindow {
         }
         if start_frame > current_end || start_frame < self.start_frame {
             self.start_frame = start_frame;
-            self.samples = samples;
+            self.samples = samples.into();
             return;
         }
-
-        let overlap_samples = start_frame.saturating_sub(self.start_frame) as usize * CHANNELS;
-        let replace_len = samples
-            .len()
-            .min(self.samples.len().saturating_sub(overlap_samples));
-        self.samples[overlap_samples..overlap_samples + replace_len]
-            .copy_from_slice(&samples[..replace_len]);
-        if replace_len < samples.len() {
-            self.samples.extend_from_slice(&samples[replace_len..]);
+        let overlap = start_frame.saturating_sub(self.start_frame) as usize * CHANNELS;
+        let replace = samples.len().min(self.samples.len().saturating_sub(overlap));
+        for (i, &sample) in samples[..replace].iter().enumerate() {
+            self.samples[overlap + i] = sample;
         }
+        self.samples.extend(samples.into_iter().skip(replace));
     }
 
     fn sample_at(&self, frame: u64) -> Option<(f32, f32)> {
         if frame < self.start_frame || frame >= self.end_frame() {
             return None;
         }
-        let index = frame.saturating_sub(self.start_frame) as usize * CHANNELS;
+        let idx = frame.saturating_sub(self.start_frame) as usize * CHANNELS;
         Some((
-            self.samples.get(index).copied().unwrap_or(0.0),
-            self.samples.get(index + 1).copied().unwrap_or(0.0),
+            self.samples.get(idx).copied().unwrap_or(0.0),
+            self.samples.get(idx + 1).copied().unwrap_or(0.0),
         ))
     }
 
@@ -240,25 +246,11 @@ impl PlaybackWindow {
             .saturating_add((self.samples.len() / CHANNELS) as u64)
     }
 
-    fn trim_before(&mut self, frame: u64) {
-        if frame <= self.start_frame {
-            return;
+    fn drain_frames(&mut self, frames: usize) {
+        if frames > 0 {
+            self.samples.drain(..frames * CHANNELS);
+            self.start_frame = self.start_frame.saturating_add(frames as u64);
         }
-        let drain_frames = frame
-            .saturating_sub(self.start_frame)
-            .min((self.samples.len() / CHANNELS) as u64) as usize;
-        self.samples.drain(..drain_frames * CHANNELS);
-        self.start_frame = self.start_frame.saturating_add(drain_frames as u64);
-    }
-
-    fn trim_to_max_frames(&mut self, max_frames: usize) {
-        let frame_count = self.samples.len() / CHANNELS;
-        if frame_count <= max_frames {
-            return;
-        }
-        let drain_frames = frame_count - max_frames;
-        self.samples.drain(..drain_frames * CHANNELS);
-        self.start_frame = self.start_frame.saturating_add(drain_frames as u64);
     }
 }
 
@@ -269,14 +261,12 @@ pub(super) fn build_stream(
     output_state: OutputState,
 ) -> Result<cpal::Stream, String> {
     match sample_format {
-        cpal::SampleFormat::F32 => {
-            build_output_stream(device, *config, output_state, |sample| sample)
-        }
-        cpal::SampleFormat::I16 => build_output_stream(device, *config, output_state, |sample| {
-            (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+        cpal::SampleFormat::F32 => build_output_stream(device, *config, output_state, |s| s),
+        cpal::SampleFormat::I16 => build_output_stream(device, *config, output_state, |s| {
+            (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
         }),
-        cpal::SampleFormat::U16 => build_output_stream(device, *config, output_state, |sample| {
-            ((sample.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16
+        cpal::SampleFormat::U16 => build_output_stream(device, *config, output_state, |s| {
+            ((s.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16
         }),
         other => Err(format!("Unsupported audio output sample format {other:?}")),
     }
@@ -294,22 +284,15 @@ fn build_output_stream<T: cpal::SizedSample + Copy>(
             config,
             move |data, info| {
                 let now = Instant::now();
-                let timestamp = info.timestamp();
-                let latency = timestamp.playback.duration_since(timestamp.callback);
+                let ts = info.timestamp();
+                let latency = ts.playback.duration_since(ts.callback);
                 let playback_at = now.checked_add(latency).unwrap_or(now);
-                write_output(
-                    data,
-                    &output_state,
-                    now,
-                    playback_at,
-                    config.sample_rate,
-                    &convert,
-                );
+                write_output(data, &output_state, now, playback_at, config.sample_rate, &convert);
             },
             move |error| handle_output_error(error, &error_state),
             Some(STREAM_INIT_TIMEOUT),
         )
-        .map_err(|error| error.to_string())
+        .map_err(|e| e.to_string())
 }
 
 fn write_output<T: Copy>(
@@ -320,18 +303,18 @@ fn write_output<T: Copy>(
     sample_rate: u32,
     convert: impl Fn(f32) -> T,
 ) {
-    let window = playback_window(output_state);
+    let window = output_state.read_window();
     let current = output_state
         .transport
         .try_lock()
         .ok()
-        .and_then(|transport| transport.clone());
+        .and_then(|t| t.clone());
     let Some(transport) = current
         .as_ref()
         .or(window.transport.as_ref())
         .filter(|t| t.active.load(Ordering::Acquire))
     else {
-        output.fill(convert(0.));
+        output.fill(convert(0.0));
         return;
     };
     let samples = window
@@ -341,10 +324,8 @@ fn write_output<T: Copy>(
         .map(|_| window.as_ref());
     let mut cursor = transport.cursor_frame.load(Ordering::Acquire);
     if matches!(transport.kind, TransportKind::Playback { .. }) {
-        // Check and publish in one nonblocking operation, before mixing.
-        // A late callback cannot overwrite the clock with a stale cursor.
         let Ok(mut anchor) = transport.clock.try_lock() else {
-            output.fill(convert(0.));
+            output.fill(convert(0.0));
             return;
         };
         let starting = cursor == transport.start_frame;
@@ -355,7 +336,6 @@ fn write_output<T: Copy>(
         if !late.is_zero()
             && Time::from_duration(late).as_sample_frame(sample_rate) > cursor - anchor.frame
         {
-            // Skip a disconnected interval, including queued device latency.
             let elapsed =
                 Time::from_duration(playback_at.saturating_duration_since(anchor.playback_at));
             cursor = anchor
@@ -363,10 +343,8 @@ fn write_output<T: Copy>(
                 .saturating_add(elapsed.as_sample_frame(sample_rate))
                 .min(transport.end_frame);
         } else if starting && samples.and_then(|w| w.sample_at(cursor)).is_none() {
-            // Callbacks are arriving but the first mix is still pending.
-            // Keep the original sample even when decoding takes several chunks.
             anchor.playback_at = now + PREROLL;
-            output.fill(convert(0.));
+            output.fill(convert(0.0));
             return;
         }
         if cursor < transport.end_frame {
@@ -376,14 +354,14 @@ fn write_output<T: Copy>(
             };
         }
     }
-    let mut peaks = [0.; CHANNELS];
+    let mut peaks = [0.0; CHANNELS];
     for frame in output.chunks_mut(output_state.output_channels) {
         let (left, right) = next_frame(transport, samples, &mut cursor);
         write_frame(frame, left, right, &convert);
         for (peak, sample) in peaks.iter_mut().zip([left, right]) {
-            let sample = sample.abs();
-            if sample.is_finite() && sample > *peak {
-                *peak = sample;
+            let amp = sample.abs();
+            if amp.is_finite() && amp > *peak {
+                *peak = amp;
             }
         }
     }
@@ -394,37 +372,30 @@ fn write_output<T: Copy>(
     output_state.levels.record(peaks);
 }
 
-fn playback_window(output_state: &OutputState) -> Arc<PlaybackWindow> {
-    match output_state.window.read() {
-        Ok(window) => window.clone(),
-        Err(error) => error.into_inner().clone(),
-    }
-}
-
 fn next_frame(
     transport: &Transport,
     window: Option<&PlaybackWindow>,
     cursor: &mut u64,
 ) -> (f32, f32) {
     if !transport.active.load(Ordering::Acquire) || *cursor >= transport.end_frame {
-        return (0., 0.);
+        return (0.0, 0.0);
     }
-    let samples = window.and_then(|window| window.sample_at(*cursor));
+    let samples = window.and_then(|w| w.sample_at(*cursor));
     // Playback underruns occupy device time. Audition waits for the mix.
     if samples.is_some() || matches!(transport.kind, TransportKind::Playback { .. }) {
         *cursor += 1;
     }
-    samples.unwrap_or((0., 0.))
+    samples.unwrap_or((0.0, 0.0))
 }
 
-fn write_frame<T: Copy>(frame: &mut [T], left: f32, right: f32, convert: impl Fn(f32) -> T) {
+pub(super) fn write_frame<T: Copy>(frame: &mut [T], left: f32, right: f32, convert: impl Fn(f32) -> T) {
     match frame {
         [] => {}
         [mono] => *mono = convert((left + right) * 0.5),
         [output_left, output_right, rest @ ..] => {
             *output_left = convert(left);
             *output_right = convert(right);
-            rest.fill(convert(0.));
+            rest.fill(convert(0.0));
         }
     }
 }
@@ -438,10 +409,10 @@ fn handle_output_error(error: cpal::Error, output_state: &OutputState) {
         cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged
     ) {
         let now = Instant::now();
-        let mut last_log = match output_state.recoverable_error_log.lock() {
-            Ok(last_log) => last_log,
-            Err(error) => error.into_inner(),
-        };
+        let mut last_log = output_state
+            .recoverable_error_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if last_log
             .as_ref()
             .is_none_or(|last| now.duration_since(*last) >= RECOVERABLE_ERROR_LOG_INTERVAL)
@@ -466,7 +437,7 @@ pub(super) fn fail_output(
     if output_state.shutting_down.load(Ordering::Acquire)
         || failure
             .as_ref()
-            .is_some_and(|failure| !failure.render_error || expected.is_some())
+            .is_some_and(|f| !f.render_error || expected.is_some())
     {
         return;
     }
@@ -484,8 +455,8 @@ pub(super) fn fail_output(
     tracing::error!("{message}");
     let active = current
         .take()
-        .is_some_and(|transport| transport.active.swap(false, Ordering::AcqRel));
-    let requested = active || failure.as_ref().is_some_and(|failure| failure.requested);
+        .is_some_and(|t| t.active.swap(false, Ordering::AcqRel));
+    let requested = active || failure.as_ref().is_some_and(|f| f.requested);
     *failure = Some(PlaybackFailure {
         message,
         requested,

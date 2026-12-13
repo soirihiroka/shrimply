@@ -12,11 +12,9 @@ const MAGIC: &[u8] = b"SHRIMPLY-RECOVERY\0\x01";
 const HEADER_LEN: usize = MAGIC.len() + HEX_DIGEST_BYTES;
 
 pub(super) fn path(project: &Path) -> PathBuf {
-    let project = super::normalized_project_path(project);
-    let key = fingerprint::digest(project.as_os_str().as_encoded_bytes());
     shrimply_path_core::config_directory()
         .join("session-recovery")
-        .join(key)
+        .join(super::project_config_key(project))
 }
 
 pub(super) fn load(path: &Path, checkpoint: &str) -> Result<Option<Vec<u8>>, String> {

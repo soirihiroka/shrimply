@@ -14,12 +14,11 @@ use panko::Affine2;
 
 use crate::{
     Color, Rect, Vec2,
-    canvas::{Align2, FontId, TimelinePainter, ika_rect},
+    canvas::{FontId, TimelinePainter, ika_rect},
     spinner,
 };
-use nori::button;
 
-pub const CELL_HEIGHT: f32 = 224.0;
+const CELL_HEIGHT: f32 = 224.0;
 const OUTER_PADDING: f32 = 16.0;
 const CELL_GAP: f32 = 8.0;
 const MIN_CELL_WIDTH: f32 = 240.0;
@@ -197,14 +196,6 @@ where
         }
     }
 }
-pub struct Specimen<'a> {
-    pub label: &'a str,
-    pub glyphs: Option<&'a FontSpecimen>,
-    pub selected: bool,
-    pub google: bool,
-    pub button: &'a mut button::Button,
-}
-
 pub fn columns(width: f32) -> usize {
     (((width - OUTER_PADDING * 2.0 + CELL_GAP) / (MIN_CELL_WIDTH + CELL_GAP)).floor() as usize)
         .max(1)
@@ -241,24 +232,6 @@ pub fn cell_bounds(width: f32, scroll: f32, index: usize) -> Rect {
         cell_width,
         CELL_HEIGHT - CELL_GAP,
     )
-}
-
-pub fn hit_test(width: f32, scroll: f32, point: Vec2, item_count: usize) -> Option<usize> {
-    let columns = columns(width);
-    let usable_width = (width - OUTER_PADDING * 2.0).max(1.0);
-    let cell_width = (usable_width - CELL_GAP * (columns - 1) as f32) / columns as f32;
-    let x = point.x - OUTER_PADDING;
-    let y = point.y + scroll - OUTER_PADDING;
-    if x < 0.0 || y < 0.0 {
-        return None;
-    }
-    let column = (x / (cell_width + CELL_GAP)).floor() as usize;
-    let row = (y / CELL_HEIGHT).floor() as usize;
-    if column >= columns {
-        return None;
-    }
-    let index = row.checked_mul(columns)?.checked_add(column)?;
-    (index < item_count && cell_bounds(width, scroll, index).contains(point)).then_some(index)
 }
 
 enum SpecimenGlyphs {
@@ -319,34 +292,6 @@ impl FontSpecimen {
     }
 }
 
-pub fn draw_specimen(
-    painter: &TimelinePainter<'_>,
-    bounds: Rect,
-    specimen: Specimen<'_>,
-    foreground: Color,
-    elapsed: Duration,
-) -> bool {
-    let canvas = painter.canvas();
-    let draw = specimen.button.draw(
-        button::Config::new(bounds, foreground)
-            .style(button::Style::Flat)
-            .radius(button::Radius::Fixed(12.0))
-            .padding(button::Padding::None)
-            .checked(specimen.selected),
-    );
-    draw.paint(canvas);
-    draw_content(
-        painter,
-        bounds,
-        specimen.label,
-        specimen.glyphs,
-        specimen.google,
-        foreground,
-        elapsed,
-    );
-    draw.animating
-}
-
 pub fn draw_content(
     painter: &TimelinePainter<'_>,
     bounds: Rect,
@@ -381,18 +326,7 @@ pub fn draw_content(
         (bounds.width() - if google { 34.0 } else { 16.0 }).max(0.0),
         28.0,
     );
-    let font = FontId::proportional(LABEL_SIZE);
-    if font.width(name) > label.width() {
-        painter.system_text_ellipsized(label, name, font, foreground);
-    } else {
-        painter.text(
-            label.center(),
-            Align2::CENTER_CENTER,
-            name,
-            font,
-            foreground,
-        );
-    }
+    painter.centered_text_ellipsized(label, name, FontId::proportional(LABEL_SIZE), foreground);
     if google {
         ika::icons::draw(
             canvas,

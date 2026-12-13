@@ -1,10 +1,14 @@
 use async_channel::{Receiver, TryRecvError};
-use serde_json::{Value, json};
 use shrimply_components_core::presentation::format_bytes;
 use shrimply_i18n::{text, text_args};
 use shrimply_preferences_core::{
     self as preferences, SharedPreferences,
-    remote::{server_connection, server_info_row, server_url_row},
+    remote::{
+        ControlKind, DiscoveredServerInfo, DiscoveryState, FormField, FormSpec, FormSubmit,
+        FormTarget, ServerKind, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup,
+        SettingsListRow, SettingsRow, SignInState, server_connection, server_info_row,
+        server_url_row,
+    },
 };
 use shrimply_project_service::discovery::DiscoveredServer;
 use shrimply_project_service::{self as service, ProjectClient, ServerVersion, StorageInfoReply};
@@ -16,20 +20,10 @@ type StorageResult = Result<Option<StorageInfoReply>, String>;
 type DiscoveryResult = Result<Vec<DiscoveredServer>, String>;
 const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
-fn check_project_server_version(url: String) -> Receiver<VersionResult> {
+fn spawn_query<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
     let (sender, receiver) = async_channel::bounded(1);
     std::thread::spawn(move || {
-        let result = ProjectClient::new(&url)
-            .and_then(|client| client.version().map_err(|error| error.to_string()));
-        let _ = sender.send_blocking(result);
-    });
-    receiver
-}
-
-fn discover_project_servers() -> Receiver<DiscoveryResult> {
-    let (sender, receiver) = async_channel::bounded(1);
-    std::thread::spawn(move || {
-        let _ = sender.send_blocking(service::discovery::discover());
+        let _ = sender.send_blocking(work());
     });
     receiver
 }
@@ -47,12 +41,7 @@ struct VersionCheck {
 
 impl VersionCheck {
     fn new(url: String) -> Self {
-        Self {
-            url,
-            result: None,
-            receiver: None,
-            refresh_at: Instant::now(),
-        }
+        Self { url, result: None, receiver: None, refresh_at: Instant::now() }
     }
 
     fn poll(&mut self) {
@@ -66,7 +55,11 @@ impl VersionCheck {
         }
         let now = Instant::now();
         if now >= self.refresh_at {
-            self.receiver = Some(Box::new(check_project_server_version(self.url.clone())));
+            let url = self.url.clone();
+            self.receiver = Some(Box::new(spawn_query(move || {
+                ProjectClient::new(&url)
+                    .and_then(|client| client.version().map_err(|error| error.to_string()))
+            })));
             self.refresh_at = now + VERSION_REFRESH_INTERVAL;
         }
     }
@@ -80,18 +73,12 @@ pub(super) struct Config {
 
 impl Config {
     pub(super) fn new(url: String) -> Self {
-        let (sender, receiver) = async_channel::bounded(1);
         let endpoint = url.clone();
-        std::thread::spawn(move || {
-            let result = ProjectClient::new(&endpoint)
-                .and_then(|client| client.storage_info().map_err(|error| error.to_string()));
-            let _ = sender.send_blocking(result);
+        let receiver = spawn_query(move || {
+            ProjectClient::new(&endpoint)
+                .and_then(|client| client.storage_info().map_err(|error| error.to_string()))
         });
-        Self {
-            url,
-            receiver,
-            storage: None,
-        }
+        Self { url, receiver, storage: None }
     }
 
     pub(super) fn storage_ready(&self) -> bool {
@@ -109,7 +96,7 @@ pub(super) struct Settings {
     error: Option<String>,
     versions: Vec<VersionCheck>,
     discovery: Option<Box<Receiver<DiscoveryResult>>>,
-    discoveries: Value,
+    discoveries: Option<DiscoveryState>,
 }
 
 impl Settings {
@@ -125,18 +112,15 @@ impl Settings {
 
     pub(super) fn versions_ready(&self) -> bool {
         let now = Instant::now();
-        self.versions.iter().any(|check| {
-            check
-                .receiver
-                .as_deref()
-                .map_or(now >= check.refresh_at, ready)
-        })
+        self.versions
+            .iter()
+            .any(|check| check.receiver.as_deref().map_or(now >= check.refresh_at, ready))
     }
 
     pub fn decorate(
         &mut self,
         store: &SharedPreferences,
-        document: &mut Value,
+        document: &mut SettingsDocument,
         config: Option<&mut Config>,
     ) {
         if let Some(receiver) = &self.discovery {
@@ -147,16 +131,26 @@ impl Settings {
             };
             if let Some(result) = result {
                 self.discovery = None;
-                self.discoveries = match result {
-                    Ok(servers) if servers.is_empty() => {
-                        json!({"message":text("No project servers found on this network")})
-                    }
-                    Ok(servers) => json!({"label":text("Nearby Servers"),"servers":servers}),
-                    Err(_) => json!({"message":text("Could not discover project servers")}),
-                };
+                self.discoveries = Some(match result {
+                    Ok(servers) if servers.is_empty() => DiscoveryState {
+                        message: text("No project servers found on this network").into_owned(),
+                        ..Default::default()
+                    },
+                    Ok(servers) => DiscoveryState {
+                        servers: servers
+                            .into_iter()
+                            .map(|s| DiscoveredServerInfo { label: s.label, url: s.url })
+                            .collect(),
+                        ..Default::default()
+                    },
+                    Err(_) => DiscoveryState {
+                        message: text("Could not discover project servers").into_owned(),
+                        ..Default::default()
+                    },
+                });
             }
         }
-        document["project_server_discovery"] = self.discoveries.clone();
+        document.project_server_discovery = self.discoveries.clone();
         if let Some(receiver) = &self.sign_in {
             let result = match receiver.try_recv() {
                 Ok(result) => Some(result),
@@ -170,7 +164,7 @@ impl Settings {
                         service::update_server(store, previous.as_deref(), Some(&url))?;
                         self.versions.clear();
                         if let Some(config) =
-                            config.filter(|config| Some(config.url.as_str()) == previous.as_deref())
+                            config.filter(|c| Some(c.url.as_str()) == previous.as_deref())
                         {
                             *config = Config::new(url);
                         }
@@ -179,14 +173,11 @@ impl Settings {
                     .err();
             }
         }
-        document["project_server_sign_in"] = json!({
-            "pending": self.pending(), "error": self.error,
-        });
-        let Some(servers) = document["controls"].as_array_mut().and_then(|pages| {
-            pages
-                .iter_mut()
-                .find(|page| page["id"] == "preferences:servers")
-        }) else {
+        document.project_server_sign_in = SignInState {
+            pending: self.pending(),
+            error: self.error.clone(),
+        };
+        let Some(servers) = document.page_mut("preferences:servers") else {
             return;
         };
         let urls = preferences::snapshot(store).project_server_urls;
@@ -200,51 +191,64 @@ impl Settings {
                 check.poll();
                 let url = &check.url;
                 let subtitle = match &check.result {
-                    Some(Ok(version)) => text_args("Version %{version}", &[("version", version.to_string())]),
+                    Some(Ok(v)) => text_args("Version %{version}", &[("version", v.to_string())]),
                     Some(Err(_)) => text("Could not reach a Shrimply server at this URL").into_owned(),
                     None => text("Checking…").into_owned(),
                 };
-                json!({
-                    "label":url, "subtitle":subtitle, "icon":"network-server-symbolic",
-                    "details":{"label":text("Config"),"command":{"action":"server_config","kind":"project","url":url}},
-                    "remove":{"label":text("Delete Server"),"enabled":self.sign_in.is_none(),
-                        "command":{"action":"project_server_remove","url":url}},
-                })
+                SettingsListRow {
+                    label: url.clone(),
+                    subtitle,
+                    icon: "network-server-symbolic".into(),
+                    enabled: true,
+                    actions: vec![
+                        SettingsAction::command(
+                            text("Config"),
+                            SettingsCommand::ServerConfig { kind: ServerKind::Project, url: url.clone() },
+                        ),
+                        SettingsAction::command(
+                            text("Delete Server"),
+                            SettingsCommand::ProjectServerRemove { url: url.clone() },
+                        )
+                        .enabled(self.sign_in.is_none()),
+                    ],
+                    ..Default::default()
+                }
             })
-            .collect::<Vec<_>>();
-        let mut group = json!({"widget":"group","label":text("Project Servers"),"controls":[
-            {"widget":"settings_list","label":"","kind":"project","rows":rows,"actions_label":text("Server actions"),
-                "enabled":self.sign_in.is_none(),"add":editor("Add Server", None, self.sign_in.is_none())},
-        ]});
-        shrimply_components_core::presentation::normalize_control(
-            &mut group,
-            "settings:project-servers",
+            .collect();
+        servers.groups.insert(
+            0,
+            SettingsGroup::new(
+                "Project Servers",
+                vec![SettingsRow::new(
+                    "",
+                    ControlKind::List {
+                        kind: "project",
+                        radio: false,
+                        actions_label: text("Server actions").into_owned(),
+                        rows,
+                        add: Some(editor("Add Server", None, self.sign_in.is_none())),
+                    },
+                )],
+            ),
         );
-        servers["controls"]
-            .as_array_mut()
-            .expect("Server settings groups")
-            .insert(0, group);
     }
 
     pub(super) fn refresh(&mut self, url: &str) {
-        if let Some(check) = self.versions.iter_mut().find(|check| check.url == url)
+        if let Some(check) = self.versions.iter_mut().find(|c| c.url == url)
             && check.receiver.is_none()
         {
             check.refresh_at = Instant::now();
         }
     }
 
-    pub(super) fn config(&self, config: &mut Config) -> Vec<Value> {
+    pub(super) fn config(&self, config: &mut Config) -> Vec<SettingsGroup> {
         let url = &config.url;
-        let mut connection = vec![server_url_row(
-            url,
-            editor("Sign In", Some(url), !self.pending()),
-        )];
+        let mut connection = vec![server_url_row(url, editor("Sign In", Some(url), !self.pending()))];
         let status = self
             .versions
             .iter()
-            .find(|check| check.url == *url)
-            .and_then(|check| check.result.as_ref());
+            .find(|c| c.url == *url)
+            .and_then(|c| c.result.as_ref());
         match status {
             Some(Ok(status)) => {
                 if let Some(name) = &status.name {
@@ -257,7 +261,7 @@ impl Settings {
                 "Status",
                 &text("Could not reach a Shrimply server at this URL"),
             )),
-            None => connection.push(json!({"widget":"loading","label":text("Connecting…")})),
+            None => connection.push(SettingsRow::loading("Connecting…")),
         }
         if config.storage.is_none() {
             config.storage = match config.receiver.try_recv() {
@@ -273,10 +277,7 @@ impl Settings {
             Some(Ok(Some(info))) => vec![
                 server_info_row("Database size", &format_bytes(info.database_bytes)),
                 server_info_row("Blob storage size", &format_bytes(info.blob_bytes)),
-                server_info_row(
-                    "Disk space available",
-                    &format_bytes(info.disk_available_bytes),
-                ),
+                server_info_row("Disk space available", &format_bytes(info.disk_available_bytes)),
                 server_info_row("Disk capacity", &format_bytes(info.disk_total_bytes)),
             ],
             Some(Ok(None)) => vec![server_info_row(
@@ -284,56 +285,42 @@ impl Settings {
                 &text("This server does not report storage information"),
             )],
             Some(Err(error)) => vec![server_info_row("Status", error)],
-            None => vec![json!({"widget":"loading","label":text("Checking storage…")})],
+            None => vec![SettingsRow::loading("Checking storage…")],
         };
         vec![
             server_connection(
                 connection,
                 !config.storage_pending() && !self.pending(),
-                json!({"action":"project_server_check","url":url}),
+                SettingsCommand::ProjectServerCheck { url: url.clone() },
             ),
-            json!({"widget":"group","label":text("Storage"),"controls":storage}),
+            SettingsGroup::new("Storage", storage),
         ]
     }
 
-    pub fn apply(&mut self, store: &SharedPreferences, request: &Value) -> Result<(), String> {
+    pub fn apply(&mut self, store: &SharedPreferences, command: &SettingsCommand) -> Result<(), String> {
         if self.sign_in.is_some() {
             return Err("Project server sign-in is already running".into());
         }
         self.error = None;
-        let previous = request["url"].as_str().map(str::to_owned);
-        match request["action"].as_str() {
-            Some("project_server_discover") => {
-                self.discovery = Some(Box::new(discover_project_servers()));
-                self.discoveries =
-                    json!({"pending":true,"message":text("Looking for nearby project servers…")});
+        match command {
+            SettingsCommand::ProjectServerDiscover => {
+                self.discovery = Some(Box::new(spawn_query(service::discovery::discover)));
+                self.discoveries = Some(DiscoveryState {
+                    pending: true,
+                    message: text("Looking for nearby project servers…").into_owned(),
+                    servers: Vec::new(),
+                });
                 Ok(())
             }
-            Some("project_server_remove") => service::update_server(
-                store,
-                Some(
-                    previous
-                        .as_deref()
-                        .ok_or("Project server URL is required")?,
-                ),
-                None,
-            ),
-            Some("project_server_sign_in") => {
-                let values = request["values"]
-                    .as_array()
-                    .filter(|values| values.len() == 3)
-                    .ok_or("Enter the server URL, username, and password")?;
-                let field = |index: usize| values[index].as_str().unwrap_or_default();
-                let address = field(0).to_owned();
-                let username = field(1).to_owned();
-                let password = field(2).to_owned();
-                let (sender, receiver) = async_channel::bounded(1);
-                std::thread::spawn(move || {
-                    let result = ProjectClient::sign_in(&address, &username, &password)
-                        .map(|url| (previous, url));
-                    let _ = sender.send_blocking(result);
-                });
-                self.sign_in = Some(receiver);
+            SettingsCommand::ProjectServerRemove { url } => {
+                service::update_server(store, Some(url), None)
+            }
+            SettingsCommand::ProjectServerSignIn { previous, address, username, password } => {
+                let (previous, address, username, password) =
+                    (previous.clone(), address.clone(), username.clone(), password.clone());
+                self.sign_in = Some(spawn_query(move || {
+                    ProjectClient::sign_in(&address, &username, &password).map(|url| (previous, url))
+                }));
                 Ok(())
             }
             _ => Err("Unknown project server action".into()),
@@ -341,15 +328,28 @@ impl Settings {
     }
 }
 
-fn editor(label: &str, url: Option<&str>, enabled: bool) -> Value {
-    json!({
-        "widget":"editor","label":text(label),"display":url.unwrap_or_default(),"enabled":enabled,
-        "editable":true,"editor":{"title":text("Sign In to Project Server"),"fields":[
-            {"label":text("Server URL"),"value":url.unwrap_or_default(),"keyboard":"text","multiline":false},
-            {"label":text("Username"),"value":"","keyboard":"text","multiline":false},
-            {"label":text("Password"),"value":"","keyboard":"password","multiline":false}
-        ],"command":{"action":"project_server_sign_in","url":url},"confirm_label":text("Sign In"),"cancel_label":text("Cancel"),
-        "pending_label":text("Signing In…"),"status":"project_server_sign_in",
-        "discovery":url.is_none().then(|| json!({"action":"project_server_discover"}))}
-    })
+fn editor(label: &str, url: Option<&str>, enabled: bool) -> SettingsAction {
+    let field = |name: &str, value: &str, password| FormField {
+        label: text(name).into_owned(),
+        value: value.to_owned(),
+        password,
+    };
+    SettingsAction::form(
+        text(label),
+        FormTarget::Editor(FormSpec {
+            title: text("Sign In to Project Server").into_owned(),
+            fields: vec![
+                field("Server URL", url.unwrap_or_default(), false),
+                field("Username", "", false),
+                field("Password", "", true),
+            ],
+            confirm_label: text("Sign In").into_owned(),
+            cancel_label: text("Cancel").into_owned(),
+            pending_label: Some(text("Signing In…").into_owned()),
+            probe_server: false,
+            discover_project_servers: url.is_none(),
+            submit: FormSubmit::ProjectServerSignIn(url.map(str::to_owned)),
+        }),
+    )
+    .enabled(enabled)
 }

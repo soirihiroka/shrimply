@@ -7,7 +7,7 @@ use crate::fonts::{
 use panko::{DAffine2, DVec2};
 use quick_xml::escape::escape;
 use std::{fmt::Write, sync::Arc};
-use svgtypes::{Length, LengthListParser, LengthUnit, NumberListParser};
+use svgtypes::{Length, LengthListParser, NumberListParser};
 use usvg::roxmltree::{Document, Node};
 
 use super::NAMESPACE;
@@ -525,18 +525,7 @@ fn parse_length(value: &str) -> Result<Length, String> {
 }
 
 fn length(value: Length, font_size: f64, extent: f64) -> Result<f64, String> {
-    let scale = match value.unit {
-        LengthUnit::None | LengthUnit::Px => 1.,
-        LengthUnit::Pt => 96. / 72.,
-        LengthUnit::Pc => 16.,
-        LengthUnit::In => 96.,
-        LengthUnit::Mm => 96. / 25.4,
-        LengthUnit::Cm => 96. / 2.54,
-        LengthUnit::Em => font_size,
-        LengthUnit::Ex => font_size * 0.5,
-        LengthUnit::Percent => extent / 100.,
-    };
-    let result = value.number * scale;
+    let result = super::css_length(value, Some(font_size), Some(extent)).expect("SVG length unit");
     if !result.is_finite() {
         return Err("SVG text length exceeds rendering range".into());
     }

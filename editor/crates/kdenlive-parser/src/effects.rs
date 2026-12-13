@@ -1,13 +1,17 @@
 use std::{collections::BTreeSet, error::Error};
 
 use panko::{Mat3, Vec2};
-use panko_core::Fraction;
+use panko_core::{Fraction, fit_nonnegative_fraction_pair};
+use panko_geometry::Rect;
 use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect, GainModifier};
+use shrimply_media_import::interchange::xml;
 use shrimply_project_document::{
-    AlphaMaskShape, AudioItem, AudioTransition, LayerBlendMode, Time, TransitionSide, VideoItem,
-    VisualAlphaMask, VisualModifier, VisualTransition,
+    AlphaMaskShape, AudioItem, AudioTransition, CanvasSize, Interpolation, LayerBlendMode, Time,
+    TransitionSide, VideoItem, VisualAlphaMask, VisualModifier, VisualTransition,
 };
-use shrimply_property_model::timeline_value::{TimelineBase, TimelineCurveKeyframe, TimelineValue};
+use shrimply_property_model::timeline_value::{
+    TimelineBase, TimelineCurveKeyframe, TimelineValue, TimelineValueType,
+};
 use shrimply_visual_modifiers::{
     ModifierEffect, RasterModifierEffect,
     chroma_key::ChromaKeyModifier,
@@ -17,7 +21,7 @@ use shrimply_visual_modifiers::{
 };
 use uuid::Uuid;
 
-use super::{Converter, entry_in, frame_time, invalid, math, parse_mlt_color, xml::Element};
+use super::{Converter, Element, MltNode, invalid, math, parse_mlt_color};
 
 const ALPHA_SPOT_SHAPE_COUNT: u32 = 4;
 const ALPHA_SPOT_RECTANGLE: u32 = 0;
@@ -28,13 +32,114 @@ const ALPHA_SPOT_WRITE_ON_CLEAR: u32 = 0;
 const ALPHA_SPOT_MINIMUM: u32 = 2;
 const ALPHA_SPOT_SUBTRACT: u32 = 4;
 
+const MASKABLE_VISUAL_EFFECTS: &[&str] = &[
+    "qtcrop",
+    "avfilter.gblur",
+    "chroma",
+    "frei0r.saturat0r",
+    "frei0r.hueshift0r",
+    "lift_gamma_gain",
+];
+
 type CropAnimation = [Vec<math::Keyframe<f32>>; 4];
+
+#[derive(Clone, Copy)]
+struct EffectContext {
+    entry_in: i64,
+    fps: Fraction,
+    canvas_size: CanvasSize,
+}
+
+impl EffectContext {
+    fn frame_time(self, frame: i64) -> Time {
+        math::time(frame - self.entry_in, self.fps)
+    }
+
+    fn keyframes<T, U>(
+        self,
+        keyframes: Vec<math::Keyframe<T>>,
+        map: impl Fn(T) -> U,
+    ) -> TimelineValue<U>
+    where
+        U: TimelineValueType<Keyframe = TimelineCurveKeyframe<U>>,
+    {
+        timeline_value(
+            keyframes
+                .into_iter()
+                .map(|kf| (self.frame_time(kf.frame), map(kf.value), kf.interpolation))
+                .collect(),
+        )
+    }
+
+    fn scalar(
+        self,
+        filter: Element<'_>,
+        property: &str,
+        default: &str,
+        map: impl Fn(f32) -> f32,
+    ) -> Result<TimelineValue<f32>, Box<dyn Error + Send + Sync>> {
+        let keyframes =
+            math::scalar_animation(filter.property(property).unwrap_or(default), self.fps)
+                .map_err(invalid)?;
+        Ok(self.keyframes(keyframes, map))
+    }
+
+    fn vec2_pair(
+        self,
+        first: &str,
+        second: &str,
+        map: impl Fn(Vec2) -> Vec2,
+    ) -> Result<TimelineValue<Vec2>, Box<dyn Error + Send + Sync>> {
+        let keyframes = math::scalar_pair_animation(first, second, self.fps).map_err(invalid)?;
+        Ok(self.keyframes(keyframes, map))
+    }
+
+    fn vec2(
+        self,
+        filter: Element<'_>,
+        prop_x: &str,
+        default_x: &str,
+        prop_y: &str,
+        default_y: &str,
+        map: impl Fn(Vec2) -> Vec2,
+    ) -> Result<TimelineValue<Vec2>, Box<dyn Error + Send + Sync>> {
+        self.vec2_pair(
+            filter.property(prop_x).unwrap_or(default_x),
+            filter.property(prop_y).unwrap_or(default_y),
+            map,
+        )
+    }
+
+    fn crop_modifier(self, crop: CropAnimation) -> RasterModifierEffect {
+        let [top, right, bottom, left] = crop.map(|values| self.keyframes(values, |value| value));
+        RasterModifierEffect::Crop(CropModifier::Percentage(CropEdges {
+            top,
+            right,
+            bottom,
+            left,
+        }))
+    }
+}
 
 struct QtblendGeometry {
     rects: Vec<math::Keyframe<math::RectValue>>,
     rotations: Vec<math::Keyframe<f32>>,
     rotation_anchors: Vec<math::Keyframe<Vec2>>,
     distort: bool,
+}
+
+impl QtblendGeometry {
+    fn extend_frames(&self, frames: &mut BTreeSet<i64>) {
+        frames.extend(self.rects.iter().map(|kf| kf.frame));
+        frames.extend(self.rotations.iter().map(|kf| kf.frame));
+        frames.extend(self.rotation_anchors.iter().map(|kf| kf.frame));
+    }
+
+    fn exact_interpolation(&self, frame: i64) -> Option<Interpolation> {
+        exact_interpolation(&self.rects, frame)
+            .or_else(|| exact_interpolation(&self.rotations, frame))
+            .or_else(|| exact_interpolation(&self.rotation_anchors, frame))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -46,81 +151,34 @@ struct SourceGeometry {
     rotation_degrees: f32,
 }
 
-impl<'a> Converter<'a> {
+impl Converter<'_> {
+    fn effect_context(&self, entry_in: i64) -> EffectContext {
+        EffectContext {
+            entry_in,
+            fps: self.fps,
+            canvas_size: self.canvas_size,
+        }
+    }
+
     pub(super) fn apply_visual_effects(
         &mut self,
-        entry: &Element,
+        entry: Element<'_>,
+        entry_in: i64,
         item: &mut VideoItem,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let mut imported_crop = self.apply_qtblend(entry, item)?;
+        let ctx = self.effect_context(entry_in);
+        let mut imported_crop = self.apply_qtblend(entry, ctx, item)?;
         let mut inside_mask = false;
         let mut active_mask = None;
-        let filters = entry
-            .children_named("filter")
+        let filters = xml::children(entry, "filter")
             .filter(|filter| filter.property("disable") != Some("1"))
             .collect::<Vec<_>>();
-        for (index, filter) in filters.iter().copied().enumerate() {
+        for (index, &filter) in filters.iter().enumerate() {
             let id = filter_id(filter);
             if id.starts_with("mask_start") {
-                if inside_mask {
-                    active_mask = None;
-                    self.warnings.insert(
-                        "A malformed nested Kdenlive effect-mask group was skipped.".to_owned(),
-                    );
-                    continue;
-                }
+                active_mask =
+                    self.resolve_mask_group(filter, &filters[index + 1..], inside_mask, ctx)?;
                 inside_mask = true;
-                let Some(group_end) = filters[index + 1..]
-                    .iter()
-                    .position(|candidate| filter_id(candidate) == "mask_apply")
-                    .map(|offset| index + 1 + offset)
-                else {
-                    active_mask = None;
-                    self.warnings.insert(
-                        "An unterminated Kdenlive effect-mask group was skipped.".to_owned(),
-                    );
-                    continue;
-                };
-                let group = &filters[index + 1..group_end];
-                if let Some(unsupported) = group
-                    .iter()
-                    .copied()
-                    .find(|candidate| !supports_modifier_alpha_mask(filter_id(candidate)))
-                {
-                    active_mask = None;
-                    let unsupported = filter_id(unsupported);
-                    self.warnings.insert(if unsupported.is_empty() {
-                        "A Kdenlive effect-mask group containing an unidentified effect was skipped."
-                            .to_owned()
-                    } else {
-                        format!(
-                            "A Kdenlive effect-mask group containing unsupported or non-raster effect {unsupported} was skipped."
-                        )
-                    });
-                    continue;
-                }
-                if !is_alpha_spot_mask(filter) {
-                    active_mask = None;
-                    self.warnings.insert(format!(
-                        "Kdenlive effect mask {id} cannot be represented by Shrimply; its grouped effects were skipped."
-                    ));
-                    continue;
-                }
-                if self.alpha_spot_mask(filter, entry)?.is_none() {
-                    active_mask = None;
-                    self.warnings.insert(
-                        "A Kdenlive Alpha Shapes effect mask used an unsupported shape or alpha operation; its grouped effects were skipped."
-                            .to_owned(),
-                    );
-                } else {
-                    active_mask = Some(filter);
-                    if group.len() > 1 {
-                        self.warnings.insert(
-                            "A Kdenlive multi-effect mask group was approximated by applying its mask to each Shrimply modifier."
-                                .to_owned(),
-                        );
-                    }
-                }
                 continue;
             }
             if id == "mask_apply" {
@@ -150,68 +208,36 @@ impl<'a> Converter<'a> {
                 "qtcrop" => {
                     if active_mask.is_some() {
                         let mut masked_crop = None;
-                        self.apply_crop(filter, entry, item, &mut masked_crop)?;
+                        self.apply_crop(filter, entry, ctx, item, &mut masked_crop)?;
                     } else {
-                        self.apply_crop(filter, entry, item, &mut imported_crop)?;
+                        self.apply_crop(filter, entry, ctx, item, &mut imported_crop)?;
                     }
                 }
-                "avfilter.gblur" => self.apply_blur(filter, entry, item)?,
-                "chroma" => self.apply_chroma(filter, entry, item)?,
-                "frei0r.saturat0r" => {
-                    let effect = ColorCorrectionModifier {
-                        saturation: animated_scalar(
-                            filter.property("Saturation").unwrap_or("0=0.125"),
-                            self.fps,
-                            entry,
-                            |value| value * 8.0,
-                        )?,
+                "avfilter.gblur" => self.apply_blur(filter, ctx, item)?,
+                "chroma" => self.apply_chroma(filter, ctx, item)?,
+                "frei0r.saturat0r" => push_color_correction(
+                    item,
+                    ColorCorrectionModifier {
+                        saturation: ctx.scalar(filter, "Saturation", "0=0.125", |v| v * 8.0)?,
                         ..Default::default()
-                    };
-                    push_raster(
-                        item,
-                        RasterModifierEffect::ColorCorrection(Box::new(effect)),
-                    );
-                }
-                "frei0r.hueshift0r" => {
-                    let effect = ColorCorrectionModifier {
-                        hue_degrees: animated_scalar(
-                            filter.property("Hue").unwrap_or("0=0"),
-                            self.fps,
-                            entry,
-                            |value| value * 360.0,
-                        )?,
+                    },
+                ),
+                "frei0r.hueshift0r" => push_color_correction(
+                    item,
+                    ColorCorrectionModifier {
+                        hue_degrees: ctx.scalar(filter, "Hue", "0=0", |v| v * 360.0)?,
                         ..Default::default()
-                    };
-                    push_raster(
-                        item,
-                        RasterModifierEffect::ColorCorrection(Box::new(effect)),
-                    );
-                }
+                    },
+                ),
                 "lift_gamma_gain" => {
-                    let effect = ColorCorrectionModifier {
-                        brightness: animated_scalar(
-                            filter.property("lift_r").unwrap_or("0=0"),
-                            self.fps,
-                            entry,
-                            |value| value,
-                        )?,
-                        gamma: animated_scalar(
-                            filter.property("gamma_r").unwrap_or("0=1"),
-                            self.fps,
-                            entry,
-                            |value| value,
-                        )?,
-                        value: animated_scalar(
-                            filter.property("gain_r").unwrap_or("0=1"),
-                            self.fps,
-                            entry,
-                            |value| value,
-                        )?,
-                        ..Default::default()
-                    };
-                    push_raster(
+                    push_color_correction(
                         item,
-                        RasterModifierEffect::ColorCorrection(Box::new(effect)),
+                        ColorCorrectionModifier {
+                            brightness: ctx.scalar(filter, "lift_r", "0=0", |v| v)?,
+                            gamma: ctx.scalar(filter, "gamma_r", "0=1", |v| v)?,
+                            value: ctx.scalar(filter, "gain_r", "0=1", |v| v)?,
+                            ..Default::default()
+                        },
                     );
                     self.warnings.insert(
                         "Kdenlive lift/gamma/gain was approximated with Shrimply color correction; per-channel differences cannot be represented."
@@ -238,101 +264,83 @@ impl<'a> Converter<'a> {
                     "supported masked Kdenlive effect did not create a modifier"
                 );
                 for modifier in modifiers {
-                    modifier.alpha_mask = self.alpha_spot_mask(mask_filter, entry)?;
+                    modifier.alpha_mask = alpha_spot_mask(mask_filter, ctx)?;
                 }
             }
         }
-        if let (Some(intro), Some(outro)) =
-            (&mut item.transitions.intro, &mut item.transitions.outro)
-        {
-            math::fit_durations(
-                &mut intro.duration,
-                &mut outro.duration,
-                Time {
-                    seconds: item.end.seconds - item.start.seconds,
-                },
-            );
-        }
+        fit_transition_durations(
+            item.transitions.intro.as_mut().map(|t| &mut t.duration),
+            item.transitions.outro.as_mut().map(|t| &mut t.duration),
+            item.start,
+            item.end,
+        );
         Ok(())
     }
 
-    fn alpha_spot_mask(
-        &self,
-        filter: &Element,
-        entry: &Element,
-    ) -> Result<Option<VisualAlphaMask>, Box<dyn Error + Send + Sync>> {
-        let shape = match math::frei0r_parameter_index(
-            filter.property("filter.Shape").unwrap_or("0").parse()?,
-            ALPHA_SPOT_SHAPE_COUNT,
-        ) {
-            ALPHA_SPOT_RECTANGLE => AlphaMaskShape::Rectangle,
-            ALPHA_SPOT_ELLIPSE => AlphaMaskShape::Ellipse,
-            _ => return Ok(None),
+    fn resolve_mask_group<'a>(
+        &mut self,
+        filter: Element<'a>,
+        remaining: &[Element<'a>],
+        inside_mask: bool,
+        ctx: EffectContext,
+    ) -> Result<Option<Element<'a>>, Box<dyn Error + Send + Sync>> {
+        if inside_mask {
+            self.warnings
+                .insert("A malformed nested Kdenlive effect-mask group was skipped.".to_owned());
+            return Ok(None);
+        }
+        let Some(group_len) = remaining
+            .iter()
+            .position(|candidate| filter_id(*candidate) == "mask_apply")
+        else {
+            self.warnings
+                .insert("An unterminated Kdenlive effect-mask group was skipped.".to_owned());
+            return Ok(None);
         };
-        let outside_high = match (
-            constant_scalar_animation(filter.property("filter.Min").unwrap_or("0=0"), self.fps)
-                .map_err(invalid)?,
-            constant_scalar_animation(filter.property("filter.Max").unwrap_or("0=1"), self.fps)
-                .map_err(invalid)?,
-        ) {
-            (Some(0.0), Some(1.0)) => false,
-            (Some(1.0), Some(0.0)) => true,
-            _ => return Ok(None),
-        };
-        let operation = math::frei0r_parameter_index(
-            filter.property("filter.Operation").unwrap_or("0").parse()?,
-            ALPHA_SPOT_OPERATION_COUNT,
-        );
-        let invert = match operation {
-            ALPHA_SPOT_WRITE_ON_CLEAR | ALPHA_SPOT_MINIMUM => outside_high,
-            ALPHA_SPOT_SUBTRACT => !outside_high,
-            _ => return Ok(None),
-        };
-        Ok(Some(VisualAlphaMask {
-            enabled: true,
-            shape,
-            center: animated_vec2(
-                filter.property("filter.Position X").unwrap_or("0=0.5"),
-                filter.property("filter.Position Y").unwrap_or("0=0.5"),
-                self.fps,
-                entry,
-                |value| value,
-            )?,
-            size: animated_vec2(
-                filter.property("filter.Size X").unwrap_or("0=0.1"),
-                filter.property("filter.Size Y").unwrap_or("0=0.1"),
-                self.fps,
-                entry,
-                |value| value * ALPHA_SPOT_SIZE_SCALE,
-            )?,
-            rotation_degrees: animated_scalar(
-                filter.property("filter.Tilt").unwrap_or("0=0.5"),
-                self.fps,
-                entry,
-                math::frei0r_tilt_degrees,
-            )?,
-            feather: animated_scalar(
-                filter
-                    .property("filter.Transition width")
-                    .unwrap_or("0=0.2"),
-                self.fps,
-                entry,
-                |value| value.clamp(0.0, 1.0),
-            )?,
-            rounding: TimelineValue::new_const(0.0),
-            vertices: vec![
-                panko::Vec2::new(-0.5, -0.5),
-                panko::Vec2::new(0.5, -0.5),
-                panko::Vec2::new(0.5, 0.5),
-                panko::Vec2::new(-0.5, 0.5),
-            ],
-            invert,
-        }))
+        let group = &remaining[..group_len];
+        if let Some(unsupported) = group
+            .iter()
+            .copied()
+            .find(|candidate| !MASKABLE_VISUAL_EFFECTS.contains(&filter_id(*candidate)))
+        {
+            let unsupported = filter_id(unsupported);
+            self.warnings.insert(if unsupported.is_empty() {
+                "A Kdenlive effect-mask group containing an unidentified effect was skipped."
+                    .to_owned()
+            } else {
+                format!(
+                    "A Kdenlive effect-mask group containing unsupported or non-raster effect {unsupported} was skipped."
+                )
+            });
+            return Ok(None);
+        }
+        if !is_alpha_spot_mask(filter) {
+            self.warnings.insert(format!(
+                "Kdenlive effect mask {} cannot be represented by Shrimply; its grouped effects were skipped.",
+                filter_id(filter)
+            ));
+            return Ok(None);
+        }
+        if alpha_spot_mask(filter, ctx)?.is_none() {
+            self.warnings.insert(
+                "A Kdenlive Alpha Shapes effect mask used an unsupported shape or alpha operation; its grouped effects were skipped."
+                    .to_owned(),
+            );
+            return Ok(None);
+        }
+        if group.len() > 1 {
+            self.warnings.insert(
+                "A Kdenlive multi-effect mask group was approximated by applying its mask to each Shrimply modifier."
+                    .to_owned(),
+            );
+        }
+        Ok(Some(filter))
     }
 
     fn apply_qtblend(
         &mut self,
-        entry: &Element,
+        entry: Element<'_>,
+        ctx: EffectContext,
         item: &mut VideoItem,
     ) -> Result<Option<CropAnimation>, Box<dyn Error + Send + Sync>> {
         let qtblends = qtblends_outside_effect_masks(entry, None);
@@ -346,29 +354,18 @@ impl<'a> Converter<'a> {
             );
         }
 
-        let canvas_size = Vec2::new(
-            self.canvas_size.width.max(1) as f32,
-            self.canvas_size.height.max(1) as f32,
-        );
-        let geometries = qtblend_geometries(&qtblends, self.fps, canvas_size)?;
+        let canvas_size = math::canvas_vec2(ctx.canvas_size);
+        let geometries = qtblend_geometries(&qtblends, ctx.fps, canvas_size)?;
         let mut frames = BTreeSet::new();
         for geometry in &geometries {
-            frames.extend(geometry.rects.iter().map(|keyframe| keyframe.frame));
-            frames.extend(geometry.rotations.iter().map(|keyframe| keyframe.frame));
-            frames.extend(
-                geometry
-                    .rotation_anchors
-                    .iter()
-                    .map(|keyframe| keyframe.frame),
-            );
+            geometry.extend_frames(&mut frames);
         }
 
         let source = source_geometry(item);
-        let entry_in = entry_in(entry, self.fps)?;
-        let mut positions = Vec::new();
-        let mut scales = Vec::new();
-        let mut rotations = Vec::new();
-        let mut opacities = Vec::new();
+        let mut positions = Vec::with_capacity(frames.len());
+        let mut scales = Vec::with_capacity(frames.len());
+        let mut rotations = Vec::with_capacity(frames.len());
+        let mut opacities = Vec::with_capacity(frames.len());
         for &frame in &frames {
             let (matrix, expected_rotation, opacity) =
                 qtblend_matrix_at(&geometries, source, canvas_size, frame);
@@ -382,28 +379,26 @@ impl<'a> Converter<'a> {
             let interpolation = geometries
                 .last()
                 .map(|geometry| interpolation_at(&geometry.rects, frame))
-                .unwrap_or(shrimply_project_document::Interpolation::Linear);
-            let time = Time {
-                seconds: frame_time(frame - entry_in, self.fps).seconds,
-            };
-            positions.push((time, matrix.transform_point2(source.anchor), interpolation));
-            scales.push((time, scale, interpolation));
+                .unwrap_or(Interpolation::Linear);
             let rotation_interpolation = geometries
                 .iter()
                 .rev()
                 .find(|geometry| geometry.rotations.len() > 1)
                 .or_else(|| geometries.last())
                 .map(|geometry| interpolation_at(&geometry.rotations, frame))
-                .unwrap_or(shrimply_project_document::Interpolation::Linear);
+                .unwrap_or(Interpolation::Linear);
+            let time = ctx.frame_time(frame);
+            positions.push((time, matrix.transform_point2(source.anchor), interpolation));
+            scales.push((time, scale, interpolation));
             rotations.push((time, rotation, rotation_interpolation));
             opacities.push((time, opacity, interpolation));
         }
-        item.transform.position = vec2_timeline(positions);
+        item.transform.position = timeline_value(positions);
         item.transform.anchor = TimelineValue::new_const(source.anchor);
-        item.transform.scale = vec2_timeline(scales);
+        item.transform.scale = timeline_value(scales);
         item.transform.shear = TimelineValue::new_const(Vec2::ZERO);
-        item.transform.rotation_degrees = scalar_timeline(rotations);
-        item.compositing.opacity = scalar_timeline(opacities);
+        item.transform.rotation_degrees = timeline_value(rotations);
+        item.compositing.opacity = timeline_value(opacities);
         item.compositing.blend_mode = TimelineValue::new_const(
             match qtblends
                 .last()
@@ -414,8 +409,8 @@ impl<'a> Converter<'a> {
                 "14" => LayerBlendMode::Screen,
                 unsupported => {
                     self.warnings.insert(format!(
-                    "Kdenlive blend mode {unsupported} is unsupported and was imported as Normal."
-                ));
+                        "Kdenlive blend mode {unsupported} is unsupported and was imported as Normal."
+                    ));
                     LayerBlendMode::Normal
                 }
             },
@@ -424,8 +419,8 @@ impl<'a> Converter<'a> {
             return Ok(None);
         }
 
-        let canvas = panko_geometry::Rect::from_xywh(0.0, 0.0, canvas_size.x, canvas_size.y);
-        let mut crop: CropAnimation = std::array::from_fn(|_| Vec::new());
+        let canvas = Rect::from_xywh(0.0, 0.0, canvas_size.x, canvas_size.y);
+        let mut crop = CropAnimation::default();
         let mut approximated = false;
         for frame in frames {
             let mut percentages = [0.0_f32; 4];
@@ -440,35 +435,9 @@ impl<'a> Converter<'a> {
             }
             let interpolation = geometries
                 .iter()
-                .find_map(|geometry| {
-                    geometry
-                        .rects
-                        .iter()
-                        .find(|keyframe| keyframe.frame == frame)
-                        .map(|keyframe| keyframe.interpolation)
-                        .or_else(|| {
-                            geometry
-                                .rotations
-                                .iter()
-                                .find(|keyframe| keyframe.frame == frame)
-                                .map(|keyframe| keyframe.interpolation)
-                        })
-                        .or_else(|| {
-                            geometry
-                                .rotation_anchors
-                                .iter()
-                                .find(|keyframe| keyframe.frame == frame)
-                                .map(|keyframe| keyframe.interpolation)
-                        })
-                })
-                .unwrap_or(shrimply_project_document::Interpolation::Linear);
-            for (values, value) in crop.iter_mut().zip(percentages) {
-                values.push(math::Keyframe {
-                    frame,
-                    value,
-                    interpolation,
-                });
-            }
+                .find_map(|geometry| geometry.exact_interpolation(frame))
+                .unwrap_or(Interpolation::Linear);
+            push_crop_frame(&mut crop, frame, percentages, interpolation);
         }
         if approximated {
             self.warnings.insert(
@@ -479,41 +448,20 @@ impl<'a> Converter<'a> {
         if !crop.iter().flatten().any(|keyframe| keyframe.value > 0.0) {
             return Ok(None);
         }
-        let [top, right, bottom, left] = crop.clone().map(|values| {
-            scalar_timeline(
-                values
-                    .into_iter()
-                    .map(|keyframe| {
-                        (
-                            frame_time(keyframe.frame - entry_in, self.fps),
-                            keyframe.value,
-                            keyframe.interpolation,
-                        )
-                    })
-                    .collect(),
-            )
-        });
-        push_raster(
-            item,
-            RasterModifierEffect::Crop(CropModifier::Percentage(CropEdges {
-                top,
-                right,
-                bottom,
-                left,
-            })),
-        );
+        push_raster(item, ctx.crop_modifier(crop.clone()));
         Ok(Some(crop))
     }
 
     fn apply_crop(
         &mut self,
-        filter: &Element,
-        entry: &Element,
+        filter: Element<'_>,
+        entry: Element<'_>,
+        ctx: EffectContext,
         item: &mut VideoItem,
         imported_crop: &mut Option<CropAnimation>,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let circle = filter.property("circle").unwrap_or("0") != "0";
-        let radius = constant_scalar_animation(filter.property("radius").unwrap_or("0"), self.fps)
+        let radius = constant_scalar_animation(filter.property("radius").unwrap_or("0"), ctx.fps)
             .map_err(invalid)?;
         if circle
             || radius != Some(0.0)
@@ -524,44 +472,28 @@ impl<'a> Converter<'a> {
                     .to_owned(),
             );
         }
-        let canvas_size = Vec2::new(
-            self.canvas_size.width.max(1) as f32,
-            self.canvas_size.height.max(1) as f32,
-        );
+        let canvas_size = math::canvas_vec2(ctx.canvas_size);
         let rects = math::rect_animation(
             filter
                 .property("rect")
                 .ok_or_else(|| invalid("crop has no rectangle"))?,
-            self.fps,
+            ctx.fps,
             canvas_size,
         )
         .map_err(invalid)?;
         let qtblends = qtblends_outside_effect_masks(entry, Some(filter));
-        let geometries = qtblend_geometries(&qtblends, self.fps, canvas_size)?;
-        let mut frames = rects
-            .iter()
-            .map(|keyframe| keyframe.frame)
-            .collect::<BTreeSet<_>>();
+        let geometries = qtblend_geometries(&qtblends, ctx.fps, canvas_size)?;
+        let mut frames = rects.iter().map(|kf| kf.frame).collect::<BTreeSet<_>>();
         for geometry in &geometries {
-            frames.extend(geometry.rects.iter().map(|keyframe| keyframe.frame));
-            frames.extend(geometry.rotations.iter().map(|keyframe| keyframe.frame));
-            frames.extend(
-                geometry
-                    .rotation_anchors
-                    .iter()
-                    .map(|keyframe| keyframe.frame),
-            );
+            geometry.extend_frames(&mut frames);
         }
-        let canvas_bounds = math::RectValue {
-            rect: panko_geometry::Rect::from_xywh(0.0, 0.0, canvas_size.x, canvas_size.y),
-            opacity: 1.0,
-        };
+        let canvas_rect = Rect::from_xywh(0.0, 0.0, canvas_size.x, canvas_size.y);
         let source = source_geometry(item);
-        let mut requested: CropAnimation = std::array::from_fn(|_| Vec::new());
+        let mut requested = CropAnimation::default();
         for frame in frames {
             let crop = math::value_at(&rects, frame, lerp_rect);
             let percentages = if geometries.is_empty() {
-                math::crop_percentages(crop.rect, canvas_bounds.rect)
+                math::crop_percentages(crop.rect, canvas_rect)
             } else {
                 let (matrix, _, _) = qtblend_matrix_at(&geometries, source, canvas_size, frame);
                 let (percentages, axis_aligned) =
@@ -576,126 +508,52 @@ impl<'a> Converter<'a> {
                 }
                 percentages
             };
-            let interpolation = rects
-                .iter()
-                .find(|keyframe| keyframe.frame == frame)
-                .map(|keyframe| keyframe.interpolation)
+            let interpolation = exact_interpolation(&rects, frame)
                 .or_else(|| {
-                    geometries.iter().find_map(|geometry| {
-                        geometry
-                            .rects
-                            .iter()
-                            .find(|keyframe| keyframe.frame == frame)
-                            .map(|keyframe| keyframe.interpolation)
-                            .or_else(|| {
-                                geometry
-                                    .rotations
-                                    .iter()
-                                    .find(|keyframe| keyframe.frame == frame)
-                                    .map(|keyframe| keyframe.interpolation)
-                                    .or_else(|| {
-                                        geometry
-                                            .rotation_anchors
-                                            .iter()
-                                            .find(|keyframe| keyframe.frame == frame)
-                                            .map(|keyframe| keyframe.interpolation)
-                                    })
-                            })
-                    })
+                    geometries
+                        .iter()
+                        .find_map(|geometry| geometry.exact_interpolation(frame))
                 })
                 .expect("crop frame must belong to the crop or preceding transforms");
-            for (timeline, value) in requested.iter_mut().zip(percentages) {
-                timeline.push(math::Keyframe {
-                    frame,
-                    value,
-                    interpolation,
-                });
-            }
+            push_crop_frame(&mut requested, frame, percentages, interpolation);
         }
         let mut all_frames = requested
             .iter()
             .flatten()
-            .map(|keyframe| keyframe.frame)
+            .map(|kf| kf.frame)
             .collect::<BTreeSet<_>>();
         if let Some(existing) = imported_crop.as_ref() {
-            all_frames.extend(existing.iter().flatten().map(|keyframe| keyframe.frame));
+            all_frames.extend(existing.iter().flatten().map(|kf| kf.frame));
         }
         let existing = imported_crop.take();
-        let mut relative: CropAnimation = std::array::from_fn(|_| Vec::new());
-        let mut combined: CropAnimation = std::array::from_fn(|_| Vec::new());
+        let mut relative = CropAnimation::default();
+        let mut combined = CropAnimation::default();
         for frame in all_frames {
             let requested_values = requested
                 .each_ref()
-                .map(|values| math::value_at(values, frame, lerp_f32));
+                .map(|values| math::value_at(values, frame, math::lerp_f32));
             let existing_values = existing.as_ref().map_or([0.0; 4], |existing| {
                 existing
                     .each_ref()
-                    .map(|values| math::value_at(values, frame, lerp_f32))
+                    .map(|values| math::value_at(values, frame, math::lerp_f32))
             });
             let (relative_values, combined_values) =
                 math::relative_crop(existing_values, requested_values);
-            let interpolation = requested
-                .iter()
-                .flatten()
-                .find(|keyframe| keyframe.frame == frame)
-                .or_else(|| {
-                    existing
-                        .as_ref()?
-                        .iter()
-                        .flatten()
-                        .find(|keyframe| keyframe.frame == frame)
-                })
-                .map_or(
-                    shrimply_project_document::Interpolation::Linear,
-                    |keyframe| keyframe.interpolation,
-                );
-            for ((relative, combined), (relative_value, combined_value)) in relative
-                .iter_mut()
-                .zip(combined.iter_mut())
-                .zip(relative_values.into_iter().zip(combined_values))
-            {
-                relative.push(math::Keyframe {
-                    frame,
-                    value: relative_value,
-                    interpolation,
-                });
-                combined.push(math::Keyframe {
-                    frame,
-                    value: combined_value,
-                    interpolation,
-                });
-            }
+            let interpolation = exact_interpolation(&requested[0], frame)
+                .or_else(|| exact_interpolation(&existing.as_ref()?[0], frame))
+                .unwrap_or(Interpolation::Linear);
+            push_crop_frame(&mut relative, frame, relative_values, interpolation);
+            push_crop_frame(&mut combined, frame, combined_values, interpolation);
         }
         *imported_crop = Some(combined);
-        let entry_in = entry_in(entry, self.fps)?;
-        let [top, right, bottom, left] = relative.map(|values| {
-            scalar_timeline(
-                values
-                    .into_iter()
-                    .map(|keyframe| {
-                        (
-                            frame_time(keyframe.frame - entry_in, self.fps),
-                            keyframe.value,
-                            keyframe.interpolation,
-                        )
-                    })
-                    .collect(),
-            )
-        });
-        let effect = CropModifier::Percentage(CropEdges {
-            top,
-            right,
-            bottom,
-            left,
-        });
-        push_raster(item, RasterModifierEffect::Crop(effect));
+        push_raster(item, ctx.crop_modifier(relative));
         Ok(())
     }
 
     fn apply_blur(
         &mut self,
-        filter: &Element,
-        entry: &Element,
+        filter: Element<'_>,
+        ctx: EffectContext,
         item: &mut VideoItem,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let channels = match filter.property("av.planes").unwrap_or("7") {
@@ -711,13 +569,9 @@ impl<'a> Converter<'a> {
         };
         let sigma = filter.property("av.sigma").unwrap_or("0=10");
         let effect = GaussianBlurModifier {
-            radius: animated_vec2(
-                sigma,
-                filter.property("av.sigmaV").unwrap_or(sigma),
-                self.fps,
-                entry,
-                |value| Vec2::new(value.x, if value.y < 0.0 { value.x } else { value.y }),
-            )?,
+            radius: ctx.vec2_pair(sigma, filter.property("av.sigmaV").unwrap_or(sigma), |value| {
+                Vec2::new(value.x, if value.y < 0.0 { value.x } else { value.y })
+            })?,
             channels,
         };
         push_raster(item, RasterModifierEffect::GaussianBlur(effect));
@@ -726,8 +580,8 @@ impl<'a> Converter<'a> {
 
     fn apply_chroma(
         &mut self,
-        filter: &Element,
-        entry: &Element,
+        filter: Element<'_>,
+        ctx: EffectContext,
         item: &mut VideoItem,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let effect = ChromaKeyModifier {
@@ -738,12 +592,7 @@ impl<'a> Converter<'a> {
                         .map(TimelineValue::new_const)
                 },
             )?,
-            similarity: animated_scalar(
-                filter.property("variance").unwrap_or("0=0.35"),
-                self.fps,
-                entry,
-                |value| value,
-            )?,
+            similarity: ctx.scalar(filter, "variance", "0=0.35", |v| v)?,
             ..Default::default()
         };
         push_raster(item, RasterModifierEffect::ChromaKey(effect));
@@ -752,11 +601,12 @@ impl<'a> Converter<'a> {
 
     pub(super) fn apply_audio_effects(
         &mut self,
-        entry: &Element,
+        entry: Element<'_>,
+        entry_in: i64,
         mut item: AudioItem,
     ) -> Result<AudioItem, Box<dyn Error + Send + Sync>> {
-        for filter in entry
-            .children_named("filter")
+        let ctx = self.effect_context(entry_in);
+        for filter in xml::children(entry, "filter")
             .filter(|filter| filter.property("disable") != Some("1"))
         {
             match filter_id(filter) {
@@ -784,12 +634,7 @@ impl<'a> Converter<'a> {
                         )));
                 }
                 "volume" => {
-                    let decibels = animated_scalar(
-                        filter.property("level").unwrap_or("0=0"),
-                        self.fps,
-                        entry,
-                        |value| value,
-                    )?;
+                    let decibels = ctx.scalar(filter, "level", "0=0", |v| v)?;
                     item.modifiers
                         .push(AudioModifier::new(AudioModifierEffect::Gain(
                             GainModifier { decibels },
@@ -803,43 +648,128 @@ impl<'a> Converter<'a> {
                 }
             }
         }
-        if let (Some(intro), Some(outro)) =
-            (&mut item.transitions.intro, &mut item.transitions.outro)
-        {
-            math::fit_durations(
-                &mut intro.duration,
-                &mut outro.duration,
-                Time {
-                    seconds: item.end.seconds - item.start.seconds,
-                },
-            );
-        }
+        fit_transition_durations(
+            item.transitions.intro.as_mut().map(|t| &mut t.duration),
+            item.transitions.outro.as_mut().map(|t| &mut t.duration),
+            item.start,
+            item.end,
+        );
         Ok(item)
     }
 }
 
+fn alpha_spot_mask(
+    filter: Element<'_>,
+    ctx: EffectContext,
+) -> Result<Option<VisualAlphaMask>, Box<dyn Error + Send + Sync>> {
+    let shape = match math::frei0r_parameter_index(
+        filter.property("filter.Shape").unwrap_or("0").parse()?,
+        ALPHA_SPOT_SHAPE_COUNT,
+    ) {
+        ALPHA_SPOT_RECTANGLE => AlphaMaskShape::Rectangle,
+        ALPHA_SPOT_ELLIPSE => AlphaMaskShape::Ellipse,
+        _ => return Ok(None),
+    };
+    let outside_high = match (
+        constant_scalar_animation(filter.property("filter.Min").unwrap_or("0=0"), ctx.fps)
+            .map_err(invalid)?,
+        constant_scalar_animation(filter.property("filter.Max").unwrap_or("0=1"), ctx.fps)
+            .map_err(invalid)?,
+    ) {
+        (Some(0.0), Some(1.0)) => false,
+        (Some(1.0), Some(0.0)) => true,
+        _ => return Ok(None),
+    };
+    let operation = math::frei0r_parameter_index(
+        filter.property("filter.Operation").unwrap_or("0").parse()?,
+        ALPHA_SPOT_OPERATION_COUNT,
+    );
+    let invert = match operation {
+        ALPHA_SPOT_WRITE_ON_CLEAR | ALPHA_SPOT_MINIMUM => outside_high,
+        ALPHA_SPOT_SUBTRACT => !outside_high,
+        _ => return Ok(None),
+    };
+    Ok(Some(VisualAlphaMask {
+        enabled: true,
+        shape,
+        center: ctx.vec2(
+            filter,
+            "filter.Position X",
+            "0=0.5",
+            "filter.Position Y",
+            "0=0.5",
+            |v| v,
+        )?,
+        size: ctx.vec2(
+            filter,
+            "filter.Size X",
+            "0=0.1",
+            "filter.Size Y",
+            "0=0.1",
+            |v| v * ALPHA_SPOT_SIZE_SCALE,
+        )?,
+        rotation_degrees: ctx.scalar(filter, "filter.Tilt", "0=0.5", math::frei0r_tilt_degrees)?,
+        feather: ctx.scalar(filter, "filter.Transition width", "0=0.2", |v| {
+            v.clamp(0.0, 1.0)
+        })?,
+        rounding: TimelineValue::new_const(0.0),
+        vertices: vec![
+            Vec2::new(-0.5, -0.5),
+            Vec2::new(0.5, -0.5),
+            Vec2::new(0.5, 0.5),
+            Vec2::new(-0.5, 0.5),
+        ],
+        invert,
+    }))
+}
+
+fn fit_transition_durations(
+    intro: Option<&mut Time>,
+    outro: Option<&mut Time>,
+    start: Time,
+    end: Time,
+) {
+    if let (Some(intro), Some(outro)) = (intro, outro) {
+        (intro.seconds, outro.seconds) = fit_nonnegative_fraction_pair(
+            end.seconds - start.seconds,
+            intro.seconds,
+            outro.seconds,
+        );
+    }
+}
+
+fn push_crop_frame(
+    crop: &mut CropAnimation,
+    frame: i64,
+    values: [f32; 4],
+    interpolation: Interpolation,
+) {
+    for (timeline, value) in crop.iter_mut().zip(values) {
+        timeline.push(math::Keyframe {
+            frame,
+            value,
+            interpolation,
+        });
+    }
+}
+
 fn qtblend_geometries(
-    filters: &[&Element],
+    filters: &[Element<'_>],
     fps: Fraction,
     canvas_size: Vec2,
 ) -> Result<Vec<QtblendGeometry>, Box<dyn Error + Send + Sync>> {
     filters
         .iter()
-        .map(|filter| {
+        .map(|&filter| {
             let rects = filter.property("rect").map_or_else(
                 || {
                     Ok(vec![math::Keyframe {
                         frame: 0,
                         value: math::RectValue {
-                            rect: panko_geometry::Rect::from_xywh(
-                                0.0,
-                                0.0,
-                                canvas_size.x,
-                                canvas_size.y,
-                            ),
+                            rect: Rect::from_xywh(0.0, 0.0, canvas_size.x, canvas_size.y),
                             opacity: 1.0,
                         },
-                        interpolation: shrimply_project_document::Interpolation::Linear,
+                        interpolation: Interpolation::Linear,
                     }])
                 },
                 |value| math::rect_animation(value, fps, canvas_size).map_err(invalid),
@@ -847,17 +777,16 @@ fn qtblend_geometries(
             let rotations =
                 math::scalar_animation(filter.property("rotation").unwrap_or("0=0"), fps)
                     .map_err(invalid)?;
+            let default_anchor = if filter
+                .property("rotate_center")
+                .is_some_and(|value| value != "0")
+            {
+                "0.5 0.5"
+            } else {
+                "0 0"
+            };
             let rotation_anchors = math::point_animation(
-                filter.property("rotate_anchor").unwrap_or(
-                    if filter
-                        .property("rotate_center")
-                        .is_some_and(|value| value != "0")
-                    {
-                        "0.5 0.5"
-                    } else {
-                        "0 0"
-                    },
-                ),
+                filter.property("rotate_anchor").unwrap_or(default_anchor),
                 fps,
             )
             .map_err(invalid)?;
@@ -883,12 +812,7 @@ fn source_geometry(item: &VideoItem) -> SourceGeometry {
         .unwrap_or(&item.transform)
         .rotation_degrees
         .fallback();
-    let quarter_turn = ((rotation_degrees / 90.0).round() as i32).rem_euclid(2) != 0;
-    let oriented_size = if quarter_turn {
-        Vec2::new(size.y, size.x)
-    } else {
-        size
-    };
+    let oriented_size = math::oriented_size(size, rotation_degrees);
     SourceGeometry {
         size,
         oriented_size,
@@ -911,7 +835,7 @@ fn qtblend_matrix_at(
     let mut opacity = 1.0;
     for (index, geometry) in geometries.iter().enumerate() {
         let rect = math::value_at(&geometry.rects, frame, lerp_rect);
-        let rotation = math::value_at(&geometry.rotations, frame, lerp_f32);
+        let rotation = math::value_at(&geometry.rotations, frame, math::lerp_f32);
         let rotation_anchor = math::value_at(&geometry.rotation_anchors, frame, Vec2::lerp);
         let input_size = if index == 0 {
             source.oriented_size
@@ -946,24 +870,24 @@ fn transparent_color_animation(value: &str) -> bool {
         })
 }
 
-fn lerp_f32(from: f32, to: f32, progress: f32) -> f32 {
-    from + (to - from) * progress
-}
-
 fn lerp_rect(from: math::RectValue, to: math::RectValue, progress: f32) -> math::RectValue {
     math::RectValue {
-        rect: panko_geometry::Rect::from_min_max(
+        rect: Rect::from_min_max(
             from.rect.min.lerp(to.rect.min, progress),
             from.rect.max.lerp(to.rect.max, progress),
         ),
-        opacity: lerp_f32(from.opacity, to.opacity, progress),
+        opacity: math::lerp_f32(from.opacity, to.opacity, progress),
     }
 }
 
-fn interpolation_at<T>(
-    keyframes: &[math::Keyframe<T>],
-    frame: i64,
-) -> shrimply_project_document::Interpolation {
+fn exact_interpolation<T>(keyframes: &[math::Keyframe<T>], frame: i64) -> Option<Interpolation> {
+    keyframes
+        .iter()
+        .find(|keyframe| keyframe.frame == frame)
+        .map(|keyframe| keyframe.interpolation)
+}
+
+fn interpolation_at<T>(keyframes: &[math::Keyframe<T>], frame: i64) -> Interpolation {
     keyframes
         .iter()
         .rev()
@@ -972,11 +896,11 @@ fn interpolation_at<T>(
         .interpolation
 }
 
-fn scalar_timeline(
-    values: Vec<(Time, f32, shrimply_project_document::Interpolation)>,
-) -> TimelineValue<f32> {
+fn timeline_value<T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>>(
+    mut values: Vec<(Time, T, Interpolation)>,
+) -> TimelineValue<T> {
     if values.len() == 1 {
-        return TimelineValue::new_const(values[0].1);
+        return TimelineValue::new_const(values.pop().expect("single keyframe").1);
     }
     TimelineValue::new(TimelineBase::Keyframes(
         values
@@ -993,35 +917,14 @@ fn scalar_timeline(
     ))
 }
 
-fn vec2_timeline(
-    values: Vec<(Time, Vec2, shrimply_project_document::Interpolation)>,
-) -> TimelineValue<Vec2> {
-    if values.len() == 1 {
-        return TimelineValue::new_const(values[0].1);
-    }
-    TimelineValue::new(TimelineBase::Keyframes(
-        values
-            .into_iter()
-            .map(
-                |(time, value, interpolation_to_next)| TimelineCurveKeyframe {
-                    id: Uuid::new_v4(),
-                    time,
-                    value,
-                    interpolation_to_next,
-                },
-            )
-            .collect(),
-    ))
-}
-
-fn filter_id(filter: &Element) -> &str {
+fn filter_id<'a>(filter: Element<'a>) -> &'a str {
     filter
         .property("kdenlive_id")
         .or_else(|| filter.property("mlt_service"))
         .unwrap_or_default()
 }
 
-fn is_alpha_spot_mask(filter: &Element) -> bool {
+fn is_alpha_spot_mask(filter: Element<'_>) -> bool {
     matches!(
         filter_id(filter),
         "mask_start-frei0r.alphaspot" | "mask_start-frei0r.alpha0ps_alphaspot"
@@ -1031,26 +934,14 @@ fn is_alpha_spot_mask(filter: &Element) -> bool {
     )
 }
 
-fn supports_modifier_alpha_mask(id: &str) -> bool {
-    matches!(
-        id,
-        "qtcrop"
-            | "avfilter.gblur"
-            | "chroma"
-            | "frei0r.saturat0r"
-            | "frei0r.hueshift0r"
-            | "lift_gamma_gain"
-    )
-}
-
 fn qtblends_outside_effect_masks<'a>(
-    entry: &'a Element,
-    stop: Option<&Element>,
-) -> Vec<&'a Element> {
+    entry: Element<'a>,
+    stop: Option<Element<'a>>,
+) -> Vec<Element<'a>> {
     let mut inside_mask = false;
     let mut qtblends = Vec::new();
-    for filter in entry.children_named("filter") {
-        if stop.is_some_and(|stop| std::ptr::eq(filter, stop)) {
+    for filter in xml::children(entry, "filter") {
+        if stop == Some(filter) {
             break;
         }
         if filter.property("disable") == Some("1") {
@@ -1088,53 +979,11 @@ fn push_raster(item: &mut VideoItem, effect: RasterModifierEffect) {
         ))));
 }
 
-fn animated_vec2(
-    first: &str,
-    second: &str,
-    fps: Fraction,
-    entry: &Element,
-    map: impl Fn(Vec2) -> Vec2,
-) -> Result<TimelineValue<Vec2>, Box<dyn Error + Send + Sync>> {
-    let entry_in = entry_in(entry, fps)?;
-    Ok(vec2_timeline(
-        math::scalar_pair_animation(first, second, fps)
-            .map_err(invalid)?
-            .into_iter()
-            .map(|keyframe| {
-                (
-                    frame_time(keyframe.frame - entry_in, fps),
-                    map(keyframe.value),
-                    keyframe.interpolation,
-                )
-            })
-            .collect(),
-    ))
+fn push_color_correction(item: &mut VideoItem, effect: ColorCorrectionModifier) {
+    push_raster(item, RasterModifierEffect::ColorCorrection(Box::new(effect)));
 }
 
-fn animated_scalar(
-    value: &str,
-    fps: Fraction,
-    entry: &Element,
-    map: impl Fn(f32) -> f32,
-) -> Result<TimelineValue<f32>, Box<dyn Error + Send + Sync>> {
-    let entry_in = entry_in(entry, fps)?;
-    let values = math::scalar_animation(value, fps)
-        .map_err(invalid)?
-        .into_iter()
-        .map(|keyframe| {
-            (
-                Time {
-                    seconds: frame_time(keyframe.frame - entry_in, fps).seconds,
-                },
-                map(keyframe.value),
-                keyframe.interpolation,
-            )
-        })
-        .collect();
-    Ok(scalar_timeline(values))
-}
-
-fn filter_duration(filter: &Element, start: Time, end: Time, fps: Fraction) -> Time {
+fn filter_duration(filter: Element<'_>, start: Time, end: Time, fps: Fraction) -> Time {
     let Some(filter_end) = filter.attribute("out") else {
         return Time {
             seconds: end.seconds - start.seconds,
@@ -1144,7 +993,7 @@ fn filter_duration(filter: &Element, start: Time, end: Time, fps: Fraction) -> T
         math::parse_frame(filter.attribute("in").unwrap_or("0"), fps),
         math::parse_frame(filter_end, fps),
     ) {
-        (Ok(filter_start), Ok(filter_end)) => frame_time(filter_end - filter_start + 1, fps),
+        (Ok(filter_start), Ok(filter_end)) => math::time(filter_end - filter_start + 1, fps),
         _ => Time {
             seconds: end.seconds - start.seconds,
         },

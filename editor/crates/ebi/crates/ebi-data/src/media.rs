@@ -3,29 +3,21 @@ use ebi_core::media::Asset;
 use std::sync::Arc;
 
 #[cfg(feature = "media")]
-pub use portable::{Prepared, prepare, svg};
+pub use portable::{Prepared, decode, prepare, svg};
 
-pub fn decode(bytes: Arc<Vec<u8>>, limits: super::Limits) -> Result<Arc<Asset>, String> {
-    #[cfg(feature = "media")]
-    {
-        portable::decode(bytes, limits)
-    }
-    #[cfg(not(feature = "media"))]
-    {
-        let _ = (bytes, limits);
-        Err("still-media decoding is unavailable in this build; enable Ebi's media feature".into())
-    }
+#[cfg(not(feature = "media"))]
+pub fn decode(_: Arc<Vec<u8>>, _: super::Limits) -> Result<Arc<Asset>, String> {
+    Err("still-media decoding is unavailable in this build; enable Ebi's media feature".into())
 }
 
 #[cfg(feature = "media")]
 mod portable {
-    use super::Asset;
+    use super::{Arc, Asset};
     use crate::Limits;
     use ebi_core::{
         cache::Cache,
         media::{Kind, Source},
     };
-    use std::sync::Arc;
     pub use usvg as svg;
 
     pub enum Prepared {
@@ -44,7 +36,7 @@ mod portable {
         }
     }
 
-    pub(super) fn decode(bytes: Arc<Vec<u8>>, limits: Limits) -> Result<Arc<Asset>, String> {
+    pub fn decode(bytes: Arc<Vec<u8>>, limits: Limits) -> Result<Arc<Asset>, String> {
         // Layout can defer pixel decoding for bitmap formats with a header probe.
         if let Some([width, height]) =
             ika::image::codecs::probe_dimensions(&bytes, crate::texture::codec_limits(limits))?
@@ -134,21 +126,21 @@ mod portable {
         }))
     }
 
-    type MediaCache = Cache<(String, usize, usize, usize), Prepared>;
+    type MediaKey = (String, usize, usize, usize);
+    type MediaCache = Cache<MediaKey, Prepared>;
 
     #[cfg(not(target_arch = "wasm32"))]
     fn with_cache<T>(use_cache: impl FnOnce(&mut MediaCache) -> T) -> T {
-        use std::sync::{Mutex, OnceLock};
-        static CACHE: OnceLock<Mutex<MediaCache>> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(Limits::default().max_bytes, 256)));
-        use_cache(&mut cache.lock().expect("media cache poisoned"))
+        static CACHE: ebi_core::cache::SharedCache<MediaKey, Prepared> =
+            ebi_core::cache::SharedCache::new(Limits::DEFAULT.max_bytes, 256);
+        use_cache(&mut CACHE.lock())
     }
 
     #[cfg(target_arch = "wasm32")]
     fn with_cache<T>(use_cache: impl FnOnce(&mut MediaCache) -> T) -> T {
-        use std::cell::RefCell;
         thread_local! {
-            static CACHE: RefCell<MediaCache> = RefCell::new(Cache::new(Limits::default().max_bytes, 256));
+            static CACHE: std::cell::RefCell<MediaCache> =
+                std::cell::RefCell::new(Cache::new(Limits::DEFAULT.max_bytes, 256));
         }
         CACHE.with(|cache| use_cache(&mut cache.borrow_mut()))
     }

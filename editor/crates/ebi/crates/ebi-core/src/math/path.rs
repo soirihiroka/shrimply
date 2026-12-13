@@ -1,4 +1,4 @@
-use crate::{Fraction, List, ListLength, Number, Type, Unit, Value, Vec2, verify::Bounds};
+use crate::{Fraction, List, Type, Unit, Value, Vec2, verify::Bounds};
 use ika::draw::{self, Path, Point};
 use serde::{Deserialize, Serialize};
 
@@ -21,20 +21,19 @@ pub(crate) fn curve_count(segments: &[Segment]) -> usize {
 }
 
 pub fn point_type() -> Type {
-    Type::List(Box::new(Type::Numeric(Unit::Length)), ListLength::Exact(2))
+    Type::vec(Type::length(), 2)
 }
 
 fn segment_type() -> Type {
     let point = point_type();
-    Type::union([
-        crate::code::values::record([("to", point.clone())]),
-        crate::code::values::record([("center", point), ("sweep", Type::Numeric(Unit::Angle))]),
+    Type::union_of([
+        Type::record([("to", point.clone())]),
+        Type::record([("center", point), ("sweep", Type::angle())]),
     ])
-    .expect("path segment types")
 }
 
 pub fn segments_type() -> Type {
-    Type::List(Box::new(segment_type()), ListLength::Unknown)
+    Type::list(segment_type())
 }
 
 pub fn parse(value: &Value) -> Result<Vec<Segment>, String> {
@@ -45,9 +44,9 @@ pub fn parse(value: &Value) -> Result<Vec<Segment>, String> {
     segments
         .iter()
         .map(|value| {
-            let Value::Record(fields) = value else {
-                return Err("Path segments must be records".into());
-            };
+            let fields = value
+                .fields()
+                .map_err(|_| "Path segments must be records".to_owned())?;
             if let Some(to) = fields.get("to").filter(|_| fields.len() == 1) {
                 return Ok(Segment::Line(to.vec2()?));
             }
@@ -76,25 +75,12 @@ pub fn parse(value: &Value) -> Result<Vec<Segment>, String> {
 pub fn value(segments: &[Segment]) -> Result<Value, String> {
     let items = segments
         .iter()
-        .map(|segment| {
-            let record = match *segment {
-                Segment::Line(to) => [(String::from("to"), point_value(to)?)]
-                    .into_iter()
-                    .collect(),
-                Segment::Arc { center, sweep } => [
-                    (String::from("center"), point_value(center)?),
-                    (
-                        String::from("sweep"),
-                        Value::Number(Number {
-                            value: sweep,
-                            unit: Unit::Angle,
-                        }),
-                    ),
-                ]
-                .into_iter()
-                .collect(),
-            };
-            Ok(Value::Record(record))
+        .map(|segment| match *segment {
+            Segment::Line(to) => Ok(Value::record([("to", point_value(to)?)])),
+            Segment::Arc { center, sweep } => Ok(Value::record([
+                ("center", point_value(center)?),
+                ("sweep", Value::num(sweep, Unit::Angle)),
+            ])),
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(Value::List(List::typed(segment_type(), items)))
@@ -138,14 +124,9 @@ pub fn build(start: Vec2, segments: &[Segment], closed: bool) -> Result<Path, St
 
 pub fn bounds(path: &Path) -> Bounds {
     let bounds = draw::bounds(path);
+    let to_vec = |p: [f32; 2]| Vec2::length(f64::from(p[0]), f64::from(p[1]));
     Bounds {
-        min: Vec2 {
-            values: bounds.min.to_array().map(f64::from),
-            unit: Unit::Length,
-        },
-        max: Vec2 {
-            values: bounds.max.to_array().map(f64::from),
-            unit: Unit::Length,
-        },
+        min: to_vec(bounds.min.to_array()),
+        max: to_vec(bounds.max.to_array()),
     }
 }

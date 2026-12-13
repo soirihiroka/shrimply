@@ -601,16 +601,15 @@ pub fn draw_cut_preview(
     timeline_width: f64,
 ) {
     let started = Instant::now();
-    for key in &cut.keys {
-        draw_cut_line(
-            painter,
-            project,
-            view,
-            key,
-            cut.time.as_secs_f64(),
-            timeline_x,
-            timeline_width,
-        );
+    let cut_x = time_to_x(cut.time.as_secs_f64(), timeline_x, view);
+    if cut_x >= timeline_x && cut_x <= timeline_x + timeline_width {
+        let rows = items::track_rows(project);
+        for key in &cut.keys {
+            let track = key.track();
+            if let Some(row) = rows.iter().position(|row| row.address == track) {
+                draw_cut_line_at_row(painter, view, row, cut_x);
+            }
+        }
     }
     let elapsed = started.elapsed();
     if elapsed.as_micros() > 500 {
@@ -633,15 +632,17 @@ pub fn draw_cut_line(
     timeline_x: f64,
     timeline_width: f64,
 ) {
-    let Some(row) = crate::items::row_for_address(project, &key.track()) else {
-        return;
-    };
-    let start_y = row_screen_y(row, view);
     let cut_x = time_to_x(time, timeline_x, view);
     if cut_x < timeline_x || cut_x > timeline_x + timeline_width {
         return;
     }
+    if let Some(row) = crate::items::row_for_address(project, &key.track()) {
+        draw_cut_line_at_row(painter, view, row, cut_x);
+    }
+}
 
+fn draw_cut_line_at_row(painter: &TimelinePainter, view: TimelineViewState, row: usize, cut_x: f64) {
+    let start_y = row_screen_y(row, view);
     let dash = 6.0;
     let gap = 4.0;
     let mut y = start_y;

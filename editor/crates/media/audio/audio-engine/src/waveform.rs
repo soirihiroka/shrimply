@@ -1,5 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs, path::PathBuf};
+use std::sync::Arc;
 
 use hashbrown::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -12,7 +13,6 @@ use shrimply_project_document::project::{AudioItem, AudioSource};
 use shrimply_resource_pipeline::fingerprint;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_rpc::waveform::MAX_BINS;
-use std::sync::Arc;
 
 use super::CHANNELS;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,10 +31,9 @@ pub struct Waveform {
 
 pub fn chunks_per_second(fps: Fraction) -> u32 {
     const CHUNKS_PER_FRAME: i128 = 8;
-    let numerator = i128::from(fraction_numerator(fps));
-    let denominator = i128::from(fraction_denominator(fps)).max(1);
-    ((numerator * CHUNKS_PER_FRAME + denominator / 2) / denominator)
-        .clamp(1, i128::from(SAMPLE_RATE)) as u32
+    let num = i128::from(fraction_numerator(fps));
+    let den = i128::from(fraction_denominator(fps)).max(1);
+    ((num * CHUNKS_PER_FRAME + den / 2) / den).clamp(1, i128::from(SAMPLE_RATE)) as u32
 }
 
 pub fn supports(item: &AudioItem) -> bool {
@@ -44,7 +43,7 @@ pub fn supports(item: &AudioItem) -> bool {
 
 pub fn key(item: &AudioItem, density: u32) -> String {
     let generator = match &item.source {
-        AudioSource::Generator(generator) => Some(generator),
+        AudioSource::Generator(g) => Some(g),
         _ => None,
     };
     let input = serde_json::to_vec(&(
@@ -68,10 +67,10 @@ pub fn key(item: &AudioItem, density: u32) -> String {
 
 /// Results from local caches or the configured voice server are device-specific.
 pub fn is_portable(item: &AudioItem) -> bool {
-    item.modifiers.iter().all(|modifier| {
-        !modifier.enabled
+    item.modifiers.iter().all(|m| {
+        !m.enabled
             || !matches!(
-                modifier.effect,
+                m.effect,
                 AudioModifierEffect::Cache(_) | AudioModifierEffect::VoiceChange(_)
             )
     })
@@ -101,17 +100,14 @@ pub fn load(
     cancelled: impl Fn() -> bool + Clone + Send + 'static,
 ) -> Result<Vec<u8>, String> {
     let bins = bin_count(item, density)?;
-    let source = item
-        .uses_file_asset()
-        .then(|| item.file.snapshot())
-        .transpose()?;
+    let source = item.uses_file_asset().then(|| item.file.snapshot()).transpose()?;
     let cache = is_portable(item).then(|| {
-        let key = key(item, density);
+        let base = key(item, density);
         let key = match &source {
-            Some(source) if !item.file.has_bound_reader() => {
-                fingerprint::digest(format!("{key}:{}", source.cache_key()).as_bytes())
+            Some(s) if !item.file.has_bound_reader() => {
+                fingerprint::digest(format!("{base}:{}", s.cache_key()).as_bytes())
             }
-            _ => key,
+            _ => base,
         };
         shrimply_path_core::project_cache_directory()
             .join("waveforms")
@@ -119,8 +115,8 @@ pub fn load(
     });
     if let Some(peaks) = cache
         .as_ref()
-        .and_then(|path| fs::read(path).ok())
-        .filter(|peaks| peaks.len() == bins)
+        .and_then(|p| fs::read(p).ok())
+        .filter(|p| p.len() == bins)
     {
         if let Some(source) = source {
             source.ensure_current()?;
@@ -146,13 +142,7 @@ pub fn load(
             time_from_sample_frame(start, SAMPLE_RATE),
             time_from_sample_frame(length, SAMPLE_RATE),
         )?;
-        accumulate_peaks(
-            &mut peaks,
-            stereo_peaks(&samples),
-            start,
-            SAMPLE_RATE,
-            density,
-        );
+        accumulate_peaks(&mut peaks, stereo_peaks(&samples), start, SAMPLE_RATE, density);
     }
     if cancelled() {
         return Err("Waveform generation canceled".into());
@@ -171,10 +161,9 @@ pub fn load(
 #[cfg(not(target_arch = "wasm32"))]
 fn store_peaks(path: PathBuf, peaks: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-
-    let directory = path.parent().expect("waveform cache directory");
-    fs::create_dir_all(directory)?;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    let dir = path.parent().expect("waveform cache directory");
+    fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(peaks)?;
     file.persist(path)?;
     Ok(())
@@ -186,9 +175,7 @@ pub use math::{accumulate_peaks, peak_count};
 pub fn from_stereo_samples(samples: &[f32], sample_rate: u32, density: u32) -> Waveform {
     let rate = sample_rate.max(1);
     let density = density.min(rate);
-    let frames = samples.len() / CHANNELS;
-    let bins = peak_count(frames as u64, rate, density);
-    let mut peaks = vec![0; bins];
+    let mut peaks = vec![0; peak_count((samples.len() / CHANNELS) as u64, rate, density)];
     accumulate_peaks(&mut peaks, stereo_peaks(samples), 0, rate, density);
     Waveform::new(peaks)
 }
@@ -212,21 +199,17 @@ impl Waveform {
             && item.transitions.outro.is_none()
             && item.transitions.to_next.is_none()
             && item.gain.decibels.expression_source().is_none()
-            && matches!(item.gain.decibels.base, TimelineBase::Const(gain) if gain + track_gain_db == 0.)
+            && matches!(item.gain.decibels.base, TimelineBase::Const(g) if g + track_gain_db == 0.0)
     }
 
     pub fn range(&self, left: f64, right: f64) -> f64 {
-        f64::from(math::peak_in_range(
-            &self.peaks,
-            &self.peak_pyramid,
-            left,
-            right,
-        ))
+        f64::from(math::peak_in_range(&self.peaks, &self.peak_pyramid, left, right))
     }
 }
 
 mod math {
     use super::CHANNELS;
+
     pub fn peak_count(frames: u64, rate: u32, density: u32) -> usize {
         (frames * u64::from(density))
             .div_ceil(u64::from(rate))
@@ -240,10 +223,9 @@ mod math {
         rate: u32,
         density: u32,
     ) {
-        for (index, amplitude) in samples.enumerate() {
-            let bin = ((start + index as u64) * u64::from(density) / u64::from(rate)) as usize;
-            let peak = amplitude.clamp(0.0, 1.0);
-            peaks[bin] = peaks[bin].max((peak * f32::from(u8::MAX)).round() as u8);
+        for (i, amp) in samples.enumerate() {
+            let bin = ((start + i as u64) * u64::from(density) / u64::from(rate)) as usize;
+            peaks[bin] = peaks[bin].max((amp.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8);
         }
     }
 
@@ -261,8 +243,7 @@ mod math {
         let end = (right.ceil() as usize).min(last) + usize::from(!peaks.is_empty());
         let mut peak = 0;
         while first < end {
-            let remaining_level = (end - first).ilog2();
-            let level = remaining_level.min(first.trailing_zeros()) as usize;
+            let level = (end - first).ilog2().min(first.trailing_zeros()) as usize;
             let value = if level == 0 {
                 peaks[first]
             } else {
@@ -275,15 +256,15 @@ mod math {
     }
 
     pub(super) fn peak_pyramid(peaks: &[u8]) -> Vec<Vec<u8>> {
-        let mut pyramid = Vec::new();
-        let mut previous = peaks;
-        while previous.len() > 1 {
-            let level = previous
+        let mut pyramid = Vec::with_capacity(peaks.len().checked_ilog2().unwrap_or(0) as usize);
+        let mut prev = peaks;
+        while prev.len() > 1 {
+            let level: Vec<u8> = prev
                 .chunks(2)
                 .map(|pair| pair[0].max(pair.get(1).copied().unwrap_or(0)))
-                .collect::<Vec<_>>();
+                .collect();
             pyramid.push(level);
-            previous = pyramid.last().expect("waveform peak pyramid level");
+            prev = pyramid.last().expect("waveform peak pyramid level");
         }
         pyramid
     }

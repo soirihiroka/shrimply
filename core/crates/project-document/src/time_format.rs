@@ -2,9 +2,7 @@ use std::time::Duration;
 
 use panko_core::Fraction;
 
-use crate::project::{
-    Time, fraction_as_f64, fraction_denominator, fraction_numerator, playback_speed_or_default,
-};
+use crate::project::Time;
 
 pub fn human_duration(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs().max(1);
@@ -50,29 +48,4 @@ pub fn playback_readout(position: Time, duration: Time, compact: bool) -> String
         }
     };
     format!("{} / {}", format_time(position), format_time(duration))
-}
-
-pub fn playback_speed_suffix(playback_speed: Fraction) -> String {
-    let playback_speed = playback_speed_or_default(playback_speed);
-    if fraction_numerator(playback_speed) == 1 && fraction_denominator(playback_speed) == 1 {
-        String::new()
-    } else {
-        format!(" @ {:.0}x", fraction_as_f64(playback_speed))
-    }
-}
-
-pub fn timeline_tick(seconds: f64) -> String {
-    if seconds < 60.0 {
-        format!("{seconds:.1}s")
-    } else {
-        let total_seconds = seconds.round().max(0.0) as u64;
-        let hours = total_seconds / 3600;
-        let minutes = total_seconds / 60 % 60;
-        let seconds = total_seconds % 60;
-        if hours > 0 {
-            format!("{hours}:{minutes:02}:{seconds:02}")
-        } else {
-            format!("{minutes}:{seconds:02}")
-        }
-    }
 }

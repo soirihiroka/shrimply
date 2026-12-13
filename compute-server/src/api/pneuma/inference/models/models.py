@@ -1,34 +1,37 @@
-import math
 import logging
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Literal
+import math
+from typing import Literal
 
 import torch
 from torch import nn
 
+from api.pneuma.inference.configs.config import get_version_config
 from api.pneuma.inference.models import attentions, utils
-from api.pneuma.inference.models.bigvgan import SpeakerConditionedBigVGANNSFGenerator
-from api.pneuma.inference.models.flows import Flip, ResidualCouplingLayer
-from api.pneuma.inference.models.generators import (
-    Generator,
-    GeneratorNSF,
-    SineGen,
-    SourceModuleHnNSF,
+from api.pneuma.inference.models.bigvgan import (
+    SpeakerConditionedBigVGANNSFGenerator,
+    _BigVGANNSFBase,
 )
+from api.pneuma.inference.models.flows import Flip, ResidualCouplingLayer
+from api.pneuma.inference.models.generators import GeneratorNSF
 from api.pneuma.inference.models.model_types import PneumaModel
-from api.pneuma.inference.models.utils import remove_weight_norm
-from api.pneuma.inference.utils.types import ModelVersion
+from api.pneuma.inference.utils.types import TRAINING_SAMPLE_RATE, ModelVersion
 from api.pneuma.inference.utils.types.tensors import SSLFeatureTensor
 
-if TYPE_CHECKING:
-    from api.pneuma.inference.configs.v2_config import V2Config
-    from api.pneuma.inference.configs.v3_config import V3Config
-
-type VCVersion = ModelVersion
 type PitchTensor = torch.Tensor
 type LengthTensor = torch.Tensor
-type SpeakerTensor = torch.Tensor
 logger = logging.getLogger("shrimply.pneuma")
+
+
+def sample_prior(
+    m_p: torch.Tensor,
+    logs_p: torch.Tensor,
+    x_mask: torch.Tensor,
+    noise_scale: float = 0.66666,
+) -> torch.Tensor:
+    if noise_scale == 0:
+        return m_p * x_mask
+    noise = torch.exp(logs_p) * torch.randn_like(m_p) * noise_scale
+    return (m_p + noise) * x_mask
 
 
 class TextEncoder(nn.Module):
@@ -52,7 +55,7 @@ class TextEncoder(nn.Module):
         ffn_activation: Literal["relu", "gelu", "silu"] = "relu",
         norm_position: Literal["post", "pre"] = "post",
     ) -> None:
-        super(TextEncoder, self).__init__()
+        super().__init__()
         self.out_channels = out_channels
         self.hidden_channels = hidden_channels
         self.filter_channels = filter_channels
@@ -75,7 +78,7 @@ class TextEncoder(nn.Module):
             )
             self.concat_proj = nn.Linear(hidden_channels + 16, hidden_channels)
         else:
-            self.emb_pitch = nn.Embedding(256, hidden_channels)  # pitch 256
+            self.emb_pitch = nn.Embedding(256, hidden_channels)
         self.encoder = attentions.Encoder(
             hidden_channels,
             filter_channels,
@@ -110,13 +113,12 @@ class TextEncoder(nn.Module):
             x = self.concat_proj(x)
         else:
             x = self.emb_phone(phone) + self.emb_pitch(pitch)
-        x = x * math.sqrt(self.hidden_channels)  # [b, t, h]
+        x = x * math.sqrt(self.hidden_channels)
         x = self.lrelu(x)
-        x = torch.transpose(x, 1, -1)  # [b, h, t]
+        x = torch.transpose(x, 1, -1)
         x_mask = torch.unsqueeze(utils.sequence_mask(lengths, x.size(2)), 1).to(x.dtype)
         x = self.encoder(x * x_mask, x_mask)
         if skip_head is not None:
-            assert isinstance(skip_head, torch.Tensor)
             head = int(skip_head.item())
             x = x[:, :, head:]
             x_mask = x_mask[:, :, head:]
@@ -136,7 +138,7 @@ class ResidualCouplingBlock(nn.Module):
         n_flows: int = 4,
         gin_channels: int = 0,
     ) -> None:
-        super(ResidualCouplingBlock, self).__init__()
+        super().__init__()
         self.channels = channels
         self.hidden_channels = hidden_channels
         self.kernel_size = kernel_size
@@ -146,7 +148,7 @@ class ResidualCouplingBlock(nn.Module):
         self.gin_channels = gin_channels
 
         self.flows = nn.ModuleList()
-        for i in range(n_flows):
+        for _ in range(n_flows):
             self.flows.append(
                 ResidualCouplingLayer(
                     channels,
@@ -184,80 +186,76 @@ class ResidualCouplingBlock(nn.Module):
             flow.remove_weight_norm()
 
 
-class SpeakerConditionedSynthesizerBase(nn.Module):
-    ssl_dim = 768
+class SpeakerConditionedSynthesizer(nn.Module):
     infer_noise_scale = 0.66666
 
-    def _init_from_config(
+    def __init__(
         self,
-        config: "V2Config | V3Config",
+        version: Literal["v2", "v3"],
         *,
-        sr: int,
-        is_half: bool,
+        is_half: bool = False,
     ) -> None:
-        inter_channels = config.model.inter_channels
-        hidden_channels = config.model.hidden_channels
-        filter_channels = config.model.filter_channels
-        n_heads = config.model.n_heads
-        n_layers = config.model.n_layers
-        kernel_size = config.model.kernel_size
-        p_dropout = config.model.p_dropout
-        resblock = config.model.resblock
-        resblock_kernel_sizes = config.model.resblock_kernel_sizes
-        resblock_dilation_sizes = config.model.resblock_dilation_sizes
-        upsample_rates = config.model.upsample_rates
-        upsample_initial_channel = config.model.upsample_initial_channel
-        upsample_kernel_sizes = config.model.upsample_kernel_sizes
-        spk_embed_dim = config.model.spk_embed_dim
-        gin_channels = config.model.gin_channels
-        if gin_channels is None:
+        super().__init__()
+        config = get_version_config(version)
+        model = config.model
+        if model.gin_channels is None:
             raise ValueError("Speaker-conditioned models require gin_channels.")
-        self.inter_channels = inter_channels
-        self.hidden_channels = hidden_channels
-        self.filter_channels = filter_channels
-        self.n_heads = n_heads
-        self.n_layers = n_layers
-        self.kernel_size = kernel_size
-        self.p_dropout = p_dropout
-        self.resblock = resblock
-        self.resblock_kernel_sizes = resblock_kernel_sizes
-        self.resblock_dilation_sizes = resblock_dilation_sizes
-        self.upsample_rates = upsample_rates
-        self.upsample_initial_channel = upsample_initial_channel
-        self.upsample_kernel_sizes = upsample_kernel_sizes
-        self.gin_channels = gin_channels
-        self.spk_embed_dim = spk_embed_dim
+        self.ssl_dim = 768 if version == "v2" else 1024
+        self.inter_channels = model.inter_channels
+        self.hidden_channels = model.hidden_channels
+        self.filter_channels = model.filter_channels
+        self.n_heads = model.n_heads
+        self.n_layers = model.n_layers
+        self.kernel_size = model.kernel_size
+        self.p_dropout = model.p_dropout
+        self.resblock = model.resblock
+        self.resblock_kernel_sizes = model.resblock_kernel_sizes
+        self.resblock_dilation_sizes = model.resblock_dilation_sizes
+        self.upsample_rates = model.upsample_rates
+        self.upsample_initial_channel = model.upsample_initial_channel
+        self.upsample_kernel_sizes = model.upsample_kernel_sizes
+        self.gin_channels = model.gin_channels
+        self.spk_embed_dim = model.spk_embed_dim
         self.enc_p = TextEncoder(
             self.ssl_dim,
-            inter_channels,
-            hidden_channels,
-            filter_channels,
-            n_heads,
-            n_layers,
-            kernel_size,
-            p_dropout,
+            model.inter_channels,
+            model.hidden_channels,
+            model.filter_channels,
+            model.n_heads,
+            model.n_layers,
+            model.kernel_size,
+            model.p_dropout,
         )
-        self.dec = self._build_decoder(
-            inter_channels,
-            resblock,
-            resblock_kernel_sizes,
-            resblock_dilation_sizes,
-            upsample_rates,
-            upsample_initial_channel,
-            upsample_kernel_sizes,
-            gin_channels=gin_channels,
-            sr=sr,
+        decoder_cls = (
+            GeneratorNSF
+            if version == "v2"
+            else SpeakerConditionedBigVGANNSFGenerator
+        )
+        self.dec: GeneratorNSF | SpeakerConditionedBigVGANNSFGenerator = decoder_cls(
+            model.inter_channels,
+            model.resblock,
+            model.resblock_kernel_sizes,
+            model.resblock_dilation_sizes,
+            model.upsample_rates,
+            model.upsample_initial_channel,
+            model.upsample_kernel_sizes,
+            gin_channels=model.gin_channels,
+            sr=TRAINING_SAMPLE_RATE,
             is_half=is_half,
         )
         self.flow = ResidualCouplingBlock(
-            inter_channels, hidden_channels, 5, 1, 3, gin_channels=gin_channels
+            model.inter_channels,
+            model.hidden_channels,
+            5,
+            1,
+            3,
+            gin_channels=model.gin_channels,
         )
-        self.emb_g = nn.Embedding(self.spk_embed_dim, gin_channels)
+        self.emb_g = nn.Embedding(self.spk_embed_dim, self.gin_channels)
         logger.debug(
-            "gin_channels: "
-            + str(gin_channels)
-            + ", self.spk_embed_dim: "
-            + str(self.spk_embed_dim)
+            "gin_channels: %s, self.spk_embed_dim: %s",
+            self.gin_channels,
+            self.spk_embed_dim,
         )
 
     def _speaker_conditioning(
@@ -283,39 +281,9 @@ class SpeakerConditionedSynthesizerBase(nn.Module):
             )
         return self.dec(z, pitchf, g=global_conditioning, n_res=return_length)
 
-    def _build_decoder(
-        self,
-        initial_channel: int,
-        resblock: Literal["1", "2"],
-        resblock_kernel_sizes: Sequence[int],
-        resblock_dilation_sizes: Sequence[Sequence[int]],
-        upsample_rates: Sequence[int],
-        upsample_initial_channel: int,
-        upsample_kernel_sizes: Sequence[int],
-        gin_channels: int,
-        sr: int,
-        is_half: bool,
-    ) -> (
-        nn.Module | SpeakerConditionedBigVGANNSFGenerator
-    ):
-        raise NotImplementedError
-
     def remove_weight_norm(self) -> None:
-        decoder_remove_weight_norm = getattr(self.dec, "remove_weight_norm", None)
-        if not callable(decoder_remove_weight_norm):
-            raise TypeError(
-                f"{self.dec.__class__.__name__} does not support remove_weight_norm."
-            )
-        decoder_remove_weight_norm()
+        self.dec.remove_weight_norm()
         self.flow.remove_weight_norm()
-
-    def _sample_prior(
-        self, m_p: torch.Tensor, logs_p: torch.Tensor, x_mask: torch.Tensor
-    ) -> torch.Tensor:
-        if self.infer_noise_scale == 0:
-            return m_p * x_mask
-        noise = torch.exp(logs_p) * torch.randn_like(m_p) * self.infer_noise_scale
-        return (m_p + noise) * x_mask
 
     def infer(
         self,
@@ -333,74 +301,57 @@ class SpeakerConditionedSynthesizerBase(nn.Module):
     ]:
         g = self._speaker_conditioning(phone.shape[0], phone.device)
         if skip_head is not None and return_length is not None:
-            assert isinstance(skip_head, torch.Tensor)
-            assert isinstance(return_length, torch.Tensor)
             head = int(skip_head.item())
             length = int(return_length.item())
             flow_head = torch.clamp(skip_head - 24, min=0)
             dec_head = head - int(flow_head.item())
             m_p, logs_p, x_mask = self.enc_p(phone, pitch, phone_lengths, flow_head)
-            z_p = self._sample_prior(m_p, logs_p, x_mask)
+            z_p = sample_prior(m_p, logs_p, x_mask, self.infer_noise_scale)
             z = self.flow(z_p, x_mask, g=g, reverse=True)
             z = z[:, :, dec_head : dec_head + length]
             x_mask = x_mask[:, :, dec_head : dec_head + length]
             nsff0 = nsff0[:, head : head + length]
         else:
             m_p, logs_p, x_mask = self.enc_p(phone, pitch, phone_lengths)
-            z_p = self._sample_prior(m_p, logs_p, x_mask)
+            z_p = sample_prior(m_p, logs_p, x_mask, self.infer_noise_scale)
             z = self.flow(z_p, x_mask, g=g, reverse=True)
         o = self._decode(z * x_mask, nsff0, g, return_length2)
         return o, x_mask, (z, z_p, m_p, logs_p)
 
 
 __all__ = [
-    "Generator",
     "GeneratorNSF",
-    "SineGen",
-    "SourceModuleHnNSF",
     "TextEncoder",
     "ResidualCouplingBlock",
-    "VCVersion",
-    "remove_weight_norm",
+    "SpeakerConditionedSynthesizer",
     "PneumaModel",
     "build_synthesizer",
     "prepare_decoder",
+    "sample_prior",
 ]
 
 
 def build_synthesizer(version: ModelVersion, is_half: bool) -> PneumaModel:
-    if version == "v3.3":
-        from api.pneuma.inference.models.models_v33 import SynthesizerTrnBigVGANV33
+    if version in ("v3.2", "v3.3"):
+        from api.pneuma.inference.models.models_v3 import (
+            SynthesizerTrnBigVGANV32,
+            SynthesizerTrnBigVGANV33,
+        )
 
-        return SynthesizerTrnBigVGANV33(is_half=is_half)
-    if version == "v3.2":
-        from api.pneuma.inference.models.models_v32 import SynthesizerTrnBigVGANV32
-
-        return SynthesizerTrnBigVGANV32(is_half=is_half)
-    if version == "v3":
-        from api.pneuma.inference.models.models_v3 import build_v3_synthesizer
-
-        return build_v3_synthesizer(is_half)
-    if version == "v2":
-        from api.pneuma.inference.models.models_v2 import build_v2_synthesizer
-
-        return build_v2_synthesizer(is_half)
+        return (
+            SynthesizerTrnBigVGANV33(is_half=is_half)
+            if version == "v3.3"
+            else SynthesizerTrnBigVGANV32(is_half=is_half)
+        )
+    if version in ("v2", "v3"):
+        return SpeakerConditionedSynthesizer(version, is_half=is_half)
     raise ValueError(f"Unsupported synthesizer version: {version}")
 
 
 def prepare_decoder(net_g: PneumaModel) -> PneumaModel:
     logger.info(
         "Preparing %s generator for inference",
-        (
-            "V3 BigVGAN"
-            if net_g.__class__.__name__
-            in {
-                "SynthesizerTrnBigVGANsid",
-                "SynthesizerTrnBigVGANV32",
-                "SynthesizerTrnBigVGANV33",
-            }
-            else "V2 NSF"
-        ),
+        "V3 BigVGAN" if isinstance(net_g.dec, _BigVGANNSFBase) else "V2 NSF",
     )
     decoder_remove_weight_norm = getattr(net_g.dec, "remove_weight_norm", None)
     if not callable(decoder_remove_weight_norm):

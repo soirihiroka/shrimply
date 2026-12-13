@@ -67,7 +67,7 @@ impl Asset {
         if width == 0 || height == 0 || video.duration <= crate::Fraction::from(0) {
             return Err("video requires positive dimensions and duration".into());
         }
-        let fingerprint = crate::digest(&serde_json::to_vec(&video).map_err(|e| e.to_string())?);
+        let fingerprint = crate::digest_json(&video)?;
         Ok(Self {
             kind: Kind::Video,
             source: Source::Video(video),
@@ -142,52 +142,28 @@ impl Asset {
 impl<'de> Deserialize<'de> for Asset {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        struct Source {
+        struct Raw {
             kind: Kind,
-            source: super::media::Source,
+            source: Source,
             width: u32,
             height: u32,
         }
-        let source = Source::deserialize(deserializer)?;
-        match source.source {
-            super::media::Source::Encoded(bytes) => {
-                Self::new(source.kind, bytes, source.width, source.height)
-                    .map_err(serde::de::Error::custom)
-            }
-            super::media::Source::Icon(icon) => {
-                if source.kind != Kind::Svg || [source.width, source.height] != icon.dimensions() {
-                    return Err(serde::de::Error::custom(
-                        "icon dimensions or kind disagree with its bundled source",
-                    ));
-                }
-                Ok(Self::icon(icon))
-            }
-            super::media::Source::Texture(texture) => {
-                if source.kind != Kind::Bitmap
-                    || [source.width, source.height] != [texture.width(), texture.height()]
-                {
-                    return Err(serde::de::Error::custom(
-                        "texture media dimensions or kind disagree with its pixel source",
-                    ));
-                }
-                Ok(Self::from_texture(texture))
-            }
-            super::media::Source::Kernel(kernel) => {
-                if source.kind != Kind::Bitmap || source.width != 0 || source.height != 0 {
-                    return Err(serde::de::Error::custom(
-                        "an unsized shader has no intrinsic dimensions",
-                    ));
-                }
-                Ok(Self::from_kernel(kernel))
-            }
-            super::media::Source::Shader(_) => unreachable!("renderer-only shader"),
-            super::media::Source::Video(video) => {
-                if source.kind != Kind::Video {
-                    return Err(serde::de::Error::custom("invalid video asset kind"));
-                }
-                Self::from_video(video, [source.width, source.height])
-                    .map_err(serde::de::Error::custom)
-            }
+        let raw = Raw::deserialize(deserializer)?;
+        let asset = match raw.source {
+            Source::Encoded(bytes) => Self::new(raw.kind, bytes, raw.width, raw.height)
+                .map_err(serde::de::Error::custom)?,
+            Source::Icon(icon) => Self::icon(icon),
+            Source::Texture(texture) => Self::from_texture(texture),
+            Source::Kernel(kernel) => Self::from_kernel(kernel),
+            Source::Shader(_) => unreachable!("renderer-only shader"),
+            Source::Video(video) => Self::from_video(video, [raw.width, raw.height])
+                .map_err(serde::de::Error::custom)?,
+        };
+        if (raw.kind, raw.width, raw.height) != (asset.kind, asset.width, asset.height) {
+            return Err(serde::de::Error::custom(
+                "media dimensions or kind disagree with its source",
+            ));
         }
+        Ok(asset)
     }
 }

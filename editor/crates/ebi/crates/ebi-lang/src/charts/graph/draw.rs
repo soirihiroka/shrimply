@@ -1,6 +1,4 @@
 use super::*;
-use crate::charts::plots::{boolean, fraction, numbers, text};
-use ika::layout::graph::Axis as PlotAxis;
 
 enum FrameLayer {
     Complete,
@@ -8,20 +6,28 @@ enum FrameLayer {
     Axes,
 }
 
+fn axes_plane<'a>(a: Args<'a>) -> Result<&'a str, String> {
+    Ok(match a.opt("axes") {
+        Some(v) => Args::new(v.fields()?).str("plane")?,
+        None => "cartesian",
+    })
+}
+
 fn frame(
     name: &str,
-    args: &Values,
+    args: &ArgMap,
     context: &Context<'_>,
     op: Op,
     layer: FrameLayer,
 ) -> Result<Value, String> {
+    let a = Args::new(args);
     let mut chart = Chart::new(name, args, context)?;
     Plot {
-        axes: Coordinates::read(args)?,
+        axes: Axes::read_2d(args)?,
         args,
         chart: &mut chart,
-        ink: &color(args, "fill", "light3")?,
-        width: positive(num(args, "stroke_width", 2.)?, "stroke_width")?,
+        ink: &paint_or(a, "fill", "light3")?,
+        width: a.positive_f64("stroke_width", 2.)?,
     }
     .frame(op, layer)?;
     chart.finish()
@@ -29,50 +35,44 @@ fn frame(
 
 pub(super) fn evaluate(
     name: &str,
-    args: &Values,
+    args: &ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let operation = op(name);
     if let Some(op @ (Op::Frame | Op::XAxis | Op::YAxis)) = operation {
         return frame(name, args, &context, op, FrameLayer::Complete);
     }
-    let mut axes = Coordinates::read(args)?;
+    let a = Args::new(args);
+    let mut axes = Axes::read_2d(args)?;
     let mut chart = Chart::new(name, args, &context)?;
-    let ink = color(
-        args,
-        "fill",
-        if matches!(name, "NumberLine" | "UnitInterval")
-            || matches!(operation, Some(Op::XLabel | Op::YLabel | Op::AxisLabels))
-        {
-            "light3"
-        } else {
-            "blue2"
-        },
-    )?;
-    let width = positive(num(args, "stroke_width", 2.)?, "stroke_width")?;
+    let default_ink = if matches!(name, "NumberLine" | "UnitInterval")
+        || matches!(operation, Some(Op::XLabel | Op::YLabel | Op::AxisLabels))
+    {
+        "light3"
+    } else {
+        "blue2"
+    };
+    let ink = paint_or(a, "fill", default_ink)?;
+    let width = a.positive_f64("stroke_width", 2.)?;
     if matches!(name, "NumberLine" | "UnitInterval") {
-        let (ends, length) = if name == "UnitInterval" {
-            ([0., 1.], 320.)
-        } else {
-            ([-5., 5.], 320.)
-        };
-        let half = positive(num(args, "length", length)?, "length")? / 2.;
+        let ends = if name == "UnitInterval" { [0., 1.] } else { [-5., 5.] };
+        let half = a.positive_f64("length", 320.)? / 2.;
         let x = Axis::new(domain(args, "x_range", ends)?, [-half, half], None)?;
-        let baseline = AxisStyle::read(args, &ink, width)?;
-        baseline.draw(&mut chart, "x", x, 0., false, false)?;
+        AxisStyle::read(a, &ink, width, 12., false)?
+            .draw_graph(&mut chart, "x", x, 0., false, false)?;
         return chart.finish();
     }
     let op = operation.ok_or_else(|| format!("unknown plot '{name}'"))?;
     if op == Op::Origin {
-        let [x, y] = axes.point([axes.x.baseline(), axes.y.baseline()])?;
+        let [x, y] = axes.point([axes.x().baseline(), axes.y().baseline()])?;
         return vec2(x, y);
     }
-    let sampled = args
-        .get("sampled")
+    let sampled = a
+        .opt("sampled")
         .map(|list| {
             list.list()?
                 .iter()
-                .map(|value| Ok(value.vector()?.0))
+                .map(|v| Ok(v.vector()?.0))
                 .collect::<Result<Vec<_>, String>>()
         })
         .transpose()?
@@ -90,109 +90,94 @@ pub(super) fn evaluate(
     match op {
         Op::AxisLabels | Op::XLabel | Op::YLabel => plot.labels(op)?,
         Op::Derivative | Op::Integral | Op::Polar | Op::Parametric => {
-            let breaks = if args.contains_key("discontinuities") {
-                numbers(args, "discontinuities")?
-            } else {
-                vec![]
-            };
+            let breaks = a.opt("discontinuities").map(f64_list).transpose()?.unwrap_or_default();
             plot.path(&sampled, &breaks)?;
         }
         Op::Implicit => {
             for (i, line) in sampled.iter().enumerate() {
-                plot.guide(
-                    &format!("segment/{i}"),
-                    [line[0], line[1]],
-                    [line[2], line[3]],
-                )?;
+                plot.guide(&format!("segment/{i}"), [line[0], line[1]], [line[2], line[3]])?;
             }
         }
         Op::Plot | Op::Line | Op::Scatter => {
-            use ebi_core::math::projection::{Plane, Plot, read_points};
+            use ebi_core::math::projection::{Plane, Plot as ProjectionPlot, read_points};
             let (points, breaks) = if op == Op::Plot {
                 let points = sampled.iter().map(|row| [row[0], row[1]]).collect();
-                let breaks = args
-                    .get("discontinuities")
-                    .map(|_| numbers(args, "discontinuities"))
-                    .transpose()?
-                    .unwrap_or_default();
+                let breaks = a.opt("discontinuities").map(f64_list).transpose()?.unwrap_or_default();
                 (points, breaks)
             } else {
-                let points = read_points(required(args, "points")?, Unit::Number)?;
+                let points = read_points(a.req("points")?, Unit::Number)?;
                 context.charge_work(points.len())?;
                 (points, Vec::new())
             };
             return native::projected_element(
                 args,
                 &context,
-                Plot::Plane(Box::new(Plane {
-                    axes: [axes.x, axes.y],
+                ProjectionPlot::Plane(Box::new(Plane {
+                    axes: axes.0,
                     points: Arc::new(points),
                     breaks: Arc::new(breaks),
                     lines: op != Op::Scatter,
-                    dots: op == Op::Scatter || boolean(args, "add_vertex_dots", false)?,
-                    radius: math::from_f64(positive(num(args, "radius", 3.)?, "radius")?)?,
+                    dots: op == Op::Scatter || a.bool_or("add_vertex_dots", false)?,
+                    radius: math::from_f64(a.positive_f64("radius", 3.)?)?,
                     width: math::from_f64(width)?,
                     paint: Paint::from_value(&ink)?,
                     limit: context.limits.max_elements,
                 })),
                 [
-                    axes.x.span()[1] - axes.x.span()[0],
-                    axes.y.span()[0] - axes.y.span()[1],
+                    axes.x().span()[1] - axes.x().span()[0],
+                    axes.y().span()[0] - axes.y().span()[1],
                 ],
             );
         }
         Op::Bars => {
             let values = if name == "BarChart" {
-                let values = numbers(args, "values")?;
+                let values = f64_list(a.req("values")?)?;
                 context.charge_work(values.len())?;
-                let baseline = num(args, "baseline", 0.)?;
                 let mut extents = values.clone();
-                extents.push(baseline);
+                extents.push(a.f64_or("baseline", 0.)?);
                 let ends = math::chart::plot::extent(&extents, 0.08, false)?;
-                axes.y = Axis::new(domain(args, "y_range", ends)?, axes.y.span(), None)?;
-                axes.x = Axis::new(
+                axes.0[1] = Axis::new(domain(args, "y_range", ends)?, axes.y().span(), None)?;
+                axes.0[0] = Axis::new(
                     Domain::new(&[-0.5, (values.len() as f64 - 0.5).max(0.5)])?,
-                    axes.x.span(),
+                    axes.x().span(),
                     None,
                 )?;
                 plot.axes = axes;
-                let axis_ink = color(&Values::new(), "fill", "light3")?;
-                let style = AxisStyle::read(args, &axis_ink, 1.)?;
-                style.draw(plot.chart, "y", axes.y, axes.x.span()[0], true, false)?;
-                values
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, y)| [i as f64, y])
-                    .collect()
+                let axis_ink = Value::Color(Color::parse("light3")?);
+                AxisStyle::read(a, &axis_ink, 1., 12., false)?
+                    .draw_graph(plot.chart, "y", axes.y(), axes.x().span()[0], true, false)?;
+                values.into_iter().enumerate().map(|(i, y)| [i as f64, y]).collect()
             } else {
-                let values = required(args, "points")?.list()?;
+                let values = a.req("points")?.list()?;
                 context.charge_work(values.len())?;
                 values
                     .iter()
-                    .map(|value| Ok(value.vec2()?.values))
+                    .map(|v| Ok(v.vec2()?.values))
                     .collect::<Result<Vec<_>, String>>()?
             };
             plot.bars(&values)?;
         }
         Op::Area => {
-            let mut polygon = Vec::with_capacity(sampled.len() * 2);
-            for row in &sampled {
-                polygon.push(axes.point([row[0], row[1]])?);
-            }
-            for row in sampled.iter().rev() {
-                polygon.push(axes.point([row[0], row[2]])?);
-            }
-            plot.chart.path(
+            let upper = sampled
+                .iter()
+                .map(|r| axes.point([r[0], r[1]]))
+                .collect::<Result<Vec<_>, _>>()?;
+            let lower = sampled
+                .iter()
+                .map(|r| axes.point([r[0], r[2]]))
+                .collect::<Result<Vec<_>, _>>()?;
+            plot.chart.filled_area(
                 "area",
-                &polygon,
+                &upper,
+                Some(&lower),
+                0.,
                 &ink,
-                None,
-                fraction(args, "fill_opacity", 0.3)?,
+                a.f64_in("fill_opacity", 0., 1., 0.3)?,
             )?;
         }
         Op::Riemann => {
-            let negative = color(args, "negative_fill", "orange3")?;
-            let opacity = fraction(args, "fill_opacity", 0.55)?;
+            let negative = Value::Color(a.color_or("negative_fill", "orange3")?);
+            let opacity = a.f64_in("fill_opacity", 0., 1., 0.55)?;
             for (i, row) in sampled.iter().enumerate() {
                 plot.rectangle(
                     &format!("rect/{i}"),
@@ -212,34 +197,31 @@ pub(super) fn evaluate(
             if op == Op::GraphPoint {
                 return vec2(left, top);
             }
-            let style = AxisStyle::read(args, &ink, width)?;
+            let style = AxisStyle::read(a, &ink, width, 12., false)?;
             style.label(
                 plot.chart,
                 "label",
                 [left + style.size / 2., top - style.size],
-                required(args, "text")?.string()?,
+                a.str("text")?,
             )?;
         }
         Op::Secant | Op::Tangent | Op::Angle | Op::TangentLine => {
-            let a = [sampled[0][0], sampled[0][1]];
-            let b = [sampled[1][0], sampled[1][1]];
+            let (p, q) = ([sampled[0][0], sampled[0][1]], [sampled[1][0], sampled[1][1]]);
             if op == Op::Tangent {
-                return scalar(
-                    math::float_arithmetic("/", b[1] - a[1], b[0] - a[0])?,
+                return Value::approx(
+                    math::float_arithmetic("/", q[1] - p[1], q[0] - p[0])?,
                     Unit::Number,
                 );
             }
             if op == Op::Angle {
-                let a = axes.point(a)?;
-                let b = axes.point(b)?;
-                return scalar((a[1] - b[1]).atan2(b[0] - a[0]).to_degrees(), Unit::Angle);
+                let (p, q) = (axes.point(p)?, axes.point(q)?);
+                return Value::approx((p[1] - q[1]).atan2(q[0] - p[0]).to_degrees(), Unit::Angle);
             }
             if op == Op::TangentLine {
-                let start = axes.point(a)?;
-                let end = axes.point(b)?;
+                let (start, end) = (axes.point(p)?, axes.point(q)?);
                 let at = axes.point([sampled[2][0], sampled[2][1]])?;
                 let slope = [end[0] - start[0], end[1] - start[1]];
-                let half = positive(num(args, "line_length", 70.)?, "line_length")? / 2.;
+                let half = a.positive_f64("line_length", 70.)? / 2.;
                 let magnitude = slope[0].hypot(slope[1]);
                 if magnitude == 0. {
                     return Err("tangent direction is undefined".into());
@@ -247,25 +229,24 @@ pub(super) fn evaluate(
                 let endpoints = [-1., 1.].map(|sign| {
                     std::array::from_fn(|i| at[i] + sign * half * slope[i] / magnitude)
                 });
-                plot.chart
-                    .line("tangent", endpoints[0], endpoints[1], &ink, width, 1.)?;
+                plot.chart.line("tangent", endpoints[0], endpoints[1], &ink, width, 1.)?;
                 return chart.finish();
             }
-            let corner = [b[0], a[1]];
-            plot.guide("secant", a, b)?;
-            plot.guide("run", a, corner)?;
-            plot.guide("rise", corner, b)?;
+            let corner = [q[0], p[1]];
+            plot.guide("secant", p, q)?;
+            plot.guide("run", p, corner)?;
+            plot.guide("rise", corner, q)?;
         }
         Op::Guides | Op::Vertical | Op::Horizontal | Op::Vector => {
-            let point @ [x, y] = required(args, "point")?.vec2()?.values;
+            let point @ [x, y] = a.vec2("point")?.values;
             if op == Op::Vector {
-                plot.arrow("vector", [axes.x.baseline(), axes.y.baseline()], point)?;
+                plot.arrow("vector", [axes.x().baseline(), axes.y().baseline()], point)?;
             } else {
                 if op != Op::Horizontal {
-                    plot.guide("vertical", [x, axes.y.baseline()], point)?;
+                    plot.guide("vertical", [x, axes.y().baseline()], point)?;
                 }
                 if op != Op::Vertical {
-                    plot.guide("horizontal", [axes.x.baseline(), y], point)?;
+                    plot.guide("horizontal", [axes.x().baseline(), y], point)?;
                 }
             }
         }
@@ -273,49 +254,37 @@ pub(super) fn evaluate(
             for (i, row) in sampled.iter().enumerate() {
                 let point @ [x, y] = [row[0], row[1]];
                 let from = if op == Op::HorizontalToGraph {
-                    [axes.x.baseline(), y]
+                    [axes.x().baseline(), y]
                 } else {
-                    [x, axes.y.baseline()]
+                    [x, axes.y().baseline()]
                 };
                 plot.guide(&format!("guide/{i}"), from, point)?;
             }
         }
         Op::Streamlines => {
-            for (i, path) in sampled.chunk_by(|a, b| a[0] == b[0]).enumerate() {
+            for (i, path) in sampled.chunk_by(|x, y| x[0] == y[0]).enumerate() {
                 let points = path
                     .iter()
                     .map(|row| axes.point([row[1], row[2]]))
                     .collect::<Result<Vec<_>, String>>()?;
-                plot.chart
-                    .path(&format!("streamline/{i}"), &points, &ink, Some(width), 1.)?;
+                plot.chart.path(&format!("streamline/{i}"), &points, &ink, Some(width), 1.)?;
             }
         }
         Op::Field => {
-            let scale = positive(num(args, "vector_scale", 0.3)?, "vector_scale")?;
+            let scale = a.positive_f64("vector_scale", 0.3)?;
             for (i, row) in sampled.iter().enumerate() {
                 let [x, y, u, v] = [row[0], row[1], row[2], row[3]];
-                plot.arrow(
-                    &format!("vector/{i}"),
-                    [x, y],
-                    [x + u * scale, y + v * scale],
-                )?;
+                plot.arrow(&format!("vector/{i}"), [x, y], [x + u * scale, y + v * scale])?;
             }
         }
-        Op::Frame
-        | Op::XAxis
-        | Op::YAxis
-        | Op::ToPoint
-        | Op::ToCoords
-        | Op::FromPolar
-        | Op::ToPolar
-        | Op::Origin => unreachable!(),
+        Op::Frame | Op::XAxis | Op::YAxis | Op::Transform | Op::Origin => unreachable!(),
     }
     chart.finish()
 }
 
 struct Plot<'a, 'b> {
-    axes: Coordinates,
-    args: &'a Values,
+    axes: Axes<2>,
+    args: &'a ArgMap,
     chart: &'a mut Chart<'b>,
     ink: &'a Value,
     width: f64,
@@ -323,11 +292,9 @@ struct Plot<'a, 'b> {
 
 impl Plot<'_, '_> {
     fn path(&mut self, points: &[Vec<f64>], breaks: &[f64]) -> Result<(), String> {
-        let bounds = [self.axes.x.span(), {
-            let mut y = self.axes.y.span();
-            y.reverse();
-            y
-        }];
+        let mut y_span = self.axes.y().span();
+        y_span.reverse();
+        let bounds = [self.axes.x().span(), y_span];
         let segments = points
             .windows(2)
             .map(|pair| {
@@ -353,28 +320,15 @@ impl Plot<'_, '_> {
     }
 
     fn guide(&mut self, key: &str, a: [f64; 2], b: [f64; 2]) -> Result<(), String> {
-        self.chart.line(
-            key,
-            self.axes.point(a)?,
-            self.axes.point(b)?,
-            self.ink,
-            self.width,
-            1.,
-        )
+        self.chart
+            .line(key, self.axes.point(a)?, self.axes.point(b)?, self.ink, self.width, 1.)
     }
 
     fn arrow(&mut self, key: &str, a: [f64; 2], b: [f64; 2]) -> Result<(), String> {
-        let a = self.axes.point(a)?;
-        let b = self.axes.point(b)?;
+        let (a, b) = (self.axes.point(a)?, self.axes.point(b)?);
         self.chart.line(key, a, b, self.ink, self.width, 1.)?;
-        arrow_tip(
-            self.chart,
-            &format!("{key}/tip"),
-            a,
-            b,
-            self.ink,
-            self.width,
-        )
+        self.chart
+            .arrow_tip(&format!("{key}/tip"), a, b, self.ink, self.width)
     }
 
     fn rectangle(
@@ -385,85 +339,52 @@ impl Plot<'_, '_> {
         ink: &Value,
         opacity: f64,
     ) -> Result<(), String> {
-        let [x0, y0] = self.axes.point(a)?;
-        let [x1, y1] = self.axes.point(b)?;
+        let ([x0, y0], [x1, y1]) = (self.axes.point(a)?, self.axes.point(b)?);
         if x0 != x1 && y0 != y1 {
-            self.chart.path(
-                key,
-                &[[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
-                ink,
-                None,
-                opacity,
-            )?;
+            self.chart
+                .path(key, &[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], ink, None, opacity)?;
         }
         Ok(())
     }
 
     fn bars(&mut self, values: &[[f64; 2]]) -> Result<(), String> {
-        let baseline = num(self.args, "baseline", self.axes.y.baseline())?;
-        let half = positive(num(self.args, "bar_width", 0.7)?, "bar_width")? / 2.;
-        let colors = self.args.get("colors").map(Value::list).transpose()?;
-        let labels = self.args.get("bar_names").map(Value::list).transpose()?;
-        if labels.is_some_and(|labels| labels.len() != values.len()) {
+        let a = Args::new(self.args);
+        let baseline = a.f64_or("baseline", self.axes.y().baseline())?;
+        let half = a.positive_f64("bar_width", 0.7)? / 2.;
+        let colors = a.opt("colors").map(Value::list).transpose()?;
+        let labels = a.opt("bar_names").map(Value::list).transpose()?;
+        if labels.is_some_and(|l| l.len() != values.len()) {
             return Err("BarChart needs exactly one name per bar".into());
         }
-        if colors.is_some_and(|colors| colors.is_empty()) {
+        if colors.is_some_and(|c| c.is_empty()) {
             return Err("colors must contain at least one color".into());
         }
-        let style = AxisStyle::read(self.args, self.ink, self.width)?;
+        let style = AxisStyle::read(a, self.ink, self.width, 12., false)?;
         for (index, &[x, y]) in values.iter().enumerate() {
-            let ink = colors.map_or(self.ink, |colors| &colors[index % colors.len()]);
-            self.rectangle(
-                &format!("bar/{index}"),
-                [x - half, baseline],
-                [x + half, y],
-                ink,
-                1.,
-            )?;
+            let ink = colors.map_or(self.ink, |c| &c[index % c.len()]);
+            self.rectangle(&format!("bar/{index}"), [x - half, baseline], [x + half, y], ink, 1.)?;
             if let Some(labels) = labels {
-                let [x, y] = self.axes.point([x, baseline])?;
-                style.label(
-                    self.chart,
-                    &format!("name/{index}"),
-                    [x, y + style.size],
-                    labels[index].string()?,
-                )?;
+                let [px, py] = self.axes.point([x, baseline])?;
+                style.label(self.chart, &format!("name/{index}"), [px, py + style.size], labels[index].string()?)?;
             }
         }
         Ok(())
     }
 
     fn frame(&mut self, op: Op, layer: FrameLayer) -> Result<(), String> {
-        let ink = self.ink;
-        let axes = self.axes;
-        let plane = self
-            .args
-            .get("axes")
-            .map(|value| field(value, "plane")?.string())
-            .transpose()?
-            .unwrap_or("cartesian");
+        let a = Args::new(self.args);
+        let (ink, axes) = (self.ink, self.axes);
+        let plane = axes_plane(a)?;
         if op == Op::Frame && !matches!(layer, FrameLayer::Axes) {
-            let xs = axes.x.span();
-            let ys = axes.y.span();
             if plane == "polar" {
-                let radius = axes.x.domain.ends[1].min(axes.y.domain.ends[1]);
+                let radius = axes.x().domain.ends[1].min(axes.y().domain.ends[1]);
                 let radial = Domain::new(&[0., radius, 1.])?;
-                for (index, radius) in radial.samples(4)?.into_iter().enumerate().skip(1) {
+                for (index, r) in radial.samples(4)?.into_iter().enumerate().skip(1) {
                     let points = (0..=64)
-                        .map(|step| {
-                            axes.point(coordinates::polar(
-                                radius,
-                                std::f64::consts::TAU * step as f64 / 64.,
-                            ))
-                        })
+                        .map(|s| axes.point(coordinates::polar(r, std::f64::consts::TAU * s as f64 / 64.)))
                         .collect::<Result<Vec<_>, _>>()?;
-                    self.chart.path(
-                        &format!("circle/{index}"),
-                        &points,
-                        ink,
-                        Some(self.width / 2.),
-                        0.2,
-                    )?;
+                    self.chart
+                        .path(&format!("circle/{index}"), &points, ink, Some(self.width / 2.), 0.2)?;
                 }
                 for step in 0..12 {
                     let angle = std::f64::consts::TAU * step as f64 / 12.;
@@ -477,13 +398,13 @@ impl Plot<'_, '_> {
                     )?;
                 }
             } else if plane != "cartesian" {
-                for (name, scale, across, direction) in [
-                    ("x", axes.x, ys, PlotAxis::Horizontal),
-                    ("y", axes.y, xs, PlotAxis::Vertical),
+                let (xs, ys) = (axes.x().span(), axes.y().span());
+                for (name, scale, across, dir) in [
+                    ("x", axes.x(), ys, PlotAxis::Horizontal),
+                    ("y", axes.y(), xs, PlotAxis::Vertical),
                 ] {
                     for (index, tick) in scale.ticks()?.into_iter().enumerate() {
-                        let at = scale.coordinate(tick)?;
-                        let [start, end] = direction.mark(at, across);
+                        let [start, end] = dir.mark(scale.coordinate(tick)?, across);
                         self.chart.line(
                             &format!("grid/{name}/{index}"),
                             start,
@@ -499,27 +420,25 @@ impl Plot<'_, '_> {
         if matches!(layer, FrameLayer::Grid) {
             return Ok(());
         }
-        let edge_axes = boolean(self.args, "edge_axes", false)?;
+        let edge_axes = a.bool_or("edge_axes", false)?;
         let baseline = |axis: Axis| {
-            if edge_axes {
-                Ok(axis.span()[0])
-            } else {
-                axis.coordinate(axis.baseline())
-            }
+            if edge_axes { Ok(axis.span()[0]) } else { axis.coordinate(axis.baseline()) }
         };
-        let mut style = AxisStyle::read(self.args, ink, self.width)?;
+        let mut style = AxisStyle::read(a, ink, self.width, 12., false)?;
         style.tips &= !edge_axes;
         if op != Op::YAxis {
-            style.draw(self.chart, "x", axes.x, baseline(axes.y)?, false, false)?;
+            style.draw_graph(self.chart, "x", axes.x(), baseline(axes.y())?, false, false)?;
         }
         if op != Op::XAxis {
-            style.show_zero =
-                edge_axes || op == Op::YAxis || axes.x.baseline() != 0. || axes.y.baseline() != 0.;
-            style.draw(
+            style.show_zero = edge_axes
+                || op == Op::YAxis
+                || axes.x().baseline() != 0.
+                || axes.y().baseline() != 0.;
+            style.draw_graph(
                 self.chart,
                 "y",
-                axes.y,
-                baseline(axes.x)?,
+                axes.y(),
+                baseline(axes.x())?,
                 true,
                 plane == "complex",
             )?;
@@ -528,15 +447,16 @@ impl Plot<'_, '_> {
     }
 
     fn labels(&mut self, op: Op) -> Result<(), String> {
-        let style = AxisStyle::read(self.args, self.ink, self.width)?;
+        let a = Args::new(self.args);
+        let style = AxisStyle::read(a, self.ink, self.width, 12., false)?;
         for (vertical, name, fallback) in [(false, "x_label", "x"), (true, "y_label", "y")] {
             if (op == Op::XLabel && vertical) || (op == Op::YLabel && !vertical) {
                 continue;
             }
             let (axis, across) = if vertical {
-                (self.axes.y, self.axes.x)
+                (self.axes.y(), self.axes.x())
             } else {
-                (self.axes.x, self.axes.y)
+                (self.axes.x(), self.axes.y())
             };
             let offset = style.size * 0.75;
             let baseline = across.coordinate(across.baseline())?;
@@ -549,192 +469,34 @@ impl Plot<'_, '_> {
                 self.chart,
                 name,
                 at,
-                text(
-                    self.args,
-                    if op == Op::AxisLabels { name } else { "text" },
-                    fallback,
-                )?,
+                a.str_or(if op == Op::AxisLabels { name } else { "text" }, fallback)?,
             )?;
         }
         Ok(())
     }
 }
 
-struct AxisStyle<'a> {
-    font: Value,
-    ink: &'a Value,
-    width: f64,
-    size: f64,
-    show_labels: bool,
-    show_zero: bool,
-    tips: bool,
-}
-
-impl<'a> AxisStyle<'a> {
-    fn read(args: &Values, ink: &'a Value, width: f64) -> Result<Self, String> {
-        Ok(Self {
-            font: args
-                .get("font")
-                .cloned()
-                .unwrap_or_else(|| Value::Font(Font::default())),
-            ink,
-            width,
-            size: positive(num(args, "font_size", 12.)?, "font_size")?,
-            show_labels: boolean(args, "show_labels", true)?,
-            show_zero: true,
-            tips: boolean(args, "tips", true)?,
-        })
-    }
-
-    fn draw(
-        &self,
-        chart: &mut Chart<'_>,
-        key: &str,
-        axis: Axis,
-        baseline: f64,
-        vertical: bool,
-        imaginary: bool,
-    ) -> Result<(), String> {
-        let direction = if vertical {
-            PlotAxis::Vertical
-        } else {
-            PlotAxis::Horizontal
-        };
-        let [a, b] = direction.line(axis.span(), baseline);
-        chart.line(&format!("{key}/axis"), a, b, self.ink, self.width, 0.85)?;
-        if self.tips {
-            arrow_tip(chart, &format!("{key}/tip"), a, b, self.ink, self.width)?;
-        }
-        let ticks = axis.ticks()?;
-        let min_gap = ticks
-            .windows(2)
-            .map(|pair| Ok((axis.coordinate(pair[1])? - axis.coordinate(pair[0])?).abs()))
-            .collect::<Result<Vec<f64>, String>>()?
-            .into_iter()
-            .fold(f64::INFINITY, f64::min);
-        let label_every = (self.size * if vertical { 1.2 } else { 2.6 } / min_gap)
-            .ceil()
-            .max(1.) as usize;
-        for (index, tick) in ticks.into_iter().enumerate() {
-            let at = axis.coordinate(tick)?;
-            let half = self.size / 6.;
-            let [start, end] = direction.mark(at, [baseline - half, baseline + half]);
-            chart.line(
-                &format!("{key}/tick/{index}"),
-                start,
-                end,
-                self.ink,
-                self.width,
-                0.8,
-            )?;
-            if self.show_labels && index % label_every == 0 && (tick != 0. || self.show_zero) {
-                let mut label = number_label(tick, false);
-                if imaginary {
-                    label.push('i');
-                }
-                let offset = if vertical {
-                    -self.size * 0.45 * (label.len() as f64 + 1.)
-                } else {
-                    self.size * 0.85
-                };
-                self.label(
-                    chart,
-                    &format!("{key}/label/{index}"),
-                    direction.point(at, baseline + offset),
-                    &label,
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    fn label(
-        &self,
-        chart: &mut Chart<'_>,
-        key: &str,
-        [x, y]: [f64; 2],
-        text: &str,
-    ) -> Result<(), String> {
-        chart.shape(
-            "Text",
-            key,
-            [
-                ("position", vec2(x, y)?),
-                ("text", Value::String(text.into())),
-                ("font", self.font.clone()),
-                ("font_size", scalar(self.size, Unit::Length)?),
-                ("fill", self.ink.clone()),
-            ],
-            None,
-        )
-    }
-}
-
-fn arrow_tip(
-    chart: &mut Chart<'_>,
-    key: &str,
-    a: [f64; 2],
-    b: [f64; 2],
-    ink: &Value,
-    width: f64,
-) -> Result<(), String> {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let length = dx.hypot(dy);
-    if length == 0. {
-        return Ok(());
-    }
-    let tip = (width * 4.).min(length / 2.);
-    let [u, v] = [dx * tip / length, dy * tip / length];
-    chart.path(
-        key,
-        &[
-            b,
-            [b[0] - u + v / 2., b[1] - v - u / 2.],
-            [b[0] - u - v / 2., b[1] - v + u / 2.],
-        ],
-        ink,
-        None,
-        1.,
-    )
-}
-
-pub(super) fn layout(args: &Values, context: Context<'_>) -> Result<Value, String> {
-    let axes = Coordinates::read(args)?;
+pub(super) fn layout(args: &ArgMap, context: Context<'_>) -> Result<Value, String> {
+    let a = Args::new(args);
+    let axes = Axes::read_2d(args)?;
     let chart = Chart::new("Plot", args, &context)?;
     let mut children = Vec::new();
-    let foreground = if boolean(args, "hide_axes", false)? {
+    let foreground = if a.bool_or("hide_axes", false)? {
         None
     } else {
-        let edge_axes = boolean(args, "edge_axes", false)?;
-        let mut settings = Values::new();
+        let edge_axes = a.bool_or("edge_axes", false)?;
+        let mut settings = ArgMap::new();
         for key in ["axes", "font", "font_size", "stroke_width", "edge_axes"] {
             if let Some(value) = args.get(key) {
                 settings.insert(key.into(), value.clone());
             }
         }
-        if edge_axes && field(required(args, "axes")?, "plane")?.string()? != "cartesian" {
-            settings.insert(
-                "id".into(),
-                Value::String(format!("{}/grid", chart.id).into()),
-            );
-            children.push(frame(
-                "Axes.frame",
-                &settings,
-                &context,
-                Op::Frame,
-                FrameLayer::Grid,
-            )?);
+        if edge_axes && axes_plane(a)? != "cartesian" {
+            settings.insert("id".into(), Value::String(format!("{}/grid", chart.id).into()));
+            children.push(frame("Axes.frame", &settings, &context, Op::Frame, FrameLayer::Grid)?);
         }
-        settings.insert(
-            "id".into(),
-            Value::String(format!("{}/axes", chart.id).into()),
-        );
-        let layer = if edge_axes {
-            FrameLayer::Axes
-        } else {
-            FrameLayer::Complete
-        };
+        settings.insert("id".into(), Value::String(format!("{}/axes", chart.id).into()));
+        let layer = if edge_axes { FrameLayer::Axes } else { FrameLayer::Complete };
         let axes = frame("Axes.frame", &settings, &context, Op::Frame, layer)?;
         if edge_axes {
             Some(axes)
@@ -743,17 +505,17 @@ pub(super) fn layout(args: &Values, context: Context<'_>) -> Result<Value, Strin
             None
         }
     };
-    if let Some(values) = args.get("children") {
+    if let Some(values) = a.opt("children") {
         children.extend(values.list()?.iter().cloned());
     }
     children.extend(foreground);
     let mut layout = args.clone();
     layout.insert("id".into(), Value::String(chart.id.clone().into()));
     layout.insert("children".into(), Value::List(children.into()));
-    for (key, [start, end]) in [("width", axes.x.span()), ("height", axes.y.span())] {
+    for (key, [start, end]) in [("width", axes.x().span()), ("height", axes.y().span())] {
         layout
             .entry(key.into())
-            .or_insert(scalar((end - start).abs(), Unit::Length)?);
+            .or_insert(Value::approx((end - start).abs(), Unit::Length)?);
     }
     Ok(Value::Element(native::overlay(
         &layout,

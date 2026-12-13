@@ -3,72 +3,18 @@ name = "shrimply-editor-android"
 version.workspace = true
 edition = "2024"
 
-[features]
-nori = ["dep:shrimply-editor-nori"]
-
 [lib]
 name = "shrimply_android"
-crate-type = ["cdylib", "rlib"]
-
-[dependencies]
-ika = { workspace = true, features = ["icons", "draw", "scene"] }
-shrimply-launcher-ffi.workspace = true
-shrimply-profiling.workspace = true
-shrimply-preview-render-core.workspace = true
-shrimply-preview-interaction-nori.workspace = true
-panko.workspace = true
-shrimply-timeline-nori.workspace = true
-shrimply-components-nori.workspace = true
-shrimply-framegraph-nori.workspace = true
-shrimply-property-transfer.workspace = true
-shrimply-inspector-core = { workspace = true, default-features = false }
-shrimply-inspector-ffi.workspace = true
-shrimply-playback-performance.workspace = true
-shrimply-timeline-edit.workspace = true
-shrimply-editing-api = { workspace = true, features = ["local"] }
-ika-video-render.workspace = true
-panko-core.workspace = true
-shrimply-media-import.workspace = true
-shrimply-i18n.workspace = true
-shrimply-components-core.workspace = true
-shrimply-player-core.workspace = true
-shrimply-cross-ui-theme.workspace = true
-shrimply-project-document = { workspace = true, features = ["editor"] }
-shrimply-recent-projects.workspace = true
-shrimply-project-service.workspace = true
-shrimply-project-types.workspace = true
-shrimply-path-core.workspace = true
-shrimply-preferences-core.workspace = true
-shrimply-settings-ffi.workspace = true
-shrimply-asset.workspace = true
-shrimply-resource-pipeline.workspace = true
-serde_json.workspace = true
-hashbrown.workspace = true
-notify.workspace = true
-uuid.workspace = true
-tempfile.workspace = true
-
-# Linux also type-checks the portable Vulkan host without an Android device.
-[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
-ash.workspace = true
+crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
-shrimply-code-editor-ffi.workspace = true
-shrimply-editing-runtime.workspace = true
-shrimply-editor-state.workspace = true
-shrimply-export-core.workspace = true
-shrimply-caption-export-core.workspace = true
-shrimply-gpu-vulkan.workspace = true
 ika-fonts = { workspace = true, features = ["fontconfig"] }
-shrimply-preview-render-vulkan.workspace = true
-shrimply-preview-provider-nori.workspace = true
-shrimply-audio-engine.workspace = true
-shrimply-player-core = { workspace = true, features = ["audio"] }
-shrimply-video-decoder.workspace = true
-shrimply-video-recording.workspace = true
-shrimply-visual-frame.workspace = true
-tracing.workspace = true
-shrimply-editor-nori = { path = "../editor-nori", optional = true }
+ika-video-render.workspace = true
 jni = "0.22.4"
-rustls-platform-verifier = "0.7.1"
-ndk = { version = "0.9.0", default-features = false }
+rustls-platform-verifier.workspace = true
+serde_json.workspace = true
+shrimply-asset.workspace = true
+shrimply-editor-nori = { path = "../editor-nori" }
+shrimply-export-core.workspace = true
+shrimply-path-core.workspace = true
+shrimply-video-decoder.workspace = true

@@ -86,46 +86,64 @@ pub struct ExportSettings {
     pub opus_bitrate_mode: shrimply_export_core::audio::OpusBitrateMode,
 }
 
-pub fn export_project<F>(
+struct VideoToolboxConfig {
+    maximum_temporal_decoders: usize,
+    rate_control: VideoToolboxRateControl,
+    profile: VideoToolboxProfile,
+    h264_entropy: H264Entropy,
+    prioritize_speed: bool,
+    power_efficient: bool,
+    spatial_aq: bool,
+    max_reference_frames: u32,
+}
+
+pub fn export_project<F: FnMut(ExportProgress) + Send>(
     project: Project,
-    settings: ExportSettings,
+    s: ExportSettings,
     cancelled: Arc<AtomicBool>,
     progress: F,
-) -> Result<(), String>
-where
-    F: FnMut(ExportProgress) + Send,
-{
+) -> Result<(), String> {
     let core_settings = core::ExportSettings {
-        path: settings.path.clone(),
-        overwrite: settings.overwrite,
-        benchmark: settings.benchmark,
-        video_encoder: settings.video_encoder,
-        container: settings.container,
-        fps: settings.fps,
-        background_alpha: settings.background_alpha,
-        format_options: settings.format_options,
-        rate_control: match settings.rate_control {
+        path: s.path,
+        overwrite: s.overwrite,
+        benchmark: s.benchmark,
+        video_encoder: s.video_encoder,
+        container: s.container,
+        fps: s.fps,
+        background_alpha: s.background_alpha,
+        format_options: s.format_options,
+        rate_control: match s.rate_control {
             VideoToolboxRateControl::AverageBitrate => core::ExportRateControl::VariableBitrate,
             VideoToolboxRateControl::ConstantBitrate => core::ExportRateControl::ConstantBitrate,
         },
         constant_qp: 0,
         crf: 0,
-        bitrate_kbps: settings.bitrate_kbps,
+        bitrate_kbps: s.bitrate_kbps,
         max_bitrate_kbps: 0,
         target_quality: 0,
-        keyframe_interval_seconds: settings.keyframe_interval_seconds,
-        b_frames: settings.b_frames,
-        include_audio: settings.include_audio,
-        include_subtitles: settings.include_subtitles,
-        audio_encoder: settings.audio_encoder,
-        audio_sample_rate: settings.audio_sample_rate,
-        audio_bitrate_kbps: settings.audio_bitrate_kbps,
-        opus_bitrate_mode: settings.opus_bitrate_mode,
+        keyframe_interval_seconds: s.keyframe_interval_seconds,
+        b_frames: s.b_frames,
+        include_audio: s.include_audio,
+        include_subtitles: s.include_subtitles,
+        audio_encoder: s.audio_encoder,
+        audio_sample_rate: s.audio_sample_rate,
+        audio_bitrate_kbps: s.audio_bitrate_kbps,
+        opus_bitrate_mode: s.opus_bitrate_mode,
+    };
+    let config = VideoToolboxConfig {
+        maximum_temporal_decoders: s.maximum_temporal_decoders,
+        rate_control: s.rate_control,
+        profile: s.profile,
+        h264_entropy: s.h264_entropy,
+        prioritize_speed: s.prioritize_speed,
+        power_efficient: s.power_efficient,
+        spatial_aq: s.spatial_aq,
+        max_reference_frames: s.max_reference_frames,
     };
     core::export_project(
         project,
         core_settings,
-        VideoToolboxBackend::new(settings),
+        VideoToolboxBackend::new(config),
         cancelled,
         progress,
     )
@@ -139,91 +157,57 @@ pub fn export_configured(
     progress: &mut shrimply_export_core::job::ProgressCallback<'_>,
 ) -> Result<(), String> {
     let common = configuration.common;
-    let settings = ExportSettings {
+    let enc = configuration.encoder;
+    let config = VideoToolboxConfig {
         maximum_temporal_decoders,
-        path: common.path.clone(),
-        overwrite: common.overwrite,
-        benchmark: common.benchmark,
-        video_encoder: common.video_encoder,
-        container: common.container,
-        fps: common.fps,
-        background_alpha: common.background_alpha,
-        format_options: common.format_options,
         rate_control: if common.rate_control == core::ExportRateControl::ConstantBitrate {
             VideoToolboxRateControl::ConstantBitrate
         } else {
             VideoToolboxRateControl::AverageBitrate
         },
         profile: if common.video_encoder.codec() == ExportVideoCodec::H264 {
-            match configuration.encoder.videotoolbox_h264_profile.as_str() {
+            match enc.videotoolbox_h264_profile.as_str() {
                 "baseline" => VideoToolboxProfile::H264Baseline,
                 "main" => VideoToolboxProfile::H264Main,
                 _ => VideoToolboxProfile::H264High,
             }
-        } else if configuration.encoder.profile == core::settings::ExportProfile::Main10 {
+        } else if enc.profile == core::settings::ExportProfile::Main10 {
             VideoToolboxProfile::HevcMain10
         } else {
             VideoToolboxProfile::HevcMain
         },
-        bitrate_kbps: common.bitrate_kbps,
-        keyframe_interval_seconds: common.keyframe_interval_seconds,
-        b_frames: common.b_frames,
-        h264_entropy: if configuration.encoder.videotoolbox_cabac {
+        h264_entropy: if enc.videotoolbox_cabac {
             H264Entropy::Cabac
         } else {
             H264Entropy::Cavlc
         },
-        prioritize_speed: configuration.encoder.prioritize_speed,
-        power_efficient: configuration.encoder.power_efficient,
-        spatial_aq: configuration.encoder.spatial_aq,
-        max_reference_frames: configuration.encoder.max_reference_frames,
-        include_audio: common.include_audio,
-        include_subtitles: common.include_subtitles,
-        audio_encoder: common.audio_encoder,
-        audio_sample_rate: common.audio_sample_rate,
-        audio_bitrate_kbps: common.audio_bitrate_kbps,
-        opus_bitrate_mode: common.opus_bitrate_mode,
+        prioritize_speed: enc.prioritize_speed,
+        power_efficient: enc.power_efficient,
+        spatial_aq: enc.spatial_aq,
+        max_reference_frames: enc.max_reference_frames,
     };
     core::export_project(
         project,
         common,
-        VideoToolboxBackend::new(settings),
+        VideoToolboxBackend::new(config),
         cancelled,
         progress,
     )
 }
 
 struct VideoToolboxBackend {
-    settings: ExportSettings,
+    config: VideoToolboxConfig,
     renderer: Option<ExportRenderer>,
     hardware_frames: Option<VideoToolboxFrames>,
 }
 
 impl VideoToolboxBackend {
-    fn new(settings: ExportSettings) -> Self {
+    fn new(config: VideoToolboxConfig) -> Self {
         Self {
-            settings,
+            config,
             renderer: None,
             hardware_frames: None,
         }
-    }
-
-    fn rgba_frame(
-        &mut self,
-        project: &Project,
-        position: Time,
-        cancelled: &AtomicBool,
-    ) -> Result<ffmpeg::frame::Video, String> {
-        let pixels = self
-            .renderer
-            .as_mut()
-            .ok_or("Metal export renderer was not prepared")?
-            .render_rgba(project, position, cancelled)?;
-        core::rgba_frame(
-            project.canvas_size.width,
-            project.canvas_size.height,
-            &pixels,
-        )
     }
 }
 
@@ -233,7 +217,7 @@ impl VideoBackend for VideoToolboxBackend {
     }
 
     fn validate(&self, _project: &Project, settings: &core::ExportSettings) -> Result<(), String> {
-        match (settings.video_encoder.codec(), self.settings.profile) {
+        match (settings.video_encoder.codec(), self.config.profile) {
             (
                 ExportVideoCodec::H264,
                 VideoToolboxProfile::HevcMain | VideoToolboxProfile::HevcMain10,
@@ -256,7 +240,7 @@ impl VideoBackend for VideoToolboxBackend {
     ) -> Result<(), String> {
         self.renderer = Some(ExportRenderer::new(
             settings.background_alpha,
-            self.settings.maximum_temporal_decoders,
+            self.config.maximum_temporal_decoders,
         ));
         Ok(())
     }
@@ -267,14 +251,13 @@ impl VideoBackend for VideoToolboxBackend {
         settings: &core::ExportSettings,
         global_header: bool,
     ) -> Result<core::OpenVideoEncoder, String> {
-        let name = settings.video_encoder.format().ffmpeg;
-        let pixel = if self.settings.profile == VideoToolboxProfile::HevcMain10 {
+        let pixel = if self.config.profile == VideoToolboxProfile::HevcMain10 {
             Pixel::P010LE
         } else {
             Pixel::NV12
         };
         let mut hardware_frames = None;
-        let encoder = core::open_video_encoder(name, |encoder, options| {
+        let encoder = core::open_video_encoder(settings.video_encoder.format().ffmpeg, |encoder, options| {
             core::configure_video_encoder(
                 encoder,
                 project,
@@ -286,43 +269,34 @@ impl VideoBackend for VideoToolboxBackend {
             let frames = VideoToolboxFrames::new([size.width, size.height], pixel)?;
             frames.attach(encoder)?;
             hardware_frames = Some(frames);
-            options.set("allow_sw", "0");
-            options.set("require_sw", "0");
-            options.set("profile", profile_name(self.settings.profile));
+            let flag = |b| if b { "1" } else { "0" };
+            let profile = match self.config.profile {
+                VideoToolboxProfile::H264Baseline => "baseline",
+                VideoToolboxProfile::H264Main | VideoToolboxProfile::HevcMain => "main",
+                VideoToolboxProfile::H264High => "high",
+                VideoToolboxProfile::HevcMain10 => "main10",
+            };
+            for (k, v) in [
+                ("allow_sw", "0"),
+                ("require_sw", "0"),
+                ("profile", profile),
+                ("prio_speed", flag(self.config.prioritize_speed)),
+                ("power_efficient", flag(self.config.power_efficient)),
+                ("spatial_aq", flag(self.config.spatial_aq)),
+            ] {
+                options.set(k, v);
+            }
+            options.set("max_ref_frames", &self.config.max_reference_frames.to_string());
             if settings.video_encoder.codec() == ExportVideoCodec::H264 {
                 options.set(
                     "coder",
-                    match self.settings.h264_entropy {
+                    match self.config.h264_entropy {
                         H264Entropy::Cavlc => "cavlc",
                         H264Entropy::Cabac => "cabac",
                     },
                 );
             }
-            options.set(
-                "prio_speed",
-                if self.settings.prioritize_speed {
-                    "1"
-                } else {
-                    "0"
-                },
-            );
-            options.set(
-                "power_efficient",
-                if self.settings.power_efficient {
-                    "1"
-                } else {
-                    "0"
-                },
-            );
-            options.set(
-                "spatial_aq",
-                if self.settings.spatial_aq { "1" } else { "0" },
-            );
-            options.set(
-                "max_ref_frames",
-                &self.settings.max_reference_frames.to_string(),
-            );
-            if self.settings.rate_control == VideoToolboxRateControl::ConstantBitrate {
+            if self.config.rate_control == VideoToolboxRateControl::ConstantBitrate {
                 options.set("constant_bit_rate", "1");
             } else if settings.max_bitrate_kbps != 0 {
                 encoder.set_max_bit_rate(settings.max_bitrate_kbps as usize * 1_000);
@@ -363,19 +337,14 @@ impl VideoBackend for VideoToolboxBackend {
         position: Time,
         cancelled: &AtomicBool,
     ) -> Result<RenderedFrame, String> {
+        let pixels = self
+            .renderer
+            .as_mut()
+            .ok_or("Metal export renderer was not prepared")?
+            .render_rgba(project, position, cancelled)?;
         Ok(RenderedFrame {
-            frame: self.rgba_frame(project, position, cancelled)?,
+            frame: core::rgba_frame(project.canvas_size.width, project.canvas_size.height, &pixels)?,
             timing: FrameTiming::default(),
         })
-    }
-}
-
-fn profile_name(profile: VideoToolboxProfile) -> &'static str {
-    match profile {
-        VideoToolboxProfile::H264Baseline => "baseline",
-        VideoToolboxProfile::H264Main => "main",
-        VideoToolboxProfile::H264High => "high",
-        VideoToolboxProfile::HevcMain => "main",
-        VideoToolboxProfile::HevcMain10 => "main10",
     }
 }

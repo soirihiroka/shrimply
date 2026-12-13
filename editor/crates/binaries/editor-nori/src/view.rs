@@ -43,6 +43,21 @@ pub fn body(size: Vec2, height: f32) -> Rect {
     Rect::from_xywh(0.0, height, size.x, (size.y - height).max(0.0))
 }
 
+#[cfg(target_os = "android")]
+fn apply_predictive_back(canvas: &Canvas, bounds: Rect, progress: f32, swipe_edge: u8) {
+    let p = progress.clamp(0.0, 1.0);
+    let scale = 1.0 - 0.05 * p;
+    let dir = if swipe_edge == 0 { 1.0 } else { -1.0 };
+    let center = bounds.center();
+    let offset = center * (1.0 - scale) + vec2(dir * 24.0 * p, 0.0);
+    canvas.save();
+    canvas.transform(Affine2::from_scale_angle_translation(
+        Vec2::splat(scale),
+        0.0,
+        offset,
+    ));
+}
+
 pub fn draw(
     event_loop: &winit::event_loop::ActiveEventLoop,
     app: &mut App,
@@ -55,6 +70,8 @@ pub fn draw(
     let canvas = Canvas::new(physical_size);
     let window = app.ui.window.as_ref().expect("active Nori window");
     let inset = window.inset();
+    let origin = window.content_origin();
+    let safe = window.safe_insets();
     let popup_space = app
         .ui
         .dropdown
@@ -65,11 +82,23 @@ pub fn draw(
         physical_size[0] as f32 / scale,
         physical_size[1] as f32 / scale,
     ));
+    if safe.iter().any(|&v| v > 0.0) {
+        canvas.rect(
+            ika_rect(Rect::from_xywh(
+                0.0,
+                0.0,
+                physical_size[0] as f32,
+                physical_size[1] as f32,
+            )),
+            ika::gpu::canvas::Corners::Round(0.0),
+            theme.colors.window_bg,
+        );
+    }
     canvas.save();
     canvas.transform(Affine2::from_scale_angle_translation(
         Vec2::splat(scale),
         0.0,
-        Vec2::splat(inset * scale),
+        origin * scale,
     ));
     let content_bounds = Rect::from_min_size(Vec2::ZERO, size);
     let painter = Painter::themed(&canvas, &theme);
@@ -310,6 +339,15 @@ pub fn draw(
                     appearance,
                 );
             }
+            #[cfg(target_os = "android")]
+            let back_preview = app
+                .ui
+                .back_gesture
+                .filter(|_| app.ui.dropdown.as_ref().is_none_or(|p| p.closed.is_some()));
+            #[cfg(target_os = "android")]
+            if let Some((progress, swipe_edge)) = back_preview {
+                apply_predictive_back(&canvas, content_bounds, progress, swipe_edge);
+            }
             dialog::draw(
                 dialog,
                 &mut app.screen,
@@ -319,6 +357,10 @@ pub fn draw(
                 &mut app.ui.nodes,
                 appearance,
             );
+            #[cfg(target_os = "android")]
+            if back_preview.is_some() {
+                canvas.restore();
+            }
         }
         if !ready {
             app.ui.exiting_dialog = None;
@@ -479,7 +521,17 @@ pub fn draw(
                         menu.show(&mut ui, content_bounds, state);
                     }
                 } else {
+                    #[cfg(target_os = "android")]
+                    let back_preview = app.ui.back_gesture.filter(|_| popup.closed.is_none());
+                    #[cfg(target_os = "android")]
+                    if let Some((progress, swipe_edge)) = back_preview {
+                        apply_predictive_back(&canvas, content_bounds, progress, swipe_edge);
+                    }
                     menu.show(&mut ui, content_bounds, state);
+                    #[cfg(target_os = "android")]
+                    if back_preview.is_some() {
+                        canvas.restore();
+                    }
                 }
                 #[cfg(target_arch = "wasm32")]
                 menu.show(&mut ui, content_bounds, state);

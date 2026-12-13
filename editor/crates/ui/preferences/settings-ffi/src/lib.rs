@@ -1,4 +1,4 @@
-//! Shared settings commands and presentation for native UI bridges.
+//! Shared settings commands and presentation for Nori.
 
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub mod copilot;
@@ -12,32 +12,27 @@ mod search;
 pub mod shortcuts;
 #[cfg(not(target_arch = "wasm32"))]
 mod trust;
-use serde_json::{Value, json};
-use shrimply_components_core::presentation::normalize_control;
+
 use shrimply_i18n::text;
-use shrimply_preferences_core::{self as preferences, SharedPreferences};
+use shrimply_preferences_core::{
+    self as preferences, SharedPreferences,
+    remote::{
+        ServerConfigPanel, ServerKind, SettingsAction, SettingsCommand, SettingsDocument,
+        SettingsGroup, SettingsPage, SettingsRow,
+    },
+};
 use std::path::{Path, PathBuf};
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn project_location_label(path: &Path) -> &'static str {
-    if matches!(
-        shrimply_project_service::SharedWorkspace::open(path),
-        Ok(Some(_))
-    ) {
-        "Host"
-    } else {
-        "Project File"
-    }
-}
-
-pub fn project_navigation(query: &str, location: &str, history: bool) -> Value {
-    use preferences::remote::{category_document, category_page};
+pub fn project_navigation(query: &str, location: &str, history: bool) -> SettingsDocument {
     let page = |id, label, icon, color, fields: &[(&str, &[&str])]| {
-        let controls: Vec<_> = fields
+        let rows = fields
             .iter()
-            .map(|(label, keywords)| json!({"label":text(label),"search_keywords":keywords}))
+            .map(|(label, keywords)| {
+                SettingsRow::text(text(label), "")
+                    .keywords(keywords.iter().map(|&k| k.to_owned()).collect())
+            })
             .collect();
-        category_page(id, label, icon, color, vec![json!({"controls":controls})])
+        SettingsPage::new(id, label, icon, color, vec![SettingsGroup::new("", rows)])
     };
     let mut pages = vec![
         page(
@@ -45,46 +40,35 @@ pub fn project_navigation(query: &str, location: &str, history: bool) -> Value {
             "Settings",
             "sliders-symbolic",
             "#455DA5",
-            &[
-                ("Frame Rate", &["FPS"]),
-                ("Resolution", &["width", "height", "canvas"]),
-                ("Tags", &[]),
-            ],
+            &[("Frame Rate", &["FPS"]), ("Resolution", &["width", "height", "canvas"]), ("Tags", &[])],
         ),
         page(
             "info",
             "Info",
             "dialog-information-symbolic",
             "#336AC6",
-            &[
-                ("Tracks", &[]),
-                ("Duration", &[]),
-                (location, &["Location"]),
-            ],
+            &[("Tracks", &[]), ("Duration", &[]), (location, &["Location"])],
         ),
     ];
     if history {
-        pages.push(category_page(
+        pages.push(SettingsPage::new(
             "history",
             "History",
             "document-open-recent-symbolic",
             "#7651A6",
-            vec![],
+            Vec::new(),
         ));
     }
-    category_search(category_document("Project", pages), query)
+    category_search(SettingsDocument::new(pages), query)
 }
 
-pub fn category_search(mut document: Value, query: &str) -> Value {
-    search::register(
-        &mut document,
-        &query.trim().to_lowercase(),
-        "Search settings",
-    );
+pub fn category_search(mut document: SettingsDocument, query: &str) -> SettingsDocument {
+    search::register(&mut document, &query.trim().to_lowercase());
     document
 }
 
 pub type ComputeProbe = async_channel::Receiver<Result<String, String>>;
+
 pub fn probe_compute_server(input: &str) -> Result<ComputeProbe, String> {
     let url = preferences::normalize_server_url(input).map_err(str::to_owned)?;
     let (sender, receiver) = async_channel::bounded(1);
@@ -111,11 +95,8 @@ enum ServerConfig {
 pub struct Preferences {
     #[cfg(target_arch = "wasm32")]
     pub video_cache_bytes: usize,
-    shortcuts: Option<shortcuts::ShortcutSettings>,
     search_query: String,
     preferences: preferences::remote::PreferencesUi,
-    #[cfg(not(target_arch = "wasm32"))]
-    fonts: shrimply_font_picker_ffi::Picker,
     #[cfg(not(target_arch = "wasm32"))]
     trust: trust::Sources,
     #[cfg(not(target_arch = "wasm32"))]
@@ -127,13 +108,6 @@ pub struct Preferences {
 }
 
 impl Preferences {
-    pub fn for_shortcuts(platform: preferences::shortcuts::Platform) -> Self {
-        Self {
-            shortcuts: Some(shortcuts::ShortcutSettings::new(platform)),
-            ..Self::default()
-        }
-    }
-
     #[cfg(target_os = "linux")]
     pub fn load_acceleration_devices(
         &mut self,
@@ -150,7 +124,7 @@ impl Preferences {
         {
             changed
                 || self.servers.versions_ready()
-                || matches!(&self.server_config, Some(ServerConfig::Project(config)) if config.storage_ready())
+                || matches!(&self.server_config, Some(ServerConfig::Project(c)) if c.storage_ready())
         }
     }
 
@@ -165,13 +139,6 @@ impl Preferences {
         self.servers.pending()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn poll_fonts(&mut self, store: &SharedPreferences) {
-        for family in self.fonts.poll().1 {
-            preferences::set_default_text_font_family(store, family);
-        }
-    }
-
     /// Build the form snapshot only when a discovery or sign-in result is ready.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn poll_server_form(
@@ -179,25 +146,22 @@ impl Preferences {
         store: &SharedPreferences,
         signing_in: bool,
         discovering: bool,
-    ) -> Option<Value> {
+    ) -> Option<SettingsDocument> {
         self.servers
             .form_result_ready(signing_in, discovering)
             .then(|| self.snapshot(store))
     }
 
-    pub fn snapshot(&mut self, store: &SharedPreferences) -> Value {
-        if let Some(shortcuts) = &self.shortcuts {
-            let mut document = shortcuts.snapshot(store);
-            search::register(&mut document, &self.search_query, "Search shortcuts");
-            return document;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.poll_fonts(store);
+    pub fn snapshot(&mut self, store: &SharedPreferences) -> SettingsDocument {
         let document = self.preferences.snapshot(store);
         self.document(store, document)
     }
 
-    fn document(&mut self, store: &SharedPreferences, mut document: Value) -> Value {
+    fn document(
+        &mut self,
+        store: &SharedPreferences,
+        mut document: SettingsDocument,
+    ) -> SettingsDocument {
         #[cfg(not(target_arch = "wasm32"))]
         self.servers.decorate(
             store,
@@ -209,86 +173,69 @@ impl Preferences {
         );
         if let Some(config) = &mut self.server_config {
             let current = preferences::snapshot(store);
-            let config = match config {
+            let panel = match config {
                 ServerConfig::Inference(url) if current.compute_server_urls.contains(url) => {
-                    Some((
-                        "Inference Server Config",
-                        self.preferences.server_config(url),
-                    ))
+                    Some(ServerConfigPanel {
+                        title: text("Inference Server Config").into_owned(),
+                        groups: self.preferences.server_config(url),
+                    })
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                ServerConfig::Project(config)
-                    if current.project_server_urls.contains(&config.url) =>
-                {
-                    Some(("Project Server Config", self.servers.config(config)))
+                ServerConfig::Project(config) if current.project_server_urls.contains(&config.url) => {
+                    Some(ServerConfigPanel {
+                        title: text("Project Server Config").into_owned(),
+                        groups: self.servers.config(config),
+                    })
                 }
                 _ => None,
             };
-            if let Some((title, controls)) = config {
-                let mut config = json!({
-                    "widget":"group","title":text(title),"controls":controls,
-                    "close_label":text("Done"),"close_command":{"action":"server_config_close"},
-                });
-                normalize_control(&mut config, "settings:server-config");
-                document["server_config"] = config;
+            if panel.is_some() {
+                document.server_config = panel;
             } else {
                 self.server_config = None;
             }
         }
-        let pages = document["controls"]
-            .as_array_mut()
-            .expect("preference pages");
         #[cfg(target_arch = "wasm32")]
         let (label, bytes) = ("Video", self.video_cache_bytes as u64);
         #[cfg(not(target_arch = "wasm32"))]
         let (label, bytes) = {
-            let trust = pages
-                .iter_mut()
-                .find(|page| page["id"] == "preferences:trust")
-                .expect("Trust settings page");
-            *trust = self.trust.page();
+            *document.page_mut("preferences:trust").expect("Trust settings page") = self.trust.page();
             let project_media_bytes = shrimply_project_service::MediaCache::shared()
-                .and_then(|cache| cache.cached_bytes().map_err(|error| error.to_string()))
+                .and_then(|cache| cache.cached_bytes().map_err(|e| e.to_string()))
                 .unwrap_or_default();
-            let bytes = shrimply_asset::remote::cached_bytes() as u64 + project_media_bytes;
-            ("Downloaded assets", bytes)
+            ("Downloaded assets", shrimply_asset::remote::cached_bytes() as u64 + project_media_bytes)
         };
-        let cache = pages
-            .iter_mut()
-            .find(|page| page["id"] == "preferences:cache")
-            .expect("Cache settings page");
-        *cache = preferences::remote::page(
-            preferences::PreferencePage::Cache,
-            vec![json!({
-                "widget":"group",
-                "label":shrimply_i18n::text(label),
-                    "controls":[{"widget":"text","label":shrimply_i18n::text("Cached"),
-                    "display":if bytes > 0 && bytes < 1024 * 1024 {format!("{} KiB", bytes.div_ceil(1024))} else {format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))},
-                    "editable":false}],
-                "header_action":{"widget":"button","label":shrimply_i18n::text("Clear cache"),
-                    "icon":"user-trash-symbolic","enabled":bytes != 0,
-                    "command":{"action":"http_cache_clear"}}
-            })],
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(picker) = self.fonts.snapshot(
-            &[preferences::snapshot(store).default_text_font_family],
-            "preferences",
-        ) {
-            document["font_picker"] = picker;
-        }
+        let display = if bytes > 0 && bytes < 1024 * 1024 {
+            format!("{} KiB", bytes.div_ceil(1024))
+        } else {
+            format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+        };
+        *document.page_mut("preferences:cache").expect("Cache settings page") =
+            SettingsPage::for_preference(
+                preferences::PreferencePage::Cache,
+                vec![
+                    SettingsGroup::new(label, vec![SettingsRow::text(text("Cached"), display)])
+                        .with_header_action(
+                            SettingsAction::command(text("Clear cache"), SettingsCommand::HttpCacheClear)
+                                .icon("user-trash-symbolic")
+                                .enabled(bytes != 0),
+                        ),
+                ],
+            );
         #[cfg(not(target_arch = "wasm32"))]
         self.trust.decorate(&mut document);
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
         self.desktop.decorate(store, &mut document);
-        document["pending"] = json!(self.has_pending_changes());
-        document["close_command"] = json!({"action":"preferences_close"});
-        search::register(&mut document, &self.search_query, "Search settings");
+        search::register(&mut document, &self.search_query);
         document
     }
 
-    pub fn apply(&mut self, store: &SharedPreferences, request: &Value) -> Result<Value, String> {
-        self.apply_with_path(store, request, None)
+    pub fn apply(
+        &mut self,
+        store: &SharedPreferences,
+        command: SettingsCommand,
+    ) -> Result<SettingsDocument, String> {
+        self.apply_with_path(store, command, None)
     }
 
     pub fn take_reveal(&mut self) -> Option<PathBuf> {
@@ -298,39 +245,24 @@ impl Preferences {
     pub fn apply_with_path(
         &mut self,
         store: &SharedPreferences,
-        request: &Value,
+        command: SettingsCommand,
         path: Option<&Path>,
-    ) -> Result<Value, String> {
-        if request["action"] == "category_search" {
-            self.search_query = request["query"]
-                .as_str()
-                .unwrap_or_default()
-                .trim()
-                .to_lowercase();
-            return Ok(self.snapshot(store));
-        }
-        if let Some(shortcuts) = &self.shortcuts {
-            shortcuts.apply(store, request)?;
+    ) -> Result<SettingsDocument, String> {
+        let _ = path;
+        if let SettingsCommand::CategorySearch { query } = command {
+            self.search_query = query.trim().to_lowercase();
             return Ok(self.snapshot(store));
         }
         self.reveal = None;
-        let path = path.or_else(|| request["path"].as_str().map(Path::new));
-        #[cfg(not(target_arch = "wasm32"))]
-        self.poll_fonts(store);
-        let action = request["action"]
-            .as_str()
-            .ok_or("Preference action is required")?;
-        match action {
+        match command {
             #[cfg(not(target_arch = "wasm32"))]
-            "http_cache_clear" => {
+            SettingsCommand::HttpCacheClear => {
                 shrimply_asset::remote::clear_cache();
                 shrimply_project_service::MediaCache::shared()?
                     .clear()
                     .map_err(|error| error.to_string())?;
             }
-            "preferences_close" => {
-                #[cfg(not(target_arch = "wasm32"))]
-                self.fonts.close();
+            SettingsCommand::PreferencesClose => {
                 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                 self.desktop.close();
                 #[cfg(not(target_arch = "wasm32"))]
@@ -339,33 +271,28 @@ impl Preferences {
                 }
                 self.server_config = None;
             }
-            "server_config" => {
-                let url = request["url"].as_str().ok_or("Server URL is required")?;
+            SettingsCommand::ServerConfig { kind, url } => {
                 let current = preferences::snapshot(store);
-                self.server_config = Some(match request["kind"].as_str() {
-                    Some("inference")
-                        if current.compute_server_urls.iter().any(|item| item == url) =>
-                    {
-                        self.preferences.check_server(url);
-                        ServerConfig::Inference(url.into())
+                self.server_config = Some(match kind {
+                    ServerKind::Inference if current.compute_server_urls.iter().any(|i| i == &url) => {
+                        self.preferences.check_server(&url);
+                        ServerConfig::Inference(url)
                     }
                     #[cfg(not(target_arch = "wasm32"))]
-                    Some("project")
-                        if current.project_server_urls.iter().any(|item| item == url) =>
-                    {
-                        self.servers.refresh(url);
-                        ServerConfig::Project(project_servers::Config::new(url.into()))
+                    ServerKind::Project if current.project_server_urls.iter().any(|i| i == &url) => {
+                        self.servers.refresh(&url);
+                        ServerConfig::Project(project_servers::Config::new(url))
                     }
                     _ => return Err("Server selection is no longer available".into()),
                 });
             }
-            "server_config_close" => self.server_config = None,
+            SettingsCommand::ServerConfigClose => self.server_config = None,
             #[cfg(not(target_arch = "wasm32"))]
-            "project_server_check" => {
+            SettingsCommand::ProjectServerCheck { url } => {
                 let Some(ServerConfig::Project(config)) = &mut self.server_config else {
                     return Err("Project server configuration is closed".into());
                 };
-                if request["url"] != config.url {
+                if url != config.url {
                     return Err("Server selection is no longer available".into());
                 }
                 if config.storage_pending() || self.servers.pending() {
@@ -375,44 +302,55 @@ impl Preferences {
                 *config = project_servers::Config::new(config.url.clone());
             }
             #[cfg(not(target_arch = "wasm32"))]
-            action if action.starts_with("project_server_") => {
-                self.servers.apply(store, request)?;
+            command @ (SettingsCommand::ProjectServerDiscover
+            | SettingsCommand::ProjectServerRemove { .. }
+            | SettingsCommand::ProjectServerSignIn { .. }) => {
+                self.servers.apply(store, &command)?;
             }
             #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-            action if action.starts_with("desktop_") => {
-                self.desktop.apply(store, request, path)?;
+            command @ (SettingsCommand::DesktopAccelerationDevice { .. }
+            | SettingsCommand::DesktopBlenderPick
+            | SettingsCommand::DesktopBlenderCancel
+            | SettingsCommand::DesktopBlenderClear
+            | SettingsCommand::DesktopBlenderSet
+            | SettingsCommand::DesktopCliInstall
+            | SettingsCommand::DesktopCopilotInstall
+            | SettingsCommand::DesktopCopilotLogin
+            | SettingsCommand::DesktopCopilotLogout
+            | SettingsCommand::DesktopCopilotCancel { .. }
+            | SettingsCommand::DesktopCopilotBrowserOpened { .. }
+            | SettingsCommand::DesktopCopilotMessage { .. }
+            | SettingsCommand::DesktopCopilotSetInline { .. }
+            | SettingsCommand::DesktopCodecInstall { .. }
+            | SettingsCommand::DesktopCodecCancel
+            | SettingsCommand::DesktopCodecAccept
+            | SettingsCommand::DesktopCodecEnable { .. }) => {
+                self.desktop.apply(store, &command, path)?;
             }
-            "font_select_native" => {
-                let family =
-                    serde_json::from_value::<preferences::FontFamily>(request["family"].clone())
-                        .map_err(|error| error.to_string())?;
+            SettingsCommand::FontSelectNative { family } => {
                 if family.name().trim().is_empty() {
                     return Err("Font family is required".into());
                 }
                 preferences::set_default_text_font_family(store, family.clone());
                 if preferences::snapshot(store).default_text_font_family != family {
-                    return Err(
-                        shrimply_i18n::text("Could not save the default text font").into_owned()
-                    );
+                    return Err(shrimply_i18n::text("Could not save the default text font").into_owned());
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            action if action.starts_with("font_") => {
-                self.fonts.apply(request)?;
+            command @ (SettingsCommand::TrustPick { .. }
+            | SettingsCommand::TrustCancel { .. }
+            | SettingsCommand::TrustAdd { .. }
+            | SettingsCommand::TrustRemove { .. }
+            | SettingsCommand::TrustInfo { .. }
+            | SettingsCommand::TrustShow { .. }
+            | SettingsCommand::DialogClose) => {
+                self.reveal = self.trust.apply(&command, path)?;
+                return Ok(self.snapshot(store));
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            action if action.starts_with("trust_") || action == "dialog_close" => {
-                self.reveal = self.trust.apply(request, path)?;
-                let mut document = self.snapshot(store);
-                if let Some(path) = self.reveal.as_deref().and_then(Path::to_str) {
-                    document["show_in_files"] = json!(path);
-                }
-                return Ok(document);
-            }
-            _ => {
-                if let Some(updated_url) = self.preferences.apply(store, request)?
+            command => {
+                if let Some((previous, updated_url)) = self.preferences.apply(store, &command)?
                     && let Some(ServerConfig::Inference(url)) = &mut self.server_config
-                    && request["url"] == *url
+                    && previous == *url
                 {
                     *url = updated_url;
                 }

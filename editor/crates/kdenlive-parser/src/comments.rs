@@ -15,11 +15,11 @@ const LEGACY_COLORS: [CommentColor; 9] = [
     CommentColor::Red,
 ];
 
-impl Converter<'_> {
+impl<'a> Converter<'a> {
     pub(super) fn comment_tracks(
         &mut self,
-        active: &Element,
-        main_bin: &Element,
+        active: Element<'a>,
+        main_bin: Element<'a>,
     ) -> Result<Vec<CommentTrack>, Box<dyn Error + Send + Sync>> {
         let mut colors = HashMap::new();
         if let Some(data) = main_bin
@@ -42,10 +42,8 @@ impl Converter<'_> {
             }
         }
         // Timeline producers (including timewarp and audio clones) share a bin ID.
-        let bin_markers = main_bin
-            .children_named("entry")
-            .filter_map(|entry| entry.attribute("producer"))
-            .filter_map(|id| self.index.get(id).copied())
+        let bin_markers = xml::children(main_bin, "entry")
+            .filter_map(|entry| self.producer(entry))
             .filter_map(|producer| {
                 Some((
                     producer.property("kdenlive:id")?,
@@ -65,7 +63,7 @@ impl Converter<'_> {
                 self.fps,
             )?);
         }
-        let step = frame_time(1, self.fps);
+        let step = math::time(1, self.fps);
         for item in &mut items {
             item.start = item.start.snapped(step);
             item.end = item.end.snapped(step).max(item.start.saturating_add(step));
@@ -85,20 +83,18 @@ impl Converter<'_> {
                 && left.text == right.text
                 && left.color == right.color
         });
-        let mut tracks: Vec<CommentTrack> = Vec::new();
-        for item in items {
-            if let Some(track) = tracks
-                .iter_mut()
-                .find(|track| track.items.last().is_none_or(|last| last.end <= item.start))
-            {
-                track.items.push(item);
-            } else {
-                tracks.push(CommentTrack {
-                    items: vec![item],
-                    ..Default::default()
-                });
-            }
-        }
+        let tracks = pack_tracks(
+            items
+                .into_iter()
+                .map(|item| (item.start..item.end, item))
+                .collect(),
+        )
+        .into_iter()
+        .map(|items| CommentTrack {
+            items,
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
         if !tracks.is_empty() {
             self.warnings.insert("Kdenlive markers were imported as independent comment items. Point markers use one frame; category colors use Shrimply's named palette. Clip and nested-sequence markers no longer follow their source clips.".to_owned());
         }
@@ -107,7 +103,7 @@ impl Converter<'_> {
 
     fn sequence_comments(
         &mut self,
-        tractor: &Element,
+        tractor: Element<'a>,
         colors: &HashMap<i64, CommentColor>,
         bin_markers: &HashMap<&str, &str>,
         visiting: &mut HashSet<Uuid>,
@@ -125,40 +121,24 @@ impl Converter<'_> {
             colors,
             self.fps,
         )?;
-        let lanes = tractor
-            .children_named("track")
-            .enumerate()
-            .filter(|(position, _)| *position != 0)
-            .filter_map(|(_, track)| track.attribute("producer"))
-            .filter_map(|id| self.index.get(id).copied())
-            .filter(|track| {
-                !matches!(
-                    track.property("kdenlive:playlistid"),
-                    Some("black_track" | "timeline_preview")
-                )
-            })
-            .flat_map(|track| track.children_named("track"))
-            .filter_map(|track| track.attribute("producer"))
-            .filter_map(|id| self.index.get(id).copied())
-            .collect::<Vec<_>>();
-        for lane in lanes {
+        for lane in self.sequence_lanes(tractor, true) {
             let mut cursor = 0_i64;
-            for node in &lane.children {
-                if !matches!(node.name.as_str(), "entry" | "blank") {
-                    continue;
-                }
+            for node in lane
+                .children()
+                .filter(|node| matches!(node.tag_name().name(), "entry" | "blank"))
+            {
                 let duration = element_duration(node, self.fps)?;
                 let end = cursor
                     .checked_add(duration)
                     .ok_or_else(|| invalid("marker timeline position overflowed"))?;
-                if node.name == "entry" {
+                if node.has_tag_name("entry") {
                     let producer = self.entry_producer(node)?;
                     let data = producer
                         .property("kdenlive:id")
                         .and_then(|id| bin_markers.get(id).copied())
                         .or_else(|| producer.property("kdenlive:markers"));
                     let mut comments = markers(data, colors, self.fps)?;
-                    if producer.name == "tractor" {
+                    if producer.has_tag_name("tractor") {
                         comments.extend(self.sequence_comments(
                             producer,
                             colors,
@@ -169,23 +149,20 @@ impl Converter<'_> {
                     if !comments.is_empty() {
                         let source = self.source(producer)?;
                         let offset = entry_in(node, self.fps)?;
-                        let source_frame = match source.reverse_origin_frame {
-                            Some(origin) => origin
-                                .checked_sub(offset)
-                                .ok_or_else(|| invalid("marker source position overflowed"))?,
-                            None => offset,
-                        };
-                        let source_start = source_time(source_frame, source.speed.abs(), self.fps);
-                        if source.speed == Fraction::from(0_u64) {
+                        let source_frame =
+                            source.source_frame(offset, "marker source position overflowed")?;
+                        let source_start =
+                            math::source_time(source_frame, source.speed.abs(), self.fps);
+                        if source.speed == FRACTION_ZERO {
                             return Err(invalid("marker clip has zero playback speed"));
                         }
                         for mut item in comments {
                             if let Some((start, finish)) = math::project_marker_range(
                                 (item.start, item.end),
-                                (frame_time(cursor, self.fps), frame_time(end, self.fps)),
+                                (math::time(cursor, self.fps), math::time(end, self.fps)),
                                 source_start,
                                 source.speed,
-                                frame_time(1, self.fps),
+                                math::time(1, self.fps),
                             ) {
                                 item.start = start;
                                 item.end = finish;
@@ -235,7 +212,7 @@ fn markers(
                 .map_or(Some("Marker"), Value::as_str)
                 .ok_or_else(|| invalid("marker comment must be text"))?;
             let mut item =
-                CommentItem::new(frame_time(pos, fps), frame_time(end, fps), text.to_owned());
+                CommentItem::new(math::time(pos, fps), math::time(end, fps), text.to_owned());
             item.color = colors
                 .get(&kind)
                 .copied()

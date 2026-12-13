@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 use flate2::bufread::GzDecoder;
 use panko_core::{Fraction, Time};
 use roxmltree::{Document, Node};
-use shrimply_media_import::interchange::{MediaClip, document, interchange_path, pack_tracks};
+use shrimply_media_import::interchange::{
+    MediaClip, MediaTrackKind, document, pack_lanes, project_name, resolve_media_path,
+    warn_if_offline,
+    xml::{at, attr, child, children, number, text},
+};
 use shrimply_project_document::project::{AudioTrack, CanvasSize, Project, VisualTrack};
 use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
 
@@ -51,33 +55,6 @@ fn read_xml(path: &Path) -> Result<String, String> {
     Ok(contents)
 }
 
-fn children<'a, 'input>(
-    node: Node<'a, 'input>,
-    name: &'static str,
-) -> impl Iterator<Item = Node<'a, 'input>> {
-    node.children()
-        .filter(move |child| child.has_tag_name(name))
-}
-
-fn child<'a, 'input>(node: Node<'a, 'input>, name: &'static str) -> Option<Node<'a, 'input>> {
-    children(node, name).next()
-}
-
-fn at<'a, 'input>(node: Node<'a, 'input>, path: &[&'static str]) -> Option<Node<'a, 'input>> {
-    path.iter().try_fold(node, |node, name| child(node, name))
-}
-
-fn text<'a>(node: Node<'a, '_>, name: &'static str) -> Option<&'a str> {
-    child(node, name)?
-        .text()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-}
-
-fn number<T: std::str::FromStr>(node: Node<'_, '_>, name: &'static str) -> Option<T> {
-    text(node, name)?.parse().ok()
-}
-
 fn is_true(value: &str) -> bool {
     value.eq_ignore_ascii_case("true") || value == "1"
 }
@@ -94,14 +71,7 @@ fn project(
     warnings: &mut BTreeSet<String>,
 ) -> Result<Project, String> {
     let mut project = Project {
-        name: name
-            .map(str::to_owned)
-            .or_else(|| {
-                source
-                    .file_stem()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| "Imported sequence".into()),
+        name: project_name(name, source, "Imported sequence"),
         ..Project::default()
     };
     let canvas = canvas.unwrap_or_else(|| {
@@ -115,12 +85,6 @@ fn project(
     Ok(project)
 }
 
-#[derive(Clone, Copy)]
-enum TrackKind {
-    Video,
-    Audio,
-}
-
 struct Clip {
     media: MediaClip,
     enabled: bool,
@@ -129,27 +93,24 @@ struct Clip {
 
 fn push_tracks(
     project: &mut Project,
-    kind: TrackKind,
+    kind: MediaTrackKind,
     enabled: bool,
     clips: Vec<Clip>,
     warnings: &mut BTreeSet<String>,
 ) {
     // An interchange track can contain overlapping source intervals even without
     // transition records. Put those clips on adjacent tracks so both cuts survive.
-    let mut lanes = pack_tracks(
+    let (lanes, overflowed) = pack_lanes(
         clips
             .into_iter()
             .map(|clip| (clip.media.range.clone(), clip))
             .collect(),
     );
-    if lanes.is_empty() {
-        lanes.push(Vec::new());
-    }
-    if lanes.len() > 1 {
+    if overflowed {
         warnings.insert("Overlapping clips were placed on adjacent tracks.".into());
     }
     match kind {
-        TrackKind::Video => project.video_tracks.extend(lanes.into_iter().map(|clips| {
+        MediaTrackKind::Video => project.video_tracks.extend(lanes.into_iter().map(|clips| {
             VisualTrack {
                 enabled,
                 items: clips
@@ -166,7 +127,7 @@ fn push_tracks(
                 ..VisualTrack::default()
             }
         })),
-        TrackKind::Audio => project.audio_tracks.extend(lanes.into_iter().map(|clips| {
+        MediaTrackKind::Audio => project.audio_tracks.extend(lanes.into_iter().map(|clips| {
             AudioTrack {
                 enabled,
                 items: clips
@@ -182,26 +143,4 @@ fn push_tracks(
             }
         })),
     }
-}
-
-fn media_path(project: &Path, reference: &str) -> Result<PathBuf, String> {
-    let base = project.parent().unwrap_or_else(|| Path::new("."));
-    let path = interchange_path(base, &reference.replace('\\', "/"))?;
-    std::path::absolute(path).map_err(|error| error.to_string())
-}
-
-fn referenced_media(
-    project: &Path,
-    reference: &str,
-    warnings: &mut BTreeSet<String>,
-) -> Result<PathBuf, String> {
-    let path = media_path(project, reference)?;
-    if !path.is_file() {
-        warnings.insert(format!("Media is offline: {}", path.display()));
-    }
-    Ok(path)
-}
-
-fn finish(project: Project, warnings: BTreeSet<String>) -> Result<ImportResult, String> {
-    document(project, warnings.into_iter().collect())
 }

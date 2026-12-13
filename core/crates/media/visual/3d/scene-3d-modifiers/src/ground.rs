@@ -1,12 +1,5 @@
-use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
-use shrimply_property_model::{
-    modifier_model::{
-        KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span,
-    },
-    timeline_value::TimelineValue,
-};
-use uuid::Uuid;
+use shrimply_property_model::timeline_value::TimelineValue;
 
 const DEFAULT_SIZE: f32 = 2.0;
 const DEFAULT_SHADOW_STRENGTH: f32 = 1.0;
@@ -54,78 +47,10 @@ impl Default for GroundModifier {
     }
 }
 
-impl ModifierModel for GroundModifier {
-    fn display_name(&self) -> &'static str {
-        "Ground"
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        &["floor", "plane", "shadow catcher"]
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        for value in [
-            &mut self.size,
-            &mut self.intensity,
-            &mut self.opacity,
-            &mut self.shadow_strength,
-            &mut self.reflection,
-            &mut self.roughness,
-        ] {
-            ensure_timeline_value_ids(value, seen);
-        }
-        ensure_timeline_value_ids(&mut self.position, seen);
-        ensure_timeline_value_ids(&mut self.rotation_degrees, seen);
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        combine([
-            timeline_value_span(&self.size),
-            timeline_value_span(&self.intensity),
-            timeline_value_span(&self.position),
-            timeline_value_span(&self.rotation_degrees),
-            timeline_value_span(&self.opacity),
-            timeline_value_span(&self.shadow_strength),
-            timeline_value_span(&self.reflection),
-            timeline_value_span(&self.roughness),
-        ])
-    }
-
-    fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        [
-            &self.size,
-            &self.intensity,
-            &self.opacity,
-            &self.shadow_strength,
-            &self.reflection,
-            &self.roughness,
-        ]
-        .into_iter()
-        .find(|value| value.id == id)
-    }
-
-    fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        [
-            &mut self.size,
-            &mut self.intensity,
-            &mut self.opacity,
-            &mut self.shadow_strength,
-            &mut self.reflection,
-            &mut self.roughness,
-        ]
-        .into_iter()
-        .find(|value| value.id == id)
-    }
-
-    fn number3(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec3>> {
-        [&self.position, &self.rotation_degrees]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-
-    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec3>> {
-        [&mut self.position, &mut self.rotation_degrees]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-}
+shrimply_property_model::impl_modifier_model!(
+    GroundModifier,
+    "Ground",
+    keywords: ["floor", "plane", "shadow catcher"],
+    number: [size, intensity, opacity, shadow_strength, reflection, roughness],
+    number3: [position, rotation_degrees],
+);

@@ -182,9 +182,12 @@ impl State {
     }
 }
 
-fn state() -> &'static Mutex<State> {
+fn lock_state() -> std::sync::MutexGuard<'static, State> {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(State::default()))
+    STATE
+        .get_or_init(|| Mutex::new(State::default()))
+        .lock()
+        .expect("live recording preview poisoned")
 }
 
 fn notify(wakers: Vec<Arc<Waker>>) {
@@ -193,9 +196,9 @@ fn notify(wakers: Vec<Arc<Waker>>) {
     }
 }
 
-fn collect_wakers(guard: &mut State) -> Vec<Arc<Waker>> {
-    let mut live = Vec::with_capacity(guard.wakers.len());
-    guard.wakers.retain(|waker| match waker.upgrade() {
+fn collect_weak<T: ?Sized>(entries: &mut Vec<Weak<T>>) -> Vec<Arc<T>> {
+    let mut live = Vec::with_capacity(entries.len());
+    entries.retain(|entry| match entry.upgrade() {
         Some(strong) => {
             live.push(strong);
             true
@@ -203,6 +206,10 @@ fn collect_wakers(guard: &mut State) -> Vec<Arc<Waker>> {
         None => false,
     });
     live
+}
+
+fn collect_wakers(guard: &mut State) -> Vec<Arc<Waker>> {
+    collect_weak(&mut guard.wakers)
 }
 
 #[cfg(any(
@@ -216,14 +223,7 @@ fn collect_taps(guard: &mut State, item_id: Uuid) -> Vec<Arc<FrameTap>> {
     let Some(entries) = guard.taps.get_mut(&item_id) else {
         return Vec::new();
     };
-    let mut live = Vec::with_capacity(entries.len());
-    entries.retain(|tap| match tap.upgrade() {
-        Some(strong) => {
-            live.push(strong);
-            true
-        }
-        None => false,
-    });
+    let live = collect_weak(entries);
     if entries.is_empty() {
         guard.taps.remove(&item_id);
     }
@@ -243,7 +243,7 @@ pub fn is_enabled() -> bool {
 }
 
 pub fn register_waker(waker: Weak<Waker>) {
-    let mut guard = state().lock().expect("live recording preview poisoned");
+    let mut guard = lock_state();
     guard.wakers.retain(|existing| existing.strong_count() > 0);
     if !guard.wakers.iter().any(|existing| existing.ptr_eq(&waker)) {
         guard.wakers.push(waker);
@@ -252,7 +252,7 @@ pub fn register_waker(waker: Weak<Waker>) {
 
 pub fn register_tap(item_id: Uuid, tap: Weak<FrameTap>) {
     let current = {
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         let entries = guard.taps.entry(item_id).or_default();
         entries.retain(|existing| existing.strong_count() > 0);
         if entries.iter().any(|existing| existing.ptr_eq(&tap)) {
@@ -307,7 +307,7 @@ pub fn set_enabled(enabled: bool) {
     }
     GENERATION.fetch_add(1, Ordering::AcqRel);
     let wakers = {
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         guard.clear_hidden_frames();
         collect_wakers(&mut guard)
     };
@@ -315,7 +315,7 @@ pub fn set_enabled(enabled: bool) {
 }
 
 pub fn item_frame(item_id: Uuid) -> Option<Arc<LivePreviewFrame>> {
-    let guard = state().lock().expect("live recording preview poisoned");
+    let guard = lock_state();
     guard
         .items
         .get(&item_id)
@@ -324,13 +324,13 @@ pub fn item_frame(item_id: Uuid) -> Option<Arc<LivePreviewFrame>> {
 }
 
 pub fn wants_item_frames(item_id: Uuid) -> bool {
-    let guard = state().lock().expect("live recording preview poisoned");
+    let guard = lock_state();
     guard.item_preview_enabled(item_id) || guard.has_item_taps(item_id)
 }
 
 pub fn set_recording_items(owner: Uuid, items: HashSet<Uuid>) {
     let wakers = {
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         if items.is_empty() {
             if guard.recording_items.remove(&owner).is_none() {
                 return;
@@ -351,7 +351,7 @@ pub fn recording_frame(item_id: Uuid, needs_recording: bool) -> Option<Arc<LiveP
     if !is_enabled() {
         return None;
     }
-    let guard = state().lock().expect("live recording preview poisoned");
+    let guard = lock_state();
     if needs_recording
         || guard
             .recording_items
@@ -366,7 +366,7 @@ pub fn recording_frame(item_id: Uuid, needs_recording: bool) -> Option<Arc<LiveP
 
 pub fn clear_item(item_id: Uuid) {
     let wakers = {
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         guard.captures.remove(&item_id);
         clear_frame(&mut guard, item_id)
     };
@@ -392,7 +392,7 @@ impl ItemCapture {
     pub fn start(item_id: Uuid) -> Self {
         let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
         let wakers = {
-            let mut guard = state().lock().expect("live recording preview poisoned");
+            let mut guard = lock_state();
             guard.captures.insert(item_id, serial);
             clear_frame(&mut guard, item_id)
         };
@@ -413,7 +413,7 @@ impl ItemCapture {
     ))]
     pub fn start_quick(item_id: Uuid) -> Self {
         let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         if let Some(active) = &mut guard.active {
             active.capture = Some(serial);
         }
@@ -426,7 +426,7 @@ impl ItemCapture {
 
     pub fn finish(self) {
         let wakers = {
-            let mut guard = state().lock().expect("live recording preview poisoned");
+            let mut guard = lock_state();
             if self.quick {
                 if let Some(active) = guard
                     .active
@@ -448,7 +448,7 @@ impl ItemCapture {
 
     pub fn clear(self) {
         let wakers = {
-            let mut guard = state().lock().expect("live recording preview poisoned");
+            let mut guard = lock_state();
             if guard.captures.get(&self.item_id) != Some(&self.serial) {
                 return;
             }
@@ -485,7 +485,7 @@ impl ItemCapture {
         )
     ))]
     fn audience(self) -> (Vec<Arc<FrameTap>>, bool) {
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         if self.quick {
             return (
                 Vec::new(),
@@ -626,7 +626,7 @@ fn store_item_frame(item_id: Uuid, capture: u64, frame: Option<Arc<LivePreviewFr
         return;
     };
     let wakers = {
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         if !guard.item_preview_enabled(item_id) || guard.captures.get(&item_id) != Some(&capture) {
             return;
         }
@@ -641,7 +641,7 @@ pub fn begin(track_id: Uuid, start: Time, stop_at: Option<Time>) {
     ACTIVE.store(true, Ordering::Release);
     GENERATION.fetch_add(1, Ordering::AcqRel);
     let wakers = {
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         guard.active = Some(ActiveRecording {
             track_id,
             start,
@@ -657,7 +657,7 @@ pub fn begin(track_id: Uuid, start: Time, stop_at: Option<Time>) {
 pub fn clear() {
     ACTIVE.store(false, Ordering::Release);
     let wakers = {
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         if guard.active.take().is_none() {
             return;
         }
@@ -671,7 +671,7 @@ pub fn active_at(position: Time) -> Option<(Uuid, Option<Arc<LivePreviewFrame>>)
     if !ENABLED.load(Ordering::Acquire) || !ACTIVE.load(Ordering::Acquire) {
         return None;
     }
-    let guard = state().lock().expect("live recording preview poisoned");
+    let guard = lock_state();
     let active = guard.active.as_ref()?;
     if position < active.start || active.stop_at.is_some_and(|stop| position >= stop) {
         return None;
@@ -714,7 +714,7 @@ fn store_quick_frame(capture: Option<u64>, frame: Option<Arc<LivePreviewFrame>>)
         return;
     };
     let wakers = {
-        let mut guard = state().lock().expect("live recording preview poisoned");
+        let mut guard = lock_state();
         if !ENABLED.load(Ordering::Acquire) {
             return;
         }

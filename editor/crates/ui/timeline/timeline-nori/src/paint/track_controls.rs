@@ -46,7 +46,7 @@ pub fn draw_track_label_pane(
                 super::project::TrackAddress::Video { .. } => TrackKind::Video,
                 super::project::TrackAddress::Audio { .. } => TrackKind::Audio,
             };
-            draw_folded_track_label(&row_painter, y, kind, track_row.depth, label_width);
+            draw_folded_track_label(&row_painter, y, kind, track_row.depth, label_width, &theme);
             continue;
         };
 
@@ -147,31 +147,33 @@ fn draw_folded_track_label(
     kind: TrackKind,
     depth: usize,
     label_width: f64,
+    theme: &shrimply_cross_ui_theme::Theme,
 ) {
     const INDENT: f32 = 8.0;
     const BRANCH_LENGTH: f32 = 12.0;
     let branch_x = TRACK_INDEX_PADDING as f32 + depth as f32 * INDENT;
     let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
+    let stroke = Stroke::new(1.0, track_kind_label_color(kind));
     painter.rect_filled(
         rect(0.0, y, label_width, TRACK_HEIGHT - 1.0),
         0,
-        super::theme::current().sidebar_shade.alpha_multiply(0.22),
+        theme.sidebar_shade.alpha_multiply(0.22),
     );
     painter.line_segment(
         [vec2(branch_x, y as f32), vec2(branch_x, center_y)],
-        Stroke::new(1.0, track_kind_label_color(kind)),
+        stroke,
     );
     painter.line_segment(
         [
             vec2(branch_x, center_y),
             vec2(branch_x + BRANCH_LENGTH, center_y),
         ],
-        Stroke::new(1.0, track_kind_label_color(kind)),
+        stroke,
     );
     painter.rect_filled(
         rect(0.0, y + TRACK_HEIGHT - 1.0, label_width, 1.0),
         0,
-        super::theme::current().sidebar_shade,
+        theme.sidebar_shade,
     );
 }
 

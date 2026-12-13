@@ -68,24 +68,25 @@ pub(super) fn sample(texture: &Texture, [u, v]: [f64; 2], repeat_x: bool) -> [f3
 fn bytes(color: FloatColor<f32>) -> [u8; 4] {
     color.to_rgba_u32().to_le_bytes()
 }
+fn to_linear_premul(pixel: [u8; 4]) -> [f32; 4] {
+    rgba(pixel).to_linear().premultiply().to_array()
+}
+fn from_linear_premul(pixel: [f32; 4]) -> [u8; 4] {
+    bytes(
+        FloatColor::from(pixel)
+            .unpremultiply()
+            .linear_to_srgb::<true>(),
+    )
+}
 fn linear(texture: &super::Texture) -> Rgba32FImage {
     let source = view(texture);
     ImageBuffer::from_fn(texture.width(), texture.height(), |x, y| {
-        Rgba(
-            rgba(source.get_pixel(x, y).0)
-                .to_linear()
-                .premultiply()
-                .to_array(),
-        )
+        Rgba(to_linear_premul(source.get_pixel(x, y).0))
     })
 }
 fn finish(image: Rgba32FImage) -> RgbaImage {
     ImageBuffer::from_fn(image.width(), image.height(), |x, y| {
-        Rgba(bytes(
-            FloatColor::from(image.get_pixel(x, y).0)
-                .unpremultiply()
-                .linear_to_srgb::<true>(),
-        ))
+        Rgba(from_linear_premul(image.get_pixel(x, y).0))
     })
 }
 pub(super) fn filter(args: &Arguments, default: &str) -> Result<FilterType, String> {
@@ -174,6 +175,17 @@ pub(super) fn rotate(
         return imageops::rotate180(&input);
     }
     let (sin, cos) = angle.to_radians().sin_cos();
+    let fetch = |px: i64, py: i64| {
+        if px < 0
+            || py < 0
+            || px >= i64::from(source.width())
+            || py >= i64::from(source.height())
+        {
+            fill
+        } else {
+            input.get_pixel(px as u32, py as u32).0
+        }
+    };
     ImageBuffer::from_fn(size[0], size[1], |x, y| {
         let dx = f64::from(x) + 0.5 - f64::from(size[0]) / 2.0;
         let dy = f64::from(y) + 0.5 - f64::from(size[1]) / 2.0;
@@ -182,55 +194,26 @@ pub(super) fn rotate(
             -sin * dx + cos * dy + f64::from(source.height()) / 2.0 - 0.5,
         ];
         if nearest {
-            let pixel = [(at[0] + 0.5).floor() as i64, (at[1] + 0.5).floor() as i64];
-            return Rgba(
-                if pixel[0] < 0
-                    || pixel[1] < 0
-                    || pixel[0] >= i64::from(source.width())
-                    || pixel[1] >= i64::from(source.height())
-                {
-                    fill
-                } else {
-                    input.get_pixel(pixel[0] as u32, pixel[1] as u32).0
-                },
-            );
+            return Rgba(fetch(
+                (at[0] + 0.5).floor() as i64,
+                (at[1] + 0.5).floor() as i64,
+            ));
         }
         let left = at.map(f64::floor);
-        let fraction = [at[0] - left[0], at[1] - left[1]];
+        let fx = at[0] - left[0];
+        let fy = at[1] - left[1];
         let mut sample = [0.0f32; 4];
         for oy in 0..2 {
+            let wy = if oy == 0 { 1.0 - fy } else { fy };
             for ox in 0..2 {
-                let px = left[0] as i64 + ox;
-                let py = left[1] as i64 + oy;
-                let pixel = if px < 0
-                    || py < 0
-                    || px >= i64::from(source.width())
-                    || py >= i64::from(source.height())
-                {
-                    fill
-                } else {
-                    input.get_pixel(px as u32, py as u32).0
-                };
-                let color = rgba(pixel).to_linear().premultiply().to_array();
-                let weight = (if ox == 0 {
-                    1.0 - fraction[0]
-                } else {
-                    fraction[0]
-                }) * (if oy == 0 {
-                    1.0 - fraction[1]
-                } else {
-                    fraction[1]
-                });
+                let color = to_linear_premul(fetch(left[0] as i64 + ox, left[1] as i64 + oy));
+                let weight = ((if ox == 0 { 1.0 - fx } else { fx }) * wy) as f32;
                 for (out, value) in sample.iter_mut().zip(color) {
-                    *out += value * weight as f32;
+                    *out += value * weight;
                 }
             }
         }
-        Rgba(bytes(
-            FloatColor::from(sample)
-                .unpremultiply()
-                .linear_to_srgb::<true>(),
-        ))
+        Rgba(from_linear_premul(sample))
     })
 }
 pub(super) fn pad(

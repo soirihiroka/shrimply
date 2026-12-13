@@ -1,13 +1,14 @@
 //! MLT absolute stream numbers include every stream. Its relative video numbers
 //! include attached pictures, which Shrimply excludes from playable video tracks.
-use super::xml::Element;
+use super::{Element, MltNode};
+use shrimply_media_import::interchange::xml;
 use shrimply_media_info::demux::{StreamKind, stream_kinds};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
 
-pub(super) fn disabled(producer: &Element, relative: &str, absolute: &str) -> bool {
+pub(super) fn disabled(producer: Element<'_>, relative: &str, absolute: &str) -> bool {
     producer
         .property(relative)
         .or_else(|| producer.property(absolute))
@@ -15,7 +16,7 @@ pub(super) fn disabled(producer: &Element, relative: &str, absolute: &str) -> bo
 }
 
 pub(super) fn select(
-    producer: &Element,
+    producer: Element<'_>,
     path: &Path,
     cache: &mut HashMap<PathBuf, Option<Vec<StreamKind>>>,
 ) -> Result<(u32, usize, u32), String> {
@@ -35,8 +36,7 @@ pub(super) fn select(
         .or_insert_with(|| stream_kinds(path).ok());
     // A missing file may still have its stream layout recorded in the project.
     let recorded = catalog.is_none().then(|| {
-        producer
-            .children_named("property")
+        xml::children(producer, "property")
             .filter_map(|property| {
                 let index = property
                     .attribute("name")?
@@ -44,7 +44,7 @@ pub(super) fn select(
                     .strip_suffix(".stream.type")?
                     .parse::<usize>()
                     .ok()?;
-                let kind = match property.text.as_str() {
+                let kind = match property.text().map(str::trim).unwrap_or("") {
                     "video" => StreamKind::Video,
                     "audio" => StreamKind::Audio,
                     _ => StreamKind::Other,

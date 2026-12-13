@@ -1,10 +1,7 @@
 use half::f16;
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, atomic::AtomicU64};
 
 pub const MAX_TEXTURE_DIMENSION: u32 = 4096;
 const CHANNELS: usize = 4;
@@ -29,7 +26,7 @@ impl Texture {
                 pixels.len()
             ));
         }
-        static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+        static NEXT_REVISION: AtomicU64 = AtomicU64::new(0);
         Ok(Self {
             width,
             height,
@@ -38,11 +35,7 @@ impl Texture {
                 .0
                 .iter()
                 .any(|pixel| pixel[3] != 0 && pixel[3] != 255),
-            revision: NEXT_REVISION
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                    value.checked_add(1)
-                })
-                .expect("texture revision counter overflowed"),
+            revision: crate::next_revision(&NEXT_REVISION),
             pixels,
             linear: None,
         })
@@ -168,35 +161,13 @@ struct Pixels(usize);
 impl<'de> DeserializeSeed<'de> for Pixels {
     type Value = Arc<[u8]>;
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_seq(self)
-    }
-}
-impl<'de> Visitor<'de> for Pixels {
-    type Value = Arc<[u8]>;
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "exactly {} texture bytes", self.0)
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        if seq.size_hint().is_some_and(|length| length != self.0) {
+        let pixels = crate::bounded_arc_seq(deserializer, self.0, "texture pixels")?;
+        if pixels.len() != self.0 {
             return Err(serde::de::Error::custom(
                 "texture byte count does not match its dimensions",
             ));
         }
-        let mut pixels = Vec::new();
-        while let Some(pixel) = seq.next_element()? {
-            if pixels.len() == self.0 {
-                return Err(serde::de::Error::custom(
-                    "texture has more pixels than its dimensions permit",
-                ));
-            }
-            pixels.push(pixel);
-        }
-        if pixels.len() != self.0 {
-            return Err(serde::de::Error::custom(
-                "texture has fewer pixels than its dimensions require",
-            ));
-        }
-        Ok(pixels.into())
+        Ok(pixels)
     }
 }
 

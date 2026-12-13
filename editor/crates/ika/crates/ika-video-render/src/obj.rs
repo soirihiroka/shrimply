@@ -1,4 +1,7 @@
-use crate::{Buffer, Renderer, Submission};
+use crate::{
+    Buffer, Renderer, Submission,
+    device::{checked_pixel_bytes, checked_rgba_bytes, pod_bytes as bytes},
+};
 use shrimply_asset::AssetSnapshot;
 use shrimply_render_3d_core::{
     ComputeMaterial, ComputePbr, PreparedFrame, SceneIdentity, SoftwareBvhNode, obj as shader,
@@ -22,6 +25,7 @@ struct OutputSize {
     denoising: u32,
     guides: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SoftwareResources {
@@ -62,7 +66,6 @@ include!(concat!(env!("OUT_DIR"), "/software_uniforms.rs"));
 include!(concat!(env!("OUT_DIR"), "/software_options.rs"));
 include!(concat!(env!("OUT_DIR"), "/software_scratch.rs"));
 
-// Keep per-ray state bounded independently of the canvas and reuse it across tiles.
 const MAX_OBJECT_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) struct Uploaded {
@@ -88,6 +91,22 @@ pub(crate) struct Environment {
 }
 
 impl Renderer {
+    fn dispatch_obj_stage(
+        &mut self,
+        name: &str,
+        specialization: u32,
+        state_addr: u64,
+        retained: Vec<Buffer>,
+        extent: [usize; 3],
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(), String> {
+        let mut args = self.arguments(name)?;
+        args.specialization = specialization;
+        args.set_val("data", state_addr)?;
+        submissions.push(unsafe { self.dispatch(args, retained, extent) }?);
+        Ok(())
+    }
+
     pub fn object(
         &mut self,
         plan: &PreparedFrame,
@@ -95,15 +114,8 @@ impl Renderer {
         submissions: &mut Vec<Submission>,
     ) -> Result<Buffer, String> {
         self.upload_object(plan)?;
-        let count = (plan.width as usize)
-            .checked_mul(plan.height as usize)
-            .ok_or("3D canvas size overflow")?;
-        let pixel_bytes = count
-            .checked_mul(size_of::<u32>())
-            .ok_or("3D output size overflow")?;
-        let float_bytes = count
-            .checked_mul(size_of::<[f32; 4]>())
-            .ok_or("3D float output size overflow")?;
+        let pixel_bytes = checked_rgba_bytes(plan.width, plan.height, "3D output")?;
+        let float_bytes = checked_pixel_bytes(plan.width, plan.height, size_of::<[f32; 4]>(), "3D float output")?;
         let output = self.allocate(pixel_bytes)?;
         let fallback = self.upload(&[0; size_of::<[f32; 4]>()])?;
         let empty_texture = SoftwareTexture {
@@ -117,21 +129,16 @@ impl Renderer {
             self.object_environment(plan, empty_texture, &fallback, submissions)?;
         let (composite_texture, composite_buffer) = if let Some((background, size)) = background {
             let (texture, buffer) = self.float_texture(size, None)?;
-            let mut args = self.arguments("packed_rgba_to_float")?;
             let pixels = u64::from(size.0) * u64::from(size.1);
-            if usize::try_from(pixels).ok().and_then(|n| n.checked_mul(4)) != Some(background.len())
-            {
+            if checked_rgba_bytes(size.0, size.1, "3D background").ok() != Some(background.len()) {
                 return Err("3D background dimensions do not match its buffer".into());
             }
-            args.set("input", &background.address().to_ne_bytes())?
-                .set("output", &buffer.address().to_ne_bytes())?
-                .set("count", &pixels.to_ne_bytes())?;
+            let mut args = self.arguments("packed_rgba_to_float")?;
+            args.set_val("input", background.address())?
+                .set_val("output", buffer.address())?
+                .set_val("count", pixels)?;
             submissions.push(unsafe {
-                self.dispatch(
-                    args,
-                    vec![background.clone(), buffer.clone()],
-                    [pixels as usize, 1, 1],
-                )
+                self.dispatch(args, vec![background.clone(), buffer.clone()], [pixels as usize, 1, 1])
             }?);
             self.float_mips(&buffer, size, submissions)?;
             (texture, buffer)
@@ -158,51 +165,39 @@ impl Renderer {
             }
             shrimply_scene_3d::DenoisingMethod::Atrous
             | shrimply_scene_3d::DenoisingMethod::Off => false,
-            _ => return Err(
-                "Selected denoiser is unavailable on this Vulkan device; select Auto or À-trous"
-                    .into(),
-            ),
+            _ => {
+                return Err(
+                    "Selected denoiser is unavailable on this Vulkan device; select Auto or À-trous"
+                        .into(),
+                );
+            }
         };
         let region_outline = plan.params.toon_outline_mode != shader::OutlineMode::Off
             && plan.params.toon_outline_method == shader::OutlineMethod::RegionBoundary;
-        let guide = if region_outline {
-            self.allocate(float_bytes)?
-        } else {
-            fallback.clone()
-        };
+        let guide = if region_outline { self.allocate(float_bytes)? } else { fallback.clone() };
         let distance = if region_outline {
-            self.allocate(
-                count
-                    .checked_mul(size_of::<[f32; 2]>())
-                    .ok_or("3D outline size overflow")?,
-            )?
+            self.allocate(checked_pixel_bytes(plan.width, plan.height, size_of::<[f32; 2]>(), "3D outline")?)?
         } else {
             fallback.clone()
         };
         let mut uniforms = plan.uniforms;
         let denoise_buffer = || {
-            if denoising {
-                self.buffer(float_bytes, false, oidn)
-            } else {
-                Ok(fallback.clone())
-            }
+            if denoising { self.buffer(float_bytes, false, oidn) } else { Ok(fallback.clone()) }
         };
-        let beauty = denoise_buffer()?;
-        let denoise_background = denoise_buffer()?;
-        let alpha = denoise_buffer()?;
-        let depth_normal = denoise_buffer()?;
-        let filtered = denoise_buffer()?;
-        let filtered_background = denoise_buffer()?;
-        let albedo = if oidn {
-            denoise_buffer()?
-        } else {
-            fallback.clone()
-        };
+        let (beauty, denoise_background, alpha, depth_normal, filtered, filtered_background) = (
+            denoise_buffer()?,
+            denoise_buffer()?,
+            denoise_buffer()?,
+            denoise_buffer()?,
+            denoise_buffer()?,
+            denoise_buffer()?,
+        );
+        let albedo = if oidn { denoise_buffer()? } else { fallback.clone() };
         uniforms.pbr.denoising = u32::from(denoising);
         uniforms.transmission_background[1] = u32::from(background.is_some()) as f32;
         let scene = self.upload(&pack_scene_uniforms(&uniforms))?;
         let uploaded = self.object.as_ref().expect("uploaded 3D geometry");
-        let state = SoftwareResources {
+        let data = SoftwareResources {
             scene_data: scene.address(),
             output_size_data: OutputSize {
                 width: plan.width,
@@ -240,25 +235,19 @@ impl Renderer {
             wavefront_origin: [0; 2],
             wavefront_extent: [0; 2],
         };
-        let data = state;
         let state = self.upload(bytes(std::slice::from_ref(&data)))?;
-        let mut retained = [
-            &uploaded.positions,
-            &uploaded.normals,
-            &uploaded.tangents,
-            &uploaded.tex_coords_0,
-            &uploaded.tex_coords_1,
-            &uploaded.colors,
-            &uploaded.materials,
-            &uploaded.instances,
-            &uploaded.nodes,
-            &uploaded.triangles,
-            &uploaded.texture,
-        ]
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-        retained.extend([
+        let retained = vec![
+            uploaded.positions.clone(),
+            uploaded.normals.clone(),
+            uploaded.tangents.clone(),
+            uploaded.tex_coords_0.clone(),
+            uploaded.tex_coords_1.clone(),
+            uploaded.colors.clone(),
+            uploaded.materials.clone(),
+            uploaded.instances.clone(),
+            uploaded.nodes.clone(),
+            uploaded.triangles.clone(),
+            uploaded.texture.clone(),
             scene,
             fallback,
             output.clone(),
@@ -274,77 +263,44 @@ impl Renderer {
             filtered.clone(),
             filtered_background.clone(),
             albedo.clone(),
-        ]);
+        ];
         let transport = plan.params.path_tracing != shader::PathTracingMode::Off
             || plan.params.transmission > 0.0
             || plan
                 .session
                 .materials()
                 .iter()
-                .any(|material| material.flags[3] != 0 && material.pbr.transmission > 0.0);
+                .any(|m| m.flags[3] != 0 && m.pbr.transmission > 0.0);
         let specialization = plan.params.shading_model as u32
             | if transport { TRANSPORT } else { 0 }
-            | if plan.params.grounds.is_empty() {
-                0
-            } else {
-                GROUNDS
-            }
-            | if plan
-                .params
-                .grounds
-                .iter()
-                .any(|ground| ground.reflection > 0.0 && ground.opacity > 0.0)
-            {
+            | if plan.params.grounds.is_empty() { 0 } else { GROUNDS }
+            | if plan.params.grounds.iter().any(|g| g.reflection > 0.0 && g.opacity > 0.0) {
                 GROUND_REFLECTIONS
             } else {
                 0
             };
+        let extent = [plan.width as usize, plan.height as usize, 1];
         if self.device.word_storage {
             self.object_wavefront(plan, data, &retained, specialization, submissions)?;
         } else {
-            let mut args = self.arguments("obj_compute")?;
-            args.specialization = specialization;
-            args.set("data", &state.address().to_ne_bytes())?;
-            submissions.push(unsafe {
-                self.dispatch(
-                    args,
-                    retained.clone(),
-                    [plan.width as usize, plan.height as usize, 1],
-                )
-            }?);
+            self.dispatch_obj_stage("obj_compute", specialization, state.address(), retained.clone(), extent, submissions)?;
         }
-        for name in if region_outline {
-            &["obj_outline_distance_compute", "obj_outline_compute"][..]
-        } else {
-            &[][..]
-        } {
-            let mut args = self.arguments(name)?;
-            args.specialization = specialization;
-            args.set("data", &state.address().to_ne_bytes())?;
-            submissions.push(unsafe {
-                self.dispatch(
-                    args,
-                    retained.clone(),
-                    [plan.width as usize, plan.height as usize, 1],
-                )
-            }?);
+        if region_outline {
+            for name in ["obj_outline_distance_compute", "obj_outline_compute"] {
+                self.dispatch_obj_stage(name, specialization, state.address(), retained.clone(), extent, submissions)?;
+            }
         }
         if denoising {
             #[cfg(target_os = "linux")]
             if oidn {
                 self.denoise_oidn(
                     super::oidn::Guides {
-                        colors: [
-                            (&beauty, &filtered),
-                            (&denoise_background, &filtered_background),
-                        ],
+                        colors: [(&beauty, &filtered), (&denoise_background, &filtered_background)],
                         albedo: &albedo,
                         depth_normal: &depth_normal,
                         size: (plan.width, plan.height),
                         quality: match plan.params.render_quality {
-                            shader::RenderQuality::Interactive => {
-                                shrimply_denoise_oidn::Quality::Interactive
-                            }
+                            shader::RenderQuality::Interactive => shrimply_denoise_oidn::Quality::Interactive,
                             shader::RenderQuality::Final => shrimply_denoise_oidn::Quality::Final,
                         },
                     },
@@ -352,29 +308,11 @@ impl Renderer {
                 )?;
             }
             if !oidn {
-                for (input, output) in [
-                    (&beauty, &filtered),
-                    (&denoise_background, &filtered_background),
-                ] {
-                    self.denoise_atrous(
-                        input,
-                        output,
-                        &depth_normal,
-                        (plan.width, plan.height),
-                        submissions,
-                    )?;
+                for (input, output) in [(&beauty, &filtered), (&denoise_background, &filtered_background)] {
+                    self.denoise_atrous(input, output, &depth_normal, (plan.width, plan.height), submissions)?;
                 }
             }
-            let mut args = self.arguments("obj_denoise_composite_compute")?;
-            args.specialization = specialization;
-            args.set("data", &state.address().to_ne_bytes())?;
-            submissions.push(unsafe {
-                self.dispatch(
-                    args,
-                    retained,
-                    [plan.width as usize, plan.height as usize, 1],
-                )
-            }?);
+            self.dispatch_obj_stage("obj_denoise_composite_compute", specialization, state.address(), retained, extent, submissions)?;
         }
         Ok(output)
     }
@@ -388,22 +326,18 @@ impl Renderer {
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
         let budget = &plan.uniforms.sampling;
-        let samples = budget.maximum_samples;
-        let transport_steps = if options & TRANSPORT != 0 {
-            budget.transport_bounces as u32 + 1
-        } else {
-            1
-        };
+        let transport_steps = if options & TRANSPORT != 0 { budget.transport_bounces as u32 + 1 } else { 1 };
         let bytes_per_ray = TRANSPORT_BYTES
             .checked_add(SAMPLE_BYTES)
-            .and_then(|value| value.checked_add(ACCUMULATION_BYTES))
+            .and_then(|v| v.checked_add(ACCUMULATION_BYTES))
             .ok_or("object scratch size overflow")?;
         let scratch_limit =
             MAX_OBJECT_SCRATCH_BYTES.min(self.device.limits.max_storage_buffer_range as usize);
-        let max_rays = scratch_limit / bytes_per_ray;
-        let tile =
-            shrimply_render_core::math::bounded_tile_extent((plan.width, plan.height), max_rays)
-                .ok_or("GPU cannot allocate object scratch")?;
+        let tile = shrimply_render_core::math::bounded_tile_extent(
+            (plan.width, plan.height),
+            scratch_limit / bytes_per_ray,
+        )
+        .ok_or("GPU cannot allocate object scratch")?;
         let rays = tile.0 as usize * tile.1 as usize;
         let transport = self.allocate(rays * TRANSPORT_BYTES)?;
         let sample = self.allocate(rays * SAMPLE_BYTES)?;
@@ -415,15 +349,9 @@ impl Renderer {
         resources.extend([transport, sample, accumulation]);
         let mut cycle = vec!["obj_surface_prepare_compute"];
         if plan.params.shading_model != shader::ShadingModel::Depth {
-            cycle.extend([
-                "obj_surface_direct_compute",
-                "obj_surface_environment_compute",
-            ]);
+            cycle.extend(["obj_surface_direct_compute", "obj_surface_environment_compute"]);
             if plan.params.shading_model == shader::ShadingModel::Pbr && options & TRANSPORT != 0 {
-                cycle.extend([
-                    "obj_surface_reservoir_compute",
-                    "obj_surface_visibility_compute",
-                ]);
+                cycle.extend(["obj_surface_reservoir_compute", "obj_surface_visibility_compute"]);
             }
             if plan.params.shading_model == shader::ShadingModel::Toon {
                 cycle.push("obj_surface_toon_finish_compute");
@@ -431,10 +359,7 @@ impl Renderer {
         }
         cycle.push("obj_surface_finish_compute");
         if options & TRANSPORT != 0 {
-            cycle.extend([
-                "obj_transport_scatter_compute",
-                "obj_transport_trace_compute",
-            ]);
+            cycle.extend(["obj_transport_scatter_compute", "obj_transport_trace_compute"]);
             if options & GROUNDS != 0 {
                 cycle.extend([
                     "obj_ground_prepare_compute",
@@ -447,13 +372,10 @@ impl Renderer {
             }
             cycle.extend(["obj_transport_miss_compute", "obj_transport_unwind_compute"]);
         } else {
-            cycle.extend([
-                "obj_transport_scatter_compute",
-                "obj_transport_unwind_compute",
-            ]);
+            cycle.extend(["obj_transport_scatter_compute", "obj_transport_unwind_compute"]);
         }
         let mut schedule = vec!["obj_sample_init_compute"];
-        for _ in 0..samples {
+        for _ in 0..budget.maximum_samples {
             schedule.push("obj_sample_begin_compute");
             for _ in 0..transport_steps {
                 schedule.extend_from_slice(&cycle);
@@ -489,24 +411,20 @@ impl Renderer {
                     .map(|name| {
                         let mut args = self.arguments(name)?;
                         args.specialization = options;
-                        args.set("data", &state.address().to_ne_bytes())?;
+                        args.set_val("data", state.address())?;
                         Ok(args)
                     })
                     .collect::<Result<Vec<_>, String>>()?;
-                let stages = schedule.iter().map(|name| {
-                    &arguments[names.binary_search(name).expect("prepared object stage")]
-                });
+                let stages = schedule
+                    .iter()
+                    .map(|name| &arguments[names.binary_search(name).expect("prepared object stage")]);
                 let mut retained = resources.clone();
                 retained.push(state);
                 submissions.push(unsafe {
                     self.dispatch_batch(
                         stages,
                         retained,
-                        [
-                            data.wavefront_extent[0] as usize,
-                            data.wavefront_extent[1] as usize,
-                            1,
-                        ],
+                        [data.wavefront_extent[0] as usize, data.wavefront_extent[1] as usize, 1],
                     )
                 }?);
             }
@@ -515,38 +433,20 @@ impl Renderer {
     }
 
     fn upload_object(&mut self, plan: &PreparedFrame) -> Result<(), String> {
-        if self
-            .object
-            .as_ref()
-            .is_some_and(|uploaded| &uploaded.identity == plan.session.identity())
-        {
+        if self.object.as_ref().is_some_and(|u| &u.identity == plan.session.identity()) {
             return Ok(());
         }
         let session = &plan.session;
         let bvh = shrimply_render_3d_core::software_bvh(session)?;
-        let materials = session
-            .materials()
-            .iter()
-            .map(ComputeMaterial::from)
-            .collect::<Vec<_>>();
-        let colors = session
-            .colors()
-            .iter()
-            .map(|color| color.to_array())
-            .collect::<Vec<_>>();
+        let materials: Vec<_> = session.materials().iter().map(ComputeMaterial::from).collect();
+        let colors: Vec<_> = session.colors().iter().map(|c| c.to_array()).collect();
         let atlas = session.texture_atlas();
-        let pixels = atlas
+        let pixels: Vec<_> = atlas
             .pixels
             .iter()
-            .map(|color| {
-                color
-                    .to_array()
-                    .map(|channel| f32::from(channel) / f32::from(u8::MAX))
-            })
-            .collect::<Vec<_>>();
-        let (material_texture, texture) =
-            self.float_texture((atlas.width, atlas.height), Some(&pixels))?;
-        // Static source textures are uploaded once; mip data is produced on the GPU.
+            .map(|c| c.to_array().map(|ch| f32::from(ch) / 255.0))
+            .collect();
+        let (material_texture, texture) = self.float_texture((atlas.width, atlas.height), Some(&pixels))?;
         let mut submissions = Vec::new();
         self.float_mips(&texture, (atlas.width, atlas.height), &mut submissions)?;
         if let Some(last) = submissions.last() {
@@ -582,19 +482,11 @@ impl Renderer {
             return Ok((empty, fallback.clone()));
         };
         identity.verify_current()?;
-        if !self
-            .object_environment
-            .as_ref()
-            .is_some_and(|environment| &environment.identity == identity)
-        {
+        if !self.object_environment.as_ref().is_some_and(|e| &e.identity == identity) {
             let decoded = shrimply_render_3d_core::load_environment(identity.path())
-                .map_err(|error| error.to_string())?;
+                .map_err(|e| e.to_string())?;
             identity.verify_current()?;
-            let pixels = decoded
-                .pixels
-                .iter()
-                .map(|color| color.to_array())
-                .collect::<Vec<_>>();
+            let pixels: Vec<_> = decoded.pixels.iter().map(|c| c.to_array()).collect();
             let (texture, buffer) =
                 self.float_texture((decoded.width, decoded.height), Some(&pixels))?;
             self.float_mips(&buffer, (decoded.width, decoded.height), submissions)?;
@@ -604,11 +496,8 @@ impl Renderer {
                 buffer,
             });
         }
-        let environment = self
-            .object_environment
-            .as_ref()
-            .expect("uploaded 3D environment");
-        Ok((environment.texture, environment.buffer.clone()))
+        let env = self.object_environment.as_ref().expect("uploaded 3D environment");
+        Ok((env.texture, env.buffer.clone()))
     }
 
     fn float_texture(
@@ -620,15 +509,10 @@ impl Renderer {
         if width == 0 || height == 0 {
             return Err("3D texture dimensions must be nonzero".into());
         }
-        let mut count = 0_usize;
-        let mut levels = 0;
+        let (mut count, mut levels) = (0_usize, 0);
         loop {
             count = count
-                .checked_add(
-                    (width as usize)
-                        .checked_mul(height as usize)
-                        .ok_or("3D mip size overflow")?,
-                )
+                .checked_add((width as usize).checked_mul(height as usize).ok_or("3D mip size overflow")?)
                 .ok_or("3D texture size overflow")?;
             levels += 1;
             if width == 1 && height == 1 {
@@ -637,9 +521,7 @@ impl Renderer {
             width = (width / 2).max(1);
             height = (height / 2).max(1);
         }
-        let length = count
-            .checked_mul(size_of::<[f32; 4]>())
-            .ok_or("3D texture size overflow")?;
+        let length = count.checked_mul(size_of::<[f32; 4]>()).ok_or("3D texture size overflow")?;
         let buffer = if let Some(pixels) = pixels {
             if (size.0 as usize).checked_mul(size.1 as usize) != Some(pixels.len()) {
                 return Err("3D texture pixels do not match its dimensions".into());
@@ -671,32 +553,20 @@ impl Renderer {
         let (mut width, mut height) = size;
         let mut offset = 0_usize;
         while width > 1 || height > 1 {
-            let output_width = (width / 2).max(1);
-            let output_height = (height / 2).max(1);
+            let (out_w, out_h) = ((width / 2).max(1), (height / 2).max(1));
             let next = offset + width as usize * height as usize * size_of::<[f32; 4]>();
             let mut args = self.arguments("float_mip")?;
-            args.set("input", &(buffer.address() + offset as u64).to_ne_bytes())?
-                .set("output", &(buffer.address() + next as u64).to_ne_bytes())?
-                .set("width", &width.to_ne_bytes())?
-                .set("height", &height.to_ne_bytes())?
-                .set("output_width", &output_width.to_ne_bytes())?
-                .set("output_height", &output_height.to_ne_bytes())?;
+            args.set_val("input", buffer.address() + offset as u64)?
+                .set_val("output", buffer.address() + next as u64)?
+                .set_val("width", width)?
+                .set_val("height", height)?
+                .set_val("output_width", out_w)?
+                .set_val("output_height", out_h)?;
             submissions.push(unsafe {
-                self.dispatch(
-                    args,
-                    vec![buffer.clone()],
-                    [output_width as usize * output_height as usize, 1, 1],
-                )
+                self.dispatch(args, vec![buffer.clone()], [out_w as usize * out_h as usize, 1, 1])
             }?);
-            offset = next;
-            width = output_width;
-            height = output_height;
+            (offset, width, height) = (next, out_w, out_h);
         }
         Ok(())
     }
-}
-
-// All callers pass the reflected, padding-free ABI structs or scalar/vector slices.
-fn bytes<T>(values: &[T]) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), size_of_val(values)) }
 }

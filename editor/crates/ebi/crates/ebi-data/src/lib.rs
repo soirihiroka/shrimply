@@ -37,20 +37,7 @@ pub fn resolve_pending(
     element: &mut ebi_core::Element,
     time: ebi_core::Fraction,
 ) -> Result<(), String> {
-    #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
     code::view::resolve_pending(element, time)?;
-    #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
-    {
-        let _ = time;
-        if matches!(element.geometry.as_ref(), ebi_core::Geometry::Code { .. })
-            && requires_resolution(element)
-        {
-            return Err(
-                "Code layout requires native text support, which is unavailable in this build"
-                    .into(),
-            );
-        }
-    }
     font::resolve_pending(element)
 }
 
@@ -61,15 +48,23 @@ pub struct Limits {
     pub max_depth: usize,
     pub max_sql_steps: u64,
 }
+impl Limits {
+    pub(crate) const DEFAULT: Self = Self {
+        max_bytes: 64 * 1024 * 1024,
+        max_values: 1_000_000,
+        max_depth: 64,
+        max_sql_steps: 1_000_000,
+    };
+}
 impl Default for Limits {
     fn default() -> Self {
-        Self {
-            max_bytes: 64 * 1024 * 1024,
-            max_values: 1_000_000,
-            max_depth: 64,
-            max_sql_steps: 1_000_000,
-        }
+        Self::DEFAULT
     }
+}
+
+pub(crate) fn consume(budget: &mut usize, amount: usize, message: &str) -> Result<(), String> {
+    *budget = budget.checked_sub(amount).ok_or(message)?;
+    Ok(())
 }
 
 pub fn decode(path: &str, bytes: &[u8], ty: &Type, limits: Limits) -> Result<Value, String> {
@@ -160,9 +155,7 @@ fn convert(
     if depth > max_depth {
         return Err(format!("{path}: nesting limit exceeded"));
     }
-    *budget = budget
-        .checked_sub(1)
-        .ok_or("decoded value limit exceeded")?;
+    consume(budget, 1, "decoded value limit exceeded")?;
     let bad = || format!("{path}: expected {ty}, got {}", preview(value));
     match ty {
         Type::Union(alternatives) => {
@@ -206,18 +199,16 @@ fn convert(
             }
         }
         Type::Bool => value.as_bool().map(Value::Bool).ok_or_else(bad),
-        Type::StringLiteral(_) => {
+        Type::String | Type::StringLiteral(_) => {
             let decoded = value
                 .as_str()
                 .map(|value| Value::String(value.into()))
                 .ok_or_else(bad)?;
-            ebi_core::validate_value(ty, &decoded).map_err(|error| format!("{path}: {error}"))?;
+            if matches!(ty, Type::StringLiteral(_)) {
+                ebi_core::validate_value(ty, &decoded).map_err(|error| format!("{path}: {error}"))?;
+            }
             Ok(decoded)
         }
-        Type::String => value
-            .as_str()
-            .map(|v| Value::String(v.into()))
-            .ok_or_else(bad),
         ty if ty.numeric_unit().is_some() => {
             let unit = ty.numeric_unit().expect("numeric type");
             let n = match value {
@@ -332,18 +323,15 @@ fn convert(
             };
             Ok(Value::Fraction(fraction))
         }
-        Type::Option(inner) if value.is_null() => {
-            let _ = inner;
-            Ok(Value::None)
-        }
-        Type::Option(inner) => Ok(Value::Some(std::sync::Arc::new(convert(
+        Type::Option(_) if value.is_null() => Ok(Value::None),
+        Type::Option(inner) => Ok(Value::some(convert(
             value,
             inner,
             path,
             depth + 1,
             max_depth,
             budget,
-        )?))),
+        )?)),
         Type::Record(fields) => {
             let object = value.as_object().ok_or_else(bad)?;
             for field in object.keys() {
@@ -351,24 +339,19 @@ fn convert(
                     return Err(format!("{path}: unknown field '{field}'"));
                 }
             }
-            let mut out = std::collections::BTreeMap::new();
-            for (name, ty) in fields {
-                let value = object
-                    .get(name)
-                    .ok_or_else(|| format!("{path}: missing field '{name}'"))?;
-                out.insert(
-                    name.clone(),
-                    convert(
-                        value,
-                        ty,
-                        &format!("{path}.{name}"),
-                        depth + 1,
-                        max_depth,
-                        budget,
-                    )?,
-                );
-            }
-            Ok(Value::Record(out.into_iter().collect()))
+            let out = fields
+                .iter()
+                .map(|(name, ty)| {
+                    let value = object
+                        .get(name)
+                        .ok_or_else(|| format!("{path}: missing field '{name}'"))?;
+                    Ok((
+                        name.clone(),
+                        convert(value, ty, &format!("{path}.{name}"), depth + 1, max_depth, budget)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(Value::record(out))
         }
         Type::List(inner, _) | Type::Array(inner) => {
             let rows = value.as_array().ok_or_else(bad)?;
@@ -437,26 +420,15 @@ fn validate_dynamic(
     if depth > max_depth {
         return Err("dynamic data nesting limit exceeded".into());
     }
+    let mut visit = |item| {
+        consume(budget, 1, "decoded value limit exceeded")?;
+        validate_dynamic(item, depth + 1, max_depth, budget)
+    };
     match value {
-        Json::Array(items) => {
-            for item in items {
-                *budget = budget
-                    .checked_sub(1)
-                    .ok_or("decoded value limit exceeded")?;
-                validate_dynamic(item, depth + 1, max_depth, budget)?;
-            }
-        }
-        Json::Object(fields) => {
-            for item in fields.values() {
-                *budget = budget
-                    .checked_sub(1)
-                    .ok_or("decoded value limit exceeded")?;
-                validate_dynamic(item, depth + 1, max_depth, budget)?;
-            }
-        }
-        _ => {}
+        Json::Array(items) => items.iter().try_for_each(&mut visit),
+        Json::Object(fields) => fields.values().try_for_each(&mut visit),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Reuse the payload when a value has already crossed the unstructured boundary.

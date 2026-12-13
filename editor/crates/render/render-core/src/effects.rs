@@ -18,7 +18,6 @@ pub enum PixelEffect {
         radius: u32,
         intensity: f32,
     },
-
     ChromaKey(crate::ChromaKeyParams),
     BulgePinch {
         center: panko::Vec2,
@@ -116,14 +115,6 @@ pub enum PixelEffect {
 }
 
 #[derive(Clone, Copy)]
-pub enum Module {
-    General,
-    Geometry,
-    Matte,
-    Blur,
-}
-
-#[derive(Clone, Copy)]
 pub enum BufferSlot {
     Input,
     Output,
@@ -155,138 +146,106 @@ pub enum Value {
     TransitionMask(crate::VisualTransitionMaskParams),
 }
 
+fn push_f32s(bytes: &mut Vec<u8>, values: &[f32]) {
+    bytes.extend(values.iter().flat_map(|value| value.to_ne_bytes()));
+}
+
 impl Value {
     /// Encode declaration-order CUDA arguments. Metal reuses matching scalar and
     /// vector layouts; matrix-containing blocks use named backend reflection.
     pub fn bytes(&self, buffer_address: impl FnOnce(BufferSlot) -> u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
         match *self {
             Self::CornerPin {
                 parameters,
                 width,
                 height,
             } => {
-                let mut bytes: Vec<_> = parameters
-                    .corners
-                    .into_iter()
-                    .flat_map(|corner| corner.to_array())
-                    .flat_map(f32::to_ne_bytes)
-                    .collect();
+                for corner in parameters.corners {
+                    push_f32s(&mut bytes, &corner.to_array());
+                }
                 bytes.extend(buffer_address(BufferSlot::Input).to_ne_bytes());
                 bytes.extend(width.to_ne_bytes());
                 bytes.extend(height.to_ne_bytes());
-                bytes.extend(
-                    parameters
-                        .inverse_homography
-                        .to_cols_array()
-                        .into_iter()
-                        .flat_map(f32::to_ne_bytes),
-                );
+                push_f32s(&mut bytes, &parameters.inverse_homography.to_cols_array());
                 bytes.extend(parameters.perspective.to_ne_bytes());
-                bytes
             }
             Self::DropShadow(params) => {
-                let mut bytes: Vec<_> = params
-                    .offset
-                    .to_array()
-                    .into_iter()
-                    .flat_map(f32::to_ne_bytes)
-                    .collect();
+                push_f32s(&mut bytes, &params.offset.to_array());
                 bytes.extend(params.radius.to_ne_bytes());
                 bytes.extend(params.color.to_ne_bytes());
-                bytes
             }
-
             Self::Kaleidoscope(params) => {
-                let mut bytes: Vec<_> = params
-                    .center
-                    .to_array()
-                    .into_iter()
-                    .flat_map(f32::to_ne_bytes)
-                    .collect();
+                push_f32s(&mut bytes, &params.center.to_array());
                 bytes.extend(params.segments.to_ne_bytes());
                 bytes.extend(params.rotation.to_ne_bytes());
-                bytes
             }
-            Self::ChannelMixer(matrix) => matrix
-                .to_cols_array()
-                .into_iter()
-                .flat_map(f32::to_ne_bytes)
-                .collect(),
+            Self::ChannelMixer(matrix) => push_f32s(&mut bytes, &matrix.to_cols_array()),
             Self::Halftone(params) => {
-                let mut bytes: Vec<_> = [params.size, params.angle, params.contrast]
-                    .into_iter()
-                    .flat_map(f32::to_ne_bytes)
-                    .collect();
+                push_f32s(&mut bytes, &[params.size, params.angle, params.contrast]);
                 bytes.extend(params.mode.to_ne_bytes());
-                bytes.extend(params.channel_offset.to_ne_bytes());
-                bytes.extend(params.channel_angle_offset.to_ne_bytes());
-                bytes
+                push_f32s(
+                    &mut bytes,
+                    &[params.channel_offset, params.channel_angle_offset],
+                );
             }
-            Self::Buffer(slot) => buffer_address(slot).to_ne_bytes().to_vec(),
-            Self::U32(value) => value.to_ne_bytes().to_vec(),
-            Self::U64(value) => value.to_ne_bytes().to_vec(),
-            Self::F32(value) => value.to_ne_bytes().to_vec(),
-            Self::Floats(ref values) => values
-                .iter()
-                .flat_map(|value| value.to_ne_bytes())
-                .collect(),
+            Self::Buffer(slot) => bytes.extend(buffer_address(slot).to_ne_bytes()),
+            Self::U32(value) => bytes.extend(value.to_ne_bytes()),
+            Self::U64(value) => bytes.extend(value.to_ne_bytes()),
+            Self::F32(value) => bytes.extend(value.to_ne_bytes()),
+            Self::Floats(ref values) => push_f32s(&mut bytes, values),
             Self::SampledBlur {
                 center,
                 amount,
                 samples,
             } => {
-                let mut bytes: Vec<_> = [center.x, center.y, amount]
-                    .into_iter()
-                    .flat_map(f32::to_ne_bytes)
-                    .collect();
+                push_f32s(&mut bytes, &[center.x, center.y, amount]);
                 bytes.extend(samples.to_ne_bytes());
-                bytes
             }
-            Self::Bool(value) => vec![u8::from(value)],
-            Self::TransitionMask(crate::VisualTransitionMaskParams {
-                kind,
-                visibility,
-                angle_degrees,
-                softness,
-                center,
-                grain_size,
-                line_variation,
-                circle_direction,
-                circle_growth_feather,
-            }) => [
-                (kind as u32).to_ne_bytes(),
-                visibility.to_ne_bytes(),
-                angle_degrees.to_ne_bytes(),
-                softness.to_ne_bytes(),
-                center.x.to_ne_bytes(),
-                center.y.to_ne_bytes(),
-                grain_size.to_ne_bytes(),
-                line_variation.to_ne_bytes(),
-                circle_direction.x.to_ne_bytes(),
-                circle_direction.y.to_ne_bytes(),
-                circle_growth_feather.to_ne_bytes(),
-            ]
-            .concat(),
-            Self::ColorCorrection(params) => [
-                params.exposure,
-                params.gamma,
-                params.temperature,
-                params.tint,
-                params.brightness,
-                params.contrast,
-                params.hue_turns,
-                params.saturation,
-                params.value,
-            ]
-            .into_iter()
-            .flat_map(f32::to_ne_bytes)
-            .collect(),
+            Self::Bool(value) => bytes.push(u8::from(value)),
+            Self::TransitionMask(p) => {
+                bytes.extend((p.kind as u32).to_ne_bytes());
+                push_f32s(
+                    &mut bytes,
+                    &[
+                        p.visibility,
+                        p.angle_degrees,
+                        p.softness,
+                        p.center.x,
+                        p.center.y,
+                    ],
+                );
+                bytes.extend(p.grain_size.to_ne_bytes());
+                push_f32s(
+                    &mut bytes,
+                    &[
+                        p.line_variation,
+                        p.circle_direction.x,
+                        p.circle_direction.y,
+                        p.circle_growth_feather,
+                    ],
+                );
+            }
+            Self::ColorCorrection(p) => push_f32s(
+                &mut bytes,
+                &[
+                    p.exposure,
+                    p.gamma,
+                    p.temperature,
+                    p.tint,
+                    p.brightness,
+                    p.contrast,
+                    p.hue_turns,
+                    p.saturation,
+                    p.value,
+                ],
+            ),
         }
+        bytes
     }
 }
 
 pub struct Pass {
-    pub module: Module,
     pub kernel: &'static str,
     /// CUDA follows declaration order; Metal looks up these names in reflection.
     pub arguments: Vec<(&'static str, Value)>,
@@ -368,12 +327,7 @@ impl SpatialState {
     pub fn materialization(self, size: (u32, u32)) -> (crate::Nv12LayerParams, Self) {
         let (parameters, baked) = materialization(self.parameters, size.0, size.1);
         (
-            Self {
-                parameters,
-                transform: self.transform,
-                ..self
-            }
-            .sampled(),
+            Self { parameters, ..self }.sampled(),
             Self {
                 parameters: baked,
                 transform: crate::math::Mat3::IDENTITY,
@@ -418,67 +372,20 @@ pub fn motion_materialization(
 }
 
 impl PixelEffect {
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::CornerPin(_) => "Corner pin",
-            Self::DropShadow(_) => "Drop shadow",
-            Self::GlowBloom { .. } => "Glow / bloom",
-            Self::ChromaKey(_) => "Chroma key",
-            Self::BulgePinch { .. } => "Bulge / pinch",
-            Self::Twirl { .. } => "Twirl",
-            Self::WaveRipple(_) => "Wave / ripple",
-            Self::DisplacementMap { .. } => "Displacement map",
-            Self::Fisheye { .. } => "Fisheye",
-            Self::LensDistortion { .. } => "Lens distortion",
-            Self::Kaleidoscope(_) => "Kaleidoscope",
-            Self::ChannelMixer(_) => "Channel mixer",
-            Self::ColorizeDuotone(_) => "Colorize / duotone",
-            Self::Threshold(_) => "Threshold",
-            Self::EdgeDetection(_) => "Edge detection",
-            Self::FilmGrain { .. } => "Film grain",
-            Self::ScanlinesCrt(_) => "Scanlines / CRT",
-            Self::Halftone(_) => "Halftone",
-            Self::AlphaOutline { .. } => "Alpha outline",
-            Self::Erode(_) | Self::Dilate(_) => "Erode / dilate",
-            Self::Kuwahara { .. } => "Kuwahara",
-            Self::Invert(_) => "Invert",
-            Self::PixelateMosaic { .. } => "Pixelate / mosaic",
-            Self::Sharpen { .. } => "Sharpen",
-            Self::ChromaticAberration(_) => "Chromatic aberration",
-            Self::Emboss { .. } => "Emboss",
-            Self::LumaKey { .. } => "Luma key",
-            Self::DirectionalBlur { .. } => "Directional blur",
-            Self::ZoomBlur(_) => "Zoom blur",
-            Self::RadialBlur(_) => "Radial blur",
-            Self::TransitionMask(_) => "Visual transition mask",
-            Self::TransitionBlur(_) => "Transition blur",
-            Self::TransitionPixelate(_) => "Transition pixelate",
-            Self::Posterize(_) => "Posterize",
-            Self::Mirror { .. } => "Mirror",
-            Self::Vignette { .. } => "Vignette",
-            Self::ColorCorrection(_) => "Color correction",
-            Self::GaussianBlur { .. } => "Gaussian blur",
-        }
-    }
-
     pub fn is_identity(&self) -> bool {
-        if let Self::CornerPin(parameters) = self {
-            return parameters.corners == panko_geometry::UNIT_QUAD;
+        match self {
+            Self::CornerPin(parameters) => parameters.corners == panko_geometry::UNIT_QUAD,
+            Self::Erode(0) | Self::Dilate(0) | Self::Kuwahara { radius: 0, .. } => true,
+            _ => false,
         }
-        matches!(
-            self,
-            Self::Erode(0) | Self::Dilate(0) | Self::Kuwahara { radius: 0, .. }
-        )
     }
 
     pub fn scratch_words_per_pixel(&self) -> usize {
         // Kuwahara stores left/right RGB sums and squared luminance in the float[8]
         // statistics buffer; bloom stores a four-float premultiplied color.
-        const KUWAHARA_STATISTICS_COMPONENTS: usize = 8;
-        const COLOR_COMPONENTS: usize = 4;
         match self {
-            Self::Kuwahara { .. } => KUWAHARA_STATISTICS_COMPONENTS,
-            Self::GlowBloom { .. } => COLOR_COMPONENTS,
+            Self::Kuwahara { .. } => 8,
+            Self::GlowBloom { .. } => 4,
             Self::DropShadow(_)
             | Self::GaussianBlur { .. }
             | Self::TransitionBlur(_)

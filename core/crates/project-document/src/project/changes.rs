@@ -61,14 +61,6 @@ impl ProjectChanges {
         self.changes.is_empty()
     }
 
-    pub fn reverse(mut self) -> Self {
-        self.changes.reverse();
-        for change in &mut self.changes {
-            std::mem::swap(&mut change.before, &mut change.after);
-        }
-        self
-    }
-
     /// Apply the changes atomically if their prior values still match.
     pub fn apply(&self, project: &Project) -> Result<Project, ChangeError> {
         self.apply_inner(project, false)

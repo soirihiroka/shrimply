@@ -1,9 +1,9 @@
 //! Typed value edits. Timing is applied by the shared function-call effect mechanism.
 use crate::{
     native::Context,
-    prelude::{Builtin, Execution, Parameter},
+    prelude::{Builtin, parameter},
 };
-use ebi_core::{List, ListEdit, ListEditResult, Span, Type, Unit, Value};
+use ebi_core::{List, ListEdit, ListEditResult, Span, Type, Value, args::Args};
 
 // imbl's configured vector chunks contain at most 64 entries (4 with its
 // small-chunks feature). Charge a conservative copied-path bound, not all
@@ -53,41 +53,13 @@ fn copied_path_bytes(len: usize, paths: usize) -> Result<usize, String> {
 }
 
 const EDITS: &[(&str, &str, &[&str])] = &[
-    (
-        "append",
-        "Return the list with a value added at the end.",
-        &["items", "value"],
-    ),
-    (
-        "appendleft",
-        "Return the list with a value added at the front.",
-        &["items", "value"],
-    ),
-    (
-        "insert",
-        "Return the list with a value inserted at the requested index.",
-        &["items", "index", "value"],
-    ),
-    (
-        "pop",
-        "Return the list with its last item removed. Supply an index to remove a different item.",
-        &["items", "index"],
-    ),
-    (
-        "popleft",
-        "Return the list with its first item removed.",
-        &["items"],
-    ),
-    (
-        "replace_at",
-        "Return the list with the value at an index replaced.",
-        &["items", "index", "value"],
-    ),
-    (
-        "move_item",
-        "Return the list with one item relocated to another index.",
-        &["items", "from_index", "to_index"],
-    ),
+    ("append", "Return the list with a value added at the end.", &["items", "value"]),
+    ("appendleft", "Return the list with a value added at the front.", &["items", "value"]),
+    ("insert", "Return the list with a value inserted at the requested index.", &["items", "index", "value"]),
+    ("pop", "Return the list with its last item removed. Supply an index to remove a different item.", &["items", "index"]),
+    ("popleft", "Return the list with its first item removed.", &["items"]),
+    ("replace_at", "Return the list with the value at an index replaced.", &["items", "index", "value"]),
+    ("move_item", "Return the list with one item relocated to another index.", &["items", "from_index", "to_index"]),
 ];
 
 pub(crate) fn edit_names() -> impl Iterator<Item = &'static str> {
@@ -96,28 +68,25 @@ pub(crate) fn edit_names() -> impl Iterator<Item = &'static str> {
 
 pub(crate) fn register(builtins: &mut Vec<Builtin>) {
     for &(operation, documentation, arguments) in EDITS {
-        builtins.push(Builtin {
-            name: operation,
-            documentation,
-            parameters: arguments
-                .iter()
-                .map(|name| Parameter {
-                    name,
-                    ty: if name.ends_with("index") {
-                        Type::Numeric(Unit::Number)
-                    } else {
-                        Type::Unknown
-                    },
-                    required: !(operation == "pop" && *name == "index"),
-                })
-                .collect(),
-            result: Type::Unknown,
-            state_effect: false,
-            timing: Default::default(),
-            content: Default::default(),
-            execute: Execution::Collection(execute),
-            check,
-        });
+        builtins.push(
+            Builtin::collection(
+                operation,
+                documentation,
+                arguments
+                    .iter()
+                    .map(|&name| {
+                        parameter(
+                            name,
+                            if name.ends_with("index") { Type::number() } else { Type::Unknown },
+                            !(operation == "pop" && name == "index"),
+                        )
+                    })
+                    .collect(),
+                Type::Unknown,
+                execute,
+            )
+            .with_check(check),
+        );
     }
 }
 
@@ -163,23 +132,15 @@ pub(crate) fn execute(
     args: &imbl::OrdMap<String, Value>,
     context: Context<'_>,
 ) -> Result<Value, String> {
-    let Some(Value::List(items)) = args.get("items") else {
+    let a = Args::new(args);
+    let Some(Value::List(items)) = a.get("items") else {
         return Err(format!("{name}: items must be a List<T>"));
     };
-    let index = |parameter: &str| -> Result<usize, String> {
-        args.get(parameter)
-            .ok_or_else(|| format!("{name}: missing '{parameter}'"))?
-            .number()
-            .and_then(ebi_core::Number::usize)
-            .map_err(|reason| {
-                format!("{name}: {parameter} must be a nonnegative integer; {reason}")
-            })
+    let index = |p: &str| {
+        a.usize(p)
+            .map_err(|reason| format!("{name}: {p} must be a nonnegative integer; {reason}"))
     };
-    let value = || {
-        args.get("value")
-            .cloned()
-            .ok_or_else(|| format!("{name}: missing 'value'"))
-    };
+    let value = || a.req("value").cloned().map_err(|_| format!("{name}: missing 'value'"));
     if matches!(name, "pop" | "popleft") && items.is_empty() {
         return Err(format!(
             "{name}: cannot remove an item; the list is empty (length 0)"

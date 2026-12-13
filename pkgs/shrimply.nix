@@ -9,13 +9,9 @@
   freetype,
   gcc,
   gnumake,
-  gobject-introspection,
-  gtk4,
-  gtksourceview5,
   harfbuzzFull,
   icu,
   lib,
-  libadwaita,
   libglvnd,
   libjpeg,
   libpng,
@@ -40,8 +36,6 @@
   uv,
   vulkan-headers,
   vulkan-loader,
-  vte-gtk4,
-  wrapGAppsHook4,
   zlib,
 }:
 rustPlatform.buildRustPackage {
@@ -58,13 +52,12 @@ rustPlatform.buildRustPackage {
     cmake
     gcc
     gnumake
-    gobject-introspection
     lld
+    makeShellWrapper
     ninja
     pkg-config
     python3
     spirv-tools
-    (wrapGAppsHook4.override { makeWrapper = makeShellWrapper; })
   ];
 
   buildInputs = [
@@ -74,11 +67,8 @@ rustPlatform.buildRustPackage {
     ffmpeg
     fontconfig
     freetype
-    gtk4
-    gtksourceview5
     harfbuzzFull
     icu
-    libadwaita
     libglvnd
     libjpeg
     libpng
@@ -91,7 +81,6 @@ rustPlatform.buildRustPackage {
     shrimply-slang
     vulkan-headers
     vulkan-loader
-    vte-gtk4
     zlib
   ];
 
@@ -124,7 +113,7 @@ rustPlatform.buildRustPackage {
   installPhase = ''
     runHook preInstall
 
-    install -Dm755 target/release/shrimply "$out/bin/shrimply"
+    install -Dm755 target/release/shrimply-nori "$out/bin/shrimply"
     install -Dm644 vendor/pocketsphinx/LICENSE \
       "$out/share/licenses/shrimply/PocketSphinx-code.txt"
     install -Dm644 vendor/pocketsphinx/MODEL-LICENSE \
@@ -157,18 +146,17 @@ rustPlatform.buildRustPackage {
     runHook postInstall
   '';
 
-  preFixup = ''
-    gappsWrapperArgs+=(
-      --inherit-argv0
+  postFixup = ''
+    wrapProgram "$out/bin/shrimply" \
+      --inherit-argv0 \
       --prefix PATH : ${
         lib.makeBinPath [
           ffmpeg
           uv
         ]
-      }
-      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ ffmpeg gcc.cc.lib zlib libglvnd vulkan-loader shrimply-oidn ]}:/run/opengl-driver/lib
+      } \
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ ffmpeg gcc.cc.lib zlib libglvnd vulkan-loader shrimply-oidn ]}:/run/opengl-driver/lib \
       --run 'export UV_PROJECT_ENVIRONMENT="''${UV_PROJECT_ENVIRONMENT:-''${XDG_CACHE_HOME:-$HOME/.cache}/shrimply/manim}"'
-    )
   '';
 
   meta = {

@@ -1,13 +1,5 @@
-use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
-use shrimply_property_model::{
-    Color,
-    modifier_model::{
-        KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span,
-    },
-    timeline_value::TimelineValue,
-};
-use uuid::Uuid;
+use shrimply_property_model::{Color, timeline_value::TimelineValue};
 
 const DEFAULT_POSITION: panko::Vec3 = panko::Vec3::splat(2.0);
 const DEFAULT_INTENSITY: f32 = 25.0;
@@ -35,54 +27,11 @@ impl Default for PointLightModifier {
     }
 }
 
-impl ModifierModel for PointLightModifier {
-    fn display_name(&self) -> &'static str {
-        "Point Light"
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        &["lamp", "bulb", "omnidirectional"]
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        ensure_timeline_value_ids(&mut self.position, seen);
-        ensure_timeline_value_ids(&mut self.color, seen);
-        for value in [&mut self.intensity, &mut self.range, &mut self.radius] {
-            ensure_timeline_value_ids(value, seen);
-        }
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        combine([
-            timeline_value_span(&self.position),
-            timeline_value_span(&self.color),
-            timeline_value_span(&self.intensity),
-            timeline_value_span(&self.range),
-            timeline_value_span(&self.radius),
-        ])
-    }
-
-    fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        [&self.intensity, &self.range, &self.radius]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-
-    fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        [&mut self.intensity, &mut self.range, &mut self.radius]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-
-    fn number3(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec3>> {
-        (self.position.id == id).then_some(&self.position)
-    }
-
-    fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec3>> {
-        (self.position.id == id).then_some(&mut self.position)
-    }
-
-    fn color_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<Color<u8>>> {
-        (self.color.id == id).then_some(&mut self.color)
-    }
-}
+shrimply_property_model::impl_modifier_model!(
+    PointLightModifier,
+    "Point Light",
+    keywords: ["lamp", "bulb", "omnidirectional"],
+    number: [intensity, range, radius],
+    number3: [position],
+    color: [color],
+);

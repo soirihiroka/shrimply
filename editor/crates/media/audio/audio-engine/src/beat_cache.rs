@@ -2,10 +2,11 @@ use std::fs;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
-
-use super::beat::{BeatAnalysis, SAMPLE_RATE};
+use shrimply_asset::AssetSnapshot;
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::AudioItem;
+
+use super::beat::{BeatAnalysis, SAMPLE_RATE};
 
 const CACHE_VERSION: i64 = 2;
 
@@ -16,11 +17,10 @@ pub(super) struct BeatCache {
 impl BeatCache {
     pub(super) fn open() -> Result<Self, String> {
         let directory = project_cache_directory();
-        fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        let conn =
-            Connection::open(directory.join("beats.sqlite")).map_err(|error| error.to_string())?;
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        let conn = Connection::open(directory.join("beats.sqlite")).map_err(|e| e.to_string())?;
         conn.busy_timeout(Duration::from_secs(5))
-            .map_err(|error| error.to_string())?;
+            .map_err(|e| e.to_string())?;
         conn.execute(
             "CREATE TABLE IF NOT EXISTS beat_analyses (
                 cache_key TEXT PRIMARY KEY,
@@ -39,25 +39,19 @@ impl BeatCache {
             )",
             [],
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|e| e.to_string())?;
         Ok(Self { conn })
     }
 
     pub(super) fn load(&self, item: &AudioItem) -> Result<Option<Option<BeatAnalysis>>, String> {
-        let identity = item.file.snapshot()?;
+        let (key, len, modified_ns) = snapshot_meta(item, &item.file.snapshot()?);
         let row = self
             .conn
             .query_row(
                 "SELECT available, sample_rate, period_frames, bar_phase, confidence, beat_frames
                  FROM beat_analyses
-                 WHERE cache_key = ?1 AND file_size = ?2 AND modified_ns = ?3
-                   AND cache_version = ?4",
-                params![
-                    cache_key(item, &identity),
-                    snapshot_len(&identity),
-                    snapshot_modified_ns(&identity),
-                    CACHE_VERSION,
-                ],
+                 WHERE cache_key = ?1 AND file_size = ?2 AND modified_ns = ?3 AND cache_version = ?4",
+                params![key, len, modified_ns, CACHE_VERSION],
                 |row| {
                     Ok((
                         row.get::<_, bool>(0)?,
@@ -70,9 +64,8 @@ impl BeatCache {
                 },
             )
             .optional()
-            .map_err(|error| error.to_string())?;
-        let Some((available, sample_rate, period_frames, bar_phase, confidence, bytes)) = row
-        else {
+            .map_err(|e| e.to_string())?;
+        let Some((available, sample_rate, period_frames, bar_phase, confidence, bytes)) = row else {
             return Ok(None);
         };
         if !available {
@@ -102,15 +95,9 @@ impl BeatCache {
         item: &AudioItem,
         analysis: Option<&BeatAnalysis>,
     ) -> Result<(), String> {
-        let identity = item.file.snapshot()?;
-        let beat_frames = analysis
-            .map(|analysis| {
-                analysis
-                    .beat_frames
-                    .iter()
-                    .flat_map(|frame| frame.to_le_bytes())
-                    .collect::<Vec<_>>()
-            })
+        let (key, len, modified_ns) = snapshot_meta(item, &item.file.snapshot()?);
+        let beat_frames: Vec<u8> = analysis
+            .map(|a| a.beat_frames.iter().flat_map(|f| f.to_le_bytes()).collect())
             .unwrap_or_default();
         self.conn
             .execute(
@@ -119,38 +106,34 @@ impl BeatCache {
                   available, sample_rate, period_frames, bar_phase, confidence, beat_frames)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
-                    cache_key(item, &identity),
+                    key,
                     item.file.to_string_lossy(),
                     item.track_id,
-                    snapshot_len(&identity),
-                    snapshot_modified_ns(&identity),
+                    len,
+                    modified_ns,
                     CACHE_VERSION,
                     analysis.is_some(),
-                    analysis.map(|analysis| analysis.sample_rate),
-                    analysis.map(|analysis| analysis.period_frames.min(i64::MAX as u64) as i64),
-                    analysis.and_then(|analysis| analysis.bar_phase),
-                    analysis.map(|analysis| analysis.confidence),
+                    analysis.map(|a| a.sample_rate),
+                    analysis.map(|a| a.period_frames.min(i64::MAX as u64) as i64),
+                    analysis.and_then(|a| a.bar_phase),
+                    analysis.map(|a| a.confidence),
                     beat_frames,
                 ],
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 }
 
-fn cache_key(item: &AudioItem, snapshot: &shrimply_asset::AssetSnapshot) -> String {
-    format!(
-        "v{CACHE_VERSION}:{}#{}:{}",
-        item.file.display(),
-        item.track_id,
-        snapshot.cache_key()
+fn snapshot_meta(item: &AudioItem, snapshot: &AssetSnapshot) -> (String, i64, i64) {
+    (
+        format!(
+            "v{CACHE_VERSION}:{}#{}:{}",
+            item.file.display(),
+            item.track_id,
+            snapshot.cache_key()
+        ),
+        snapshot.len().min(i64::MAX as u64) as i64,
+        snapshot.modified_ns().clamp(0, i128::from(i64::MAX)) as i64,
     )
-}
-
-fn snapshot_len(snapshot: &shrimply_asset::AssetSnapshot) -> i64 {
-    snapshot.len().min(i64::MAX as u64) as i64
-}
-
-fn snapshot_modified_ns(snapshot: &shrimply_asset::AssetSnapshot) -> i64 {
-    snapshot.modified_ns().clamp(0, i128::from(i64::MAX)) as i64
 }

@@ -6,66 +6,18 @@ use fraction::Sign;
 use num_traits::{CheckedDiv, CheckedMul, Zero};
 
 pub const CONSTANTS: &[(&str, f64, &str)] = &[
-    (
-        "PI",
-        std::f64::consts::PI,
-        "The ratio of a circle's circumference to its diameter.",
-    ),
-    (
-        "TAU",
-        std::f64::consts::TAU,
-        "Two times pi, or one full turn in radians.",
-    ),
-    (
-        "E",
-        std::f64::consts::E,
-        "Euler's number, the base of natural logarithms.",
-    ),
-    (
-        "SQRT_2",
-        std::f64::consts::SQRT_2,
-        "The positive square root of two.",
-    ),
-    (
-        "LN_2",
-        std::f64::consts::LN_2,
-        "The natural logarithm of two.",
-    ),
-    (
-        "LN_10",
-        std::f64::consts::LN_10,
-        "The natural logarithm of ten.",
-    ),
-    (
-        "LOG2_E",
-        std::f64::consts::LOG2_E,
-        "The base-two logarithm of Euler's number.",
-    ),
-    (
-        "LOG10_E",
-        std::f64::consts::LOG10_E,
-        "The base-ten logarithm of Euler's number.",
-    ),
-    (
-        "FRAC_PI_2",
-        std::f64::consts::FRAC_PI_2,
-        "Pi divided by two.",
-    ),
-    (
-        "FRAC_PI_4",
-        std::f64::consts::FRAC_PI_4,
-        "Pi divided by four.",
-    ),
-    (
-        "FRAC_1_PI",
-        std::f64::consts::FRAC_1_PI,
-        "The reciprocal of pi.",
-    ),
-    (
-        "FRAC_1_SQRT_2",
-        std::f64::consts::FRAC_1_SQRT_2,
-        "The reciprocal of the square root of two.",
-    ),
+    ("PI", std::f64::consts::PI, "The ratio of a circle's circumference to its diameter."),
+    ("TAU", std::f64::consts::TAU, "Two times pi, or one full turn in radians."),
+    ("E", std::f64::consts::E, "Euler's number, the base of natural logarithms."),
+    ("SQRT_2", std::f64::consts::SQRT_2, "The positive square root of two."),
+    ("LN_2", std::f64::consts::LN_2, "The natural logarithm of two."),
+    ("LN_10", std::f64::consts::LN_10, "The natural logarithm of ten."),
+    ("LOG2_E", std::f64::consts::LOG2_E, "The base-two logarithm of Euler's number."),
+    ("LOG10_E", std::f64::consts::LOG10_E, "The base-ten logarithm of Euler's number."),
+    ("FRAC_PI_2", std::f64::consts::FRAC_PI_2, "Pi divided by two."),
+    ("FRAC_PI_4", std::f64::consts::FRAC_PI_4, "Pi divided by four."),
+    ("FRAC_1_PI", std::f64::consts::FRAC_1_PI, "The reciprocal of pi."),
+    ("FRAC_1_SQRT_2", std::f64::consts::FRAC_1_SQRT_2, "The reciprocal of the square root of two."),
 ];
 pub fn constant(name: &str) -> Option<f64> {
     CONSTANTS
@@ -209,55 +161,20 @@ pub const UNARY: &[Function] = unary![
     "fract" => Numeric, "Return the value minus its floor.",
     "sign" => Numeric, "Return -1 for negative input, 0 for zero, and 1 for positive input.",
 ];
-pub const MULTI: &[Function] = &[
-    Function {
-        name: "min",
-        documentation: "Return the lesser of two values.",
-        parameters: &[("a", true), ("b", true)],
-        domain: Domain::Numeric,
-    },
-    Function {
-        name: "max",
-        documentation: "Return the greater of two values.",
-        parameters: &[("a", true), ("b", true)],
-        domain: Domain::Numeric,
-    },
-    Function {
-        name: "clamp",
-        documentation: "Constrain a value to the inclusive low and high bounds.",
-        parameters: &[("value", true), ("low", true), ("high", true)],
-        domain: Domain::Numeric,
-    },
-    Function {
-        name: "smoothstep",
-        documentation: "Interpolate from zero to one with a cubic transition between increasing edges.",
-        parameters: &[("low", true), ("high", true), ("value", true)],
-        domain: Domain::Scalar,
-    },
-    Function {
-        name: "log",
-        documentation: "Return the logarithm of a positive value. The optional base defaults to Euler’s number.",
-        parameters: &[("value", true), ("base", false)],
-        domain: Domain::Scalar,
-    },
-    Function {
-        name: "pow",
-        documentation: "Raise the base to the given exponent.",
-        parameters: &[("base", true), ("exponent", true)],
-        domain: Domain::Scalar,
-    },
-    Function {
-        name: "atan2",
-        documentation: "Return the angle in radians of the vector with components x and y, preserving the quadrant.",
-        parameters: &[("y", true), ("x", true)],
-        domain: Domain::Scalar,
-    },
-    Function {
-        name: "hypot",
-        documentation: "Return the hypotenuse given two perpendicular components.",
-        parameters: &[("a", true), ("b", true)],
-        domain: Domain::Numeric,
-    },
+macro_rules! multi {
+    ($($name:literal => $domain:ident, [$($param:literal: $req:literal),+], $doc:literal),* $(,)?) => {
+        &[$(Function { name: $name, documentation: $doc, parameters: &[$(($param, $req)),+], domain: Domain::$domain }),*]
+    };
+}
+pub const MULTI: &[Function] = multi![
+    "min" => Numeric, ["a": true, "b": true], "Return the lesser of two values.",
+    "max" => Numeric, ["a": true, "b": true], "Return the greater of two values.",
+    "clamp" => Numeric, ["value": true, "low": true, "high": true], "Constrain a value to the inclusive low and high bounds.",
+    "smoothstep" => Scalar, ["low": true, "high": true, "value": true], "Interpolate from zero to one with a cubic transition between increasing edges.",
+    "log" => Scalar, ["value": true, "base": false], "Return the logarithm of a positive value. The optional base defaults to Euler’s number.",
+    "pow" => Scalar, ["base": true, "exponent": true], "Raise the base to the given exponent.",
+    "atan2" => Scalar, ["y": true, "x": true], "Return the angle in radians of the vector with components x and y, preserving the quadrant.",
+    "hypot" => Numeric, ["a": true, "b": true], "Return the hypotenuse given two perpendicular components.",
 ];
 pub fn functions() -> impl Iterator<Item = &'static Function> {
     UNARY.iter().chain(MULTI)

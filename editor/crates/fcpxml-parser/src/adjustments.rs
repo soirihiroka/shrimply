@@ -2,12 +2,14 @@ use panko::Vec2;
 use shrimply_project_document::{CanvasSize, ResolvedTransform, Transform, VideoItem};
 use shrimply_property_model::timeline_value::TimelineValue;
 
-use crate::{Element, child, is};
+use crate::{Element, child};
 
 pub fn audio_enabled(node: Element<'_>) -> bool {
     let mut channels = node
         .children()
-        .filter(|node| is(*node, "audio-channel-source") || is(*node, "audio-role-source"))
+        .filter(|node| {
+            node.has_tag_name("audio-channel-source") || node.has_tag_name("audio-role-source")
+        })
         .peekable();
     channels.peek().is_none()
         || channels.any(|channel| {

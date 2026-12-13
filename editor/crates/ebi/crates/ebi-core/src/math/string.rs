@@ -1,84 +1,36 @@
 //! Bounded, literal string operations shared by interpreted and retained calls.
 use super::format;
-use crate::{List, ListLength, Type, Unit, Value, code::values::NativeCost};
+use crate::args::Args;
+use crate::{List, Type, Value, code::values::NativeCost};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Op {
-    Trim,
-    Split,
-    Replace,
-    PadStart,
-    PadEnd,
-    PadCenter,
+define_native_ops! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Op {
+        Trim => ("String.trim", "Remove leading and trailing Unicode whitespace."),
+        Split => ("String.split", "Split on a nonempty literal separator, preserving empty pieces."),
+        Replace => ("String.replace", "Replace every non-overlapping occurrence of the literal text with new text."),
+        PadStart => ("String.pad_start", "Prepend fill until the text reaches the requested minimum width in Unicode scalar values. The default fill is a space."),
+        PadEnd => ("String.pad_end", "Append fill until the text reaches the requested minimum width in Unicode scalar values. The default fill is a space."),
+        PadCenter => ("String.pad_center", "Center the text in a minimum width measured in Unicode scalar values, putting an odd extra fill on the right. The default fill is a space."),
+    }
 }
 
 impl Op {
-    pub const ALL: [Self; 6] = [
-        Self::Trim,
-        Self::Split,
-        Self::Replace,
-        Self::PadStart,
-        Self::PadEnd,
-        Self::PadCenter,
-    ];
-
-    pub fn name(self) -> &'static str {
-        self.declaration().0
-    }
-    pub fn documentation(self) -> &'static str {
-        self.declaration().1
-    }
-    pub fn declaration(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Trim => (
-                "String.trim",
-                "Remove leading and trailing Unicode whitespace.",
-            ),
-            Self::Split => (
-                "String.split",
-                "Split on a nonempty literal separator, preserving empty pieces.",
-            ),
-            Self::Replace => (
-                "String.replace",
-                "Replace every non-overlapping occurrence of the literal text with new text.",
-            ),
-            Self::PadStart => (
-                "String.pad_start",
-                "Prepend fill until the text reaches the requested minimum width in Unicode scalar values. The default fill is a space.",
-            ),
-            Self::PadEnd => (
-                "String.pad_end",
-                "Append fill until the text reaches the requested minimum width in Unicode scalar values. The default fill is a space.",
-            ),
-            Self::PadCenter => (
-                "String.pad_center",
-                "Center the text in a minimum width measured in Unicode scalar values, putting an odd extra fill on the right. The default fill is a space.",
-            ),
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|op| op.name() == name)
-    }
-
     pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
         let mut parameters = vec![("text", Type::String, true)];
         let result = match self {
             Self::Trim => Type::String,
             Self::Split => {
                 parameters.push(("separator", Type::String, true));
-                Type::List(Box::new(Type::String), ListLength::Unknown)
+                Type::list(Type::String)
             }
             Self::Replace => {
                 parameters.extend([("from", Type::String, true), ("to", Type::String, true)]);
                 Type::String
             }
             Self::PadStart | Self::PadEnd | Self::PadCenter => {
-                parameters.extend([
-                    ("width", Type::Numeric(Unit::Number), true),
-                    ("fill", Type::String, false),
-                ]);
+                parameters.extend([("width", Type::number(), true), ("fill", Type::String, false)]);
                 Type::String
             }
         };
@@ -90,12 +42,8 @@ impl Op {
         args: &imbl::OrdMap<String, Value>,
         mut reserve: impl FnMut(NativeCost) -> Result<(), String>,
     ) -> Result<Value, String> {
-        let required = |name: &str| {
-            args.get(name)
-                .ok_or_else(|| format!("{} missing '{name}'", self.name()))
-        };
-        let text = |name| required(name).and_then(Value::string);
-        let source = text("text")?;
+        let a = Args::named(args, self.name());
+        let source = a.str("text")?;
         reserve(NativeCost {
             work: args
                 .values()
@@ -119,13 +67,13 @@ impl Op {
             Self::Trim => {
                 let trimmed = source.trim();
                 if trimmed.len() == source.len() {
-                    return Ok(required("text")?.clone());
+                    return Ok(a.req("text")?.clone());
                 }
                 reserve_output(trimmed.len())?;
                 trimmed.to_owned()
             }
             Self::Split => {
-                let separator = text("separator")?;
+                let separator = a.str("separator")?;
                 if separator.is_empty() {
                     return Err("split separator must not be empty".into());
                 }
@@ -143,11 +91,10 @@ impl Op {
                 )));
             }
             Self::Replace => {
-                let from = text("from")?;
-                let to = text("to")?;
+                let (from, to) = (a.str("from")?, a.str("to")?);
                 let count = source.matches(from).count();
                 if count == 0 || from == to {
-                    return Ok(required("text")?.clone());
+                    return Ok(a.req("text")?.clone());
                 }
                 let bytes = (source.len() - count * from.len())
                     .saturating_add(count.saturating_mul(to.len()));
@@ -155,9 +102,9 @@ impl Op {
                 source.replace(from, to)
             }
             Self::PadStart | Self::PadEnd | Self::PadCenter => {
-                let width = required("width")?.number()?.usize()?;
-                let fill = if let Some(value) = args.get("fill") {
-                    let mut chars = value.string()?.chars();
+                let width = a.usize("width")?;
+                let fill = if let Some(text) = a.opt_str("fill")? {
+                    let mut chars = text.chars();
                     chars
                         .next()
                         .filter(|_| chars.next().is_none())

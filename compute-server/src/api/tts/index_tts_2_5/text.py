@@ -8,7 +8,12 @@ from typing import Protocol, cast
 
 import tiktoken
 
-from api.tts.index_tts_2_0.text import GlossaryTerm, normalize_text
+from api.tts.index_tts_2_0.text import (
+    _CHARACTER_REPLACEMENTS,
+    GlossaryTerm,
+    _apply_glossary,
+    normalize_text,
+)
 
 
 LANGUAGES = (
@@ -36,16 +41,6 @@ _TTS_TOKENS = (
 _PRONUNCIATION_PATTERN = re.compile(r"<([^|>\n]+)\|([^>\n]+)>")
 _PROTECTED_PATTERN = re.compile(r"<\|SPECIAL_TOKEN_\d+\|>.*?<\|SPECIAL_TOKEN_\d+\|>")
 _SPLIT_PATTERN = re.compile(r"(?<=[，。！？、；：,\.!?;:\n])")
-_CHARACTER_REPLACEMENTS = str.maketrans(
-    {
-        "：": ",", "；": ",", ";": ",", "，": ",", "。": ".",
-        "！": "!", "？": "?", "\n": " ", "·": "-", "、": ",",
-        "“": "'", "”": "'", '"': "'", "‘": "'", "’": "'",
-        "（": "'", "）": "'", "(": "'", ")": "'", "《": "'",
-        "》": "'", "【": "'", "】": "'", "[": "'", "]": "'",
-        "—": "-", "～": "-", "~": "-", "「": "'", "」": "'", ":": ",",
-    }
-)
 
 
 class _JapaneseWord(Protocol):
@@ -146,14 +141,9 @@ class MultilingualTextTokenizer:
                 self._normalization_cache,
             )
         else:
-            normalized = protected
-            for entry in sorted(glossary, key=lambda value: len(value.term), reverse=True):
-                replacement = entry.english
-                if replacement is not None:
-                    normalized = re.sub(
-                        re.escape(entry.term), replacement, normalized, flags=re.IGNORECASE
-                    )
-            normalized = normalized.translate(_CHARACTER_REPLACEMENTS)
+            normalized = _apply_glossary(protected, glossary, chinese=False).translate(
+                _CHARACTER_REPLACEMENTS
+            )
             if language == "es":
                 normalized = _spanish_normalizer(
                     self._normalization_cache

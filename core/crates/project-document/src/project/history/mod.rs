@@ -1,4 +1,13 @@
 #[cfg(not(target_arch = "wasm32"))]
+pub(super) fn project_config_key(project: &Path) -> String {
+    shrimply_resource_pipeline::fingerprint::digest(
+        normalized_project_path(project)
+            .as_os_str()
+            .as_encoded_bytes(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 mod recovery;
 mod status;
 #[cfg(not(target_arch = "wasm32"))]

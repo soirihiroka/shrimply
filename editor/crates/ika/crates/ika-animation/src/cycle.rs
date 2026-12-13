@@ -18,7 +18,7 @@ struct Data {
 }
 impl Cycle {
     pub fn new(start: Fraction, end: Fraction) -> Result<Self, String> {
-        let duration = math::arithmetic("-", end, start)?;
+        let duration = math::sub(end, start)?;
         if duration <= Fraction::from(0) {
             return Err("repeat(forever) needs a positive finite cycle duration; include wait(...) or a finite animation".into());
         }
@@ -56,27 +56,19 @@ impl Cycle {
         if time < self.end {
             return Ok(time);
         }
-        let duration = math::arithmetic("-", self.end, self.start)?;
-        let offset = math::arithmetic("-", time, self.start)?;
-        let phase = math::arithmetic("%", offset, duration)?;
+        let duration = math::sub(self.end, self.start)?;
+        let phase = math::rem(math::sub(time, self.start)?, duration)?;
         if stopped && phase == Fraction::from(0) {
             return Ok(self.end);
         }
-        math::arithmetic("+", self.start, phase)
+        math::add(self.start, phase)
     }
 }
 impl TryFrom<Data> for Cycle {
     type Error = String;
     fn try_from(data: Data) -> Result<Self, String> {
         let cycle = Self::new(data.start, data.end)?;
-        if let Some(until) = data.until {
-            if !math::finite(&until) || until < cycle.start {
-                return Err("cycle clipping limit must be finite and at or after its start".into());
-            }
-            cycle.limited(until)
-        } else {
-            Ok(cycle)
-        }
+        data.until.map_or(Ok(cycle), |until| cycle.limited(until))
     }
 }
 impl From<Cycle> for Data {

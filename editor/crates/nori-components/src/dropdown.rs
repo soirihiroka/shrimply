@@ -413,11 +413,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
     }
 
     fn paint<T: Theme>(self, frame: &mut Frame<'_, A, T>, draw: impl FnOnce(&mut Frame<'_, A, T>)) {
-        if self.exit_elapsed.is_some() {
-            frame.without_input(draw);
-        } else {
-            draw(frame);
-        }
+        frame.with_input(self.exit_elapsed.is_none(), draw);
     }
 
     /// A host may supply a separate surface for the resolved panel. Its canvas
@@ -798,15 +794,13 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         } else {
             panel.min.y += shrink;
         }
-        let (opened, opening) = style.motion.sample(
+        let (_, progress, animating) = crate::math::open_exit_progress(
+            style.motion,
+            style.exit,
+            Some(self.elapsed),
+            self.exit_elapsed,
             0.,
-            1.,
-            self.elapsed
-                .saturating_sub(self.exit_elapsed.unwrap_or_default()),
         );
-        let (progress, animating) = self.exit_elapsed.map_or((opened, opening), |exit| {
-            style.exit.sample(opened, 0., exit)
-        });
         let progress = (progress as f32).clamp(0., 1.);
         let scale = style.opening_scale + (1. - style.opening_scale) * progress;
         let pivot = vec2(
@@ -824,38 +818,27 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         frame.controls.animating |= animating;
         let paint = |frame: &mut Frame<'_, A, T>| {
             frame.controls.modal();
-            let canvas = frame.painter.canvas();
-            canvas.save();
-            if native.is_none() {
-                canvas.clip_rect(ika_rect(parent), ika::draw::Corners::Round(0.0));
-            }
-            if progress < 1.0 {
-                canvas.save_layer(progress);
-            }
-            frame.with_modal_transform(transform, |frame| {
-                frame.popover_surface(panel, native);
-                if let Some(arrow) = arrow(panel) {
-                    let (base, tip) = if opens_below {
-                        (arrow.bottom() + 2., arrow.top())
-                    } else {
-                        (arrow.top() - 2., arrow.bottom())
-                    };
-                    frame.painter.convex_polygon(
-                        &[
-                            vec2(arrow.left(), base),
-                            vec2(arrow.center().x, tip),
-                            vec2(arrow.right(), base),
-                        ],
-                        style.surface,
-                        Stroke::new(0., Color::TRANSPARENT),
-                    );
-                }
-                contents(frame, state, panel);
+            frame.with_opacity_layer(native.is_none().then_some(parent), progress, |frame| {
+                frame.with_modal_transform(transform, |frame| {
+                    frame.popover_surface(panel, native);
+                    if let Some(arrow) = arrow(panel) {
+                        let (base, tip) = if opens_below {
+                            (arrow.bottom() + 2., arrow.top())
+                        } else {
+                            (arrow.top() - 2., arrow.bottom())
+                        };
+                        frame.painter.polygon_filled(
+                            &[
+                                vec2(arrow.left(), base),
+                                vec2(arrow.center().x, tip),
+                                vec2(arrow.right(), base),
+                            ],
+                            style.surface,
+                        );
+                    }
+                    contents(frame, state, panel);
+                });
             });
-            if progress < 1.0 {
-                canvas.restore();
-            }
-            canvas.restore();
         };
         if let Some(DropdownSurface { canvas, .. }) = native {
             self.paint(

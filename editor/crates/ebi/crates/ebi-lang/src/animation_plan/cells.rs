@@ -1,6 +1,6 @@
 //! Scalar and list plans commit through the same compiled window and COW transaction.
 use crate::native::Context;
-use ebi_core::{Value, math};
+use ebi_core::Value;
 
 pub(crate) fn write_cell_track(
     cell: u64,
@@ -8,11 +8,7 @@ pub(crate) fn write_cell_track(
     curve: Option<std::sync::Arc<ebi_core::curve::Curve>>,
     context: Context<'_>,
 ) -> Result<(), String> {
-    let start = *context.cursor;
-    let window = math::temporal::Window {
-        cycle: context.cycle,
-        clip: context.clip,
-    };
+    let (start, window) = (*context.cursor, context.window());
     let mut next = context.animation.clone();
     if let Value::List(items) = &to
         && next.list_views.has_cell(cell)

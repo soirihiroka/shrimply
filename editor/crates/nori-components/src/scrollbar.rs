@@ -171,18 +171,14 @@ impl<A, T: crate::Theme> crate::Component<A, T> for &crate::AutoScroll {
     fn draw(self, frame: &mut crate::Frame<'_, A, T>, marker: crate::canvas::Rect) {
         use crate::{
             ScrollAxes,
-            canvas::{Rect, Stroke, StrokeKind, Vec2, vec2},
+            canvas::{Rect, Vec2, vec2},
         };
         let colors = frame.colors();
         let center = marker.center();
         let radius = marker.size().min_element() / 2.;
-        frame.painter.rect_filled(marker, radius, colors.dialog);
-        frame.painter.rect_stroke(
-            marker,
-            radius,
-            Stroke::new(1., colors.border),
-            StrokeKind::Inside,
-        );
+        frame
+            .painter
+            .rect_bordered(marker, radius, colors.dialog, colors.border);
         let arrow = |symbol, offset| {
             crate::icon(
                 &frame.painter,

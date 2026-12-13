@@ -20,21 +20,6 @@ impl SoftwareCursor {
         }
     }
 
-    pub fn from_rgba_premultiplied(
-        pixels: &[u8],
-        width: u32,
-        height: u32,
-        hot_spot: Vec2,
-        size: Vec2,
-    ) -> Option<Self> {
-        let mut rgba = pixels.to_vec();
-        for pixel in rgba.as_chunks_mut::<4>().0 {
-            *pixel = Color::from(*pixel).unpremultiply().to_array();
-        }
-        let image = Bitmap::new([width, height], rgba).ok()?;
-        Some(Self::new(image, hot_spot, size))
-    }
-
     pub fn draw(&self, canvas: &Canvas, position: Vec2) {
         let top_left = position.round() - self.hot_spot;
         canvas.image_sampled(

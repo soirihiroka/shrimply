@@ -1,113 +1,30 @@
+#[cfg(not(target_arch = "wasm32"))]
 use panko_core::Fraction;
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_editing_runtime::attached;
+use shrimply_editing_runtime::attached::{self, OpenError};
 #[cfg(not(target_arch = "wasm32"))]
-pub use shrimply_editing_runtime::attached::{
-    MatchVersion, OpenError, VersionMismatch, VersionPrompt, activate as activate_project_session,
-    open as load_project_session,
-};
+pub use shrimply_editing_runtime::attached::{MatchVersion, VersionMismatch, VersionPrompt};
 use shrimply_editor_state::{player_state, preferences, preview_focus};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project::{self, CanvasSize, Project, ProjectValidationOutcome};
 #[cfg(target_arch = "wasm32")]
 use shrimply_project_document::project::{self, Project};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_resource_pipeline::CancelToken;
 pub use shrimply_timeline_edit::project_menu;
 use shrimply_timeline_edit::selection_state;
 use std::cell::{Cell, RefCell};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{
+    Arc,
+    mpsc::{self, Receiver, TryRecvError},
+};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use load::*;
-#[cfg(not(target_arch = "wasm32"))]
-mod load {
-    use super::*;
-    pub(super) const PROJECT_READING: &str = "Loading project…";
-    pub(super) const PROJECT_WRITING: &str = "Writing Shrimply project…";
-    pub(super) const IMPORT_READING: &str = "Reading and converting timeline…";
-    pub(super) const IMPORT_SAVING: &str = "Import Timeline as Shrimply Project";
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub(super) enum ImportKind {
-        Kdenlive,
-        Otio,
-        Premiere,
-        FinalCut,
-        Xml,
-        Resolve,
-    }
-
-    pub(super) const IMPORT_EXTENSIONS: &[(&str, ImportKind)] = &[
-        ("kdenlive", ImportKind::Kdenlive),
-        ("otio", ImportKind::Otio),
-        ("prproj", ImportKind::Premiere),
-        ("fcpxml", ImportKind::FinalCut),
-        ("fcpxmld", ImportKind::FinalCut),
-        ("xml", ImportKind::Xml),
-        ("drp", ImportKind::Resolve),
-        ("drt", ImportKind::Resolve),
-    ];
-
-    pub(crate) fn import_extensions() -> impl Iterator<Item = &'static str> {
-        IMPORT_EXTENSIONS.iter().map(|(extension, _)| *extension)
-    }
-
-    impl ImportKind {
-        pub(super) fn for_path(path: &Path) -> Option<Self> {
-            let extension = path.extension()?;
-            IMPORT_EXTENSIONS.iter().find_map(|(candidate, kind)| {
-                extension.eq_ignore_ascii_case(candidate).then_some(*kind)
-            })
-        }
-
-        pub(super) fn error_heading(self) -> &'static str {
-            match self {
-                Self::Kdenlive => "Could not import Kdenlive project",
-                Self::Otio => "Could not import OTIO",
-                Self::Premiere => "Could not import Premiere Pro project",
-                Self::FinalCut => "Could not import FCPXML",
-                Self::Xml => "Could not import timeline XML",
-                Self::Resolve => "Could not import DaVinci Resolve project",
-            }
-        }
-    }
-
-    #[derive(Debug)]
-    pub enum LoadEvent {
-        ConfirmTrust(shrimply_trust_core::Review),
-        ConfirmVersion(Box<VersionPrompt>),
-        ConfirmKdenlive,
-        ChooseOtioSettings,
-        Progress(&'static str),
-        ConfirmFrameGridRepair,
-        ChooseDestination {
-            title: &'static str,
-            suggested_name: String,
-        },
-        ImportWarnings(Vec<String>),
-        Ready {
-            path: PathBuf,
-            project: Box<Project>,
-            forced: Vec<VersionMismatch>,
-        },
-        Error {
-            heading: &'static str,
-            body: String,
-        },
-        Canceled,
-        HandedOff,
-    }
-
-    pub enum VersionChoice {
-        Close,
-        Force,
-        Match,
-    }
-}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditorTitle {
     pub name: String,
@@ -122,7 +39,6 @@ pub struct SessionUpdate {
     pub recording_error: Option<String>,
     pub version_notice: Option<String>,
     pub title: Option<EditorTitle>,
-    pub streaming_video: bool,
 }
 
 pub struct EditorSession {
@@ -196,7 +112,6 @@ impl EditorSession {
         selection_state::set_performance_inspector(&self.selection_state, false);
     }
 
-    /// Execute shared menu commands and return window-level requests to the host.
     pub fn activate_project_menu(
         &self,
         action: project_menu::Action,
@@ -219,7 +134,7 @@ impl EditorSession {
                 },
             );
         } else if let Some(redo) = action.history() {
-            change_history(
+            shrimply_editor_state::change_history(
                 &self.project,
                 &self.player_state,
                 &self.selection_state,
@@ -227,16 +142,11 @@ impl EditorSession {
             );
         } else if action == project_menu::Action::Save && cfg!(not(target_arch = "wasm32")) {
             #[cfg(not(target_arch = "wasm32"))]
-            self.save()?;
+            project::save()?;
         } else {
             return Ok(Some(action));
         }
         Ok(None)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn new(project: Project, forced: &[VersionMismatch]) -> Result<Self, String> {
-        Self::with_preferences(project, forced, preferences::open_with_defaults())
     }
 
     pub fn with_preferences(
@@ -246,13 +156,20 @@ impl EditorSession {
     ) -> Result<Self, String> {
         #[cfg(not(target_arch = "wasm32"))]
         let playback_performance = shrimply_playback_performance::open(Arc::new(project.clone()));
+        let (duration, fps, cursor, meta) = (
+            project.duration(),
+            project.fps,
+            project.cursor_position,
+            (project.name.clone(), project.tags.clone()),
+        );
         let project = Rc::new(RefCell::new(project));
-        #[cfg(not(target_arch = "wasm32"))]
-        project.borrow().watch_assets()?;
-        let player_state = Self::player(&project);
+        let player_state = player_state::new(duration, fps);
+        if let Some(position) = cursor {
+            player_state::seek_time(&player_state, position.max(project::Time::ZERO));
+        }
+
         let pending_cursor = Rc::new(Cell::new(None));
-        let cursor_target = pending_cursor.clone();
-        let cursor_player = player_state.clone();
+        let (cursor_target, cursor_player) = (pending_cursor.clone(), player_state.clone());
         player_state::connect_named(&player_state, "persist project cursor", move |event| {
             if matches!(event, player_state::PlayerEvent::State(_)) {
                 cursor_target.set(Some(
@@ -262,58 +179,53 @@ impl EditorSession {
                 ));
             }
         });
-        #[cfg(not(target_arch = "wasm32"))]
-        let watched_project = project.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        player_state::connect_named(&player_state, "watch project assets", move |event| {
-            if matches!(
-                event,
-                player_state::PlayerEvent::Project(change)
-                    if !change.live_preview
-                        || change.inspector
-                        || change.asset_contents
-                        || change.remote_media_reconnected
-            ) && let Err(error) = watched_project.borrow().watch_assets()
-            {
-                tracing::error!(%error, "could not watch project assets");
-            }
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        let preference = preferences::snapshot(&preferences);
-        #[cfg(not(target_arch = "wasm32"))]
-        shrimply_blender_core::set_binary(preference.blender_binary);
-        #[cfg(not(target_arch = "wasm32"))]
-        shrimply_audio_engine::pneuma::set_server_url(&preference.compute_server_url);
-        #[cfg(not(target_arch = "wasm32"))]
-        let audio_levels = Arc::new(shrimply_audio_engine::AudioLevels::default());
-        #[cfg(not(target_arch = "wasm32"))]
-        let audio_player = connect_audio(&project, &player_state, audio_levels.clone())?;
+
         let commit_status = Rc::new(RefCell::new(project::CommitStatus::Idle));
-        let current_commit_status = commit_status.clone();
         let title_dirty = Rc::new(Cell::new(true));
-        let changed_title = title_dirty.clone();
+        let (current_commit_status, changed_title) = (commit_status.clone(), title_dirty.clone());
         project::connect_commit_status(move |status| {
             *current_commit_status.borrow_mut() = status;
             changed_title.set(true);
         });
-        let project_metadata = {
-            let project = project.borrow();
-            RefCell::new((project.name.clone(), project.tags.clone()))
-        };
         let selection_state = selection_state::new();
+
         #[cfg(not(target_arch = "wasm32"))]
-        let editing = attached::Editor::new(
-            &project::active_project_path(),
-            project.clone(),
-            player_state.clone(),
-            selection_state.clone(),
-            forced,
-        )?;
+        let (audio_levels, audio_player, editing) = {
+            project.borrow().watch_assets()?;
+            let watched_project = project.clone();
+            player_state::connect_named(&player_state, "watch project assets", move |event| {
+                if matches!(
+                    event,
+                    player_state::PlayerEvent::Project(change)
+                        if !change.live_preview
+                            || change.inspector
+                            || change.asset_contents
+                            || change.remote_media_reconnected
+                ) && let Err(error) = watched_project.borrow().watch_assets()
+                {
+                    tracing::error!(%error, "could not watch project assets");
+                }
+            });
+            let preference = preferences::snapshot(&preferences);
+            shrimply_blender_core::set_binary(preference.blender_binary);
+            shrimply_audio_engine::pneuma::set_server_url(&preference.compute_server_url);
+            let audio_levels = Arc::new(shrimply_audio_engine::AudioLevels::default());
+            let audio_player = connect_audio(&project, &player_state, audio_levels.clone())?;
+            let editing = attached::Editor::new(
+                &project::active_project_path(),
+                project.clone(),
+                player_state.clone(),
+                selection_state.clone(),
+                forced,
+            )?;
+            (audio_levels, audio_player, editing)
+        };
+
         Ok(Self {
-    #[cfg(not(target_arch = "wasm32"))]
-    history_supported: !forced.iter().any(|mismatch| {
-        matches!(mismatch, VersionMismatch::Remote { service, .. } if !service.supports_history())
-    }),
+            #[cfg(not(target_arch = "wasm32"))]
+            history_supported: !forced.iter().any(|mismatch| {
+                matches!(mismatch, VersionMismatch::Remote { service, .. } if !service.supports_history())
+            }),
             #[cfg(not(target_arch = "wasm32"))]
             editing: RefCell::new(Some(editing)),
             #[cfg(target_os = "android")]
@@ -334,7 +246,7 @@ impl EditorSession {
             asset_changes: shrimply_asset::subscribe(),
             pending_cursor,
             commit_status,
-            project_metadata,
+            project_metadata: RefCell::new(meta),
             title_dirty,
             #[cfg(not(target_arch = "wasm32"))]
             sync_error: RefCell::new(None),
@@ -367,22 +279,77 @@ impl EditorSession {
         if advance_playback {
             player_state::tick(&self.player_state);
         }
+
         #[cfg(not(target_arch = "wasm32"))]
-        let streaming_video = {
-            let mut coordinator = self.live_coordinator.borrow_mut();
-            let coordinator = coordinator
+        let audio_playback_stopped = {
+            self.live_coordinator
+                .borrow_mut()
                 .as_mut()
-                .expect("active editor has a live coordinator");
-            coordinator.poll(&self.project, &self.player_state, &self.selection_state);
-            coordinator.is_streaming_video()
+                .expect("active editor has a live coordinator")
+                .poll(&self.project, &self.player_state, &self.selection_state);
+            let stopped = self.audio_player.take_failure();
+            if stopped.is_some() {
+                player_state::set_playing(&self.player_state, false);
+            }
+            self.poll_asset_changes();
+            stopped
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        let audio_playback_stopped = self.audio_player.take_failure();
-        #[cfg(not(target_arch = "wasm32"))]
-        if audio_playback_stopped.is_some() {
-            player_state::set_playing(&self.player_state, false);
+
+        {
+            let project = self.project.borrow();
+            let mut metadata = self.project_metadata.borrow_mut();
+            if metadata.0 != project.name || metadata.1 != project.tags {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Err(error) = shrimply_project_service::catalog::register(
+                    &project::active_project_path(),
+                    &project,
+                ) {
+                    tracing::warn!(%error, "could not register project");
+                }
+                if metadata.0 != project.name {
+                    self.title_dirty.set(true);
+                }
+                *metadata = (project.name.clone(), project.tags.clone());
+            }
         }
+        if let Some(position) = self.pending_cursor.take() {
+            let mut project = self.project.borrow_mut();
+            if project.cursor_position != Some(position) {
+                project.cursor_position = Some(position);
+                project::save_view_state(&project);
+            }
+        }
+        SessionUpdate {
+            #[cfg(not(target_arch = "wasm32"))]
+            audio_playback_stopped,
+            #[cfg(target_arch = "wasm32")]
+            audio_playback_stopped: None,
+            recording_error: shrimply_editor_state::live_state::take_recording_error(),
+            #[cfg(not(target_arch = "wasm32"))]
+            version_notice,
+            #[cfg(target_arch = "wasm32")]
+            version_notice: None,
+            title: self.title_dirty.replace(false).then(|| self.title()),
+        }
+    }
+
+    pub fn title(&self) -> EditorTitle {
+        let project = self.project.borrow();
+        let status = self.commit_status.borrow();
         #[cfg(not(target_arch = "wasm32"))]
+        if !matches!(*status, project::CommitStatus::SaveFailed(_))
+            && let Some(error) = self.sync_error.borrow().as_ref()
+        {
+            return editor_title(
+                &project.name,
+                &project::CommitStatus::SaveFailed(error.clone()),
+            );
+        }
+        editor_title(&project.name, &status)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_asset_changes(&self) {
         while let Ok(change) = self.asset_changes.try_recv() {
             let (audio, video, registered) = {
                 let mut project = self.project.borrow_mut();
@@ -421,66 +388,6 @@ impl EditorSession {
                 );
             }
         }
-        {
-            let project = self.project.borrow();
-            let mut metadata = self.project_metadata.borrow_mut();
-            if metadata.0 != project.name || metadata.1 != project.tags {
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Err(error) = shrimply_project_service::catalog::register(
-                    &project::active_project_path(),
-                    &project,
-                ) {
-                    tracing::warn!(%error, "could not register project");
-                }
-                if metadata.0 != project.name {
-                    self.title_dirty.set(true);
-                }
-                *metadata = (project.name.clone(), project.tags.clone());
-            }
-        }
-        if let Some(position) = self.pending_cursor.take() {
-            let mut project = self.project.borrow_mut();
-            if project.cursor_position != Some(position) {
-                project.cursor_position = Some(position);
-                project::save_view_state(&project);
-            }
-        }
-        SessionUpdate {
-            #[cfg(not(target_arch = "wasm32"))]
-            audio_playback_stopped,
-            recording_error: shrimply_editor_state::live_state::take_recording_error(),
-            #[cfg(not(target_arch = "wasm32"))]
-            version_notice,
-            title: self.title_dirty.replace(false).then(|| self.title()),
-            #[cfg(not(target_arch = "wasm32"))]
-            streaming_video,
-            #[cfg(target_arch = "wasm32")]
-            audio_playback_stopped: None,
-            #[cfg(target_arch = "wasm32")]
-            version_notice: None,
-            #[cfg(target_arch = "wasm32")]
-            streaming_video: false,
-        }
-    }
-
-    pub fn title(&self) -> EditorTitle {
-        let project = self.project.borrow();
-        let status = self.commit_status.borrow();
-        #[cfg(not(target_arch = "wasm32"))]
-        if !matches!(*status, project::CommitStatus::SaveFailed(_))
-            && let Some(error) = self.sync_error.borrow().as_ref()
-        {
-            return editor_title(
-                &project.name,
-                &project::CommitStatus::SaveFailed(error.clone()),
-            );
-        }
-        editor_title(&project.name, &status)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn save(&self) -> Result<(), String> {
-        project::save()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -498,18 +405,17 @@ impl EditorSession {
         let path = project::with_project_extension(path);
         let current = project::active_project_path();
         if project::normalized_project_path(&path) == project::normalized_project_path(&current) {
-            self.save()?;
+            project::save()?;
             return Ok(current);
         }
         project::flush_history()?;
         let source = self.project.borrow().clone();
         attached::save_copy(&path, &source)?;
-        // Android's embedded owner serves one project until the editor closes.
         #[cfg(target_os = "android")]
         shrimply_project_service::catalog::register(&path, &source)?;
         #[cfg(not(target_os = "android"))]
         {
-            let mut candidate = load_project_session(&path, &[], None)
+            let mut candidate = attached::open(&path, &[], None)
                 .map_err(|error| error.to_string())?
                 .expect("opening a new copy cannot relaunch the editor");
             candidate.copy_view_state_from(&source);
@@ -521,15 +427,15 @@ impl EditorSession {
                 &[],
             )?;
             project::shutdown_history()?;
-            activate_project_session(&path, &candidate);
+            attached::activate(&path, &candidate);
             *self.project.borrow_mut() = candidate;
             self.editing.replace(Some(editing));
             player_state::set_collaborators(&self.player_state, Vec::new());
-            let project = self.project.borrow();
-            if let Err(error) = shrimply_project_service::catalog::register(&path, &project) {
+            if let Err(error) =
+                shrimply_project_service::catalog::register(&path, &self.project.borrow())
+            {
                 tracing::warn!(%error, "could not register project");
             }
-            drop(project);
             player_state::refresh_project(
                 &self.player_state,
                 player_state::ProjectChange {
@@ -543,34 +449,6 @@ impl EditorSession {
     }
 }
 
-pub use shrimply_editor_state::change_history;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub use storage::*;
-#[cfg(not(target_arch = "wasm32"))]
-mod storage {
-    use super::*;
-    pub fn suggested_save_as_path() -> PathBuf {
-        let current = project::active_project_path();
-        if shrimply_project_service::SharedWorkspace::open(&current)
-            .is_ok_and(|workspace| workspace.is_some())
-        {
-            let name = project::committed_project().map_or_else(
-                || "project".into(),
-                |project| project::creation::filename_stem(&project.name),
-            );
-            let directory = glib::user_special_dir(glib::UserDirectory::Documents)
-                .unwrap_or_else(glib::home_dir);
-            return directory.join(format!("{name} copy.shrimp"));
-        }
-        let name = current
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .map(|name| format!("{name} copy.shrimp"))
-            .unwrap_or_else(|| "project copy.shrimp".into());
-        current.with_file_name(name)
-    }
-}
 fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTitle {
     let text = match status {
         project::CommitStatus::InProgress(action) => shrimply_i18n::text_args(
@@ -580,14 +458,12 @@ fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTit
                 ("action", shrimply_i18n::text(action).into_owned()),
             ],
         ),
-        project::CommitStatus::SavePending => shrimply_i18n::text_args(
-            "%{project} — Unsaved",
-            &[("project", project_name.to_owned())],
-        ),
-        project::CommitStatus::Saving => shrimply_i18n::text_args(
-            "%{project} — Saving",
-            &[("project", project_name.to_owned())],
-        ),
+        project::CommitStatus::SavePending => {
+            shrimply_i18n::text_args("%{project} — Unsaved", &[("project", project_name.to_owned())])
+        }
+        project::CommitStatus::Saving => {
+            shrimply_i18n::text_args("%{project} — Saving", &[("project", project_name.to_owned())])
+        }
         project::CommitStatus::SaveFailed(_) => shrimply_i18n::text_args(
             "%{project} — Unsaved — Save failed",
             &[("project", project_name.to_owned())],
@@ -611,14 +487,113 @@ fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTit
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use files::*;
+pub use native::*;
 #[cfg(not(target_arch = "wasm32"))]
-mod files {
+mod native {
     use super::*;
+
+    const PROJECT_READING: &str = "Loading project…";
+    const PROJECT_WRITING: &str = "Writing Shrimply project…";
+    const IMPORT_READING: &str = "Reading and converting timeline…";
+    const IMPORT_SAVING: &str = "Import Timeline as Shrimply Project";
+
     impl Drop for EditorSession {
         fn drop(&mut self) {
             self.audio_player.stop();
         }
+    }
+
+    pub fn suggested_save_as_path() -> PathBuf {
+        let current = project::active_project_path();
+        if shrimply_project_service::SharedWorkspace::open(&current)
+            .is_ok_and(|workspace| workspace.is_some())
+        {
+            let name = project::committed_project().map_or_else(
+                || "project".into(),
+                |project| project::creation::filename_stem(&project.name),
+            );
+            let directory = glib::user_special_dir(glib::UserDirectory::Documents)
+                .unwrap_or_else(glib::home_dir);
+            return directory.join(format!("{name} copy.shrimp"));
+        }
+        let stem = current
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project");
+        current.with_file_name(format!("{stem} copy.shrimp"))
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum ImportKind {
+        Kdenlive,
+        Otio,
+        Premiere,
+        FinalCut,
+        Xml,
+        Resolve,
+    }
+
+    const IMPORT_EXTENSIONS: &[(&str, ImportKind)] = &[
+        ("kdenlive", ImportKind::Kdenlive),
+        ("otio", ImportKind::Otio),
+        ("prproj", ImportKind::Premiere),
+        ("fcpxml", ImportKind::FinalCut),
+        ("fcpxmld", ImportKind::FinalCut),
+        ("xml", ImportKind::Xml),
+        ("drp", ImportKind::Resolve),
+        ("drt", ImportKind::Resolve),
+    ];
+
+    impl ImportKind {
+        fn for_path(path: &Path) -> Option<Self> {
+            let extension = path.extension()?;
+            IMPORT_EXTENSIONS
+                .iter()
+                .find_map(|(ext, kind)| extension.eq_ignore_ascii_case(ext).then_some(*kind))
+        }
+
+        fn error_heading(self) -> &'static str {
+            match self {
+                Self::Kdenlive => "Could not import Kdenlive project",
+                Self::Otio => "Could not import OTIO",
+                Self::Premiere => "Could not import Premiere Pro project",
+                Self::FinalCut => "Could not import FCPXML",
+                Self::Xml => "Could not import timeline XML",
+                Self::Resolve => "Could not import DaVinci Resolve project",
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    pub enum LoadEvent {
+        ConfirmTrust(shrimply_trust_core::Review),
+        ConfirmVersion(Box<VersionPrompt>),
+        ConfirmKdenlive,
+        ChooseOtioSettings,
+        Progress(&'static str),
+        ConfirmFrameGridRepair,
+        ChooseDestination {
+            title: &'static str,
+            suggested_name: String,
+        },
+        ImportWarnings(Vec<String>),
+        Ready {
+            path: PathBuf,
+            project: Box<Project>,
+            forced: Vec<VersionMismatch>,
+        },
+        Error {
+            heading: &'static str,
+            body: String,
+        },
+        Canceled,
+        HandedOff,
+    }
+
+    pub enum VersionChoice {
+        Close,
+        Force,
+        Match,
     }
 
     enum SaveKind {
@@ -626,12 +601,18 @@ mod files {
         Import(Vec<String>),
     }
 
+    struct SaveRequest {
+        project: Project,
+        error_heading: &'static str,
+        save_kind: SaveKind,
+    }
+
     enum Pending {
         Load(Result<Option<ProjectValidationOutcome>, OpenError>),
         Import {
             kind: ImportKind,
             source: PathBuf,
-            result: Result<(project::ProjectValidationOutcome, Vec<String>), String>,
+            result: Result<(ProjectValidationOutcome, Vec<String>), String>,
         },
         Save {
             result: Result<PathBuf, String>,
@@ -652,18 +633,10 @@ mod files {
         Working(Receiver<Pending>),
         WaitingForRepair {
             source: PathBuf,
-            project: Project,
-            error_heading: &'static str,
-            save_kind: SaveKind,
+            request: SaveRequest,
         },
-        WaitingForDestination {
-            project: Project,
-            error_heading: &'static str,
-            save_kind: SaveKind,
-        },
-        WaitingForWarnings {
-            path: PathBuf,
-        },
+        WaitingForDestination(SaveRequest),
+        WaitingForWarnings(PathBuf),
         Finished,
     }
 
@@ -718,10 +691,7 @@ mod files {
                 Some(kind @ ImportKind::Resolve) => {
                     self.start_import(kind, shrimply_resolve_parser::from_file)
                 }
-                None => {
-                    self.start_native_load(None);
-                    LoadEvent::Progress(PROJECT_READING)
-                }
+                None => self.start_native_load(None),
             }
         }
 
@@ -735,10 +705,7 @@ mod files {
                 return LoadEvent::Canceled;
             };
             if let Err(body) = review.approve(kind) {
-                return LoadEvent::Error {
-                    heading: "Could not save trust",
-                    body,
-                };
+                return self.fail("Could not save trust", body);
             }
             self.finish_native_load(Ok(Some(ProjectValidationOutcome::Valid(project))))
         }
@@ -774,53 +741,20 @@ mod files {
             })
         }
 
-        fn start_import(
-            &mut self,
-            kind: ImportKind,
-            parse: impl FnOnce(&Path) -> Result<project::InterchangeDocument, String> + Send + 'static,
-        ) -> LoadEvent {
-            let source = self.path.clone();
-            self.start_worker(move || {
-                let result = (|| {
-                    let path = std::path::absolute(&source).map_err(|error| {
-                        format!("Could not resolve {}: {error}", source.display())
-                    })?;
-                    let import = parse(&path)?;
-                    let project = project::from_json_value_with_frame_grid_repair(import.project)?;
-                    Ok((project, import.warnings))
-                })();
-                Pending::Import {
-                    kind,
-                    source,
-                    result,
-                }
-            });
-            LoadEvent::Progress(IMPORT_READING)
-        }
-
         pub fn confirm_frame_grid_repair(&mut self, repair: bool) -> LoadEvent {
-            let state = std::mem::replace(&mut self.state, State::Finished);
-            let State::WaitingForRepair {
-                source,
-                project,
-                error_heading,
-                save_kind,
-            } = state
+            let State::WaitingForRepair { source, request } =
+                std::mem::replace(&mut self.state, State::Finished)
             else {
                 panic!("repair response without a pending confirmation");
             };
             if !repair {
                 return LoadEvent::Canceled;
             }
-            let (title, suggested_name) = match &save_kind {
+            let (title, suggested_name) = match &request.save_kind {
                 SaveKind::Repair => ("Save Fixed Project", fixed_project_filename(&source)),
                 SaveKind::Import(_) => (IMPORT_SAVING, imported_project_filename(&source)),
             };
-            self.state = State::WaitingForDestination {
-                project,
-                error_heading,
-                save_kind,
-            };
+            self.state = State::WaitingForDestination(request);
             LoadEvent::ChooseDestination {
                 title,
                 suggested_name,
@@ -828,12 +762,11 @@ mod files {
         }
 
         pub fn choose_destination(&mut self, destination: Option<PathBuf>) -> LoadEvent {
-            let state = std::mem::replace(&mut self.state, State::Finished);
-            let State::WaitingForDestination {
+            let State::WaitingForDestination(SaveRequest {
                 project,
                 error_heading,
                 save_kind,
-            } = state
+            }) = std::mem::replace(&mut self.state, State::Finished)
             else {
                 panic!("destination response without a pending request");
             };
@@ -862,43 +795,13 @@ mod files {
         }
 
         pub fn acknowledge_warnings(&mut self) -> LoadEvent {
-            let state = std::mem::replace(&mut self.state, State::Finished);
-            let State::WaitingForWarnings { path } = state else {
+            let State::WaitingForWarnings(path) =
+                std::mem::replace(&mut self.state, State::Finished)
+            else {
                 panic!("warning acknowledgement without pending warnings");
             };
             self.path = path;
-            self.start_native_load(None);
-            LoadEvent::Progress(PROJECT_READING)
-        }
-
-        pub fn poll(&mut self) -> Option<LoadEvent> {
-            let result = match &self.state {
-                State::Working(receiver) => match receiver.try_recv() {
-                    Ok(result) => result,
-                    Err(TryRecvError::Empty) => return None,
-                    Err(TryRecvError::Disconnected) => {
-                        self.state = State::Finished;
-                        return Some(LoadEvent::Error {
-                            heading: "Could not open project",
-                            body: "The project worker stopped unexpectedly.".to_string(),
-                        });
-                    }
-                },
-                _ => return None,
-            };
-            Some(match result {
-                Pending::Load(result) => self.finish_native_load(result),
-                Pending::Import {
-                    kind,
-                    source,
-                    result,
-                } => self.finish_import(kind, source, result),
-                Pending::Save {
-                    result,
-                    error_heading,
-                    save_kind,
-                } => self.finish_save(result, error_heading, save_kind),
-            })
+            self.start_native_load(None)
         }
 
         pub fn confirm_version(&mut self, choice: VersionChoice) -> LoadEvent {
@@ -918,17 +821,74 @@ mod files {
                     Some(prompt.action.expect("version match action is available"))
                 }
             };
-            self.start_native_load(action);
-            LoadEvent::Progress(PROJECT_READING)
+            self.start_native_load(action)
         }
 
-        fn start_native_load(&mut self, action: Option<MatchVersion>) {
+        pub fn poll(&mut self) -> Option<LoadEvent> {
+            let result = match &self.state {
+                State::Working(receiver) => match receiver.try_recv() {
+                    Ok(result) => result,
+                    Err(TryRecvError::Empty) => return None,
+                    Err(TryRecvError::Disconnected) => {
+                        return Some(self.fail(
+                            "Could not open project",
+                            "The project worker stopped unexpectedly.".to_string(),
+                        ));
+                    }
+                },
+                _ => return None,
+            };
+            Some(match result {
+                Pending::Load(result) => self.finish_native_load(result),
+                Pending::Import {
+                    kind,
+                    source,
+                    result,
+                } => self.finish_import(kind, source, result),
+                Pending::Save {
+                    result,
+                    error_heading,
+                    save_kind,
+                } => self.finish_save(result, error_heading, save_kind),
+            })
+        }
+
+        fn fail(&mut self, heading: &'static str, body: String) -> LoadEvent {
+            self.state = State::Finished;
+            LoadEvent::Error { heading, body }
+        }
+
+        fn start_import(
+            &mut self,
+            kind: ImportKind,
+            parse: impl FnOnce(&Path) -> Result<project::InterchangeDocument, String> + Send + 'static,
+        ) -> LoadEvent {
+            let source = self.path.clone();
+            self.start_worker(move || {
+                let result = (|| {
+                    let path = std::path::absolute(&source).map_err(|error| {
+                        format!("Could not resolve {}: {error}", source.display())
+                    })?;
+                    let import = parse(&path)?;
+                    let project = project::from_json_value_with_frame_grid_repair(import.project)?;
+                    Ok((project, import.warnings))
+                })();
+                Pending::Import {
+                    kind,
+                    source,
+                    result,
+                }
+            });
+            LoadEvent::Progress(IMPORT_READING)
+        }
+
+        fn start_native_load(&mut self, action: Option<MatchVersion>) -> LoadEvent {
             let path = self.path.clone();
             let forced = self.forced_versions.clone();
             #[cfg(target_os = "android")]
             let owner = self.owner.clone();
             self.start_worker(move || {
-                let result = match load_project_session(
+                let result = match attached::open(
                     &path,
                     &forced,
                     action,
@@ -948,6 +908,7 @@ mod files {
                 };
                 Pending::Load(result)
             });
+            LoadEvent::Progress(PROJECT_READING)
         }
 
         fn start_worker(&mut self, work: impl FnOnce() -> Pending + Send + 'static) {
@@ -967,13 +928,7 @@ mod files {
                     let review =
                         match shrimply_trust_core::Review::new(project.executable_sources()) {
                             Ok(review) => review,
-                            Err(body) => {
-                                self.state = State::Finished;
-                                return LoadEvent::Error {
-                                    heading: "Could not check source trust",
-                                    body,
-                                };
-                            }
+                            Err(body) => return self.fail("Could not check source trust", body),
                         };
                     if !review.files.is_empty() {
                         self.state = State::WaitingForTrust {
@@ -983,7 +938,7 @@ mod files {
                         return LoadEvent::ConfirmTrust(review);
                     }
                     let path = self.path.clone();
-                    activate_project_session(&path, &project);
+                    attached::activate(&path, &project);
                     self.state = State::Finished;
                     LoadEvent::Ready {
                         path,
@@ -994,9 +949,11 @@ mod files {
                 Ok(Some(ProjectValidationOutcome::FrameGridRepair(project))) => {
                     self.state = State::WaitingForRepair {
                         source: self.path.clone(),
-                        project,
-                        error_heading: "Could not fix project",
-                        save_kind: SaveKind::Repair,
+                        request: SaveRequest {
+                            project,
+                            error_heading: "Could not fix project",
+                            save_kind: SaveKind::Repair,
+                        },
                     };
                     LoadEvent::ConfirmFrameGridRepair
                 }
@@ -1008,13 +965,7 @@ mod files {
                     self.state = State::WaitingForVersion(prompt.clone());
                     LoadEvent::ConfirmVersion(prompt)
                 }
-                Err(OpenError::Failed(body)) => {
-                    self.state = State::Finished;
-                    LoadEvent::Error {
-                        heading: "Could not open project",
-                        body,
-                    }
-                }
+                Err(OpenError::Failed(body)) => self.fail("Could not open project", body),
             }
         }
 
@@ -1022,38 +973,34 @@ mod files {
             &mut self,
             kind: ImportKind,
             source: PathBuf,
-            result: Result<(project::ProjectValidationOutcome, Vec<String>), String>,
+            result: Result<(ProjectValidationOutcome, Vec<String>), String>,
         ) -> LoadEvent {
             let error_heading = kind.error_heading();
             let (outcome, warnings) = match result {
                 Ok(result) => result,
-                Err(body) => {
-                    self.state = State::Finished;
-                    return LoadEvent::Error {
-                        heading: error_heading,
-                        body,
-                    };
-                }
+                Err(body) => return self.fail(error_heading, body),
             };
             let save_kind = SaveKind::Import(warnings);
             match outcome {
-                project::ProjectValidationOutcome::Valid(project) => {
-                    self.state = State::WaitingForDestination {
+                ProjectValidationOutcome::Valid(project) => {
+                    self.state = State::WaitingForDestination(SaveRequest {
                         project,
                         error_heading,
                         save_kind,
-                    };
+                    });
                     LoadEvent::ChooseDestination {
                         title: IMPORT_SAVING,
                         suggested_name: imported_project_filename(&source),
                     }
                 }
-                project::ProjectValidationOutcome::FrameGridRepair(project) => {
+                ProjectValidationOutcome::FrameGridRepair(project) => {
                     self.state = State::WaitingForRepair {
                         source,
-                        project,
-                        error_heading,
-                        save_kind,
+                        request: SaveRequest {
+                            project,
+                            error_heading,
+                            save_kind,
+                        },
                     };
                     LoadEvent::ConfirmFrameGridRepair
                 }
@@ -1069,22 +1016,15 @@ mod files {
             match result {
                 Ok(path) => match save_kind {
                     SaveKind::Import(warnings) if !warnings.is_empty() => {
-                        self.state = State::WaitingForWarnings { path };
+                        self.state = State::WaitingForWarnings(path);
                         LoadEvent::ImportWarnings(warnings)
                     }
                     SaveKind::Repair | SaveKind::Import(_) => {
                         self.path = path;
-                        self.start_native_load(None);
-                        LoadEvent::Progress(PROJECT_READING)
+                        self.start_native_load(None)
                     }
                 },
-                Err(body) => {
-                    self.state = State::Finished;
-                    LoadEvent::Error {
-                        heading: error_heading,
-                        body,
-                    }
-                }
+                Err(body) => self.fail(error_heading, body),
             }
         }
     }
@@ -1119,24 +1059,6 @@ mod files {
             .file_stem()
             .map(|name| name.to_string_lossy())
             .unwrap_or_else(|| "project".into());
-        let timestamp = glib::DateTime::now_local()
-            .and_then(|time| time.format("%Y-%m-%d_%H-%M-%S"))
-            .map(|value| value.to_string())
-            .unwrap_or_else(|_| "unknown-time".to_string());
-        format!("{stem}_{timestamp}-fix.shrimp")
-    }
-}
-
-impl EditorSession {
-    fn player(project: &Rc<RefCell<Project>>) -> player_state::SharedPlayerState {
-        let (duration, frame_rate, cursor_position) = {
-            let project = project.borrow();
-            (project.duration(), project.fps, project.cursor_position)
-        };
-        let player_state = player_state::new(duration, frame_rate);
-        if let Some(position) = cursor_position {
-            player_state::seek_time(&player_state, position.max(project::Time::ZERO));
-        }
-        player_state
+        format!("{stem}_{}-fix.shrimp", crate::launcher::local_timestamp())
     }
 }

@@ -199,6 +199,10 @@ impl Runtime {
         #[cfg(not(target_arch = "wasm32"))]
         scheduler.futures.poll_ready();
         let mut passes = 0;
+        let mut writes = Vec::new();
+        let mut derived = Vec::new();
+        let mut effects = Vec::new();
+        let mut callbacks = Vec::new();
         while !scheduler.writes.borrow().is_empty()
             || !scheduler.effects.borrow().is_empty()
             || !scheduler.derived.borrow().is_empty()
@@ -208,15 +212,12 @@ impl Runtime {
                 passes <= MAX_FLUSH_PASSES,
                 "Nori effects keep staging signal writes"
             );
-            for write in scheduler.writes.take() {
+            std::mem::swap(&mut writes, &mut *scheduler.writes.borrow_mut());
+            for write in writes.drain(..) {
                 write();
             }
-            for node in scheduler
-                .derived
-                .take()
-                .into_iter()
-                .filter_map(|n| n.upgrade())
-            {
+            std::mem::swap(&mut derived, &mut *scheduler.derived.borrow_mut());
+            for node in derived.drain(..).filter_map(|n| n.upgrade()) {
                 if node.queued.get() {
                     node.run();
                 }
@@ -224,9 +225,8 @@ impl Runtime {
             if !scheduler.derived.borrow().is_empty() {
                 continue;
             }
-            let effects = scheduler.effects.take();
-            let mut callbacks = Vec::with_capacity(effects.len());
-            for node in effects.into_iter().filter_map(|node| node.upgrade()) {
+            std::mem::swap(&mut effects, &mut *scheduler.effects.borrow_mut());
+            for node in effects.drain(..).filter_map(|node| node.upgrade()) {
                 if node.queued.get()
                     && let Some(apply) = node.run()
                 {
@@ -234,11 +234,21 @@ impl Runtime {
                 }
             }
             let _untracked = TrackingScope::new(None);
-            for (node, apply) in callbacks {
+            for (node, apply) in callbacks.drain(..) {
                 if node.upgrade().is_some() {
                     apply();
                 }
             }
+        }
+        // Preserve allocated capacities across flushes when queues are idle.
+        if scheduler.writes.borrow().is_empty() && writes.capacity() > 0 {
+            std::mem::swap(&mut writes, &mut *scheduler.writes.borrow_mut());
+        }
+        if scheduler.derived.borrow().is_empty() && derived.capacity() > 0 {
+            std::mem::swap(&mut derived, &mut *scheduler.derived.borrow_mut());
+        }
+        if scheduler.effects.borrow().is_empty() && effects.capacity() > 0 {
+            std::mem::swap(&mut effects, &mut *scheduler.effects.borrow_mut());
         }
     }
 }
@@ -308,9 +318,13 @@ impl EffectNode {
             .drain(..)
             .filter_map(|source| source.upgrade())
         {
-            source
-                .borrow_mut()
-                .retain(|observer| !std::ptr::eq(observer.as_ptr(), self));
+            let mut observers = source.borrow_mut();
+            if let Some(pos) = observers
+                .iter()
+                .position(|observer| std::ptr::eq(observer.as_ptr(), self))
+            {
+                observers.swap_remove(pos);
+            }
         }
     }
 }
@@ -427,9 +441,12 @@ impl<T> ReadSignal<T> {
         TRACKING.with_borrow(|active| {
             if let Some(node) = active {
                 let mut subscribers = self.0.subscribers.borrow_mut();
-                let subscriber = Rc::downgrade(node);
-                if !subscribers.iter().any(|other| other.ptr_eq(&subscriber)) {
-                    subscribers.push(subscriber);
+                let ptr = Rc::as_ptr(node);
+                if !subscribers
+                    .iter()
+                    .any(|other| std::ptr::eq(other.as_ptr(), ptr))
+                {
+                    subscribers.push(Rc::downgrade(node));
                     node.sources
                         .borrow_mut()
                         .push(Rc::downgrade(&self.0.subscribers));

@@ -252,6 +252,32 @@ impl Expr {
             span,
         }
     }
+    pub(crate) fn name(name: impl Into<String>, span: Span) -> Self {
+        Self::new(ExprKind::Name(name.into()), span)
+    }
+    pub(crate) fn string(value: impl Into<String>, span: Span) -> Self {
+        Self::new(ExprKind::String(value.into()), span)
+    }
+    pub(crate) fn number(value: ebi_core::Number, span: Span) -> Self {
+        Self::new(ExprKind::Number(value), span)
+    }
+    pub(crate) fn bool(value: bool, span: Span) -> Self {
+        Self::new(ExprKind::Bool(value), span)
+    }
+    pub(crate) fn list(items: Vec<Expr>, span: Span) -> Self {
+        Self::new(ExprKind::List(items), span)
+    }
+    pub(crate) fn call(callee: Expr, args: Vec<(Option<String>, Expr)>, span: Span) -> Self {
+        Self::new(
+            ExprKind::Call {
+                callee: Box::new(callee),
+                type_args: Vec::new(),
+                args: args.into(),
+                bare_attributes: Vec::new(),
+            },
+            span,
+        )
+    }
     pub fn visit<'a>(&'a self, visitor: &mut impl FnMut(&'a Expr)) {
         self.visit_while(&mut |expr| {
             visitor(expr);
@@ -368,29 +394,31 @@ pub fn referenced_names(expr: &Expr, names: &mut std::collections::BTreeSet<Stri
     });
 }
 impl Statement {
-    /// Visit every declaration and executable statement, including function bodies.
-    pub fn visit<'a>(&'a self, visitor: &mut impl FnMut(&'a Statement)) {
-        visitor(self);
+    pub(crate) fn visit_child_blocks<'a>(&'a self, mut visitor: impl FnMut(&'a [Statement])) {
         match &self.kind {
             StatementKind::Function { body, .. }
             | StatementKind::For { body, .. }
-            | StatementKind::Repeat { body, .. } => {
-                for statement in body {
-                    statement.visit(visitor);
-                }
-            }
+            | StatementKind::Repeat { body, .. } => visitor(body),
             StatementKind::If { yes, no, .. } => {
-                for statement in yes.iter().chain(no) {
-                    statement.visit(visitor);
-                }
+                visitor(yes);
+                visitor(no);
             }
             StatementKind::Match { cases, .. } => {
-                for statement in cases.iter().flat_map(|case| &case.body) {
-                    statement.visit(visitor);
+                for case in cases {
+                    visitor(&case.body);
                 }
             }
             _ => {}
         }
+    }
+    /// Visit every declaration and executable statement, including function bodies.
+    pub fn visit<'a>(&'a self, visitor: &mut impl FnMut(&'a Statement)) {
+        visitor(self);
+        self.visit_child_blocks(|block| {
+            for statement in block {
+                statement.visit(visitor);
+            }
+        });
     }
     /// Visit executable expressions, excluding nested function declarations.
     pub fn visit_expressions<'a>(&'a self, visitor: &mut impl FnMut(&'a Expr)) {

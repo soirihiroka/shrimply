@@ -92,12 +92,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
             }
         }
         if state.focused {
-            painter.rect_stroke(
-                control.outset(Vec2::splat(4.)),
-                r + 4.,
-                Stroke::new(2., frame.colors().primary),
-                StrokeKind::Inside,
-            );
+            painter.focus_ring(control.outset(Vec2::splat(4.)), r + 4., frame.colors().primary);
         }
     }
 }

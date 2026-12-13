@@ -1,3 +1,5 @@
+pub mod analysis;
+pub mod baked_cache;
 pub mod cache;
 pub mod fingerprint;
 
@@ -30,6 +32,10 @@ impl CancelToken {
 
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
+    }
+
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0
     }
 }
 

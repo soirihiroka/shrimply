@@ -1,150 +1,48 @@
 //! Functional operations on shared dictionary and list snapshots.
 use crate::{
-    list_functions::record,
-    native::{Context, required},
-    prelude::{Builtin, Evaluator, Execution, parameter},
+    native::Context,
+    prelude::{Builtin, opt, parameter, req},
 };
-use ebi_core::{Dict, List, ListLength, Number, Type, Unit, Value};
+use ebi_core::{Dict, List, Type, Value, args::Args};
 use serde_json::Value as Json;
 use std::sync::Arc;
 
 pub(crate) const DICT_METHODS: &[&str] = &["with_key", "without_key"];
 
 pub(crate) fn register(out: &mut Vec<Builtin>) {
-    let list = |item| Type::List(Box::new(item), ListLength::Unknown);
-    let key_list = list(Type::String);
-    let dict_list = list(Type::Dict);
-    let number = Type::Numeric(Unit::Number);
-    let member = list(counted_key_type());
-    let ordered = record([("entries", Type::Dict), ("keys", key_list.clone())]);
-    let found = Type::Option(Box::new(Type::Data));
-    let countable = Type::union([key_list.clone(), Type::String, Type::Dict])
-        .expect("distinct counter input types");
-    let key = || parameter("key", Type::String, true);
-    let value = || parameter("value", Type::Unknown, true);
-    let dict = || parameter("entries", Type::Dict, true);
-    let tally = || parameter("counts", Type::Dict, true);
-    let chain = || parameter("maps", dict_list.clone(), true);
-    let ordered_map = || parameter("map", ordered.clone(), true);
+    let key_list = Type::list(Type::String);
+    let dict_list = Type::list(Type::Dict);
+    let number = Type::number();
+    let member = Type::list(counted_key_type());
+    let ordered = Type::record([("entries", Type::Dict), ("keys", key_list.clone())]);
+    let found = Type::opt(Type::Data);
+    let countable = Type::union_of([key_list.clone(), Type::String, Type::Dict]);
+    let key = || req("key", Type::String);
+    let value = || req("value", Type::Unknown);
+    let dict = || req("entries", Type::Dict);
+    let tally = || req("counts", Type::Dict);
+    let chain = || req("maps", dict_list.clone());
+    let ordered_map = || req("map", ordered.clone());
     let input = |required| parameter("items", countable.clone(), required);
 
-    let mut add = |name, doc, parameters, result, evaluate: Evaluator| {
-        let mut builtin = Builtin::pure(name, doc, parameters, result, evaluate);
-        builtin.execute = Execution::Collection(evaluate);
-        out.push(builtin);
-    };
-    add(
-        "with_key",
-        "Return a dictionary with the key set to the supplied value.",
-        vec![dict(), key(), value()],
-        Type::Dict,
-        dictionary,
-    );
-    add(
-        "without_key",
-        "Return a dictionary with the key removed.",
-        vec![dict(), key()],
-        Type::Dict,
-        dictionary,
-    );
-    add(
-        "Counter",
-        "Count strings or characters, or copy a dictionary of signed integer counts.",
-        vec![input(false)],
-        Type::Dict,
-        counter,
-    );
-    add(
-        "Counter.count",
-        "Return the signed count for a key, or zero if absent.",
-        vec![tally(), key()],
-        number.clone(),
-        counter,
-    );
-    add(
-        "Counter.update",
-        "Add observations or signed counts and return the new dictionary.",
-        vec![tally(), input(true)],
-        Type::Dict,
-        counter,
-    );
-    add(
-        "Counter.subtract",
-        "Subtract observations or signed counts and return the new dictionary.",
-        vec![tally(), input(true)],
-        Type::Dict,
-        counter,
-    );
-    add(
-        "Counter.total",
-        "Sum all signed counts.",
-        vec![tally()],
-        number.clone(),
-        counter,
-    );
-    add(
-        "Counter.most_common",
-        "Return key and count records sorted by descending count, using key order to resolve ties.",
-        vec![tally(), parameter("n", number, false)],
-        member,
-        counter,
-    );
-    add(
-        "Counter.elements",
-        "Repeat each key by its positive count in key order.",
-        vec![tally()],
-        key_list,
-        counter,
-    );
-    add(
-        "ChainMap.get",
-        "Look up a key in the first dictionary containing it.",
-        vec![chain(), key()],
-        found.clone(),
-        chain_map,
-    );
-    add(
-        "ChainMap.flatten",
-        "Combine a list of dictionaries, giving earlier dictionaries precedence.",
-        vec![chain()],
-        Type::Dict,
-        chain_map,
-    );
-    add(
-        "OrderedDict",
-        "Create an empty dictionary with insertion-order keys.",
-        vec![],
-        ordered.clone(),
-        ordered_dict,
-    );
-    add(
-        "OrderedDict.get",
-        "Look up a key in an insertion-ordered dictionary.",
-        vec![ordered_map(), key()],
-        found,
-        ordered_dict,
-    );
-    add(
-        "OrderedDict.set",
-        "Return an ordered dictionary with the key set. New keys go at the end.",
-        vec![ordered_map(), key(), value()],
-        ordered.clone(),
-        ordered_dict,
-    );
-    add(
-        "OrderedDict.remove",
-        "Return an ordered dictionary with the key removed.",
-        vec![ordered_map(), key()],
-        ordered.clone(),
-        ordered_dict,
-    );
-    add(
-        "OrderedDict.move_to_end",
-        "Move a key to the end, or to the front with last=false.",
-        vec![ordered_map(), key(), parameter("last", Type::Bool, false)],
-        ordered,
-        ordered_dict,
-    );
+    out.extend([
+        Builtin::collection("with_key", "Return a dictionary with the key set to the supplied value.", vec![dict(), key(), value()], Type::Dict, dictionary),
+        Builtin::collection("without_key", "Return a dictionary with the key removed.", vec![dict(), key()], Type::Dict, dictionary),
+        Builtin::collection("Counter", "Count strings or characters, or copy a dictionary of signed integer counts.", vec![input(false)], Type::Dict, counter),
+        Builtin::collection("Counter.count", "Return the signed count for a key, or zero if absent.", vec![tally(), key()], number.clone(), counter),
+        Builtin::collection("Counter.update", "Add observations or signed counts and return the new dictionary.", vec![tally(), input(true)], Type::Dict, counter),
+        Builtin::collection("Counter.subtract", "Subtract observations or signed counts and return the new dictionary.", vec![tally(), input(true)], Type::Dict, counter),
+        Builtin::collection("Counter.total", "Sum all signed counts.", vec![tally()], number.clone(), counter),
+        Builtin::collection("Counter.most_common", "Return key and count records sorted by descending count, using key order to resolve ties.", vec![tally(), opt("n", number)], member, counter),
+        Builtin::collection("Counter.elements", "Repeat each key by its positive count in key order.", vec![tally()], key_list, counter),
+        Builtin::collection("ChainMap.get", "Look up a key in the first dictionary containing it.", vec![chain(), key()], found.clone(), chain_map),
+        Builtin::collection("ChainMap.flatten", "Combine a list of dictionaries, giving earlier dictionaries precedence.", vec![chain()], Type::Dict, chain_map),
+        Builtin::collection("OrderedDict", "Create an empty dictionary with insertion-order keys.", vec![], ordered.clone(), ordered_dict),
+        Builtin::collection("OrderedDict.get", "Look up a key in an insertion-ordered dictionary.", vec![ordered_map(), key()], found, ordered_dict),
+        Builtin::collection("OrderedDict.set", "Return an ordered dictionary with the key set. New keys go at the end.", vec![ordered_map(), key(), value()], ordered.clone(), ordered_dict),
+        Builtin::collection("OrderedDict.remove", "Return an ordered dictionary with the key removed.", vec![ordered_map(), key()], ordered.clone(), ordered_dict),
+        Builtin::collection("OrderedDict.move_to_end", "Move a key to the end, or to the front with last=false.", vec![ordered_map(), key(), opt("last", Type::Bool)], ordered, ordered_dict),
+    ]);
 }
 
 type Arguments = imbl::OrdMap<String, Value>;
@@ -157,20 +55,16 @@ fn as_dict(value: &Value) -> Result<&Dict, String> {
 }
 
 fn found(value: Option<&Arc<Json>>) -> Value {
-    value.map_or(Value::None, |value| {
-        Value::Some(Arc::new(Value::Data(value.clone())))
-    })
+    Value::opt(value.map(|v| Value::Data(v.clone())))
 }
 
 fn dictionary(name: &str, args: &Arguments, mut context: Context<'_>) -> Result<Value, String> {
-    let mut entries = as_dict(required(args, "entries")?)?.clone();
-    let key = required(args, "key")?.string()?;
+    let a = Args::new(args);
+    let mut entries = as_dict(a.req("entries")?)?.clone();
+    let key = a.str("key")?;
     context.charge_work(1)?;
     if name == "with_key" {
-        entries.insert(
-            key.into(),
-            ebi_data::to_shared_json(required(args, "value")?)?,
-        );
+        entries.insert(key.into(), ebi_data::to_shared_json(a.req("value")?)?);
     } else {
         entries.remove(key);
     }
@@ -193,10 +87,7 @@ fn count_for(dict: &Dict, key: &str) -> Result<i64, String> {
 }
 
 fn counted_key_type() -> Type {
-    record([
-        ("key", Type::String),
-        ("count", Type::Numeric(Unit::Number)),
-    ])
+    Type::record([("key", Type::String), ("count", Type::number())])
 }
 
 fn tally_items(
@@ -234,31 +125,31 @@ fn tally_items(
 }
 
 fn counter(name: &str, args: &Arguments, mut context: Context<'_>) -> Result<Value, String> {
-    let scalar = |value| Value::Number(Number::scalar(value));
+    let a = Args::new(args);
     if name == "Counter" {
-        if let Some(Value::Dict(items)) = args.get("items") {
+        if let Some(Value::Dict(items)) = a.get("items") {
             context.charge_work(items.len())?;
             counts(items).try_for_each(|entry| entry.map(|_| ()))?;
             return Ok(Value::Dict(items.clone()));
         }
         let mut entries = Dict::new();
-        if let Some(items) = args.get("items") {
+        if let Some(items) = a.get("items") {
             tally_items(&mut entries, items, false, &mut context)?;
         }
         return Ok(Value::Dict(entries));
     }
 
-    let dict = as_dict(required(args, "counts")?)?;
+    let dict = as_dict(a.req("counts")?)?;
     match name {
         "Counter.count" => {
             context.charge_work(1)?;
-            Ok(scalar(count_for(dict, required(args, "key")?.string()?)?))
+            Ok(Value::scalar(count_for(dict, a.str("key")?)?))
         }
         "Counter.update" | "Counter.subtract" => {
             let mut updated = dict.clone();
             tally_items(
                 &mut updated,
-                required(args, "items")?,
+                a.req("items")?,
                 name == "Counter.subtract",
                 &mut context,
             )?;
@@ -269,14 +160,12 @@ fn counter(name: &str, args: &Arguments, mut context: Context<'_>) -> Result<Val
             let total = counts(dict).try_fold(0_i128, |total, entry| {
                 entry.map(|(_, count)| total + i128::from(count))
             })?;
-            Ok(scalar(
+            Ok(Value::scalar(
                 i64::try_from(total).map_err(|_| "counter total overflow")?,
             ))
         }
         "Counter.most_common" => {
-            let limit = args
-                .get("n")
-                .map_or(Ok(dict.len()), |n| n.number()?.usize())?;
+            let limit = a.usize_or("n", dict.len())?;
             context.charge_work(
                 dict.len()
                     .saturating_mul(dict.len().max(1).ilog2() as usize + 1),
@@ -289,14 +178,10 @@ fn counter(name: &str, args: &Arguments, mut context: Context<'_>) -> Result<Val
             let limits = context.limits.data;
             let (mut bytes, mut items) = (limits.max_bytes, limits.max_values);
             for (key, count) in ranked.into_iter().take(limit) {
-                let row = Value::Record(
-                    [
-                        ("key", Value::String(key.as_str().into())),
-                        ("count", scalar(count)),
-                    ]
-                    .into_iter()
-                    .collect(),
-                );
+                let row = Value::record([
+                    ("key", Value::String(key.as_str().into())),
+                    ("count", Value::scalar(count)),
+                ]);
                 ebi_core::value_budget::charge(&row, &mut bytes, &mut items, limits.max_depth)?;
                 values.push_back(row);
             }
@@ -335,9 +220,10 @@ fn counter(name: &str, args: &Arguments, mut context: Context<'_>) -> Result<Val
 }
 
 fn chain_map(name: &str, args: &Arguments, mut context: Context<'_>) -> Result<Value, String> {
-    let maps = required(args, "maps")?.list()?;
+    let a = Args::new(args);
+    let maps = a.req("maps")?.list()?;
     if name == "ChainMap.get" {
-        let key = required(args, "key")?.string()?;
+        let key = a.str("key")?;
         for map in maps {
             context.charge_work(1)?;
             if let Some(value) = as_dict(map)?.get(key) {
@@ -359,40 +245,31 @@ fn chain_map(name: &str, args: &Arguments, mut context: Context<'_>) -> Result<V
 }
 
 fn ordered_dict(name: &str, args: &Arguments, mut context: Context<'_>) -> Result<Value, String> {
+    let a = Args::new(args);
     let make = |entries, keys| {
-        Value::Record(
-            [
-                ("entries", Value::Dict(entries)),
-                ("keys", Value::List(keys)),
-            ]
-            .into_iter()
-            .collect(),
-        )
+        Value::record([
+            ("entries", Value::Dict(entries)),
+            ("keys", Value::List(keys)),
+        ])
     };
     if name == "OrderedDict" {
         return Ok(make(Dict::new(), List::typed(Type::String, Vec::new())));
     }
-    let Value::Record(map) = required(args, "map")? else {
-        return Err("expected an OrderedDict snapshot".into());
-    };
-    let entries = as_dict(required(map, "entries")?)?;
-    let Value::List(keys) = required(map, "keys")? else {
+    let m = Args::new(a.fields("map").map_err(|_| "expected an OrderedDict snapshot")?);
+    let entries = as_dict(m.req("entries")?)?;
+    let Value::List(keys) = m.req("keys")? else {
         return Err("expected OrderedDict keys".into());
     };
-    let key = required(args, "key")?.string()?;
+    let key = a.str("key")?;
     context.charge_work(1)?;
     if name == "OrderedDict.get" {
         return Ok(found(entries.get(key)));
     }
-    let mut keys = keys.clone();
-    let mut entries = entries.clone();
+    let (mut keys, mut entries) = (keys.clone(), entries.clone());
     match name {
         "OrderedDict.set" => {
             if entries
-                .insert(
-                    key.into(),
-                    ebi_data::to_shared_json(required(args, "value")?)?,
-                )
+                .insert(key.into(), ebi_data::to_shared_json(a.req("value")?)?)
                 .is_none()
             {
                 keys.values.push_back(Value::String(key.into()));
@@ -408,7 +285,7 @@ fn ordered_dict(name: &str, args: &Arguments, mut context: Context<'_>) -> Resul
                 let item = keys.values.remove(index);
                 if name == "OrderedDict.remove" {
                     entries.remove(key);
-                } else if args.get("last").map_or(Ok(true), Value::boolean)? {
+                } else if a.bool_or("last", true)? {
                     keys.values.push_back(item);
                 } else {
                     keys.values.push_front(item);

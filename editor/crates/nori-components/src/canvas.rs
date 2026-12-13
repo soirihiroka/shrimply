@@ -562,6 +562,58 @@ impl<'a> TimelinePainter<'a> {
         );
     }
 
+    pub fn rect_bordered(
+        &self,
+        rect: Rect,
+        corner_radius: impl CornerRadius + Copy,
+        fill: Color,
+        border: Color,
+    ) {
+        self.rect_filled(rect, corner_radius, fill);
+        self.rect_stroke(rect, corner_radius, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
+
+    pub fn focus_ring(&self, rect: Rect, radius: f32, color: Color) {
+        self.rect_stroke(rect, radius, Stroke::new(2.0, color), StrokeKind::Inside);
+    }
+
+    pub fn linear_gradient<const N: usize>(
+        &self,
+        rect: Rect,
+        vertical: bool,
+        corners: Corners,
+        stops: [(f32, Color); N],
+    ) {
+        let end = if vertical {
+            vec2(rect.left(), rect.bottom())
+        } else {
+            vec2(rect.right(), rect.top())
+        };
+        let axis = ika::gpu::scene::Brush::linear_axis(rect.min, end, Affine2::IDENTITY);
+        let stops = stops
+            .into_iter()
+            .map(|(t, c)| {
+                let [r, g, b, a] = c.to_array();
+                [r, g, b, a, t]
+            })
+            .collect();
+        self.canvas.rect_brush(
+            ika_rect(rect),
+            corners,
+            ika::gpu::scene::Brush::linear(stops, axis, Default::default()),
+        );
+    }
+
+    pub fn centered_text_ellipsized(&self, bounds: Rect, text: &str, font: FontId, color: Color) {
+        let width = font.width(text).ceil().min(bounds.width());
+        self.system_text_ellipsized(
+            Rect::from_center_size(bounds.center(), vec2(width, bounds.height())),
+            text,
+            font,
+            color,
+        );
+    }
+
     pub fn text(
         &self,
         pos: Vec2,
@@ -570,36 +622,12 @@ impl<'a> TimelinePainter<'a> {
         font: FontId,
         color: Color,
     ) {
-        self.text_rotated(pos, align, text, font, color, 0.0);
-    }
-
-    pub fn text_rotated(
-        &self,
-        pos: Vec2,
-        align: Align2,
-        text: impl AsRef<str>,
-        font: FontId,
-        color: Color,
-        rotation_degrees: f32,
-    ) {
         let text = text.as_ref();
         if text.is_empty() || color.is_transparent() {
             return;
         }
         let layout = text_layout(text, font, None);
-        let origin = align.origin(pos, &layout);
-        if rotation_degrees == 0.0 {
-            self.draw_text(origin, &layout, color);
-            return;
-        }
-        self.canvas.save();
-        self.canvas.transform(Affine2::from_scale_angle_translation(
-            Vec2::ONE,
-            rotation_degrees.to_radians(),
-            pos,
-        ));
-        self.draw_text(origin - pos, &layout, color);
-        self.canvas.restore();
+        self.draw_text(align.origin(pos, &layout), &layout, color);
     }
 
     pub fn system_text(&self, pos: Vec2, text: impl AsRef<str>, font: FontId, color: Color) {
@@ -776,15 +804,6 @@ impl<'a> TimelinePainter<'a> {
                 text_layout(text, font, None).size
             },
         }
-    }
-
-    pub fn layout_system_text_no_wrap(
-        &self,
-        text: &str,
-        font: FontId,
-        color: Color,
-    ) -> TimelineTextLayout {
-        self.layout_no_wrap(text, font, color)
     }
 
     pub fn path_filled(&self, path: &Path, fill: Color) {

@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use shrimply_audio_modifiers::{AudioModifier, GainModifier};
 use shrimply_property_model::timeline_value::*;
-use shrimply_scene_3d::{AnimatedVec3, ObjScene};
+use shrimply_scene_3d::ObjScene;
 use shrimply_visual_modifiers::{ModifierEffect, ModifierModel};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,9 +65,7 @@ pub use audio_generator::{
     AudioGenerator, AudioWaveform, DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ,
     DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH,
 };
-pub use conversion::{
-    from_messagepack as decode_project_payload, from_shared_document as decode_shared_document,
-};
+pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
     BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY, EbiItem,
@@ -84,14 +82,13 @@ pub use item_address::{
 };
 pub use lifecycle::*;
 pub use live::{
-    DEFAULT_LIVE_CLIP_DURATION_SECONDS, LiveAutomation, LiveClip, LiveClipPlacement, LiveClipState,
-    LiveDeviceRef, LiveInput,
+    LiveAutomation, LiveClip, LiveClipPlacement, LiveClipState, LiveDeviceRef, LiveInput,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use ownership::{
     ProjectLoadError, ProjectLockError, ProjectLockOwner, acquire_project_lock,
     clear_project_file_locks, current_project_lock_owner, normalized_project_path,
-    project_lock_owner, project_lock_record, release_project_lock, terminate_project_process,
+    project_lock_owner, project_lock_record, release_project_lock,
 };
 #[cfg(feature = "preview")]
 pub use preview::{
@@ -700,24 +697,8 @@ impl VisualAlphaMask {
             .find(|value| value.id == id)
     }
 
-    pub fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        [
-            &mut self.rotation_degrees,
-            &mut self.feather,
-            &mut self.rounding,
-        ]
-        .into_iter()
-        .find(|value| value.id == id)
-    }
-
     pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         [&self.center, &self.size]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-
-    pub fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
-        [&mut self.center, &mut self.size]
             .into_iter()
             .find(|value| value.id == id)
     }
@@ -750,33 +731,11 @@ impl VisualModifier {
             .or_else(|| self.effect.number(id))
     }
 
-    pub fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        if self
-            .alpha_mask
-            .as_ref()
-            .is_some_and(|mask| mask.number(id).is_some())
-        {
-            return self.alpha_mask.as_mut()?.number_mut(id);
-        }
-        self.effect.number_mut(id)
-    }
-
     pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
         self.alpha_mask
             .as_ref()
             .and_then(|mask| mask.number2(id))
             .or_else(|| self.effect.number2(id))
-    }
-
-    pub fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
-        if self
-            .alpha_mask
-            .as_ref()
-            .is_some_and(|mask| mask.number2(id).is_some())
-        {
-            return self.alpha_mask.as_mut()?.number2_mut(id);
-        }
-        self.effect.number2_mut(id)
     }
 }
 
@@ -948,61 +907,27 @@ pub struct AudioItemBuilder {
     item: AudioItem,
 }
 
+macro_rules! audio_builder_setters {
+    ($($field:ident: $ty:ty),+ $(,)?) => {
+        $(pub fn $field(mut self, $field: $ty) -> Self {
+            self.item.$field = $field;
+            self
+        })+
+    };
+}
+
 impl AudioItemBuilder {
-    pub fn id(mut self, id: Uuid) -> Self {
-        self.item.id = id;
-        self
-    }
-
-    pub fn time_offset(mut self, time_offset: Time) -> Self {
-        self.item.time_offset = time_offset;
-        self
-    }
-
-    pub fn source_duration(mut self, source_duration: Time) -> Self {
-        self.item.source_duration = source_duration;
-        self
-    }
-
-    pub fn playback_speed(mut self, playback_speed: Fraction) -> Self {
-        self.item.playback_speed = playback_speed;
-        self
-    }
-
-    pub fn repeat_strategy(mut self, repeat_strategy: RepeatStrategy) -> Self {
-        self.item.repeat_strategy = repeat_strategy;
-        self
-    }
-
-    pub fn speed_method(mut self, speed_method: AudioSpeedMethod) -> Self {
-        self.item.speed_method = speed_method;
-        self
-    }
-
-    pub fn gain(mut self, gain: GainModifier) -> Self {
-        self.item.gain = Box::new(gain);
-        self
-    }
-
-    pub fn group_id(mut self, group_id: Option<u64>) -> Self {
-        self.item.group_id = group_id;
-        self
-    }
-
-    pub fn source(mut self, source: AudioSource) -> Self {
-        self.item.source = source;
-        self
-    }
-
-    pub fn track_id(mut self, track_id: u32) -> Self {
-        self.item.track_id = track_id;
-        self
-    }
-
-    pub fn modifiers(mut self, modifiers: Vec<AudioModifier>) -> Self {
-        self.item.modifiers = modifiers;
-        self
-    }
+    audio_builder_setters!(
+        id: Uuid,
+        time_offset: Time,
+        source_duration: Time,
+        playback_speed: Fraction,
+        repeat_strategy: RepeatStrategy,
+        speed_method: AudioSpeedMethod,
+        group_id: Option<u64>,
+        source: AudioSource,
+        track_id: u32,
+    );
 
     pub fn file(mut self, file: impl Into<Asset>) -> Self {
         self.item.file = file.into();
@@ -1537,18 +1462,21 @@ fn ensure_unique_id(id: &mut Uuid, seen: &mut HashSet<Uuid>) {
     }
 }
 
+macro_rules! ensure_tv_ids {
+    ($seen:expr; $($value:expr),+ $(,)?) => {
+        $(ensure_timeline_value_ids(&mut $value, $seen);)+
+    };
+}
+
 fn ensure_video_property_ids(item: &mut VideoItem, seen: &mut HashSet<Uuid>) {
     if let Some(live) = item.live_item_mut() {
         live.ensure_recorded_control_ids(seen);
     }
     ensure_transform_ids(&mut item.transform, seen);
-    ensure_timeline_value_ids(&mut item.compositing.opacity, seen);
-    ensure_timeline_value_ids(&mut item.compositing.blend_mode, seen);
+    ensure_tv_ids!(seen; item.compositing.opacity, item.compositing.blend_mode, item.visibility, item.sample_method);
     if let Some(mask) = &mut item.compositing.alpha_mask {
         ensure_alpha_mask_ids(mask, seen);
     }
-    ensure_timeline_value_ids(&mut item.visibility, seen);
-    ensure_timeline_value_ids(&mut item.sample_method, seen);
     for modifier in &mut item.modifiers {
         ensure_unique_id(&mut modifier.id, seen);
         modifier.effect.ensure_ids(seen);
@@ -1568,65 +1496,22 @@ fn ensure_video_property_ids(item: &mut VideoItem, seen: &mut HashSet<Uuid>) {
                 }
             }
         }
-        VideoItemContent::Text(text) => {
-            ensure_timeline_value_ids(&mut text.font_style, seen);
-            ensure_timeline_value_ids(&mut text.h_align, seen);
-            ensure_timeline_value_ids(&mut text.v_align, seen);
-            ensure_timeline_value_ids(&mut text.direction, seen);
-            for value in [
-                &mut text.font_size,
-                &mut text.font_weight,
-                &mut text.tracking,
-                &mut text.line_height,
-                &mut text.background_roundness,
-                &mut text.outline_width,
-                &mut text.shadow_distance,
-                &mut text.shadow_direction_degrees,
-                &mut text.shadow_width,
-                &mut text.shadow_blur,
-            ] {
-                ensure_timeline_value_ids(value, seen);
-            }
-            ensure_timeline_value_ids(&mut text.text, seen);
-            ensure_timeline_value_ids(&mut text.background_padding, seen);
-            for value in [
-                &mut text.color,
-                &mut text.background_color,
-                &mut text.outline_color,
-                &mut text.shadow_color,
-            ] {
-                ensure_timeline_value_ids(value, seen);
-            }
-        }
-        VideoItemContent::Shape(shape) => {
-            ensure_timeline_value_ids(&mut shape.shape, seen);
-            ensure_timeline_value_ids(&mut shape.rounding_strategy, seen);
-            ensure_timeline_value_ids(&mut shape.size, seen);
-            ensure_timeline_value_ids(&mut shape.star_points, seen);
-            for value in [
-                &mut shape.star_inner_radius_percent,
-                &mut shape.arrow_shaft_width_percent,
-                &mut shape.arrow_head_length_percent,
-                &mut shape.cross_arm_thickness_percent,
-                &mut shape.ellipse_inner_radius_percent,
-                &mut shape.ellipse_completion_degrees,
-                &mut shape.outline_width,
-                &mut shape.corner_radius,
-                &mut shape.shadow_distance,
-                &mut shape.shadow_direction_degrees,
-                &mut shape.shadow_width,
-                &mut shape.shadow_blur,
-            ] {
-                ensure_timeline_value_ids(value, seen);
-            }
-            for value in [
-                &mut shape.fill,
-                &mut shape.outline_color,
-                &mut shape.shadow_color,
-            ] {
-                ensure_timeline_value_ids(value, seen);
-            }
-        }
+        VideoItemContent::Text(text) => ensure_tv_ids!(seen;
+            text.font_style, text.h_align, text.v_align, text.direction, text.text,
+            text.background_padding, text.font_size, text.font_weight, text.tracking,
+            text.line_height, text.background_roundness, text.outline_width, text.shadow_distance,
+            text.shadow_direction_degrees, text.shadow_width, text.shadow_blur, text.color,
+            text.background_color, text.outline_color, text.shadow_color,
+        ),
+        VideoItemContent::Shape(shape) => ensure_tv_ids!(seen;
+            shape.shape, shape.rounding_strategy, shape.size, shape.star_points,
+            shape.star_inner_radius_percent, shape.arrow_shaft_width_percent,
+            shape.arrow_head_length_percent, shape.cross_arm_thickness_percent,
+            shape.ellipse_inner_radius_percent, shape.ellipse_completion_degrees,
+            shape.outline_width, shape.corner_radius, shape.shadow_distance,
+            shape.shadow_direction_degrees, shape.shadow_width, shape.shadow_blur,
+            shape.fill, shape.outline_color, shape.shadow_color,
+        ),
         VideoItemContent::Paint(paint) => {
             ensure_timeline_value_ids(&mut paint.drawing, seen);
             match &mut paint.drawing.base {
@@ -1640,31 +1525,21 @@ fn ensure_video_property_ids(item: &mut VideoItem, seen: &mut HashSet<Uuid>) {
             for entry in &mut paint.palette {
                 ensure_timeline_value_ids(&mut entry.color, seen);
                 if let Some(texture) = &mut entry.texture {
-                    ensure_timeline_value_ids(&mut texture.repeat_scale, seen);
-                    ensure_timeline_value_ids(&mut texture.rotation_degrees, seen);
+                    ensure_tv_ids!(seen; texture.repeat_scale, texture.rotation_degrees);
                 }
             }
-            for value in [
-                &mut paint.stroke.width,
-                &mut paint.stroke.thinning,
-                &mut paint.stroke.smoothing,
-                &mut paint.stroke.streamline,
-                &mut paint.stroke.simplification_tolerance,
-                &mut paint.stroke.maximum_subdivision_spacing,
-                &mut paint.stroke.start.taper_distance,
-                &mut paint.stroke.end.taper_distance,
-            ] {
-                ensure_timeline_value_ids(value, seen);
-            }
-            ensure_timeline_value_ids(&mut paint.stroke.start.cap, seen);
-            ensure_timeline_value_ids(&mut paint.stroke.start.taper, seen);
-            ensure_timeline_value_ids(&mut paint.stroke.end.cap, seen);
-            ensure_timeline_value_ids(&mut paint.stroke.end.taper, seen);
-            ensure_timeline_value_ids(&mut paint.fill.closure_tolerance, seen);
+            ensure_tv_ids!(seen;
+                paint.stroke.width, paint.stroke.thinning, paint.stroke.smoothing,
+                paint.stroke.streamline, paint.stroke.simplification_tolerance,
+                paint.stroke.maximum_subdivision_spacing, paint.stroke.start.taper_distance,
+                paint.stroke.end.taper_distance, paint.stroke.start.cap, paint.stroke.start.taper,
+                paint.stroke.end.cap, paint.stroke.end.taper, paint.fill.closure_tolerance,
+            );
             ensure_transform_ids(&mut paint.stroke_transform, seen);
         }
         VideoItemContent::Obj(scene) => ensure_obj_scene_ids(scene, seen),
         VideoItemContent::Gaussian(scene) => ensure_gaussian_scene_ids(scene, seen),
+        VideoItemContent::Background(background) => background.generator.ensure_ids(seen),
         VideoItemContent::Media
         | VideoItemContent::Image
         | VideoItemContent::Gif
@@ -1676,16 +1551,11 @@ fn ensure_video_property_ids(item: &mut VideoItem, seen: &mut HashSet<Uuid>) {
         | VideoItemContent::Blender(_)
         | VideoItemContent::FoldedSequence(_)
         | VideoItemContent::Live(_) => {}
-        VideoItemContent::Background(background) => background.generator.ensure_ids(seen),
     }
 }
 
 pub fn ensure_alpha_mask_ids(mask: &mut VisualAlphaMask, seen: &mut HashSet<Uuid>) {
-    ensure_timeline_value_ids(&mut mask.center, seen);
-    ensure_timeline_value_ids(&mut mask.size, seen);
-    ensure_timeline_value_ids(&mut mask.rotation_degrees, seen);
-    ensure_timeline_value_ids(&mut mask.feather, seen);
-    ensure_timeline_value_ids(&mut mask.rounding, seen);
+    ensure_tv_ids!(seen; mask.center, mask.size, mask.rotation_degrees, mask.feather, mask.rounding);
 }
 
 fn ensure_audio_property_ids(item: &mut AudioItem, seen: &mut HashSet<Uuid>) {
@@ -1704,121 +1574,56 @@ fn ensure_audio_property_ids(item: &mut AudioItem, seen: &mut HashSet<Uuid>) {
 
 fn ensure_transform_ids(transform: &mut Transform, seen: &mut HashSet<Uuid>) {
     ensure_unique_id(&mut transform.id, seen);
-    ensure_timeline_value_ids(&mut transform.position, seen);
-    ensure_timeline_value_ids(&mut transform.anchor, seen);
-    ensure_timeline_value_ids(&mut transform.scale, seen);
-    ensure_timeline_value_ids(&mut transform.shear, seen);
-    ensure_timeline_value_ids(&mut transform.rotation_degrees, seen);
-}
-
-fn ensure_animated_vec3_ids(value: &mut AnimatedVec3, seen: &mut HashSet<Uuid>) {
-    ensure_timeline_value_ids(value, seen);
+    ensure_tv_ids!(seen;
+        transform.position, transform.anchor, transform.scale,
+        transform.shear, transform.rotation_degrees,
+    );
 }
 
 fn ensure_obj_scene_ids(scene: &mut ObjScene, seen: &mut HashSet<Uuid>) {
-    ensure_animated_vec3_ids(&mut scene.model.position, seen);
-    ensure_animated_vec3_ids(&mut scene.model.anchor, seen);
-    ensure_animated_vec3_ids(&mut scene.model.rotation_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.model.rotation_order, seen);
-    ensure_animated_vec3_ids(&mut scene.model.scale, seen);
-    ensure_animated_vec3_ids(&mut scene.camera.position, seen);
-    ensure_animated_vec3_ids(&mut scene.camera.rotation_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.camera.vertical_fov_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.camera.orthographic_height, seen);
-    ensure_timeline_value_ids(&mut scene.camera.focus_distance, seen);
-    ensure_timeline_value_ids(&mut scene.camera.background_distance, seen);
-    ensure_timeline_value_ids(&mut scene.camera.background_intensity, seen);
-    ensure_timeline_value_ids(&mut scene.camera.f_stop, seen);
-    ensure_timeline_value_ids(&mut scene.camera.exposure_ev, seen);
-    ensure_timeline_value_ids(&mut scene.material.base_color, seen);
-    ensure_timeline_value_ids(&mut scene.material.metallic, seen);
-    ensure_timeline_value_ids(&mut scene.material.roughness, seen);
-    ensure_timeline_value_ids(&mut scene.material.subsurface, seen);
-    ensure_timeline_value_ids(&mut scene.material.clearcoat, seen);
-    ensure_timeline_value_ids(&mut scene.material.sheen, seen);
-    ensure_timeline_value_ids(&mut scene.material.transmission, seen);
-    ensure_timeline_value_ids(&mut scene.material.ior, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.bands, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.color_levels, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.kuwahara_radius, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.kuwahara_strength, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_color, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_strength, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_darkest_tone, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_dot_size, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_dot_density, seen);
-    ensure_timeline_value_ids(
-        &mut scene.material.toon.shadow_dot_distribution_randomness,
-        seen,
+    let (m, c, mat, sr, env) = (
+        &mut scene.model,
+        &mut scene.camera,
+        &mut scene.material,
+        &mut scene.shadow_receiver,
+        &mut scene.environment,
     );
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_dot_size_randomness, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_line_direction_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_line_width, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_line_density, seen);
-    ensure_timeline_value_ids(
-        &mut scene.material.toon.shadow_line_distribution_randomness,
-        seen,
+    let toon = &mut mat.toon;
+    ensure_tv_ids!(seen;
+        m.position, m.anchor, m.rotation_degrees, m.rotation_order, m.scale,
+        c.position, c.rotation_degrees, c.vertical_fov_degrees, c.orthographic_height,
+        c.focus_distance, c.background_distance, c.background_intensity, c.f_stop, c.exposure_ev,
+        mat.base_color, mat.metallic, mat.roughness, mat.subsurface, mat.clearcoat,
+        mat.sheen, mat.transmission, mat.ior,
+        toon.bands, toon.color_levels, toon.kuwahara_radius, toon.kuwahara_strength,
+        toon.shadow_color, toon.shadow_strength, toon.shadow_darkest_tone,
+        toon.shadow_dot_size, toon.shadow_dot_density, toon.shadow_dot_distribution_randomness,
+        toon.shadow_dot_size_randomness, toon.shadow_line_direction_degrees, toon.shadow_line_width,
+        toon.shadow_line_density, toon.shadow_line_distribution_randomness,
+        toon.shadow_line_width_randomness, toon.shadow_pattern_softness,
+        toon.shadow_crosshatch_angle_degrees, toon.shadow_crosshatch_max_directions,
+        toon.rim_color, toon.rim_strength, toon.rim_power, toon.specular_size, toon.specular_strength,
+        toon.outline.color, toon.outline.width, toon.outline.opacity, toon.outline.depth_threshold,
+        toon.outline.normal_angle_degrees, toon.outline.dog_inner_radius, toon.outline.dog_radius_ratio,
+        toon.outline.dog_threshold, toon.outline.dog_sharpness, toon.outline.offset_variation,
+        toon.outline.width_variation, toon.outline.offset_frequency, toon.outline.width_frequency,
+        toon.outline.aggressiveness, toon.outline.noise_seed, toon.outline.noise_evolution,
+        sr.enabled, sr.intensity, sr.position, sr.rotation_degrees, sr.opacity,
+        sr.shadow_strength, sr.reflection, sr.roughness,
+        env.solid_color, env.rotation_degrees, env.intensity,
     );
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_line_width_randomness, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.shadow_pattern_softness, seen);
-    ensure_timeline_value_ids(
-        &mut scene.material.toon.shadow_crosshatch_angle_degrees,
-        seen,
-    );
-    ensure_timeline_value_ids(
-        &mut scene.material.toon.shadow_crosshatch_max_directions,
-        seen,
-    );
-    ensure_timeline_value_ids(&mut scene.material.toon.rim_color, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.rim_strength, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.rim_power, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.specular_size, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.specular_strength, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.color, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.width, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.opacity, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.depth_threshold, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.normal_angle_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.dog_inner_radius, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.dog_radius_ratio, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.dog_threshold, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.dog_sharpness, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.offset_variation, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.width_variation, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.offset_frequency, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.width_frequency, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.aggressiveness, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.noise_seed, seen);
-    ensure_timeline_value_ids(&mut scene.material.toon.outline.noise_evolution, seen);
-    ensure_timeline_value_ids(&mut scene.shadow_receiver.enabled, seen);
-    ensure_timeline_value_ids(&mut scene.shadow_receiver.intensity, seen);
-    ensure_animated_vec3_ids(&mut scene.shadow_receiver.position, seen);
-    ensure_animated_vec3_ids(&mut scene.shadow_receiver.rotation_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.shadow_receiver.opacity, seen);
-    ensure_timeline_value_ids(&mut scene.shadow_receiver.shadow_strength, seen);
-    ensure_timeline_value_ids(&mut scene.shadow_receiver.reflection, seen);
-    ensure_timeline_value_ids(&mut scene.shadow_receiver.roughness, seen);
-    ensure_timeline_value_ids(&mut scene.environment.solid_color, seen);
-    ensure_animated_vec3_ids(&mut scene.environment.rotation_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.environment.intensity, seen);
 }
 
 fn ensure_gaussian_scene_ids(
     scene: &mut shrimply_3dgs_core::GaussianScene,
     seen: &mut HashSet<Uuid>,
 ) {
-    ensure_animated_vec3_ids(&mut scene.model.position, seen);
-    ensure_animated_vec3_ids(&mut scene.model.anchor, seen);
-    ensure_animated_vec3_ids(&mut scene.model.rotation_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.model.rotation_order, seen);
-    ensure_animated_vec3_ids(&mut scene.model.scale, seen);
-    ensure_animated_vec3_ids(&mut scene.camera.position, seen);
-    ensure_animated_vec3_ids(&mut scene.camera.rotation_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.camera.vertical_fov_degrees, seen);
-    ensure_timeline_value_ids(&mut scene.camera.orthographic_height, seen);
-    ensure_timeline_value_ids(&mut scene.camera.focus_distance, seen);
-    ensure_timeline_value_ids(&mut scene.camera.f_stop, seen);
-    ensure_timeline_value_ids(&mut scene.camera.exposure_ev, seen);
+    let (m, c) = (&mut scene.model, &mut scene.camera);
+    ensure_tv_ids!(seen;
+        m.position, m.anchor, m.rotation_degrees, m.rotation_order, m.scale,
+        c.position, c.rotation_degrees, c.vertical_fov_degrees, c.orthographic_height,
+        c.focus_distance, c.f_stop, c.exposure_ev,
+    );
 }
 
 fn ensure_timeline_value_ids<T: TimelineValueType>(

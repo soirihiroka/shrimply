@@ -1,22 +1,67 @@
 use crate::{Element, Geometry, Value};
 use std::{
     collections::BTreeMap,
+    mem::{size_of, size_of_val},
     sync::{Arc, Weak},
 };
+
+struct SharedSet<T: ?Sized>(imbl::OrdMap<usize, Weak<T>>);
+impl<T: ?Sized> Clone for SharedSet<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+impl<T: ?Sized> std::fmt::Debug for SharedSet<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T: ?Sized> Default for SharedSet<T> {
+    fn default() -> Self {
+        Self(imbl::OrdMap::new())
+    }
+}
+impl<T: ?Sized> SharedSet<T> {
+    const ENTRY_BYTES: usize =
+        size_of::<imbl::OrdMap<usize, Weak<T>>>() + size_of::<(usize, Weak<T>)>();
+    fn key(value: &Arc<T>) -> usize {
+        Arc::as_ptr(value) as *const () as usize
+    }
+    fn contains(&self, value: &Arc<T>) -> bool {
+        self.0
+            .get(&Self::key(value))
+            .and_then(Weak::upgrade)
+            .is_some_and(|existing| Arc::ptr_eq(&existing, value))
+    }
+    fn insert(&mut self, value: &Arc<T>) {
+        self.0.insert(Self::key(value), Arc::downgrade(value));
+    }
+    fn entry_bytes(&self) -> usize {
+        Self::ENTRY_BYTES
+    }
+    fn metadata_bytes(&self) -> usize {
+        self.0.len() * Self::ENTRY_BYTES
+    }
+}
+
+const FONT_ENTRY_BYTES: usize =
+    SharedSet::<Vec<u8>>::ENTRY_BYTES + size_of::<Vec<u8>>() + size_of::<(usize, usize)>();
+const BYTE_ERROR: &str = "generated value byte budget exceeded";
+const ITEM_ERROR: &str = "generated value item budget exceeded";
 
 /// COW allocation guards for shared font, text, media and captured type payloads.
 /// Weak guards preserve allocation identity without keeping expired payloads alive.
 #[derive(Clone, Debug, Default)]
 pub struct Budget {
-    assets: imbl::OrdMap<usize, Weak<Vec<u8>>>,
-    media: imbl::OrdMap<usize, Weak<crate::media::Asset>>,
-    icons: imbl::OrdMap<usize, Weak<crate::media::Icon>>,
-    text: imbl::OrdMap<usize, Weak<str>>,
-    range_origins: imbl::OrdMap<usize, Weak<crate::code::view::RangeOrigin>>,
-    type_environments: imbl::OrdMap<usize, Weak<BTreeMap<String, crate::Type>>>,
-    plans: imbl::OrdMap<usize, Weak<crate::plan::Animation>>,
-    textures: imbl::OrdMap<usize, Weak<crate::math::texture::Texture>>,
-    curves: imbl::OrdMap<usize, Weak<crate::curve::Curve>>,
+    assets: SharedSet<Vec<u8>>,
+    media: SharedSet<crate::media::Asset>,
+    icons: SharedSet<crate::media::Icon>,
+    text: SharedSet<str>,
+    range_origins: SharedSet<crate::code::view::RangeOrigin>,
+    type_environments: SharedSet<BTreeMap<String, crate::Type>>,
+    plans: SharedSet<crate::plan::Animation>,
+    textures: SharedSet<crate::math::texture::Texture>,
+    curves: SharedSet<crate::curve::Curve>,
     shared_visits: u64,
     minimum_depth: Option<usize>,
 }
@@ -38,15 +83,15 @@ impl Budget {
         self.minimum_depth = Some(self.minimum_depth.map_or(depth, |old| old.min(depth)));
     }
     pub fn metadata_bytes(&self) -> usize {
-        self.assets.len() * FONT_ENTRY_BYTES
-            + self.media.len() * MEDIA_ENTRY_BYTES
-            + self.icons.len() * SHARED_ENTRY_BYTES
-            + self.text.len() * TEXT_ENTRY_BYTES
-            + self.range_origins.len() * RANGE_ORIGIN_ENTRY_BYTES
-            + self.type_environments.len() * TYPE_ENVIRONMENT_ENTRY_BYTES
-            + self.plans.len() * PLAN_ENTRY_BYTES
-            + self.textures.len() * SHARED_ENTRY_BYTES
-            + self.curves.len() * SHARED_ENTRY_BYTES
+        self.assets.0.len() * FONT_ENTRY_BYTES
+            + self.media.metadata_bytes()
+            + self.icons.metadata_bytes()
+            + self.text.metadata_bytes()
+            + self.range_origins.metadata_bytes()
+            + self.type_environments.metadata_bytes()
+            + self.plans.metadata_bytes()
+            + self.textures.metadata_bytes()
+            + self.curves.metadata_bytes()
     }
     /// Charge a captured immutable type environment once per COW execution budget.
     pub fn charge_types(
@@ -54,61 +99,45 @@ impl Budget {
         types: &Arc<BTreeMap<String, crate::Type>>,
         bytes: &mut usize,
     ) -> Result<(), String> {
-        if types.is_empty() {
-            return Ok(());
-        }
-        let id = Arc::as_ptr(types) as usize;
-        if self
-            .type_environments
-            .get(&id)
-            .and_then(Weak::upgrade)
-            .is_some_and(|previous| Arc::ptr_eq(&previous, types))
-        {
+        if types.is_empty() || self.type_environments.contains(types) {
             return Ok(());
         }
         let mut remaining = *bytes;
+        let error = "captured type environment exceeds the retained-data budget";
         for (name, ty) in types.iter() {
             crate::type_budget::charge(ty, &mut remaining)?;
-            remaining = remaining
-                .checked_sub(name.len() + std::mem::size_of::<String>())
-                .ok_or("captured type environment exceeds the retained-data budget")?;
+            sub_budget(&mut remaining, name.len() + size_of::<String>(), error)?;
         }
-        *bytes = remaining
-            .checked_sub(
-                TYPE_ENVIRONMENT_ENTRY_BYTES
-                    + std::mem::size_of::<BTreeMap<String, crate::Type>>()
-                    + 2 * std::mem::size_of::<usize>(),
-            )
-            .ok_or("captured type environment exceeds the retained-data budget")?;
-        self.type_environments.insert(id, Arc::downgrade(types));
+        sub_budget(
+            &mut remaining,
+            self.type_environments.entry_bytes()
+                + size_of::<BTreeMap<String, crate::Type>>()
+                + 2 * size_of::<usize>(),
+            error,
+        )?;
+        *bytes = remaining;
+        self.type_environments.insert(types);
         Ok(())
     }
-    fn contains(&self, bytes: &Arc<Vec<u8>>) -> bool {
-        self.assets
-            .get(&(Arc::as_ptr(bytes) as usize))
-            .and_then(Weak::upgrade)
-            .is_some_and(|existing| Arc::ptr_eq(&existing, bytes))
-    }
 }
-const PLAN_ENTRY_BYTES: usize = std::mem::size_of::<(usize, Weak<crate::plan::Animation>)>()
-    + std::mem::size_of::<imbl::OrdMap<usize, Weak<crate::plan::Animation>>>();
-const SHARED_ENTRY_BYTES: usize =
-    std::mem::size_of::<(usize, Weak<()>)>() + std::mem::size_of::<imbl::OrdMap<usize, Weak<()>>>();
-const TYPE_ENVIRONMENT_ENTRY_BYTES: usize =
-    std::mem::size_of::<imbl::OrdMap<usize, Weak<BTreeMap<String, crate::Type>>>>()
-        + std::mem::size_of::<(usize, Weak<BTreeMap<String, crate::Type>>)>();
-const RANGE_ORIGIN_ENTRY_BYTES: usize =
-    std::mem::size_of::<imbl::OrdMap<usize, Weak<crate::code::view::RangeOrigin>>>()
-        + std::mem::size_of::<(usize, Weak<crate::code::view::RangeOrigin>)>();
-const TEXT_ENTRY_BYTES: usize = std::mem::size_of::<imbl::OrdMap<usize, Weak<str>>>()
-    + std::mem::size_of::<(usize, Weak<str>)>();
-const MEDIA_ENTRY_BYTES: usize =
-    std::mem::size_of::<imbl::OrdMap<usize, Weak<crate::media::Asset>>>()
-        + std::mem::size_of::<(usize, Weak<crate::media::Asset>)>();
-const FONT_ENTRY_BYTES: usize = std::mem::size_of::<imbl::OrdMap<usize, Weak<Vec<u8>>>>()
-    + std::mem::size_of::<(usize, Weak<Vec<u8>>)>()
-    + std::mem::size_of::<Vec<u8>>()
-    + std::mem::size_of::<(usize, usize)>();
+
+fn sub_budget(target: &mut usize, amount: usize, error: &str) -> Result<(), String> {
+    *target = target.checked_sub(amount).ok_or(error)?;
+    Ok(())
+}
+
+fn take_value(
+    value: &Value,
+    bytes: &mut usize,
+    items: &mut usize,
+    depth: usize,
+) -> Result<(), String> {
+    if depth == 0 {
+        return Err("generated value nesting limit exceeded".into());
+    }
+    sub_budget(bytes, size_of_val(value), BYTE_ERROR)?;
+    sub_budget(items, 1, ITEM_ERROR)
+}
 
 /// Charge generated values before retaining or copying them into expression caches.
 /// Traversal itself stops at the configured limits; no serialization allocation.
@@ -139,26 +168,502 @@ pub fn charge_inline(
     .then(|| take_value(value, bytes, items, max_depth))
 }
 
-fn take(bytes: &mut usize, items: &mut usize, size: usize) -> Result<(), String> {
-    *bytes = bytes
-        .checked_sub(size)
-        .ok_or("generated value byte budget exceeded")?;
-    *items = items
-        .checked_sub(1)
-        .ok_or("generated value item budget exceeded")?;
-    Ok(())
+struct Cursor<'a> {
+    bytes: &'a mut usize,
+    items: &'a mut usize,
+    budget: &'a mut Budget,
 }
 
-fn take_value(
-    value: &Value,
-    bytes: &mut usize,
-    items: &mut usize,
-    depth: usize,
-) -> Result<(), String> {
-    if depth == 0 {
-        return Err("generated value nesting limit exceeded".into());
+impl Cursor<'_> {
+    fn sub(&mut self, size: usize, error: &str) -> Result<(), String> {
+        sub_budget(self.bytes, size, error)
     }
-    take(bytes, items, std::mem::size_of_val(value))
+    fn sub_bytes(&mut self, size: usize) -> Result<(), String> {
+        self.sub(size, BYTE_ERROR)
+    }
+    fn sub_items(&mut self, count: usize, error: &str) -> Result<(), String> {
+        sub_budget(self.items, count, error)
+    }
+    fn take(&mut self, size: usize) -> Result<(), String> {
+        self.sub_bytes(size)?;
+        self.sub_items(1, ITEM_ERROR)
+    }
+    fn charge_once<T: ?Sized>(
+        &mut self,
+        set: impl Fn(&mut Budget) -> &mut SharedSet<T>,
+        value: &Arc<T>,
+        charge: impl FnOnce(&mut Self, usize) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.budget.shared();
+        if set(self.budget).contains(value) {
+            return Ok(());
+        }
+        charge(self, SharedSet::<T>::ENTRY_BYTES)?;
+        set(self.budget).insert(value);
+        Ok(())
+    }
+    fn shared_text(&mut self, text: &Arc<str>) -> Result<(), String> {
+        self.charge_once(|b| &mut b.text, text, |c, entry| {
+            c.take(entry + size_of::<(usize, usize)>() + text.len())
+        })
+    }
+    fn charge_texture(
+        &mut self,
+        texture: &Arc<crate::math::texture::Texture>,
+    ) -> Result<(), String> {
+        self.charge_once(|b| &mut b.textures, texture, |c, entry| {
+            c.take(entry + size_of_val(texture.as_ref()) + texture.retained_bytes())
+        })
+    }
+    fn json(&mut self, value: &serde_json::Value, depth: usize) -> Result<(), String> {
+        if depth == 0 {
+            return Err("generated value nesting limit exceeded".into());
+        }
+        self.budget.observe_depth(depth);
+        self.take(size_of_val(value))?;
+        match value {
+            serde_json::Value::String(s) => self.sub_bytes(s.len())?,
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    self.json(value, depth - 1)?;
+                }
+            }
+            serde_json::Value::Object(values) => {
+                for (key, value) in values.iter() {
+                    self.sub_bytes(key.len())?;
+                    self.json(value, depth - 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn plan(&mut self, value: &Arc<crate::plan::Animation>, depth: usize) -> Result<(), String> {
+        if depth == 0 {
+            return Err("animation plan nesting limit exceeded".into());
+        }
+        self.budget.observe_depth(depth);
+        self.charge_once(|b| &mut b.plans, value, |c, entry| {
+            c.take(entry + size_of::<crate::plan::Animation>() + size_of::<crate::plan::Node>())?;
+                if let Some(origin) = &value.origin {
+                    c.shared_text(&origin.location.source)?;
+                    if let Some(binding) = &origin.binding {
+                        c.shared_text(binding)?;
+                    }
+                }
+                use crate::plan::Node;
+                match value.node.as_ref() {
+                    Node::Element(element) => {
+                        c.visit(&Value::Element(element.clone()), depth - 1)?
+                    }
+                    Node::Container(children)
+                    | Node::Scope { children, .. }
+                    | Node::Effect { children, .. } => {
+                        if let Node::Scope { elements, .. } = value.node.as_ref() {
+                            for element in elements {
+                                c.visit(&Value::Element(element.clone()), depth - 1)?;
+                            }
+                        }
+                        if let Node::Effect { effect, .. } = value.node.as_ref() {
+                            c.shared_text(&effect.operation)?;
+                            for (key, arg) in &effect.arguments {
+                                c.take(key.len())?;
+                                c.visit(arg, depth - 1)?;
+                            }
+                        }
+                        for child in children {
+                            c.plan(child, depth - 1)?;
+                        }
+                    }
+                    Node::Cell { to, curve, .. } => {
+                        c.visit(to, depth - 1)?;
+                        if let Some(curve) = curve {
+                            c.visit(&Value::Curve(curve.clone()), depth - 1)?;
+                        }
+                    }
+                    Node::Repeat { animation, .. } => c.plan(animation, depth - 1)?,
+                    Node::Hold(_) | Node::Page => {}
+                }
+                Ok(())
+            },
+        )
+    }
+    fn code_range(&mut self, range: &crate::code::view::Range) -> Result<(), String> {
+        let Some(origin) = &range.origin else {
+            return Ok(());
+        };
+        self.charge_once(|b| &mut b.range_origins, origin, |c, entry| {
+            c.take(entry + size_of_val(origin.as_ref()) + size_of::<(usize, usize)>())?;
+            c.shared_text(&origin.owner)?;
+            c.shared_text(&origin.revision)?;
+            if let Some(scope) = &origin.scope_id {
+                c.shared_text(scope)?;
+            }
+            Ok(())
+        })
+    }
+    fn code_options(
+        &mut self,
+        options: &crate::code::view::Options,
+        depth: usize,
+    ) -> Result<(), String> {
+        self.visit(&Value::Font(options.font.clone()), depth)?;
+        for span in &options.spans {
+            self.code_range(&span.range)?;
+        }
+        let metadata = size_of_val(options)
+            + size_of_val(options.spans.as_slice())
+            + options
+                .theme
+                .styles
+                .iter()
+                .map(|(key, style)| key.len() + size_of_val(style))
+                .sum::<usize>();
+        self.take(metadata)
+    }
+    fn element(&mut self, value: &Element, depth: usize) -> Result<(), String> {
+        if depth == 0 {
+            return Err("generated element nesting limit exceeded".into());
+        }
+        self.budget.observe_depth(depth);
+        self.take(size_of_val(value) + value.id.len())?;
+        if let Some(material) = value.layout.material.as_deref() {
+            self.take(size_of_val(material))?;
+            if let crate::Material::Shader { source, .. } = material {
+                self.shared_text(source)?;
+            }
+        }
+        if let Some(ripple) = value.layout.ripple.as_deref() {
+            self.take(size_of_val(ripple))?;
+        }
+        if let Some(face) = &value.layout.spatial_face {
+            self.take(
+                size_of_val(face.positions.as_slice()) + size_of_val(face.normals.as_slice()),
+            )?;
+        }
+        if let Some(path) = &value.layout.spatial_path {
+            self.take(size_of_val(path.as_slice()))?;
+        }
+        if let Some(plot) = &value.layout.plot {
+            self.take(plot.source_bytes())?;
+        }
+        if let Some(formula) = &value.layout.latex {
+            self.take(size_of_val(formula.as_ref()))?;
+            self.shared_text(&formula.source)?;
+        }
+        if !value.layout.text.cursors.is_empty() {
+            self.take(size_of_val(value.layout.text.cursors.as_ref()))?;
+        }
+        for cursor in value.layout.text.cursor_elements.iter() {
+            self.element(cursor, depth - 1)?;
+        }
+        if let crate::Paint::LinearGradient { stops, .. } = &value.fill {
+            self.sub(
+                size_of_val(stops.as_ref()),
+                "gradient paint exceeds generated value byte budget",
+            )?;
+        }
+        if let Some(stroke) = &value.stroke
+            && let crate::Paint::LinearGradient { stops, .. } = &stroke.paint
+        {
+            self.sub(
+                size_of_val(stops.as_ref()),
+                "gradient border exceeds generated value byte budget",
+            )?;
+        }
+        match value.geometry.as_ref() {
+            Geometry::Media { asset, .. } => {
+                self.charge_once(|b| &mut b.media, asset, |c, entry| {
+                    c.take(entry + size_of_val(asset.as_ref()) + asset.fingerprint().len())?;
+                    match asset.source() {
+                        crate::media::Source::Encoded(data) => c.take(data.len()),
+                        crate::media::Source::Icon(icon) => c
+                            .charge_once(|b| &mut b.icons, icon, |c, entry| {
+                                c.take(entry + icon.retained_bytes())
+                            }),
+                        crate::media::Source::Texture(texture) => c.charge_texture(texture),
+                        crate::media::Source::Shader(shader) => {
+                            c.take(size_of_val(shader.as_ref()) + shader.kernel.bytes())
+                        }
+                        crate::media::Source::Kernel(kernel) => c.take(kernel.bytes()),
+                        crate::media::Source::Video(video) => {
+                            c.take(size_of_val(video) + video.revision.len())
+                        }
+                    }
+                })?
+            }
+            Geometry::Box { children, .. } => {
+                for child in children {
+                    self.element(child, depth - 1)?;
+                }
+            }
+            Geometry::Code {
+                document,
+                options,
+                presentation,
+                children,
+                ..
+            } => {
+                self.visit(&Value::Code(document.clone()), depth - 1)?;
+                self.code_options(options, depth - 1)?;
+                if let Some(presentation) = presentation {
+                    let mut previous: Option<&crate::code::view::Snapshot> = None;
+                    for snapshot in [&presentation.from, &presentation.to] {
+                        if !Arc::ptr_eq(document, &snapshot.document)
+                            && previous
+                                .is_none_or(|other| !Arc::ptr_eq(&other.document, &snapshot.document))
+                        {
+                            self.visit(&Value::Code(snapshot.document.clone()), depth - 1)?;
+                        }
+                        if !Arc::ptr_eq(options, &snapshot.options)
+                            && previous
+                                .is_none_or(|other| !Arc::ptr_eq(&other.options, &snapshot.options))
+                        {
+                            self.code_options(&snapshot.options, depth - 1)?;
+                        }
+                        for range in snapshot.selection.iter() {
+                            self.code_range(range)?;
+                        }
+                        let metadata = size_of_val(snapshot.as_ref())
+                            + snapshot
+                                .folded
+                                .iter()
+                                .map(|id| size_of_val(id) + id.len())
+                                .sum::<usize>()
+                            + size_of_val(snapshot.selection.as_ref());
+                        self.take(metadata)?;
+                        previous = Some(snapshot.as_ref());
+                    }
+                    self.take(size_of_val(presentation))?;
+                }
+                for child in children {
+                    self.element(child, depth - 1)?;
+                }
+            }
+            Geometry::Outline { outline, .. } => self.take(size_of_val(outline.as_slice()))?,
+            Geometry::Path { segments, .. } => self.take(size_of_val(segments.as_slice()))?,
+            Geometry::Text {
+                text,
+                font,
+                outline,
+                edit,
+                ..
+            } => {
+                self.visit(&Value::Font(font.clone()), depth - 1)?;
+                self.shared_text(text)?;
+                self.sub_bytes(outline.len() * size_of::<crate::TextSegment>())?;
+                if let Some(edit) = edit {
+                    let target = &edit.presentation.to;
+                    self.shared_text(&target.document.text)?;
+                    self.visit(&Value::Font(target.options.font.clone()), depth - 1)?;
+                    for fragment in &edit.fragments {
+                        self.element(fragment, depth - 1)?;
+                    }
+                }
+            }
+            Geometry::Polygon { points } | Geometry::Polyline { points, .. } => {
+                self.sub_bytes(size_of_val(points.as_slice()))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn visit(&mut self, value: &Value, depth: usize) -> Result<(), String> {
+        take_value(value, self.bytes, self.items, depth)?;
+        self.budget.observe_depth(depth);
+        match value {
+            Value::Texture(texture) => self.charge_texture(texture)?,
+            Value::Shader(kernel) => self.take(kernel.bytes())?,
+            Value::Curve(curve) => self.charge_once(|b| &mut b.curves, curve, |c, entry| {
+                c.take(entry + curve.resident_bytes())
+            })?,
+            Value::DataFrame(frame) => {
+                self.sub(
+                    frame.retained_bytes,
+                    "DataFrame plan metadata exceeds generated value byte budget",
+                )?;
+                self.sub_items(
+                    frame.retained_items,
+                    "DataFrame retained input exceeds generated value item budget",
+                )?;
+            }
+            Value::Series(series) => {
+                self.sub(
+                    series
+                        .frame
+                        .retained_bytes
+                        .saturating_add(series.expression_bytes),
+                    "Series expression and retained input exceed generated value byte budget",
+                )?;
+                self.sub_items(
+                    series.frame.retained_items.saturating_add(series.nodes),
+                    "Series expression and retained input exceed generated value item budget",
+                )?;
+            }
+            Value::Template(template) => {
+                for part in template.parts.iter() {
+                    self.take(size_of_val(part))?;
+                    match part {
+                        crate::TemplatePart::Text(text) => self.sub(
+                            text.len(),
+                            "template literal exceeds generated value byte budget",
+                        )?,
+                        crate::TemplatePart::Hole { value, format, .. } => {
+                            self.visit(value, depth - 1)?;
+                            if let Some(format) = format {
+                                self.visit(format, depth - 1)?;
+                            }
+                        }
+                    }
+                }
+            }
+            Value::Sql(sql) => {
+                self.sub(
+                    sql.text.len(),
+                    "SQL template exceeds generated value byte budget",
+                )?;
+                self.visit(&sql.parameters, depth - 1)?;
+            }
+            Value::SqlIdent(name) => {
+                self.sub(
+                    name.len(),
+                    "SQL identifier exceeds generated value byte budget",
+                )?;
+            }
+            Value::String(s) => self.shared_text(s)?,
+            Value::Code(document) => {
+                self.shared_text(&document.text)?;
+                self.sub(
+                    size_of_val(document.as_ref())
+                        + document.syntax.retained_bytes
+                        + document.path.len()
+                        + size_of_val(document.scopes.as_ref())
+                        + size_of_val(document.highlights.as_ref())
+                        + size_of_val(document.diagnostics.as_ref()),
+                    "Code document exceeds generated value byte budget",
+                )?;
+                for scope in document.scopes.iter() {
+                    self.sub(
+                        scope.id.len() + scope.label.len(),
+                        "Code syntax tree exceeds generated value byte budget",
+                    )?;
+                }
+                for highlight in document.highlights.iter() {
+                    self.sub(
+                        highlight.kind.len(),
+                        "Code highlighting exceeds generated value byte budget",
+                    )?;
+                }
+                for issue in document.diagnostics.iter() {
+                    self.sub(
+                        issue.message.len(),
+                        "Code diagnostics exceed generated value byte budget",
+                    )?;
+                }
+                if let crate::code::Content::Patch(patch) = &document.content {
+                    for file in &patch.files {
+                        self.sub(
+                            file.old_path.len() + file.new_path.len(),
+                            "Code patch exceeds generated value byte budget",
+                        )?;
+                        for hunk in &file.hunks {
+                            for line in &hunk.lines {
+                                let (crate::code::PatchLine::Added(text)
+                                | crate::code::PatchLine::Removed(text)
+                                | crate::code::PatchLine::Context(text)) = line;
+                                self.sub(
+                                    text.len() + size_of_val(line),
+                                    "Code patch exceeds generated value byte budget",
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+            Value::Data(value) => self.json(value, depth - 1)?,
+            Value::Dict(values) => {
+                for (key, value) in values.iter() {
+                    self.sub_bytes(key.len())?;
+                    self.json(value, depth - 1)?;
+                }
+            }
+            Value::List(_) | Value::Array { .. } => {
+                let values = value.list()?;
+                self.sub(
+                    values.metadata_bytes(),
+                    "generated collection metadata byte budget exceeded",
+                )?;
+                if let Some(cost) = values.budget_cost(depth) {
+                    self.sub_bytes(cost.bytes)?;
+                    self.sub_items(cost.items, ITEM_ERROR)?;
+                    self.budget.observe_depth(depth - cost.depth + 1);
+                } else {
+                    let (before_bytes, before_items, shared) =
+                        (*self.bytes, *self.items, self.budget.shared_visits);
+                    let outer_depth = self.budget.minimum_depth.take();
+                    let result = values
+                        .iter()
+                        .try_for_each(|value| self.visit(value, depth - 1));
+                    let nested_depth = self.budget.minimum_depth.take();
+                    self.budget.minimum_depth = outer_depth;
+                    if let Some(nested) = nested_depth {
+                        self.budget.observe_depth(nested);
+                    }
+                    result?;
+                    if shared == self.budget.shared_visits {
+                        values.remember_budget_cost(Cost {
+                            bytes: before_bytes - *self.bytes,
+                            items: before_items - *self.items,
+                            depth: nested_depth.map_or(1, |minimum| depth - minimum + 1),
+                        });
+                    }
+                }
+            }
+            Value::Record(values) => {
+                for (key, value) in values.iter() {
+                    self.sub_bytes(key.len())?;
+                    self.visit(value, depth - 1)?;
+                }
+            }
+            Value::Some(value) => self.visit(value, depth - 1)?,
+            Value::Variant { fields, .. } => {
+                for value in fields.iter() {
+                    self.visit(value, depth - 1)?;
+                }
+            }
+            Value::Element(value) => self.element(value, depth - 1)?,
+            Value::Animation(value) => self.plan(value, depth - 1)?,
+            Value::Predicate(value) => {
+                self.element(&value.left, depth - 1)?;
+                if let Some(right) = &value.right {
+                    self.element(right, depth - 1)?;
+                }
+            }
+            Value::Function { key, ty } => {
+                self.sub_bytes(key.len())?;
+                crate::type_budget::charge(ty, self.bytes)?;
+            }
+            Value::Font(font) => match font {
+                crate::Font::Asset(values) => {
+                    self.charge_once(|b| &mut b.assets, values, |c, _| {
+                        let size = values
+                            .len()
+                            .checked_add(FONT_ENTRY_BYTES)
+                            .ok_or("shared font byte budget overflow")?;
+                        c.sub_bytes(size)
+                    })?
+                }
+                crate::Font::Family(families) => self.sub_bytes(
+                    families
+                        .iter()
+                        .map(|family| size_of::<String>() + family.len())
+                        .sum(),
+                )?,
+            },
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// Charge several independently retained roots against one shared payload budget.
@@ -170,675 +675,10 @@ pub fn charge_with_budget(
     max_depth: usize,
     fonts: &mut Budget,
 ) -> Result<(), String> {
-    fn shared_text(
-        text: &Arc<str>,
-        bytes: &mut usize,
-        items: &mut usize,
-        budget: &mut Budget,
-    ) -> Result<(), String> {
-        budget.shared();
-        let id = Arc::as_ptr(text) as *const () as usize;
-        if !budget
-            .text
-            .get(&id)
-            .and_then(Weak::upgrade)
-            .is_some_and(|previous| Arc::ptr_eq(&previous, text))
-        {
-            take(
-                bytes,
-                items,
-                TEXT_ENTRY_BYTES + std::mem::size_of::<(usize, usize)>() + text.len(),
-            )?;
-            budget.text.insert(id, Arc::downgrade(text));
-        }
-        Ok(())
+    Cursor {
+        bytes,
+        items,
+        budget: fonts,
     }
-    fn charge_texture(
-        texture: &Arc<crate::math::texture::Texture>,
-        bytes: &mut usize,
-        items: &mut usize,
-        budget: &mut Budget,
-    ) -> Result<(), String> {
-        let key = Arc::as_ptr(texture) as usize;
-        budget.shared();
-        if budget
-            .textures
-            .get(&key)
-            .and_then(Weak::upgrade)
-            .is_some_and(|old| Arc::ptr_eq(&old, texture))
-        {
-            return Ok(());
-        }
-        take(
-            bytes,
-            items,
-            SHARED_ENTRY_BYTES + std::mem::size_of_val(texture.as_ref()) + texture.retained_bytes(),
-        )?;
-        budget.textures.insert(key, Arc::downgrade(texture));
-        Ok(())
-    }
-    fn json(
-        value: &serde_json::Value,
-        bytes: &mut usize,
-        items: &mut usize,
-        depth: usize,
-        fonts: &mut Budget,
-    ) -> Result<(), String> {
-        if depth == 0 {
-            return Err("generated value nesting limit exceeded".into());
-        }
-        fonts.observe_depth(depth);
-        take(bytes, items, std::mem::size_of_val(value))?;
-        match value {
-            serde_json::Value::String(s) => {
-                *bytes = bytes
-                    .checked_sub(s.len())
-                    .ok_or("generated value byte budget exceeded")?;
-            }
-            serde_json::Value::Array(values) => {
-                for value in values {
-                    json(value, bytes, items, depth - 1, fonts)?;
-                }
-            }
-            serde_json::Value::Object(values) => {
-                for (key, value) in values.iter() {
-                    *bytes = bytes
-                        .checked_sub(key.len())
-                        .ok_or("generated value byte budget exceeded")?;
-                    json(value, bytes, items, depth - 1, fonts)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    fn plan(
-        value: &Arc<crate::plan::Animation>,
-        bytes: &mut usize,
-        items: &mut usize,
-        depth: usize,
-        budget: &mut Budget,
-    ) -> Result<(), String> {
-        if depth == 0 {
-            return Err("animation plan nesting limit exceeded".into());
-        }
-        budget.shared();
-        budget.observe_depth(depth);
-        let id = Arc::as_ptr(value) as usize;
-        if budget
-            .plans
-            .get(&id)
-            .and_then(Weak::upgrade)
-            .is_some_and(|old| Arc::ptr_eq(&old, value))
-        {
-            return Ok(());
-        }
-        take(
-            bytes,
-            items,
-            PLAN_ENTRY_BYTES
-                + std::mem::size_of::<crate::plan::Animation>()
-                + std::mem::size_of::<crate::plan::Node>(),
-        )?;
-        if let Some(origin) = &value.origin {
-            shared_text(&origin.location.source, bytes, items, budget)?;
-            if let Some(binding) = &origin.binding {
-                shared_text(binding, bytes, items, budget)?;
-            }
-        }
-        use crate::plan::Node;
-        match value.node.as_ref() {
-            Node::Element(element) => visit(
-                &Value::Element(element.clone()),
-                bytes,
-                items,
-                depth - 1,
-                budget,
-            )?,
-            Node::Container(children)
-            | Node::Scope { children, .. }
-            | Node::Effect { children, .. } => {
-                if let Node::Scope { elements, .. } = value.node.as_ref() {
-                    for element in elements {
-                        visit(
-                            &Value::Element(element.clone()),
-                            bytes,
-                            items,
-                            depth - 1,
-                            budget,
-                        )?;
-                    }
-                }
-                if let Node::Effect { effect, .. } = value.node.as_ref() {
-                    shared_text(&effect.operation, bytes, items, budget)?;
-                    for (key, arg) in &effect.arguments {
-                        take(bytes, items, key.len())?;
-                        visit(arg, bytes, items, depth - 1, budget)?;
-                    }
-                }
-                for child in children {
-                    plan(child, bytes, items, depth - 1, budget)?;
-                }
-            }
-            Node::Cell { to, curve, .. } => {
-                visit(to, bytes, items, depth - 1, budget)?;
-                if let Some(curve) = curve {
-                    visit(
-                        &Value::Curve(curve.clone()),
-                        bytes,
-                        items,
-                        depth - 1,
-                        budget,
-                    )?;
-                }
-            }
-            Node::Repeat { animation, .. } => plan(animation, bytes, items, depth - 1, budget)?,
-            Node::Hold(_) | Node::Page => {}
-        }
-        budget.plans.insert(id, Arc::downgrade(value));
-        Ok(())
-    }
-    fn code_range(
-        range: &crate::code::view::Range,
-        bytes: &mut usize,
-        items: &mut usize,
-        budget: &mut Budget,
-    ) -> Result<(), String> {
-        let Some(origin) = &range.origin else {
-            return Ok(());
-        };
-        budget.shared();
-        let id = Arc::as_ptr(origin) as usize;
-        if budget
-            .range_origins
-            .get(&id)
-            .and_then(Weak::upgrade)
-            .is_some_and(|previous| Arc::ptr_eq(&previous, origin))
-        {
-            return Ok(());
-        }
-        take(
-            bytes,
-            items,
-            RANGE_ORIGIN_ENTRY_BYTES
-                + std::mem::size_of_val(origin.as_ref())
-                + std::mem::size_of::<(usize, usize)>(),
-        )?;
-        shared_text(&origin.owner, bytes, items, budget)?;
-        shared_text(&origin.revision, bytes, items, budget)?;
-        if let Some(scope) = &origin.scope_id {
-            shared_text(scope, bytes, items, budget)?;
-        }
-        budget.range_origins.insert(id, Arc::downgrade(origin));
-        Ok(())
-    }
-    fn code_options(
-        options: &crate::code::view::Options,
-        bytes: &mut usize,
-        items: &mut usize,
-        depth: usize,
-        fonts: &mut Budget,
-    ) -> Result<(), String> {
-        visit(
-            &Value::Font(options.font.clone()),
-            bytes,
-            items,
-            depth,
-            fonts,
-        )?;
-        for span in &options.spans {
-            code_range(&span.range, bytes, items, fonts)?;
-        }
-        let metadata = std::mem::size_of_val(options)
-            + std::mem::size_of_val(options.spans.as_slice())
-            + options
-                .theme
-                .styles
-                .iter()
-                .map(|(key, style)| key.len() + std::mem::size_of_val(style))
-                .sum::<usize>();
-        take(bytes, items, metadata)
-    }
-    fn element(
-        value: &Element,
-        bytes: &mut usize,
-        items: &mut usize,
-        depth: usize,
-        fonts: &mut Budget,
-    ) -> Result<(), String> {
-        if depth == 0 {
-            return Err("generated element nesting limit exceeded".into());
-        }
-        fonts.observe_depth(depth);
-        take(bytes, items, std::mem::size_of_val(value) + value.id.len())?;
-        if let Some(material) = value.layout.material.as_deref() {
-            take(bytes, items, std::mem::size_of_val(material))?;
-            if let crate::Material::Shader { source, .. } = material {
-                shared_text(source, bytes, items, fonts)?;
-            }
-        }
-        if let Some(ripple) = value.layout.ripple.as_deref() {
-            take(bytes, items, std::mem::size_of_val(ripple))?;
-        }
-        if let Some(face) = &value.layout.spatial_face {
-            take(
-                bytes,
-                items,
-                std::mem::size_of_val(face.positions.as_slice())
-                    + std::mem::size_of_val(face.normals.as_slice()),
-            )?;
-        }
-        if let Some(path) = &value.layout.spatial_path {
-            take(bytes, items, std::mem::size_of_val(path.as_slice()))?;
-        }
-        if let Some(plot) = &value.layout.plot {
-            take(bytes, items, plot.source_bytes())?;
-        }
-        if let Some(formula) = &value.layout.latex {
-            take(bytes, items, std::mem::size_of_val(formula.as_ref()))?;
-            shared_text(&formula.source, bytes, items, fonts)?;
-        }
-        if !value.layout.text.cursors.is_empty() {
-            take(
-                bytes,
-                items,
-                std::mem::size_of_val(value.layout.text.cursors.as_ref()),
-            )?;
-        }
-        for cursor in value.layout.text.cursor_elements.iter() {
-            element(cursor, bytes, items, depth - 1, fonts)?;
-        }
-        if let crate::Paint::LinearGradient { stops, .. } = &value.fill {
-            *bytes = bytes
-                .checked_sub(std::mem::size_of_val(stops.as_ref()))
-                .ok_or("gradient paint exceeds generated value byte budget")?;
-        }
-        if let Some(stroke) = &value.stroke
-            && let crate::Paint::LinearGradient { stops, .. } = &stroke.paint
-        {
-            *bytes = bytes
-                .checked_sub(std::mem::size_of_val(stops.as_ref()))
-                .ok_or("gradient border exceeds generated value byte budget")?;
-        }
-        if let Geometry::Code {
-            document,
-            options,
-            presentation,
-            ..
-        } = value.geometry.as_ref()
-        {
-            visit(
-                &Value::Code(document.clone()),
-                bytes,
-                items,
-                depth - 1,
-                fonts,
-            )?;
-            code_options(options, bytes, items, depth - 1, fonts)?;
-            if let Some(presentation) = presentation {
-                let mut previous = None;
-                for snapshot in [&presentation.from, &presentation.to] {
-                    if !Arc::ptr_eq(document, &snapshot.document)
-                        && previous.is_none_or(|other: &crate::code::view::Snapshot| {
-                            !Arc::ptr_eq(&other.document, &snapshot.document)
-                        })
-                    {
-                        visit(
-                            &Value::Code(snapshot.document.clone()),
-                            bytes,
-                            items,
-                            depth - 1,
-                            fonts,
-                        )?;
-                    }
-                    if !Arc::ptr_eq(options, &snapshot.options)
-                        && previous.is_none_or(|other: &crate::code::view::Snapshot| {
-                            !Arc::ptr_eq(&other.options, &snapshot.options)
-                        })
-                    {
-                        code_options(&snapshot.options, bytes, items, depth - 1, fonts)?;
-                    }
-                    for range in snapshot.selection.iter() {
-                        code_range(range, bytes, items, fonts)?;
-                    }
-                    let metadata = std::mem::size_of_val(snapshot.as_ref())
-                        + snapshot
-                            .folded
-                            .iter()
-                            .map(|id| std::mem::size_of_val(id) + id.len())
-                            .sum::<usize>()
-                        + std::mem::size_of_val(snapshot.selection.as_ref());
-                    take(bytes, items, metadata)?;
-                    previous = Some(snapshot.as_ref());
-                }
-                take(bytes, items, std::mem::size_of_val(presentation))?;
-            }
-        }
-        match value.geometry.as_ref() {
-            Geometry::Media { asset, .. } => {
-                fonts.shared();
-                let id = Arc::as_ptr(asset) as usize;
-                if !fonts
-                    .media
-                    .get(&id)
-                    .and_then(Weak::upgrade)
-                    .is_some_and(|existing| Arc::ptr_eq(&existing, asset))
-                {
-                    take(
-                        bytes,
-                        items,
-                        MEDIA_ENTRY_BYTES
-                            + std::mem::size_of_val(asset.as_ref())
-                            + asset.fingerprint().len(),
-                    )?;
-                    match asset.source() {
-                        crate::media::Source::Encoded(data) => take(bytes, items, data.len())?,
-                        crate::media::Source::Icon(icon) => {
-                            let id = Arc::as_ptr(icon) as usize;
-                            if !fonts
-                                .icons
-                                .get(&id)
-                                .and_then(Weak::upgrade)
-                                .is_some_and(|existing| Arc::ptr_eq(&existing, icon))
-                            {
-                                take(bytes, items, SHARED_ENTRY_BYTES + icon.retained_bytes())?;
-                                fonts.icons.insert(id, Arc::downgrade(icon));
-                            }
-                        }
-                        crate::media::Source::Texture(texture) => {
-                            charge_texture(texture, bytes, items, fonts)?
-                        }
-                        crate::media::Source::Shader(shader) => take(
-                            bytes,
-                            items,
-                            std::mem::size_of_val(shader.as_ref()) + shader.kernel.bytes(),
-                        )?,
-                        crate::media::Source::Kernel(kernel) => take(bytes, items, kernel.bytes())?,
-                        crate::media::Source::Video(video) => take(
-                            bytes,
-                            items,
-                            std::mem::size_of_val(video) + video.revision.len(),
-                        )?,
-                    }
-                    fonts.media.insert(id, Arc::downgrade(asset));
-                }
-            }
-            Geometry::Box { children, .. } | Geometry::Code { children, .. } => {
-                for child in children {
-                    element(child, bytes, items, depth - 1, fonts)?;
-                }
-            }
-            Geometry::Outline { outline, .. } => {
-                take(bytes, items, std::mem::size_of_val(outline.as_slice()))?;
-            }
-            Geometry::Path { segments, .. } => {
-                take(bytes, items, std::mem::size_of_val(segments.as_slice()))?;
-            }
-            Geometry::Text {
-                text,
-                font,
-                outline,
-                edit,
-                ..
-            } => {
-                visit(&Value::Font(font.clone()), bytes, items, depth - 1, fonts)?;
-                shared_text(text, bytes, items, fonts)?;
-                *bytes = bytes
-                    .checked_sub(outline.len() * std::mem::size_of::<crate::TextSegment>())
-                    .ok_or("generated value byte budget exceeded")?;
-                if let Some(edit) = edit {
-                    let target = &edit.presentation.to;
-                    shared_text(&target.document.text, bytes, items, fonts)?;
-                    visit(
-                        &Value::Font(target.options.font.clone()),
-                        bytes,
-                        items,
-                        depth - 1,
-                        fonts,
-                    )?;
-                    for fragment in &edit.fragments {
-                        element(fragment, bytes, items, depth - 1, fonts)?;
-                    }
-                }
-            }
-            Geometry::Polygon { points } | Geometry::Polyline { points, .. } => {
-                *bytes = bytes
-                    .checked_sub(std::mem::size_of_val(points.as_slice()))
-                    .ok_or("generated value byte budget exceeded")?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    fn visit(
-        value: &Value,
-        bytes: &mut usize,
-        items: &mut usize,
-        depth: usize,
-        fonts: &mut Budget,
-    ) -> Result<(), String> {
-        take_value(value, bytes, items, depth)?;
-        fonts.observe_depth(depth);
-        match value {
-            Value::Texture(texture) => charge_texture(texture, bytes, items, fonts)?,
-            Value::Shader(kernel) => take(bytes, items, kernel.bytes())?,
-            Value::Curve(curve) => {
-                let id = Arc::as_ptr(curve) as usize;
-                fonts.shared();
-                if !fonts
-                    .curves
-                    .get(&id)
-                    .and_then(Weak::upgrade)
-                    .is_some_and(|old| Arc::ptr_eq(&old, curve))
-                {
-                    take(bytes, items, SHARED_ENTRY_BYTES + curve.resident_bytes())?;
-                    fonts.curves.insert(id, Arc::downgrade(curve));
-                }
-            }
-            Value::DataFrame(frame) => {
-                *bytes = bytes
-                    .checked_sub(frame.retained_bytes)
-                    .ok_or("DataFrame plan metadata exceeds generated value byte budget")?;
-                *items = items
-                    .checked_sub(frame.retained_items)
-                    .ok_or("DataFrame retained input exceeds generated value item budget")?;
-            }
-            Value::Series(series) => {
-                *bytes = bytes
-                    .checked_sub(
-                        series
-                            .frame
-                            .retained_bytes
-                            .saturating_add(series.expression_bytes),
-                    )
-                    .ok_or(
-                        "Series expression and retained input exceed generated value byte budget",
-                    )?;
-                *items = items
-                    .checked_sub(series.frame.retained_items.saturating_add(series.nodes))
-                    .ok_or(
-                        "Series expression and retained input exceed generated value item budget",
-                    )?;
-            }
-            Value::Template(template) => {
-                for part in template.parts.iter() {
-                    take(bytes, items, std::mem::size_of_val(part))?;
-                    match part {
-                        crate::TemplatePart::Text(text) => {
-                            *bytes = bytes
-                                .checked_sub(text.len())
-                                .ok_or("template literal exceeds generated value byte budget")?
-                        }
-                        crate::TemplatePart::Hole { value, format, .. } => {
-                            visit(value, bytes, items, depth - 1, fonts)?;
-                            if let Some(format) = format {
-                                visit(format, bytes, items, depth - 1, fonts)?;
-                            }
-                        }
-                    }
-                }
-            }
-            Value::Sql(sql) => {
-                *bytes = bytes
-                    .checked_sub(sql.text.len())
-                    .ok_or("SQL template exceeds generated value byte budget")?;
-                visit(&sql.parameters, bytes, items, depth - 1, fonts)?;
-            }
-            Value::SqlIdent(name) => {
-                *bytes = bytes
-                    .checked_sub(name.len())
-                    .ok_or("SQL identifier exceeds generated value byte budget")?;
-            }
-            Value::String(s) => shared_text(s, bytes, items, fonts)?,
-            Value::Code(document) => {
-                shared_text(&document.text, bytes, items, fonts)?;
-                *bytes = bytes
-                    .checked_sub(
-                        std::mem::size_of_val(document.as_ref())
-                            + document.syntax.retained_bytes
-                            + document.path.len()
-                            + std::mem::size_of_val(document.scopes.as_ref())
-                            + std::mem::size_of_val(document.highlights.as_ref())
-                            + std::mem::size_of_val(document.diagnostics.as_ref()),
-                    )
-                    .ok_or("Code document exceeds generated value byte budget")?;
-                for scope in document.scopes.iter() {
-                    *bytes = bytes
-                        .checked_sub(scope.id.len() + scope.label.len())
-                        .ok_or("Code syntax tree exceeds generated value byte budget")?;
-                }
-                for highlight in document.highlights.iter() {
-                    *bytes = bytes
-                        .checked_sub(highlight.kind.len())
-                        .ok_or("Code highlighting exceeds generated value byte budget")?;
-                }
-                for issue in document.diagnostics.iter() {
-                    *bytes = bytes
-                        .checked_sub(issue.message.len())
-                        .ok_or("Code diagnostics exceed generated value byte budget")?;
-                }
-                if let crate::code::Content::Patch(patch) = &document.content {
-                    for file in &patch.files {
-                        *bytes = bytes
-                            .checked_sub(file.old_path.len() + file.new_path.len())
-                            .ok_or("Code patch exceeds generated value byte budget")?;
-                        for hunk in &file.hunks {
-                            for line in &hunk.lines {
-                                let (crate::code::PatchLine::Added(text)
-                                | crate::code::PatchLine::Removed(text)
-                                | crate::code::PatchLine::Context(text)) = line;
-                                *bytes = bytes
-                                    .checked_sub(text.len() + std::mem::size_of_val(line))
-                                    .ok_or("Code patch exceeds generated value byte budget")?;
-                            }
-                        }
-                    }
-                }
-            }
-            Value::Data(value) => json(value, bytes, items, depth - 1, fonts)?,
-            Value::Dict(values) => {
-                for (key, value) in values.iter() {
-                    *bytes = bytes
-                        .checked_sub(key.len())
-                        .ok_or("generated value byte budget exceeded")?;
-                    json(value, bytes, items, depth - 1, fonts)?;
-                }
-            }
-            Value::List(_) | Value::Array { .. } => {
-                let values = value.list()?;
-                *bytes = bytes
-                    .checked_sub(values.metadata_bytes())
-                    .ok_or("generated collection metadata byte budget exceeded")?;
-                if let Some(cost) = values.budget_cost(depth) {
-                    *bytes = bytes
-                        .checked_sub(cost.bytes)
-                        .ok_or("generated value byte budget exceeded")?;
-                    *items = items
-                        .checked_sub(cost.items)
-                        .ok_or("generated value item budget exceeded")?;
-                    fonts.observe_depth(depth - cost.depth + 1);
-                } else {
-                    let (before_bytes, before_items, shared) =
-                        (*bytes, *items, fonts.shared_visits);
-                    let outer_depth = fonts.minimum_depth.take();
-                    let result = values
-                        .iter()
-                        .try_for_each(|value| visit(value, bytes, items, depth - 1, fonts));
-                    let nested_depth = fonts.minimum_depth.take();
-                    fonts.minimum_depth = outer_depth;
-                    if let Some(nested) = nested_depth {
-                        fonts.observe_depth(nested);
-                    }
-                    result?;
-                    if shared == fonts.shared_visits {
-                        values.remember_budget_cost(Cost {
-                            bytes: before_bytes - *bytes,
-                            items: before_items - *items,
-                            depth: nested_depth.map_or(1, |minimum| depth - minimum + 1),
-                        });
-                    }
-                }
-            }
-            Value::Record(values) => {
-                for (key, value) in values.iter() {
-                    *bytes = bytes
-                        .checked_sub(key.len())
-                        .ok_or("generated value byte budget exceeded")?;
-                    visit(value, bytes, items, depth - 1, fonts)?;
-                }
-            }
-            Value::Some(value) => visit(value, bytes, items, depth - 1, fonts)?,
-            Value::Variant { fields, .. } => {
-                for value in fields.iter() {
-                    visit(value, bytes, items, depth - 1, fonts)?;
-                }
-            }
-            Value::Element(value) => element(value, bytes, items, depth - 1, fonts)?,
-            Value::Animation(value) => plan(value, bytes, items, depth - 1, fonts)?,
-            Value::Predicate(value) => {
-                element(&value.left, bytes, items, depth - 1, fonts)?;
-                if let Some(right) = &value.right {
-                    element(right, bytes, items, depth - 1, fonts)?;
-                }
-            }
-            Value::Function { key, ty } => {
-                *bytes = bytes
-                    .checked_sub(key.len())
-                    .ok_or("generated value byte budget exceeded")?;
-                crate::type_budget::charge(ty, bytes)?;
-            }
-            Value::Font(font) => {
-                let size = match font {
-                    crate::Font::Asset(values) => {
-                        fonts.shared();
-                        if fonts.contains(values) {
-                            return Ok(());
-                        }
-                        let size = values
-                            .len()
-                            .checked_add(FONT_ENTRY_BYTES)
-                            .ok_or("shared font byte budget overflow")?;
-                        *bytes = bytes
-                            .checked_sub(size)
-                            .ok_or("generated value byte budget exceeded")?;
-                        // Publish the identity only after its payload and guard were charged.
-                        fonts
-                            .assets
-                            .insert(Arc::as_ptr(values) as usize, Arc::downgrade(values));
-                        return Ok(());
-                    }
-                    crate::Font::Family(families) => families
-                        .iter()
-                        .map(|family| std::mem::size_of::<String>() + family.len())
-                        .sum(),
-                };
-                *bytes = bytes
-                    .checked_sub(size)
-                    .ok_or("generated value byte budget exceeded")?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    visit(value, bytes, items, max_depth, fonts)
+    .visit(value, max_depth)
 }

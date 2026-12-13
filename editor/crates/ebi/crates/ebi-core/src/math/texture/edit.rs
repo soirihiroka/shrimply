@@ -1,6 +1,7 @@
 use super::*;
 use ::image::imageops::FilterType;
 use panko::LayerBlendMode;
+
 fn source_size(source: &Texture) -> [u32; 2] {
     [source.width(), source.height()]
 }
@@ -95,8 +96,7 @@ fn radius(args: &Arguments, source: &Texture) -> Result<f64, String> {
     if radius > usize::MAX as f64 || !radius.is_normal() && radius != 0.0 {
         return Err("texture blur radius is outside the supported numeric range".into());
     }
-    let work = radius.ceil() as usize;
-    if work
+    if (radius.ceil() as usize)
         .checked_mul((source.width() as usize + source.height() as usize) * 8)
         .is_none()
     {
@@ -104,21 +104,20 @@ fn radius(args: &Arguments, source: &Texture) -> Result<f64, String> {
     }
     Ok(radius)
 }
-fn valid_axes(args: &Arguments) -> Result<&str, String> {
+fn valid_axes(args: &Arguments) -> Result<&'static str, String> {
     let axes = text(args, "axes", "x")?;
-    if !image::FLIP_AXES.contains(&axes) {
-        return Err("texture flip axes must be x, y or xy".into());
-    }
-    Ok(axes)
+    image::FLIP_AXES
+        .into_iter()
+        .find(|&candidate| candidate == axes)
+        .ok_or_else(|| "texture flip axes must be x, y or xy".into())
 }
-fn channel(args: &Arguments) -> Result<&str, String> {
+fn channel(args: &Arguments) -> Result<&'static str, String> {
     let name = text(args, "channel", "alpha")?;
-    if !image::MASK_CHANNELS.contains(&name) {
-        return Err("texture mask channel must be alpha or luma".into());
-    }
-    Ok(name)
+    image::MASK_CHANNELS
+        .into_iter()
+        .find(|&candidate| candidate == name)
+        .ok_or_else(|| "texture mask channel must be alpha or luma".into())
 }
-
 fn identity(source: &Texture) -> Cost {
     Cost {
         work: 0,
@@ -126,20 +125,51 @@ fn identity(source: &Texture) -> Cost {
         output_bytes: source.retained_bytes(),
     }
 }
-pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
+
+pub(super) struct PreparedEdit<'a> {
+    source: &'a Arc<Texture>,
+    kind: EditKind<'a>,
+}
+
+enum EditKind<'a> {
+    Size([u32; 2]),
+    Pixel([u32; 2]),
+    Sample([f64; 2], bool),
+    Identity(&'a Arc<Texture>),
+    Crop([u32; 2], [u32; 2]),
+    Resize([u32; 2], FilterType),
+    Flip(&'static str),
+    Rotate([u32; 2], f64, bool, [u8; 4]),
+    Pad([u32; 2], [i64; 2], [u8; 4]),
+    Tile([u32; 2]),
+    Blur(f32, Option<(f32, f32)>),
+    Adjust(Op, f32),
+    Blend(&'a Arc<Texture>, f64, math::color::MixSpace),
+    Composite(&'a Arc<Texture>, [i64; 2], LayerBlendMode, f32),
+    Alpha(Option<&'a Arc<Texture>>, f32, &'static str, bool),
+    Cutout(f64),
+}
+
+pub(super) fn prepare<'a>(
+    operation: Op,
+    args: &'a Arguments,
+) -> Result<(Cost, PreparedEdit<'a>), String> {
     let source = texture(args, "texture")?;
     let original = source_size(source);
     let count = source.pixels().len() / 4;
     let mut out = original;
     let mut work = count;
     let mut scratch = 0;
-    match operation {
+    let wrap = |cost, kind: EditKind<'a>| -> Result<(Cost, PreparedEdit<'a>), String> {
+        Ok((cost, PreparedEdit { source, kind }))
+    };
+    let noop = |target: &'a Arc<Texture>| wrap(identity(source), EditKind::Identity(target));
+    let kind = match operation {
         Op::Size => {
-            return Ok(Cost {
-                work: 1,
-                bytes: 0,
-                output_bytes: 0,
-            });
+            return wrap(
+                Cost { work: 1, bytes: 0, output_bytes: 0 },
+                EditKind::Size(original),
+            );
         }
         Op::Pixel => {
             let at = pair(required(args, "at")?)?;
@@ -148,33 +178,34 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
                     "texture pixel {at:?} is outside source size {original:?}"
                 ));
             }
-            return Ok(Cost {
-                work: 1,
-                bytes: 0,
-                output_bytes: 0,
-            });
+            return wrap(
+                Cost { work: 1, bytes: 0, output_bytes: 0 },
+                EditKind::Pixel(at),
+            );
         }
         Op::Sample => {
-            return Ok(Cost {
-                work: 4,
-                bytes: 0,
-                output_bytes: 0,
-            });
+            let uv = math::projection::read_vector(required(args, "uv")?, Unit::Number)?;
+            let repeat_x = boolean(args, "repeat_x", false)?;
+            return wrap(
+                Cost { work: 4, bytes: 0, output_bytes: 0 },
+                EditKind::Sample(uv, repeat_x),
+            );
         }
         Op::Crop => {
             let (min, size) = crop(args, source)?;
             out = size;
             if min == [0, 0] && out == original {
-                return Ok(identity(source));
+                return noop(source);
             }
             work = out[0] as usize * out[1] as usize;
+            EditKind::Crop(min, out)
         }
         Op::Resize => {
             out = size(args)?;
             texture_bytes(out[0], out[1])?;
             let filter = image::filter(args, "lanczos3")?;
             if out == original {
-                return Ok(identity(source));
+                return noop(source);
             }
             let pixels = checked_product(out[0] as usize, out[1] as usize)?;
             work = pixels;
@@ -186,10 +217,9 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
                         .and_then(|v| v.checked_add(pixels))
                         .ok_or("texture resampling scratch overflow")?,
                     16,
-                )?;
-                scratch = scratch
-                    .checked_add(checked_product(original[0].max(original[1]) as usize, 16)?)
-                    .ok_or("texture resampling weights overflow")?;
+                )?
+                .checked_add(checked_product(original[0].max(original[1]) as usize, 16)?)
+                .ok_or("texture resampling weights overflow")?;
                 let support = match filter {
                     FilterType::Triangle => 1,
                     FilterType::CatmullRom => 2,
@@ -203,10 +233,9 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
                     .checked_add(checked_product(pixels, horizontal)?)
                     .ok_or("texture resampling work overflow")?;
             }
+            EditKind::Resize(out, filter)
         }
-        Op::Flip => {
-            valid_axes(args)?;
-        }
+        Op::Flip => EditKind::Flip(valid_axes(args)?),
         Op::Rotate => {
             let angle = number(args, "angle", 90.0)?;
             let expand = boolean(args, "expand", true)?;
@@ -214,15 +243,16 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
             if !matches!(filter, FilterType::Nearest | FilterType::Triangle) {
                 return Err("texture rotation supports nearest or triangle filtering".into());
             }
-            color(args, "fill")?;
+            let fill = color(args, "fill")?;
             out = image::rotated_size(original, angle, expand)?;
             if angle.rem_euclid(360.0) == 0.0 {
-                return Ok(identity(source));
+                return noop(source);
             }
             work = checked_product(
                 checked_product(out[0] as usize, out[1] as usize)?,
                 if filter == FilterType::Nearest { 1 } else { 16 },
             )?;
+            EditKind::Rotate(out, angle, filter == FilterType::Nearest, fill)
         }
         Op::Pad => {
             out = size(args)?;
@@ -233,20 +263,22 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
                     (i64::from(out[1]) - i64::from(original[1])) / 2,
                 ],
             )?;
-            color(args, "fill")?;
+            let fill = color(args, "fill")?;
             if out == original && at == [0, 0] {
-                return Ok(identity(source));
+                return noop(source);
             }
             work = checked_product(out[0] as usize, out[1] as usize)?
                 .checked_add(count)
                 .ok_or("texture padding work overflow")?;
+            EditKind::Pad(out, at, fill)
         }
         Op::Tile => {
             out = size(args)?;
             if out == original {
-                return Ok(identity(source));
+                return noop(source);
             }
             work = checked_product(out[0] as usize, out[1] as usize)?;
+            EditKind::Tile(out)
         }
         Op::Blur | Op::Sharpen => {
             let radius = radius(args, source)?;
@@ -260,7 +292,7 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
                 return Err("texture sharpen threshold must be within 0..=255".into());
             }
             if radius == 0.0 || amount == 0.0 {
-                return Ok(identity(source));
+                return noop(source);
             }
             scratch = checked_product(count, 48)?;
             let edges = checked_product(
@@ -270,213 +302,44 @@ pub(super) fn cost(operation: Op, args: &Arguments) -> Result<Cost, String> {
             work = checked_product(count, if operation == Op::Sharpen { 32 } else { 24 })?
                 .checked_add(edges)
                 .ok_or("texture filtering work overflow")?;
+            EditKind::Blur(
+                radius as f32,
+                (operation == Op::Sharpen).then_some((amount as f32, (threshold / 255.0) as f32)),
+            )
         }
         Op::Brightness | Op::Contrast | Op::Saturation => {
             let factor = nonnegative(args, "factor", 1.0)?;
             if factor == 1.0 {
-                return Ok(identity(source));
+                return noop(source);
             }
             work = checked_product(count, if operation == Op::Contrast { 8 } else { 4 })?;
-        }
-        Op::Hue => {
-            let angle = number(args, "angle", 0.0)?;
-            if angle.rem_euclid(360.0) == 0.0 {
-                return Ok(identity(source));
-            }
-            work = checked_product(count, 4)?;
-        }
-        Op::Blend => {
-            matching(source, args, "other")?;
-            let amount = unit(args, "amount", 0.5)?;
-            let _: math::color::MixSpace = text(args, "space", "oklab")?.parse()?;
-            if amount == 0.0 || amount == 1.0 {
-                return Ok(identity(source));
-            }
-            work = checked_product(count, math::color::Ramp::MAX_SAMPLE_WORK + 2)?;
-        }
-        Op::Composite => {
-            let over = texture(args, "over")?;
-            let at = offset(args, [0, 0])?;
-            mode(args)?;
-            let opacity = unit(args, "opacity", 1.0)?;
-            if opacity == 0.0
-                || at[0] >= i64::from(source.width())
-                || at[1] >= i64::from(source.height())
-                || at[0] + i64::from(over.width()) <= 0
-                || at[1] + i64::from(over.height()) <= 0
-            {
-                return Ok(identity(source));
-            }
-            work = checked_product(count, 16)?;
-        }
-        Op::Mask => {
-            matching(source, args, "mask")?;
-            channel(args)?;
-            work = checked_product(count, 4)?;
-        }
-        Op::WithAlpha => {
-            match required(args, "alpha")? {
-                Value::Texture(_) => {
-                    matching(source, args, "alpha")?;
-                }
-                Value::Number(_) => {
-                    unit(args, "alpha", 1.0)?;
-                }
-                _ => return Err("texture alpha requires Number or Texture".into()),
-            }
-            channel(args)?;
-            work = checked_product(count, 4)?;
-        }
-        Op::Cutout => {
-            let threshold = unit(args, "threshold", 0.5)?;
-            if !source.has_partial_alpha() && threshold > 0.0 {
-                return Ok(identity(source));
-            }
-        }
-        Op::Grayscale => work = checked_product(count, 4)?,
-        Op::Invert => {}
-        Op::Texture | Op::Draw | Op::Shader => unreachable!("texture specialized cost"),
-    }
-    result_cost(out, work, scratch)
-}
-
-pub(super) fn execute(operation: Op, args: &Arguments) -> Result<Value, String> {
-    let source = texture(args, "texture")?;
-    let original = source_size(source);
-    let output = match operation {
-        Op::Size => {
-            return Ok(Value::List(crate::List::typed(
-                Type::Numeric(Unit::Number),
-                original
-                    .into_iter()
-                    .map(|value| {
-                        Value::Number(crate::Number {
-                            value: crate::Fraction::from(value),
-                            unit: Unit::Number,
-                        })
-                    })
-                    .collect(),
-            )));
-        }
-        Op::Pixel => {
-            let [x, y] = pair(required(args, "at")?)?;
-            let start = (y as usize * source.width() as usize + x as usize) * 4;
-            let pixel = source.pixels()[start..start + 4]
-                .try_into()
-                .expect("validated pixel");
-            return math::color::from_rgba(
-                panko::Color::<f32>::from_rgba_u32(u32::from_le_bytes(pixel)).to_array(),
-            )
-            .map(Value::Color);
-        }
-        Op::Sample => {
-            let uv = math::projection::read_vector(required(args, "uv")?, Unit::Number)?;
-            let repeat_x = boolean(args, "repeat_x", false)?;
-            let rgba = image::sample(source, uv, repeat_x);
-            return math::projection::output_vector(
-                rgba.into_iter().map(f64::from).collect(),
-                Unit::Number,
-            );
-        }
-        Op::Crop => {
-            let (min, size) = crop(args, source)?;
-            if min == [0, 0] && size == original {
-                return Ok(Value::Texture(source.clone()));
-            }
-            image::crop(source, min, size)
-        }
-        Op::Resize => {
-            let size = size(args)?;
-            if size == original {
-                return Ok(Value::Texture(source.clone()));
-            }
-            image::resize(source, size, image::filter(args, "lanczos3")?)
-        }
-        Op::Flip => image::flip(source, valid_axes(args)?),
-        Op::Rotate => {
-            let angle = number(args, "angle", 90.0)?;
-            if angle.rem_euclid(360.0) == 0.0 {
-                return Ok(Value::Texture(source.clone()));
-            }
-            let size = image::rotated_size(original, angle, boolean(args, "expand", true)?)?;
-            image::rotate(
-                source,
-                size,
-                angle,
-                image::filter(args, "triangle")? == FilterType::Nearest,
-                color(args, "fill")?,
-            )
-        }
-        Op::Pad => {
-            let size = size(args)?;
-            let at = offset(
-                args,
-                [
-                    (i64::from(size[0]) - i64::from(original[0])) / 2,
-                    (i64::from(size[1]) - i64::from(original[1])) / 2,
-                ],
-            )?;
-            if size == original && at == [0, 0] {
-                return Ok(Value::Texture(source.clone()));
-            }
-            image::pad(source, size, at, color(args, "fill")?)
-        }
-        Op::Tile => {
-            let size = size(args)?;
-            if size == original {
-                return Ok(Value::Texture(source.clone()));
-            }
-            image::tile(source, size)
-        }
-        Op::Blur | Op::Sharpen => {
-            let radius = radius(args, source)?;
-            let amount = nonnegative(args, "amount", 1.0)?;
-            if radius == 0.0 || operation == Op::Sharpen && amount == 0.0 {
-                return Ok(Value::Texture(source.clone()));
-            }
-            image::blur(
-                source,
-                radius as f32,
-                (operation == Op::Sharpen).then_some((
-                    amount as f32,
-                    (number(args, "threshold", 0.0)? / 255.0) as f32,
-                )),
-            )
-        }
-        Op::Grayscale | Op::Invert => image::adjust(source, operation, 1.0),
-        Op::Brightness | Op::Contrast | Op::Saturation => {
-            let factor = nonnegative(args, "factor", 1.0)?;
-            if factor == 1.0 {
-                return Ok(Value::Texture(source.clone()));
-            }
-            image::adjust(source, operation, factor as f32)
+            EditKind::Adjust(operation, factor as f32)
         }
         Op::Hue => {
             let angle = number(args, "angle", 0.0)?.rem_euclid(360.0);
             if angle == 0.0 {
-                return Ok(Value::Texture(source.clone()));
+                return noop(source);
             }
-            image::adjust(source, operation, angle as f32)
+            work = checked_product(count, 4)?;
+            EditKind::Adjust(operation, angle as f32)
         }
         Op::Blend => {
             let other = matching(source, args, "other")?;
             let amount = unit(args, "amount", 0.5)?;
+            let space: math::color::MixSpace = text(args, "space", "oklab")?.parse()?;
             if amount == 0.0 {
-                return Ok(Value::Texture(source.clone()));
+                return noop(source);
             }
             if amount == 1.0 {
-                return Ok(Value::Texture(other.clone()));
+                return noop(other);
             }
-            image::blend(
-                source,
-                other,
-                amount,
-                text(args, "space", "oklab")?.parse()?,
-            )?
+            work = checked_product(count, math::color::Ramp::MAX_SAMPLE_WORK + 2)?;
+            EditKind::Blend(other, amount, space)
         }
         Op::Composite => {
             let over = texture(args, "over")?;
             let at = offset(args, [0, 0])?;
+            let blend_mode = mode(args)?;
             let opacity = unit(args, "opacity", 1.0)?;
             if opacity == 0.0
                 || at[0] >= i64::from(source.width())
@@ -484,41 +347,91 @@ pub(super) fn execute(operation: Op, args: &Arguments) -> Result<Value, String> 
                 || at[0] + i64::from(over.width()) <= 0
                 || at[1] + i64::from(over.height()) <= 0
             {
-                return Ok(Value::Texture(source.clone()));
+                return noop(source);
             }
-            image::composite(source, over, at, mode(args)?, opacity as f32)
+            work = checked_product(count, 16)?;
+            EditKind::Composite(over, at, blend_mode, opacity as f32)
         }
-        Op::Mask => image::alpha(
-            source,
-            Some(matching(source, args, "mask")?),
-            1.0,
-            channel(args)?,
-            false,
-        ),
-        Op::WithAlpha => match required(args, "alpha")? {
-            Value::Texture(_) => image::alpha(
-                source,
-                Some(matching(source, args, "alpha")?),
-                1.0,
-                channel(args)?,
-                true,
-            ),
-            _ => image::alpha(
-                source,
-                None,
-                unit(args, "alpha", 1.0)? as f32,
-                channel(args)?,
-                true,
-            ),
-        },
+        Op::Mask => {
+            let mask = matching(source, args, "mask")?;
+            let ch = channel(args)?;
+            work = checked_product(count, 4)?;
+            EditKind::Alpha(Some(mask), 1.0, ch, false)
+        }
+        Op::WithAlpha => {
+            let (mask, scalar) = match required(args, "alpha")? {
+                Value::Texture(_) => (Some(matching(source, args, "alpha")?), 1.0),
+                Value::Number(_) => (None, unit(args, "alpha", 1.0)? as f32),
+                _ => return Err("texture alpha requires Number or Texture".into()),
+            };
+            let ch = channel(args)?;
+            work = checked_product(count, 4)?;
+            EditKind::Alpha(mask, scalar, ch, true)
+        }
         Op::Cutout => {
             let threshold = unit(args, "threshold", 0.5)?;
             if !source.has_partial_alpha() && threshold > 0.0 {
-                return Ok(Value::Texture(source.clone()));
+                return noop(source);
             }
-            image::cutout(source, threshold)
+            EditKind::Cutout(threshold)
         }
-        Op::Texture | Op::Draw | Op::Shader => unreachable!("texture specialized execution"),
+        Op::Grayscale => {
+            work = checked_product(count, 4)?;
+            EditKind::Adjust(Op::Grayscale, 1.0)
+        }
+        Op::Invert => EditKind::Adjust(Op::Invert, 1.0),
+        Op::Texture | Op::Draw | Op::Shader => unreachable!("texture specialized cost"),
     };
-    publish([output.width(), output.height()], output.into_raw())
+    wrap(result_cost(out, work, scratch)?, kind)
+}
+
+impl PreparedEdit<'_> {
+    pub(super) fn run(self) -> Result<Value, String> {
+        let source = self.source;
+        let output = match self.kind {
+            EditKind::Size(original) => {
+                return Ok(Value::List(crate::List::typed(
+                    Type::number(),
+                    original.into_iter().map(Value::scalar).collect(),
+                )));
+            }
+            EditKind::Pixel([x, y]) => {
+                let start = (y as usize * source.width() as usize + x as usize) * 4;
+                let pixel = source.pixels()[start..start + 4]
+                    .try_into()
+                    .expect("validated pixel");
+                return math::color::from_rgba(
+                    panko::Color::<f32>::from_rgba_u32(u32::from_le_bytes(pixel)).to_array(),
+                )
+                .map(Value::Color);
+            }
+            EditKind::Sample(uv, repeat_x) => {
+                let rgba = image::sample(source, uv, repeat_x);
+                return math::projection::output_vector(
+                    rgba.into_iter().map(f64::from).collect(),
+                    Unit::Number,
+                );
+            }
+            EditKind::Identity(target) => return Ok(Value::Texture(target.clone())),
+            EditKind::Crop(min, size) => image::crop(source, min, size),
+            EditKind::Resize(size, filter) => image::resize(source, size, filter),
+            EditKind::Flip(axes) => image::flip(source, axes),
+            EditKind::Rotate(size, angle, nearest, fill) => {
+                image::rotate(source, size, angle, nearest, fill)
+            }
+            EditKind::Pad(size, at, fill) => image::pad(source, size, at, fill),
+            EditKind::Tile(size) => image::tile(source, size),
+            EditKind::Blur(radius, sharpen) => image::blur(source, radius, sharpen),
+            EditKind::Adjust(op, factor) => image::adjust(source, op, factor),
+            EditKind::Blend(other, amount, space) => image::blend(source, other, amount, space)?,
+            EditKind::Composite(over, at, mode, opacity) => {
+                image::composite(source, over, at, mode, opacity)
+            }
+            EditKind::Alpha(mask, scalar, ch, replace) => {
+                image::alpha(source, mask.map(Arc::as_ref), scalar, ch, replace)
+            }
+            EditKind::Cutout(threshold) => image::cutout(source, threshold),
+        };
+        publish([output.width(), output.height()], output.into_raw())
+    }
 }

@@ -115,7 +115,7 @@ fn union_present(
     }
 }
 
-fn charge(ty: &Type, budget: &Cell<usize>) -> Result<(), String> {
+pub(crate) fn charge(ty: &Type, budget: &Cell<usize>) -> Result<(), String> {
     let mut remaining = budget.get();
     ebi_core::type_budget::charge(ty, &mut remaining)?;
     budget.set(remaining);
@@ -128,7 +128,7 @@ fn copy(ty: &Type, budget: &Cell<usize>) -> Result<Type, String> {
 
 /// Member projection uses the same rule for a concrete type and every union arm.
 pub(crate) fn member(ty: Type, name: &str) -> Result<Type, String> {
-    use ebi_core::{TypeBound, Unit};
+    use ebi_core::TypeBound;
     match ty {
         Type::BoundedVariable(_, bound) => match *bound {
             TypeBound::Type(ty) => member(*ty, name),
@@ -145,54 +145,35 @@ pub(crate) fn member(ty: Type, name: &str) -> Result<Type, String> {
             }
             Type::union(fields)
         }
-        Type::DataFrame { .. } if name == "columns" => Ok(Type::List(
-            Box::new(Type::String),
-            ebi_core::ListLength::Unknown,
-        )),
+        Type::DataFrame { .. } if name == "columns" => Ok(Type::list(Type::String)),
         Type::Dict | Type::Data => Err(format!(
             "dictionary values use brackets: write value[\"{name}\"] instead of value.{name}"
         )),
         Type::Record(fields) => Type::Record(fields).record_field(name),
-        Type::Fraction if matches!(name, "numerator" | "denominator") => {
-            Ok(Type::Numeric(Unit::Number))
-        }
-        Type::Element
-            if ebi_core::code::view::INPUTS
-                .iter()
-                .any(|(input, _)| *input == name) =>
-        {
-            let property = ebi_core::code::view::INPUTS
+        Type::Fraction if matches!(name, "numerator" | "denominator") => Ok(Type::number()),
+        Type::Element => {
+            if let Some((_, property)) = ebi_core::code::view::INPUTS
                 .iter()
                 .find(|(input, _)| *input == name)
-                .expect("checked native code input")
-                .1;
-            Ok(ebi_core::code::view::input_type(property).expect("typed native input"))
+            {
+                return Ok(ebi_core::code::view::input_type(*property).expect("typed native input"));
+            }
+            match name {
+                "position" | "scroll" => {
+                    Type::union([Type::vec(Type::length(), 2), Type::vec(Type::percent(), 2)])
+                }
+                "opacity" | "scale" | "font_weight" => Ok(Type::number()),
+                "cursors" => Ok(ebi_core::text::Cursor::list_type()),
+                "rotation" => Ok(Type::angle()),
+                "radius" => Ok(Type::length()),
+                "width" | "height" => Ok(ebi_core::Layout::dimension_type()),
+                "fill" => Ok(ebi_core::Paint::ty()),
+                "id" => Ok(Type::String),
+                "overflow" | "overflow_x" | "overflow_y" => Ok(ebi_core::Overflow::ty()),
+                _ => Err(format!("unknown element property '{name}'")),
+            }
         }
-        Type::Element => match name {
-            "position" | "scroll" => Type::union([
-                Type::List(
-                    Box::new(Type::Numeric(Unit::Length)),
-                    ebi_core::ListLength::Exact(2),
-                ),
-                Type::List(
-                    Box::new(Type::Numeric(Unit::Percent)),
-                    ebi_core::ListLength::Exact(2),
-                ),
-            ]),
-            "opacity" | "scale" | "font_weight" => Ok(Type::Numeric(Unit::Number)),
-            "cursors" => Ok(ebi_core::text::Cursor::list_type()),
-            "rotation" => Ok(Type::Numeric(Unit::Angle)),
-            "radius" => Ok(Type::Numeric(Unit::Length)),
-            "width" | "height" => Ok(ebi_core::Layout::dimension_type()),
-            "fill" => Ok(ebi_core::Paint::ty()),
-            "id" => Ok(Type::String),
-            "overflow" | "overflow_x" | "overflow_y" => Ok(ebi_core::Overflow::ty()),
-            _ => Err(format!("unknown element property '{name}'")),
-        },
-        Type::Array(_) if name == "shape" => Ok(Type::List(
-            Box::new(Type::Numeric(Unit::Number)),
-            ebi_core::ListLength::Unknown,
-        )),
+        Type::Array(_) if name == "shape" => Ok(Type::list(Type::number())),
         other => Err(format!("{other} has no field '{name}'")),
     }
 }

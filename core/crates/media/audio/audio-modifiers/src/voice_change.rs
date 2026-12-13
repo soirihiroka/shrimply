@@ -18,7 +18,7 @@ pub struct VoiceChangeModifier {
     pub f0_method: F0Method,
     #[serde(default = "default_speed")]
     pub speed: f32,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::default_true")]
     pub maintain_pitch: bool,
 }
 
@@ -73,8 +73,4 @@ impl ModifierModel for VoiceChangeModifier {
 
 fn default_speed() -> f32 {
     1.0
-}
-
-fn default_true() -> bool {
-    true
 }

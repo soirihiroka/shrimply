@@ -33,17 +33,9 @@ impl InspectorController {
         }
     }
 
-    pub fn set_project_tags(&self, tags: &[String]) {
-        self.update_project_tags(|_| shrimply_project_document::project::normalize_tags(tags));
-    }
-
     pub fn edit_project_tag(&self, edit: TagEdit<'_>) {
-        self.update_project_tags(|tags| edit_tags(tags, edit));
-    }
-
-    fn update_project_tags(&self, update: impl FnOnce(&[String]) -> Vec<String>) {
         let mut project = self.project.borrow_mut();
-        let tags = update(&project.tags);
+        let tags = edit_tags(&project.tags, edit);
         if project.tags == tags {
             return;
         }
@@ -71,21 +63,6 @@ impl InspectorController {
         )
     }
 
-    pub fn set_live_value(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        replacement: Value,
-    ) -> Result<(), String> {
-        self.replace_value(
-            target,
-            path,
-            replacement,
-            EditKind::Live,
-            crate::refresh::audio_path_change(target, path, EditKind::Live),
-        )
-    }
-
     pub fn set_values(
         &self,
         target: &InspectorTarget,
@@ -107,21 +84,6 @@ impl InspectorController {
                 }
                 Ok(changed)
             },
-        )
-    }
-
-    pub(crate) fn set_live_keyframe_graph_value(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        replacement: Value,
-    ) -> Result<(), String> {
-        self.replace_value(
-            target,
-            path,
-            replacement,
-            EditKind::Live,
-            crate::refresh::audio_scalar_graph_change(target),
         )
     }
 

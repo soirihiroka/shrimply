@@ -198,6 +198,7 @@ impl WindowBuilder {
             #[cfg(target_os = "linux")]
             compositor,
             client_gutter: 0.0,
+            safe_insets: Cell::new([0.0; 4]),
             last_title_press: Cell::new(None),
             pending_move: Cell::new(None),
             ime_purpose: Cell::new(None),
@@ -224,6 +225,7 @@ pub struct WindowHost {
     pub(crate) compositor: Option<crate::x11::Compositor>,
     native_drag: Cell<bool>,
     client_gutter: f32,
+    safe_insets: Cell<[f32; 4]>,
     last_title_press: Cell<Option<(Instant, Vec2)>>,
     pending_move: Cell<Option<(Vec2, f32, DragSource)>>,
     ime_purpose: Cell<Option<ImePurpose>>,
@@ -236,7 +238,7 @@ pub struct PointerLock {
     window: Arc<Window>,
     restore: LogicalPosition<f32>,
     confined: Option<ConfinedMotion>,
-    inset: f32,
+    origin: Vec2,
 }
 
 // An X11 grab can report each raw XI2 event twice, and absolute
@@ -277,7 +279,8 @@ impl PointerLock {
     }
 
     pub fn restore_at(&mut self, point: Vec2) {
-        self.restore = LogicalPosition::new(point.x + self.inset, point.y + self.inset);
+        let point = point + self.origin;
+        self.restore = LogicalPosition::new(point.x, point.y);
     }
 }
 
@@ -292,7 +295,7 @@ impl Drop for PointerLock {
 
 impl WindowHost {
     pub fn lock_pointer(&self, point: Vec2) -> Option<PointerLock> {
-        let inset = self.inset();
+        let origin = self.content_origin();
         let confined = if self.native.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
             None
         } else {
@@ -310,18 +313,19 @@ impl WindowHost {
             }
             self.native.set_cursor_grab(CursorGrabMode::Confined).ok()?;
             Some(ConfinedMotion {
-                previous: (point + Vec2::splat(inset)) * self.native.scale_factor() as f32,
+                previous: (point + origin) * self.native.scale_factor() as f32,
                 min,
                 max,
                 warp: None,
             })
         };
         self.native.set_cursor_visible(false);
+        let restore = point + origin;
         Some(PointerLock {
             confined,
             window: self.native.clone(),
-            inset,
-            restore: LogicalPosition::new(point.x + inset, point.y + inset),
+            origin,
+            restore: LogicalPosition::new(restore.x, restore.y),
         })
     }
 
@@ -511,13 +515,31 @@ impl WindowHost {
         }
     }
 
+    pub fn set_safe_insets(&self, physical: [f32; 4]) -> bool {
+        let clamped = physical.map(|v| v.max(0.0));
+        self.safe_insets.replace(clamped) != clamped
+    }
+
+    pub fn safe_insets(&self) -> [f32; 4] {
+        let scale = self.native.scale_factor() as f32;
+        self.safe_insets.get().map(|v| v / scale)
+    }
+
+    pub fn content_origin(&self) -> Vec2 {
+        let inset = self.inset();
+        let [left, top, ..] = self.safe_insets();
+        Vec2::new(inset + left, inset + top)
+    }
+
     pub fn content_size(&self, surface_size: Vec2) -> Vec2 {
-        (surface_size - Vec2::splat(2.0 * self.inset())).max(Vec2::ZERO)
+        let inset = 2.0 * self.inset();
+        let [left, top, right, bottom] = self.safe_insets();
+        (surface_size - Vec2::new(inset + left + right, inset + top + bottom)).max(Vec2::ZERO)
     }
 
     pub fn content_position(&self, point: PhysicalPosition<f64>) -> Vec2 {
         let point = point.to_logical::<f32>(self.native.scale_factor());
-        Vec2::new(point.x, point.y) - Vec2::splat(self.inset())
+        Vec2::new(point.x, point.y) - self.content_origin()
     }
 
     pub fn apply(&self, command: Command) -> Outcome {
@@ -612,12 +634,11 @@ impl WindowHost {
             TitleAction::Minimize => {
                 self.apply(Command::Minimize);
             }
-            TitleAction::Menu => self
-                .native
-                .show_window_menu(winit::dpi::LogicalPosition::new(
-                    point.x + self.inset(),
-                    point.y + self.inset(),
-                )),
+            TitleAction::Menu => {
+                let point = point + self.content_origin();
+                self.native
+                    .show_window_menu(winit::dpi::LogicalPosition::new(point.x, point.y))
+            }
             TitleAction::Lower => {
                 #[cfg(target_os = "linux")]
                 crate::x11::lower(&self.native);

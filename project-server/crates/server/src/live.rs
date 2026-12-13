@@ -120,8 +120,12 @@ impl LiveChannel {
         });
     }
 
+    fn lock_relay(&self) -> std::sync::MutexGuard<'_, Relay> {
+        self.relay.lock().expect("live relay poisoned")
+    }
+
     pub(super) fn begin_publish(&self) -> u64 {
-        let mut relay = self.relay.lock().expect("live relay poisoned");
+        let mut relay = self.lock_relay();
         relay.generation += 1;
         relay.gop = GopBuffer::default();
         relay.has_keyframe = false;
@@ -135,7 +139,7 @@ impl LiveChannel {
         frame: LiveFrame,
         codec: Option<LiveVideoCodec>,
     ) -> bool {
-        let mut relay = self.relay.lock().expect("live relay poisoned");
+        let mut relay = self.lock_relay();
         if self.closed.is_cancelled() || relay.generation != generation {
             return false;
         }
@@ -182,23 +186,31 @@ struct HubInner {
     maintenance_until: Option<Instant>,
 }
 
+impl HubInner {
+    fn in_maintenance(&self) -> bool {
+        self.maintenance_until
+            .is_some_and(|until| until > Instant::now())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct LiveHub {
     inner: Mutex<HubInner>,
 }
 
 impl LiveHub {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HubInner> {
+        self.inner.lock().expect("live hub poisoned")
+    }
+
     pub(super) fn begin_maintenance(&self) -> Result<(), Status> {
-        let mut inner = self.inner.lock().expect("live hub poisoned");
+        let mut inner = self.lock();
         if !inner.recordings.is_empty() {
             return Err(Status::failed_precondition(
                 "Finish active recordings before restarting",
             ));
         }
-        if inner
-            .maintenance_until
-            .is_some_and(|until| until > Instant::now())
-        {
+        if inner.in_maintenance() {
             return Err(Status::failed_precondition(
                 "Server maintenance is already in progress",
             ));
@@ -208,22 +220,17 @@ impl LiveHub {
     }
 
     pub(super) fn cancel_maintenance(&self) {
-        self.inner
-            .lock()
-            .expect("live hub poisoned")
-            .maintenance_until = None;
+        self.lock().maintenance_until = None;
     }
 
     pub(super) fn upsert_node(&self, project: Uuid, node: MeshHostDevices) {
-        let mut inner = self.inner.lock().expect("live hub poisoned");
-        let host_id = node.host_id.clone();
-        inner
+        self.lock()
             .nodes
-            .insert((project, host_id), (node, Instant::now()));
+            .insert((project, node.host_id.clone()), (node, Instant::now()));
     }
 
     pub(super) fn remove_node(&self, project: Uuid, host_id: &str) {
-        let mut inner = self.inner.lock().expect("live hub poisoned");
+        let mut inner = self.lock();
         inner.nodes.remove(&(project, host_id.to_owned()));
         inner.recordings.retain(|(id, _), recording| {
             *id != project || recording.clip.source_host_id != host_id
@@ -243,7 +250,7 @@ impl LiveHub {
     }
 
     pub(super) fn remove_project(&self, project: Uuid) {
-        let mut inner = self.inner.lock().expect("live hub poisoned");
+        let mut inner = self.lock();
         inner.nodes.retain(|(proj, _), _| *proj != project);
         inner.channels.retain(|(proj, _), channel| {
             if *proj == project {
@@ -264,7 +271,7 @@ impl LiveHub {
         Vec<LiveSessionSummary>,
         Vec<LiveRecordingSessionState>,
     ) {
-        let mut inner = self.inner.lock().expect("live hub poisoned");
+        let mut inner = self.lock();
         let now = Instant::now();
         inner
             .nodes
@@ -321,7 +328,7 @@ impl LiveHub {
         publisher: Uuid,
         summary: LiveSessionSummary,
     ) -> LiveControlState {
-        let mut inner = self.inner.lock().expect("live hub poisoned");
+        let mut inner = self.lock();
         let key = (project, summary.item_id);
         let channel = inner
             .channels
@@ -343,9 +350,8 @@ impl LiveHub {
     }
 
     pub(super) fn close_channel(&self, project: Uuid, item_id: Uuid, publisher: Uuid) {
-        let mut inner = self.inner.lock().expect("live hub poisoned");
         if let std::collections::hash_map::Entry::Occupied(channel) =
-            inner.channels.entry((project, item_id))
+            self.lock().channels.entry((project, item_id))
             && channel.get().publisher == publisher
         {
             channel.remove().closed.cancel();
@@ -353,8 +359,7 @@ impl LiveHub {
     }
 
     pub(super) fn request_screen_pick(&self, project: Uuid, item_id: Uuid) {
-        let inner = self.inner.lock().expect("live hub poisoned");
-        if let Some(channel) = inner.channels.get(&(project, item_id)) {
+        if let Some(channel) = self.lock().channels.get(&(project, item_id)) {
             channel.request_screen_pick();
         }
     }
@@ -367,11 +372,8 @@ impl LiveHub {
         if state.start_frame >= state.end_frame {
             return Err(Status::invalid_argument("a recording range is required"));
         }
-        let mut inner = self.inner.lock().expect("live hub poisoned");
-        if inner
-            .maintenance_until
-            .is_some_and(|until| until > Instant::now())
-        {
+        let mut inner = self.lock();
+        if inner.in_maintenance() {
             return Err(Status::failed_precondition(
                 "Server maintenance is in progress",
             ));
@@ -416,7 +418,7 @@ impl LiveHub {
     }
 
     pub(super) fn stop_recording(&self, project: Uuid, recording_id: Uuid, finalized: bool) {
-        let mut inner = self.inner.lock().expect("live hub poisoned");
+        let mut inner = self.lock();
         let key = (project, recording_id);
         if finalized {
             inner.recordings.remove(&key);
@@ -430,9 +432,7 @@ impl LiveHub {
         project: Uuid,
         item_id: Uuid,
     ) -> Result<Arc<LiveChannel>, Failure> {
-        self.inner
-            .lock()
-            .expect("live hub poisoned")
+        self.lock()
             .channels
             .get(&(project, item_id))
             .cloned()
@@ -464,7 +464,7 @@ impl LiveChannel {
 
     pub(super) fn subscribe(self: Arc<Self>) -> impl futures_util::Stream<Item = LiveFrame> {
         // Take the snapshot and attach to the relay atomically.
-        let relay = self.relay.lock().expect("live relay poisoned");
+        let relay = self.lock_relay();
         let rx = self.tx.subscribe();
         let gop = relay.gop.frames.clone();
         drop(relay);

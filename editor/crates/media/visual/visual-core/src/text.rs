@@ -41,40 +41,7 @@ pub fn prepare(
         text.v_align.value_at(evaluation.local_time()),
     );
     let mut decoration = decoration_outset(text, &evaluation, expressions, rotation_degrees);
-    if transition.is_some_and(|transition| {
-        matches!(
-            transition.kind,
-            shrimply_project_document::project::VisualTransitionKind::Morph
-                | shrimply_project_document::project::VisualTransitionKind::Write
-                | shrimply_project_document::project::VisualTransitionKind::Create
-                | shrimply_project_document::project::VisualTransitionKind::FacetAssembly
-                | shrimply_project_document::project::VisualTransitionKind::Coalesce
-                | shrimply_project_document::project::VisualTransitionKind::ContourCurrent
-                | shrimply_project_document::project::VisualTransitionKind::SoftRefraction
-                | shrimply_project_document::project::VisualTransitionKind::MorphologicalResolve
-                | shrimply_project_document::project::VisualTransitionKind::LivingFill
-                | shrimply_project_document::project::VisualTransitionKind::Diffusion
-                | shrimply_project_document::project::VisualTransitionKind::ReverseDiffusion
-        )
-    }) {
-        let canvas_extent = canvas_size.width.max(canvas_size.height).max(1) as f32;
-        let trace_outset = match transition.map(|value| value.kind) {
-            Some(shrimply_project_document::project::VisualTransitionKind::FacetAssembly) => {
-                canvas_extent * 0.3
-            }
-            Some(
-                shrimply_project_document::project::VisualTransitionKind::Coalesce
-                | shrimply_project_document::project::VisualTransitionKind::SoftRefraction
-                | shrimply_project_document::project::VisualTransitionKind::MorphologicalResolve
-                | shrimply_project_document::project::VisualTransitionKind::Diffusion
-                | shrimply_project_document::project::VisualTransitionKind::ReverseDiffusion,
-            ) => canvas_extent * 0.05,
-            _ => canvas_size.height.max(1) as f32 / 1080.0,
-        };
-        for edge in &mut decoration {
-            *edge = edge.max(trace_outset);
-        }
-    }
+    generated::apply_transition_outset(&mut decoration, canvas_size, transition, true);
     let decoration_offset = panko::Vec2::new(decoration[3], decoration[0]);
     PreparedText {
         canvas_size,
@@ -94,14 +61,19 @@ pub fn decoration_outset(
     expressions: &mut TransformExpressionCache,
     rotation_degrees: f32,
 ) -> [f32; 4] {
-    let outline_width = number_value(&text.outline_width, evaluation, expressions).max(0.0);
-    let shadow_distance = number_value(&text.shadow_distance, evaluation, expressions).max(0.0);
-    let shadow_direction = number_value(&text.shadow_direction_degrees, evaluation, expressions);
-    let shadow_width = number_value(&text.shadow_width, evaluation, expressions).max(0.0);
-    let shadow_blur = number_value(&text.shadow_blur, evaluation, expressions).max(0.0);
-    let shadow_offset = panko_media::rotate_degrees(
-        panko_media::polar_degrees(shadow_distance, shadow_direction),
-        -rotation_degrees,
+    let s = |expr: &mut TransformExpressionCache, v| {
+        shrimply_project_evaluation::resolve_scalar(v, evaluation, expr)
+    };
+    let shadow_offset = generated::shadow_offset(
+        s(expressions, &text.shadow_distance),
+        s(expressions, &text.shadow_direction_degrees),
+        rotation_degrees,
+    );
+    let outset = panko_media::decoration_outset(
+        s(expressions, &text.outline_width).max(0.0),
+        shadow_offset,
+        s(expressions, &text.shadow_width).max(0.0),
+        s(expressions, &text.shadow_blur).max(0.0),
     );
     let padding = shrimply_project_evaluation::resolve_vec2(
         &text.background_padding,
@@ -109,13 +81,7 @@ pub fn decoration_outset(
         expressions,
     )
     .max(panko::Vec2::ZERO);
-    let mut outset =
-        panko_media::decoration_outset(outline_width, shadow_offset, shadow_width, shadow_blur);
-    outset[0] = outset[0].max(padding.y);
-    outset[1] = outset[1].max(padding.x);
-    outset[2] = outset[2].max(padding.y);
-    outset[3] = outset[3].max(padding.x);
-    outset
+    [outset[0].max(padding.y), outset[1].max(padding.x), outset[2].max(padding.y), outset[3].max(padding.x)]
 }
 
 pub struct PreparedText {
@@ -597,18 +563,8 @@ impl TextRendering<'_> {
     }
 
     fn shadow(&self, path: &Path, color: Color) {
-        let text = self.text;
-        if color.a <= 0.
-            || !generated::has_shadow(text.shadow_offset, text.shadow_width, text.shadow_blur)
-        {
-            return;
-        }
-        self.canvas.save();
-        self.canvas.translate(text.shadow_offset);
-        self.canvas.blur(text.shadow_blur, || {
-            effects::silhouette(self.canvas, path, color, text.shadow_width)
-        });
-        self.canvas.restore();
+        let t = self.text;
+        generated::draw_shadow(self.canvas, path, color, t.shadow_offset, t.shadow_width, t.shadow_blur);
     }
 
     fn stroke(&self, path: &Path, color: Color, width: f32) {

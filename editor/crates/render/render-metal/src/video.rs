@@ -18,7 +18,7 @@ use objc2_core_video::{
 use objc2_metal::{MTLBuffer, MTLPixelFormat, MTLTexture, MTLTextureUsage};
 use shrimply_visual_frame::{GpuFrame, VideoFrame, math::video_color};
 
-use crate::{Buffer, Renderer, Submission};
+use crate::{Buffer, Renderer, Submission, checked_rgba_bytes};
 
 /// Decoder textures and their native owner stay alive through GPU completion.
 pub struct ImportedFrame {
@@ -51,14 +51,10 @@ impl GpuFrame for ImportedFrame {
 
     fn import(renderer: &mut Renderer, source: Arc<VideoFrame>) -> Result<Self, String> {
         let video = source.native();
-        let width = video.width();
-        let height = video.height();
+        let (width, height) = (video.width(), video.height());
         let planes = renderer.video_planes(video, false)?;
-        let count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or("video pixel count overflow")?;
-        let output =
-            renderer.allocate(count.checked_mul(4).ok_or("video buffer size overflow")?)?;
+        let (count, bytes) = checked_rgba_bytes(width, height, "video")?;
+        let output = renderer.allocate(bytes)?;
         let color = video_color(video)?;
         let mut arguments = renderer.arguments("video_texture_to_rgba")?;
         arguments
@@ -162,16 +158,12 @@ impl Renderer {
                     .ok_or("Core Video returned no Metal texture cache")?,
             );
         }
-        let cache = self
-            .video_cache
-            .as_ref()
-            .expect("initialized video texture cache");
+        let cache = self.video_cache.as_ref().expect("video texture cache");
         let attributes = write.then(|| {
             let usage = CFNumber::new_isize(MTLTextureUsage::ShaderWrite.bits() as isize);
             CFDictionary::from_slices(&[unsafe { kCVMetalTextureUsage }], &[&*usage])
         });
-        let mut images = Vec::with_capacity(2);
-        let mut textures = Vec::with_capacity(2);
+        let (mut images, mut textures) = (Vec::with_capacity(2), Vec::with_capacity(2));
         let [width, height] = [video.width() as usize, video.height() as usize];
         for (plane, format) in formats.into_iter().enumerate() {
             let plane_width = CVPixelBufferGetWidthOfPlane(pixel, plane);
@@ -225,15 +217,9 @@ impl Renderer {
         buffer: &Buffer,
         video: &ffmpeg::frame::Video,
     ) -> Result<(), String> {
-        let width = video.width();
-        let height = video.height();
-        let count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or("video pixel count overflow")?;
-        if count
-            .checked_mul(4)
-            .is_none_or(|bytes| bytes > buffer.metal().length())
-        {
+        let (width, height) = (video.width(), video.height());
+        let (count, bytes) = checked_rgba_bytes(width, height, "video")?;
+        if bytes > buffer.metal().length() {
             return Err("RGBA buffer does not cover the VideoToolbox frame".into());
         }
         let planes = self.video_planes(video, true)?;
@@ -247,15 +233,15 @@ impl Renderer {
             .set("height", &height.to_ne_bytes())?
             .set("p010", &[u8::from(planes.p010)])?
             .set("flip_y", &[u8::from(planes.flip_y)])?;
-        let submission = unsafe {
+        unsafe {
             self.dispatch_with_textures(
                 arguments,
                 vec![buffer.clone()],
                 [count, 1, 1],
                 &planes.bindings(),
             )
-        }?;
-        submission.wait()
+        }?
+        .wait()
     }
 }
 
@@ -334,9 +320,7 @@ impl Drop for VideoToolboxFrames {
 }
 
 fn check(result: i32, operation: &str) -> Result<(), String> {
-    if result < 0 {
-        Err(format!("{operation}: {}", ffmpeg::Error::from(result)))
-    } else {
-        Ok(())
-    }
+    (result >= 0)
+        .then_some(())
+        .ok_or_else(|| format!("{operation}: {}", ffmpeg::Error::from(result)))
 }

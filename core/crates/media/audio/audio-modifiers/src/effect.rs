@@ -1,11 +1,4 @@
-use hashbrown::HashSet;
-
 use serde::{Deserialize, Serialize};
-use shrimply_property_model::{
-    modifier_model::{KeyframeSpan, ModifierModel},
-    timeline_value::TimelineValue,
-};
-use uuid::Uuid;
 
 use crate::{
     BitcrusherModifier, CacheModifier, ChorusModifier, CloseUpModifier, CompressorModifier,
@@ -62,80 +55,28 @@ impl AudioModifierEffect {
         || Self::Distortion(Default::default()),
         || Self::VoiceChange(Default::default()),
     ];
-
-    fn model(&self) -> &dyn ModifierModel {
-        match self {
-            Self::Cache(value) => value,
-            Self::Gain(value) => value,
-            Self::Pan(value) => value,
-            Self::Pitch(value) => value.as_ref(),
-            Self::Denoise(value) => value.as_ref(),
-            Self::Equalizer(value) => value.as_ref(),
-            Self::Filter(value) => value.as_ref(),
-            Self::NoiseGate(value) => value.as_ref(),
-            Self::StereoWidth(value) => value,
-            Self::Tremolo(value) => value.as_ref(),
-            Self::Bitcrusher(value) => value.as_ref(),
-            Self::Chorus(value) => value.as_ref(),
-            Self::Compressor(value) => value.as_ref(),
-            Self::Limiter(value) => value.as_ref(),
-            Self::Reverb(value) => value.as_ref(),
-            Self::CloseUp(value) => value.as_ref(),
-            Self::VoiceColor(value) => value.as_ref(),
-            Self::Echo(value) => value.as_ref(),
-            Self::Distortion(value) => value.as_ref(),
-            Self::VoiceChange(value) => value.as_ref(),
-        }
-    }
-
-    fn model_mut(&mut self) -> &mut dyn ModifierModel {
-        match self {
-            Self::Cache(value) => value,
-            Self::Gain(value) => value,
-            Self::Pan(value) => value,
-            Self::Pitch(value) => value.as_mut(),
-            Self::Denoise(value) => value.as_mut(),
-            Self::Equalizer(value) => value.as_mut(),
-            Self::Filter(value) => value.as_mut(),
-            Self::NoiseGate(value) => value.as_mut(),
-            Self::StereoWidth(value) => value,
-            Self::Tremolo(value) => value.as_mut(),
-            Self::Bitcrusher(value) => value.as_mut(),
-            Self::Chorus(value) => value.as_mut(),
-            Self::Compressor(value) => value.as_mut(),
-            Self::Limiter(value) => value.as_mut(),
-            Self::Reverb(value) => value.as_mut(),
-            Self::CloseUp(value) => value.as_mut(),
-            Self::VoiceColor(value) => value.as_mut(),
-            Self::Echo(value) => value.as_mut(),
-            Self::Distortion(value) => value.as_mut(),
-            Self::VoiceChange(value) => value.as_mut(),
-        }
-    }
 }
 
-impl ModifierModel for AudioModifierEffect {
-    fn display_name(&self) -> &'static str {
-        self.model().display_name()
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        self.model().keywords()
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        self.model_mut().ensure_ids(seen)
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        self.model().keyframe_span()
-    }
-
-    fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        self.model().number(id)
-    }
-
-    fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        self.model_mut().number_mut(id)
-    }
-}
+shrimply_property_model::impl_modifier_model_enum!(
+    AudioModifierEffect,
+    Cache,
+    Gain,
+    Pan,
+    Pitch,
+    Denoise,
+    Equalizer,
+    Filter,
+    NoiseGate,
+    StereoWidth,
+    Tremolo,
+    Bitcrusher,
+    Chorus,
+    Compressor,
+    Limiter,
+    Reverb,
+    CloseUp,
+    VoiceColor,
+    Echo,
+    Distortion,
+    VoiceChange,
+);

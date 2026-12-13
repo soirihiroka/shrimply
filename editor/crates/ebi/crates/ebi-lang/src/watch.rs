@@ -1,6 +1,6 @@
 //! Content-driven hot reload with atomic last-good revisions and failure recovery.
 use crate::{Engine, Prepared, Sources};
-use ebi_core::{Diagnostic, Value, digest};
+use ebi_core::{Diagnostic, Value, digest_json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -97,17 +97,15 @@ impl Session {
     }
     /// Reflow the last valid immutable plan without touching source or evaluating code.
     fn configuration_fingerprint(&self) -> String {
-        digest(
-            &serde_json::to_vec(&(
-                &self.overrides,
-                &self.json_overrides,
-                &self.engine.limits,
-                &self.engine.viewport,
-                self.engine.available_duration,
-                self.engine.preparation,
-            ))
-            .expect("serializable overrides"),
-        )
+        digest_json(&(
+            &self.overrides,
+            &self.json_overrides,
+            &self.engine.limits,
+            &self.engine.viewport,
+            self.engine.available_duration,
+            self.engine.preparation,
+        ))
+        .expect("serializable overrides")
     }
     pub fn relayout(
         &mut self,
@@ -220,32 +218,31 @@ impl Session {
         let mut planning_performance = vec![];
         let mut planning_micros = 0;
         let cold = self.current.is_none();
-        if let Some(publish) = probe.as_mut().filter(|_| cold) {
-            let duration = if let Some(json) = &self.json_overrides {
-                self.engine.duration_json(&self.entry, sources, json)
-            } else {
-                self.engine.duration(&self.entry, sources, &self.overrides)
-            };
-            if let Ok(report) = duration {
-                publish(report.duration);
-                planning_micros = report.statistics.prepare_micros;
-                planning_performance = report
-                    .performance
-                    .into_iter()
-                    .map(|mut warning| {
-                        warning.message = format!("duration planning: {}", warning.message);
-                        warning
-                    })
-                    .collect();
-            }
+        let overrides_input = match &self.json_overrides {
+            Some(json) => crate::Overrides::Json(json),
+            None => crate::Overrides::Typed(&self.overrides),
+        };
+        if let Some(publish) = probe.as_mut().filter(|_| cold)
+            && let Ok(report) = self
+                .engine
+                .duration_with(&self.entry, sources, overrides_input)
+        {
+            publish(report.duration);
+            planning_micros = report.statistics.prepare_micros;
+            planning_performance = report
+                .performance
+                .into_iter()
+                .map(|mut warning| {
+                    warning.message = format!("duration planning: {}", warning.message);
+                    warning
+                })
+                .collect();
         }
 
-        let prepared = if let Some(json) = &self.json_overrides {
-            self.engine.prepare_json(&self.entry, sources, json)
-        } else {
-            self.engine.prepare(&self.entry, sources, &self.overrides)
-        }
-        .map(|mut prepared| {
+        let prepared = self
+            .engine
+            .prepare_with(&self.entry, sources, overrides_input, false)
+            .map(|mut prepared| {
             if !cold && let Some(publish) = probe {
                 publish(prepared.animation.duration);
             }

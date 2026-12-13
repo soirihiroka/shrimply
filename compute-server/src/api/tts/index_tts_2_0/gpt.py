@@ -69,8 +69,11 @@ class UnifiedVoice(nn.Module):
         number_mel_codes: int,
         start_mel_token: int,
         stop_mel_token: int,
-        condition_module: ConditioningConfig,
         emo_condition_module: ConditioningConfig,
+        condition_module: ConditioningConfig | None = None,
+        num_languages: int | None = None,
+        cast_emo_input: bool = False,
+        version_label: str = "IndexTTS 2",
     ) -> None:
         super().__init__()
         self.number_text_tokens = number_text_tokens
@@ -86,26 +89,32 @@ class UnifiedVoice(nn.Module):
         self.model_dim = model_dim
         self.max_conditioning_inputs = 1
         self.mel_length_compression = mel_length_compression
-        self.condition_type = "conformer_perceiver"
-        self.cond_num = 32
-        self.cond_mask_pad = nn.ConstantPad1d((self.cond_num, 0), True)
+        self.cast_emo_input = cast_emo_input
+        self.version_label = version_label
         self.emo_cond_mask_pad = nn.ConstantPad1d((1, 0), True)
 
-        self.conditioning_encoder = ConformerEncoder(
-            1024,
-            condition_module.output_size,
-            condition_module.attention_heads,
-            condition_module.linear_units,
-            condition_module.num_blocks,
-            condition_module.input_layer,
-        )
-        self.perceiver_encoder = PerceiverResampler(
-            model_dim,
-            context_dimension=condition_module.output_size,
-            feed_forward_multiplier=condition_module.perceiver_multiplier,
-            heads=condition_module.attention_heads,
-            latent_count=self.cond_num,
-        )
+        if condition_module is not None:
+            self.condition_type = "conformer_perceiver"
+            self.cond_num = 32
+            self.cond_mask_pad = nn.ConstantPad1d((self.cond_num, 0), True)
+            self.conditioning_encoder = ConformerEncoder(
+                1024,
+                condition_module.output_size,
+                condition_module.attention_heads,
+                condition_module.linear_units,
+                condition_module.num_blocks,
+                condition_module.input_layer,
+            )
+            self.perceiver_encoder = PerceiverResampler(
+                model_dim,
+                context_dimension=condition_module.output_size,
+                feed_forward_multiplier=condition_module.perceiver_multiplier,
+                heads=condition_module.attention_heads,
+                latent_count=self.cond_num,
+            )
+        else:
+            self.spk_emb_proj = nn.Linear(192, model_dim)
+
         self.emo_conditioning_encoder = ConformerEncoder(
             1024,
             emo_condition_module.output_size,
@@ -123,6 +132,8 @@ class UnifiedVoice(nn.Module):
         )
 
         self.text_embedding = nn.Embedding(number_text_tokens + 1, model_dim)
+        if num_languages is not None:
+            self.lang_embedding = nn.Embedding(num_languages + 1, model_dim)
         self.emo_layer = nn.Linear(model_dim, model_dim)
         self.emovec_layer = nn.Linear(1024, model_dim)
         self.mel_embedding = nn.Embedding(number_mel_codes, model_dim)
@@ -154,10 +165,11 @@ class UnifiedVoice(nn.Module):
         self.final_norm = nn.LayerNorm(model_dim)
         self.text_head = nn.Linear(model_dim, number_text_tokens + 1)
         self.mel_head = nn.Linear(model_dim, number_mel_codes)
-        self.speed_emb = nn.Embedding(2, model_dim)
-        self.speed_emb.weight.data.zero_()
-        self.text_embedding.weight.data.normal_(mean=0.0, std=0.02)
-        self.mel_embedding.weight.data.normal_(mean=0.0, std=0.02)
+        if condition_module is not None:
+            self.speed_emb = nn.Embedding(2, model_dim)
+            self.speed_emb.weight.data.zero_()
+            self.text_embedding.weight.data.normal_(mean=0.0, std=0.02)
+            self.mel_embedding.weight.data.normal_(mean=0.0, std=0.02)
         self.inference_model: GPT2InferenceModel | None = None
 
     def prepare_for_inference(self) -> None:
@@ -203,6 +215,8 @@ class UnifiedVoice(nn.Module):
     def get_emo_conditioning(
         self, inputs: torch.Tensor, lengths: torch.Tensor
     ) -> torch.Tensor:
+        if self.cast_emo_input:
+            inputs = inputs.to(self.emovec_layer.weight.dtype)
         encoded, mask = self.emo_conditioning_encoder(
             inputs.transpose(1, 2), lengths
         )
@@ -290,7 +304,10 @@ class UnifiedVoice(nn.Module):
         return mel_hidden[:, :-2]
 
     def prepare_gpt_inputs(
-        self, conditions: torch.Tensor, text_inputs: torch.Tensor
+        self,
+        conditions: torch.Tensor,
+        text_inputs: torch.Tensor,
+        languages: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         batch, padded_text_length = text_inputs.shape
         target_length = conditions.shape[1] + padded_text_length + 2
@@ -309,6 +326,8 @@ class UnifiedVoice(nn.Module):
             text_embedding = self.text_embedding(text) + self.text_pos_embedding.emb(
                 positions
             )
+            if languages is not None:
+                text_embedding = text_embedding + self.lang_embedding(languages[index])
             condition = conditions.squeeze(0) if shared_condition else conditions[index]
             parts = [condition, text_embedding]
             mask = torch.ones(target_length + 1, dtype=torch.long, device=text.device)
@@ -326,7 +345,9 @@ class UnifiedVoice(nn.Module):
                 mask[:padding] = 0
             prefix = torch.cat(parts)
             if prefix.shape[0] != target_length:
-                raise RuntimeError("IndexTTS 2 produced an invalid GPT prefix length")
+                raise RuntimeError(
+                    f"{self.version_label} produced an invalid GPT prefix length"
+                )
             prefixes.append(prefix)
             masks.append(mask)
         prefix_batch = torch.stack(prefixes)
@@ -339,42 +360,19 @@ class UnifiedVoice(nn.Module):
         input_ids[:, -1] = self.start_mel_token
         return input_ids, prefix_batch, attention_mask
 
-    def inference_speech(
+    def _generate_codes(
         self,
-        speaker_conditioning: torch.Tensor,
+        conditions: torch.Tensor,
         text_inputs: torch.Tensor,
-        emotion_conditioning: torch.Tensor,
-        speaker_lengths: torch.Tensor,
-        emotion_lengths: torch.Tensor,
-        emotion_vector: torch.Tensor | None,
         options: GenerationOptions,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        languages: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if self.inference_model is None:
-            raise RuntimeError("IndexTTS 2 GPT was not prepared for inference")
-        speaker_latent = self.get_conditioning(
-            speaker_conditioning.transpose(1, 2), speaker_lengths
-        )
-        if emotion_vector is None:
-            emotion_vector = self.emotion_vector(
-                emotion_conditioning, emotion_lengths
+            raise RuntimeError(
+                f"{self.version_label} GPT was not prepared for inference"
             )
-        batch = text_inputs.shape[0]
-        duration = self.speed_emb(
-            torch.zeros(batch, dtype=torch.long, device=text_inputs.device)
-        )
-        half_duration = self.speed_emb(
-            torch.ones(batch, dtype=torch.long, device=text_inputs.device)
-        )
-        conditions = torch.cat(
-            (
-                speaker_latent + emotion_vector.unsqueeze(1),
-                half_duration.unsqueeze(1),
-                duration.unsqueeze(1),
-            ),
-            dim=1,
-        )
         input_ids, prefix, attention_mask = self.prepare_gpt_inputs(
-            conditions, text_inputs
+            conditions, text_inputs, languages
         )
         self.inference_model.store_mel_emb(prefix)
         processors = LogitsProcessorList()
@@ -402,4 +400,64 @@ class UnifiedVoice(nn.Module):
             num_beams=options.num_beams,
             repetition_penalty=options.repetition_penalty,
         )
-        return output[:, input_ids.shape[1] :], speaker_latent
+        return output[:, input_ids.shape[1] :]
+
+    def inference_speech(
+        self,
+        speaker_conditioning: torch.Tensor,
+        text_inputs: torch.Tensor,
+        emotion_conditioning: torch.Tensor,
+        speaker_lengths: torch.Tensor,
+        emotion_lengths: torch.Tensor,
+        emotion_vector: torch.Tensor | None,
+        options: GenerationOptions,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        speaker_latent = self.get_conditioning(
+            speaker_conditioning.transpose(1, 2), speaker_lengths
+        )
+        if emotion_vector is None:
+            emotion_vector = self.emotion_vector(
+                emotion_conditioning, emotion_lengths
+            )
+        batch = text_inputs.shape[0]
+        duration = self.speed_emb(
+            torch.zeros(batch, dtype=torch.long, device=text_inputs.device)
+        )
+        half_duration = self.speed_emb(
+            torch.ones(batch, dtype=torch.long, device=text_inputs.device)
+        )
+        conditions = torch.cat(
+            (
+                speaker_latent + emotion_vector.unsqueeze(1),
+                half_duration.unsqueeze(1),
+                duration.unsqueeze(1),
+            ),
+            dim=1,
+        )
+        return self._generate_codes(conditions, text_inputs, options), speaker_latent
+
+    def inference_speech_2_5(
+        self,
+        speaker_style: torch.Tensor,
+        text_inputs: torch.Tensor,
+        language: torch.Tensor,
+        emotion_conditioning: torch.Tensor,
+        emotion_lengths: torch.Tensor,
+        emotion_vector: torch.Tensor | None,
+        options: GenerationOptions,
+    ) -> torch.Tensor:
+        speaker = self.spk_emb_proj(speaker_style.to(self.spk_emb_proj.weight.dtype))
+        if speaker.ndim == 2:
+            speaker = speaker.unsqueeze(1)
+        if emotion_vector is None:
+            emotion_vector = self.emotion_vector(
+                emotion_conditioning, emotion_lengths
+            )
+        conditions = torch.cat(
+            (
+                speaker + emotion_vector.unsqueeze(1),
+                speaker.new_zeros((speaker.shape[0], 2, speaker.shape[2])),
+            ),
+            dim=1,
+        )
+        return self._generate_codes(conditions, text_inputs, options, language)

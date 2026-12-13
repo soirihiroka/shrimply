@@ -97,12 +97,6 @@ pub struct TogglePresentation {
 impl TimelineToggle {
     pub const ANIMATION: [Self; 2] = [Self::Keyframes, Self::Expression];
 
-    pub(super) fn from_action(action: &str) -> Option<Self> {
-        [Self::Keyframes, Self::Expression, Self::Automatic]
-            .into_iter()
-            .find(|toggle| toggle.action() == action)
-    }
-
     pub fn action(self) -> &'static str {
         match self {
             Self::Keyframes => "keyframes",

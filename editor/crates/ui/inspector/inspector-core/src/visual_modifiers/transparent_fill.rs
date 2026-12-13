@@ -164,32 +164,6 @@ fn analysis_status(status: Status, can_analyze: bool) -> AnalysisControlPresenta
     }
 }
 
-pub(super) fn number<'a>(
-    value: &'a TransparentFillModifier,
-    field: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<f32>> {
-    (field == "effect/effect/config/tolerance" && value.tolerance.id == timeline_id)
-        .then_some(&value.tolerance)
-}
-
-pub(super) fn vector2<'a>(
-    value: &'a TransparentFillModifier,
-    field: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<panko::Vec2>> {
-    let point_index = field
-        .strip_prefix("effect/effect/config/points/")?
-        .strip_suffix("/position")?
-        .parse::<usize>()
-        .ok()?;
-    value
-        .points
-        .get(point_index)
-        .map(|point| &point.position)
-        .filter(|position| position.id == timeline_id)
-}
-
 impl InspectorController {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_transparent_fill_analysis(&self) -> bool {
@@ -281,36 +255,6 @@ impl InspectorController {
         let finished = presentation.terminal && transitions.get(&key) == Some(&generation);
         transitions.remove(&key);
         finished
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn transparent_fill_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let status = transparent_fill_analysis::status_prepared(
-            &self.transparent_fill_prepared_status(target, modifier_id)?,
-        );
-        let project = self.project.borrow();
-        let address = super::video_address(target)?;
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(address)
-            .ok_or_else(|| "Transparent Fill item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Transparent Fill modifier is no longer available".to_string())?;
-        let ModifierEffect::Raster(effect) = &modifier.effect else {
-            return Err("Transparent Fill modifier is no longer available".to_string());
-        };
-        let RasterModifierEffect::TransparentFill(value) = &**effect else {
-            return Err("Transparent Fill modifier is no longer available".to_string());
-        };
-        Ok(presentation(value, index, modifier_id, status, runtime))
     }
 
     #[cfg(not(target_arch = "wasm32"))]

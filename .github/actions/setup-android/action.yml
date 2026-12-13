@@ -68,7 +68,7 @@ runs:
         paths: |
           caches/modules-2
           wrapper
-        key: android-gradle-v1-${{ runner.os }}-${{ hashFiles('android/**/*.kts', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+        key: android-gradle-v1-${{ runner.os }}-${{ hashFiles('packaging/android/**/*.kts', 'packaging/android/gradle/libs.versions.toml', 'packaging/android/gradle/wrapper/gradle-wrapper.properties') }}
         restore-prefix: '*'
 
     - name: Read the pinned FFmpeg commit

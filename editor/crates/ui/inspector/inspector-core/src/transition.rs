@@ -1,14 +1,20 @@
 use serde_json::Value;
 use shrimply_editor_state::player_state::{self, ProjectChange};
 use shrimply_project_document::project::{
-    Interpolation, ItemAddress, ItemMut, Project, TransitionSide, VideoItemContent,
+    Interpolation, ItemAddress, ItemMut, MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS,
+    MAX_VISUAL_CLIP_TRANSITION_DISSOLVE_GRAIN_SIZE, MAX_VISUAL_CLIP_TRANSITION_SOFTNESS,
+    MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE, Project, TransitionSide, VideoItemContent,
     VisualClipTransitionKind, VisualTransitionKind,
 };
 
+use crate::present::{UNIT, int_range, json, num, range};
 use crate::{
     ControlKind, InspectorCapabilities, InspectorControl, InspectorController, InspectorSection,
     InspectorTarget, NumberSpec,
 };
+
+const DIR_SPEC: NumberSpec = num(-180.0, 180.0, 1.0, 1, "°");
+const PCT_SPEC: NumberSpec = int_range(0.0, 100.0, "%");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransitionType {
@@ -43,29 +49,33 @@ pub fn presentation(
     item: &ItemAddress,
     side: TransitionSide,
 ) -> Option<TransitionPresentation> {
+    let side_title = match side {
+        TransitionSide::Intro => "Intro",
+        TransitionSide::Outro => "Outro",
+    };
     match item {
         ItemAddress::Video { .. } => {
             let item = project.video_item(item)?;
             if side == TransitionSide::Outro
-                && let Some(transition) = item.transitions.to_next.as_ref()
+                && let Some(t) = item.transitions.to_next.as_ref()
             {
                 return Some(TransitionPresentation {
                     title: "Transition",
                     side,
                     kind: TransitionType::VisualClip,
-                    value: serialize(transition),
+                    value: json(t),
                     capabilities: InspectorCapabilities::default(),
                 });
             }
-            let transition = match side {
+            let t = match side {
                 TransitionSide::Intro => item.transitions.intro.as_ref(),
                 TransitionSide::Outro => item.transitions.outro.as_ref(),
             }?;
             Some(TransitionPresentation {
-                title: side_title(side),
+                title: side_title,
                 side,
                 kind: TransitionType::Visual,
-                value: serialize(transition),
+                value: json(t),
                 capabilities: InspectorCapabilities {
                     vector_transitions: item.supports_vector_transitions(),
                     text: matches!(&item.content, VideoItemContent::Text(_)),
@@ -76,25 +86,25 @@ pub fn presentation(
         ItemAddress::Audio { .. } => {
             let item = project.audio_item(item)?;
             if side == TransitionSide::Outro
-                && let Some(transition) = item.transitions.to_next.as_ref()
+                && let Some(t) = item.transitions.to_next.as_ref()
             {
                 return Some(TransitionPresentation {
                     title: "Transition",
                     side,
                     kind: TransitionType::AudioClip,
-                    value: serialize(transition.as_ref()),
+                    value: json(t.as_ref()),
                     capabilities: InspectorCapabilities::default(),
                 });
             }
-            let transition = match side {
+            let t = match side {
                 TransitionSide::Intro => item.transitions.intro.as_ref(),
                 TransitionSide::Outro => item.transitions.outro.as_ref(),
             }?;
             Some(TransitionPresentation {
-                title: side_title(side),
+                title: side_title,
                 side,
                 kind: TransitionType::Audio,
-                value: serialize(transition),
+                value: json(t),
                 capabilities: InspectorCapabilities::default(),
             })
         }
@@ -102,23 +112,8 @@ pub fn presentation(
     }
 }
 
-fn side_title(side: TransitionSide) -> &'static str {
-    match side {
-        TransitionSide::Intro => "Intro",
-        TransitionSide::Outro => "Outro",
-    }
-}
-
-fn serialize(value: &impl serde::Serialize) -> Value {
-    serde_json::to_value(value).expect("inspector transition must serialize")
-}
-
 impl InspectorController {
-    pub(crate) fn set_transition_kind(
-        &self,
-        target: &InspectorTarget,
-        text: &str,
-    ) -> Result<(), String> {
+    pub(crate) fn set_transition_kind(&self, target: &InspectorTarget, text: &str) -> Result<(), String> {
         self.set_transition_field(target, "/kind", text, "transition-kind", true)
     }
 
@@ -165,11 +160,11 @@ impl InspectorController {
                     .parse::<serde_json::Number>()
                     .map(Value::Number)
                     .map_err(|_| format!("invalid transition color component: {text}"))?;
-                let value = current
+                let slot = current
                     .get_mut(key)
                     .ok_or_else(|| "transition color component is unavailable".to_string())?;
-                if *value != replacement {
-                    *value = replacement;
+                if *slot != replacement {
+                    *slot = replacement;
                     changed = true;
                 }
             }
@@ -182,7 +177,7 @@ impl InspectorController {
         target: &InspectorTarget,
         commit_name: &str,
     ) -> Result<(), String> {
-        validate_commit_name(commit_name)?;
+        validate_commit(commit_name)?;
         if !matches!(target, InspectorTarget::Transition { .. }) {
             return Err("inspector target is not a transition".to_string());
         }
@@ -195,7 +190,7 @@ impl InspectorController {
             &self.player_state,
             ProjectChange {
                 inspector: true,
-                ..ProjectChange::default()
+                ..Default::default()
             },
         );
         Ok(())
@@ -208,7 +203,7 @@ impl InspectorController {
         commit_immediately: bool,
         edit: impl FnOnce(&mut Value) -> Result<(bool, Option<Value>), String>,
     ) -> Result<(), String> {
-        validate_commit_name(commit_name)?;
+        validate_commit(commit_name)?;
         let InspectorTarget::Transition { item, side } = target else {
             return Err("inspector target is not a transition".to_string());
         };
@@ -237,23 +232,19 @@ impl InspectorController {
     }
 }
 
-fn set_kind(
-    project: &mut Project,
-    item: &ItemAddress,
-    side: TransitionSide,
-    kind: Value,
-) -> Result<(), String> {
+fn set_kind(project: &mut Project, item: &ItemAddress, side: TransitionSide, kind: Value) -> Result<(), String> {
+    let de = |v| serde_json::from_value(v).map_err(|e| format!("invalid inspector value: {e}"));
     match project
         .item_mut(item)
         .ok_or_else(|| "transition is no longer available".to_string())?
     {
         ItemMut::Video(item) => {
             if side == TransitionSide::Outro
-                && let Some(transition) = item.transitions.to_next.as_mut()
+                && let Some(t) = item.transitions.to_next.as_mut()
             {
-                transition.set_kind(deserialize::<VisualClipTransitionKind>(kind)?);
+                t.set_kind(de(kind)?);
             } else {
-                let kind = deserialize::<VisualTransitionKind>(kind)?;
+                let kind: VisualTransitionKind = de(kind)?;
                 match side {
                     TransitionSide::Intro => item.transitions.intro.as_mut(),
                     TransitionSide::Outro => item.transitions.outro.as_mut(),
@@ -263,12 +254,12 @@ fn set_kind(
             }
         }
         ItemMut::Audio(item) => {
-            let transition = match side {
+            match side {
                 TransitionSide::Intro => item.transitions.intro.as_mut(),
                 TransitionSide::Outro => item.transitions.outro.as_mut(),
             }
-            .ok_or_else(|| "audio transition is no longer available".to_string())?;
-            transition.kind = deserialize(kind)?;
+            .ok_or_else(|| "audio transition is no longer available".to_string())?
+            .kind = de(kind)?;
         }
         ItemMut::Comment(_) | ItemMut::Caption(_) => {
             return Err("captions do not have inspector transitions".to_string());
@@ -277,26 +268,126 @@ fn set_kind(
     Ok(())
 }
 
-fn deserialize<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
-    serde_json::from_value(value).map_err(|error| format!("invalid inspector value: {error}"))
-}
-
-fn validate_commit_name(commit_name: &str) -> Result<(), String> {
-    if commit_name.is_empty() {
+fn validate_commit(name: &str) -> Result<(), String> {
+    if name.is_empty() {
         Err("transition edit has no commit name".to_string())
     } else {
         Ok(())
     }
 }
 
-fn visual_clip_section(transition: &Value) -> InspectorSection {
-    let kind = text(transition, "/kind");
-    let mut section = InspectorSection::default();
-    section.add(crate::selector::selector(
+struct JsonBuilder<'a> {
+    val: &'a Value,
+    section: InspectorSection,
+}
+
+impl<'a> JsonBuilder<'a> {
+    fn new(val: &'a Value) -> Self {
+        Self {
+            val,
+            section: InspectorSection::default(),
+        }
+    }
+
+    fn text(&self, path: &str) -> &'a str {
+        self.val.pointer(path).and_then(Value::as_str).expect("transition string")
+    }
+
+    fn f64(&self, path: &str) -> f64 {
+        self.val.pointer(path).and_then(Value::as_f64).expect("transition number")
+    }
+
+    fn bool(&self, path: &str) -> bool {
+        self.val.pointer(path).and_then(Value::as_bool).expect("transition bool")
+    }
+
+    fn choice(&mut self, path: &str, label: &str, selected: &str, opts: &[(&str, &str)]) -> &mut Self {
+        self.section.add(crate::present::choice(path, label, selected, opts, ""));
+        self
+    }
+
+    fn num(&mut self, path: &str, label: &str, spec: NumberSpec) -> &mut Self {
+        self.section.add(
+            InspectorControl::new(ControlKind::Number, path, label)
+                .value(self.f64(path).to_string())
+                .number(spec),
+        );
+        self
+    }
+
+    fn num_commit(&mut self, path: &str, label: &str, spec: NumberSpec, commit: &'static str) -> &mut Self {
+        self.section.add(
+            InspectorControl::new(ControlKind::Number, path, label)
+                .value(self.f64(path).to_string())
+                .number(spec)
+                .live_commit(commit),
+        );
+        self
+    }
+
+    fn pct(&mut self, path: &str, label: &str, spec: NumberSpec, commit: Option<&'static str>) -> &mut Self {
+        let mut c = InspectorControl::new(ControlKind::Number, path, label)
+            .value((self.f64(path) * 100.0).to_string())
+            .number(spec)
+            .store_multiplier(0.01);
+        if let Some(commit) = commit {
+            c = c.live_commit(commit);
+        }
+        self.section.add(c);
+        self
+    }
+
+    fn toggle(&mut self, path: &str, label: &str) -> &mut Self {
+        self.section.add(crate::present::toggle(path, label, self.bool(path), ""));
+        self
+    }
+
+    fn center(&mut self, base: &str) -> &mut Self {
+        self.num(&format!("{base}/0"), "Center X", UNIT)
+            .num(&format!("{base}/1"), "Center Y", UNIT)
+    }
+
+    fn curve(&mut self) -> &mut Self {
+        self.section.add(crate::selector::selector(
+            "/interpolation",
+            "Curve",
+            self.text("/interpolation"),
+            Interpolation::CONTINUOUS.iter().copied().map(|v| {
+                (
+                    json(&v).as_str().expect("interpolation text").to_string(),
+                    v.label().to_string(),
+                )
+            }),
+        ));
+        self
+    }
+
+    fn finish(mut self, immediate: &'static str, live: &'static str) -> InspectorSection {
+        for c in &mut self.section.controls {
+            if c.commit_name.is_empty() {
+                c.commit_name = match c.kind {
+                    ControlKind::Number => live,
+                    ControlKind::Boolean | ControlKind::Color | ControlKind::Selector => {
+                        c.commit_immediately = true;
+                        immediate
+                    }
+                    _ => panic!("unsupported transition control kind"),
+                }
+                .to_string();
+            }
+        }
+        self.section
+    }
+}
+
+fn visual_clip_section(t: &Value) -> InspectorSection {
+    let mut b = JsonBuilder::new(t);
+    let kind = b.text("/kind");
+    b.choice(
         "/kind",
         "Kind",
         kind,
-        [
+        &[
             ("cross_fade", "Cross Fade"),
             ("fade_through_color", "Fade Through Color"),
             ("wipe", "Wipe"),
@@ -307,1021 +398,178 @@ fn visual_clip_section(transition: &Value) -> InspectorSection {
             ("slide", "Slide"),
             ("push", "Push"),
             ("zoom", "Zoom"),
-        ]
-        .map(string_choice),
-    ));
-    section.add(interpolation_control(transition, "/interpolation", "Curve"));
+        ],
+    )
+    .curve();
+    let soft = range(0.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_SOFTNESS), "");
     match kind {
-        "fade_through_color" => section.add(
-            color_control(transition, "/fade_color", "Color", false).tooltip("Fade-through color"),
-        ),
-        "wipe" => {
-            section.add(number_control(
-                transition,
-                "/direction_degrees",
-                "Direction",
-                NumberSpec {
-                    minimum: -180.0,
-                    maximum: 180.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
-            section.add(number_control(
-                transition,
-                "/softness",
-                "Softness",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: f64::from(
-                        shrimply_project_document::project::MAX_VISUAL_CLIP_TRANSITION_SOFTNESS,
-                    ),
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
+        "fade_through_color" => {
+            let obj = t.pointer("/fade_color").and_then(Value::as_object).expect("transition color");
+            let mut comps = ["r", "g", "b", "a"]
+                .map(|k| obj.get(k).and_then(Value::as_u64).expect("color channel").to_string())
+                .to_vec();
+            comps[3] = u8::MAX.to_string();
+            b.section.add(
+                InspectorControl::new(ControlKind::Color, "/fade_color", "Color")
+                    .components(comps)
+                    .without_alpha()
+                    .tooltip("Fade-through color"),
+            );
         }
+        "wipe" => { b.num("/direction_degrees", "Direction", DIR_SPEC).num("/softness", "Softness", soft); }
         "iris" => {
-            add_center(&mut section, transition, "/center");
-            section.add(crate::selector::selector(
-                "/iris_from_inside",
-                "Direction",
-                boolean(transition, "/iris_from_inside").to_string(),
-                [("true", "From inside"), ("false", "From outside")].map(string_choice),
-            ));
-            section.add(number_control(
-                transition,
-                "/softness",
-                "Softness",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: f64::from(
-                        shrimply_project_document::project::MAX_VISUAL_CLIP_TRANSITION_SOFTNESS,
-                    ),
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
+            let from_in = b.bool("/iris_from_inside").to_string();
+            b.center("/center")
+                .choice("/iris_from_inside", "Direction", &from_in, &[("true", "From inside"), ("false", "From outside")])
+                .num("/softness", "Softness", soft);
         }
         "clock_wipe" => {
-            add_center(&mut section, transition, "/center");
-            section.add(number_control(
-                transition,
-                "/direction_degrees",
-                "Starting angle",
-                NumberSpec {
-                    minimum: -180.0,
-                    maximum: 180.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
-            section.add(crate::selector::selector(
-                "/clockwise",
-                "Direction",
-                boolean(transition, "/clockwise").to_string(),
-                [("true", "Clockwise"), ("false", "Counterclockwise")].map(string_choice),
-            ));
-            section.add(number_control(
-                transition,
-                "/softness",
-                "Softness",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: f64::from(
-                        shrimply_project_document::project::MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS,
-                    ),
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
+            let cw = b.bool("/clockwise").to_string();
+            b.center("/center")
+                .num("/direction_degrees", "Starting angle", DIR_SPEC)
+                .choice("/clockwise", "Direction", &cw, &[("true", "Clockwise"), ("false", "Counterclockwise")])
+                .num("/softness", "Softness", range(0.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS), ""));
         }
-        "dissolve" => section.add(number_control(
-            transition,
-            "/dissolve_grain_size",
-            "Grain size",
-            NumberSpec {
-                minimum: 1.0,
-                maximum: f64::from(
-                    shrimply_project_document::project::MAX_VISUAL_CLIP_TRANSITION_DISSOLVE_GRAIN_SIZE,
-                ),
-                drag_step: 1.0,
-                digits: 0,
-                unit: "px",
-            },
-        )),
-        "slide" | "push" => {
-            section.add(number_control(
-                transition,
-                "/direction_degrees",
-                "Direction",
-                NumberSpec {
-                    minimum: -180.0,
-                    maximum: 180.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
-            section.add(boolean_control(transition, "/fade_opacity", "Fade opacity"));
+        "dissolve" => {
+            b.num("/dissolve_grain_size", "Grain size", int_range(1.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_DISSOLVE_GRAIN_SIZE), "px"));
         }
+        "slide" | "push" => { b.num("/direction_degrees", "Direction", DIR_SPEC).toggle("/fade_opacity", "Fade opacity"); }
         "zoom" => {
-            add_center(&mut section, transition, "/center");
-            section.add(number_control(
-                transition,
-                "/zoom_start_scale",
-                "Starting scale",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: f64::from(
-                        shrimply_project_document::project::MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE,
-                    ),
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "x",
-                },
-            ));
-            section.add(boolean_control(transition, "/fade_opacity", "Fade opacity"));
+            b.center("/center")
+                .num("/zoom_start_scale", "Starting scale", range(0.0, f64::from(MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE), "x"))
+                .toggle("/fade_opacity", "Fade opacity");
         }
         _ => {}
     }
-    edit_controls(
-        section,
-        "edit-visual-clip-transition",
-        "visual-clip-transition-config",
-    )
+    b.finish("edit-visual-clip-transition", "visual-clip-transition-config")
 }
 
-fn audio_clip_section(transition: &Value) -> InspectorSection {
-    let curve = text(transition, "/curve");
-    let mut section = InspectorSection::default();
-    section.add(crate::selector::selector(
-        "/curve",
-        "Curve",
-        curve,
-        [("equal_power", "Equal Power"), ("linear", "Linear")].map(string_choice),
-    ));
-    edit_controls(
-        section,
-        "edit-audio-clip-transition",
-        "edit-audio-clip-transition",
-    )
+fn audio_clip_section(t: &Value) -> InspectorSection {
+    let mut b = JsonBuilder::new(t);
+    let curve = b.text("/curve");
+    b.choice("/curve", "Curve", curve, &[("equal_power", "Equal Power"), ("linear", "Linear")]);
+    b.finish("edit-audio-clip-transition", "edit-audio-clip-transition")
 }
 
-fn visual_section(
-    transition: &Value,
-    side: TransitionSide,
-    capabilities: InspectorCapabilities,
-) -> InspectorSection {
-    let kind = text(transition, "/kind");
-    let mut kinds = vec![
-        string_choice(("fade", "Fade")),
-        string_choice(("slide", "Slide")),
-        string_choice(("slide_fade", "Slide + Fade")),
-        string_choice(("wipe", "Wipe")),
-        string_choice(("iris", "Iris")),
-        string_choice(("clock_wipe", "Clock Wipe")),
-        string_choice(("zoom", "Zoom")),
-        string_choice(("spin", "Spin")),
-        string_choice(("blur", "Blur")),
-        string_choice(("pixelate", "Pixelate")),
-        string_choice(("dissolve", "Dissolve")),
-        string_choice(("triangular_fold", "Triangular Fold")),
-        string_choice(("origami", "Origami")),
-        string_choice(("streak_wipe", "Streak Wipe")),
-        string_choice(("circles", "Circles")),
+fn audio_section(t: &Value) -> InspectorSection {
+    let mut b = JsonBuilder::new(t);
+    let kind = b.text("/kind");
+    b.choice("/kind", "Kind", kind, &[("fade", "Fade")]).curve();
+    b.finish("edit-audio-transition", "edit-audio-transition")
+}
+
+fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -> InspectorSection {
+    let mut b = JsonBuilder::new(t);
+    let kind = b.text("/kind");
+    let mut kinds: Vec<(&str, &str)> = vec![
+        ("fade", "Fade"), ("slide", "Slide"), ("slide_fade", "Slide + Fade"),
+        ("wipe", "Wipe"), ("iris", "Iris"), ("clock_wipe", "Clock Wipe"),
+        ("zoom", "Zoom"), ("spin", "Spin"), ("blur", "Blur"), ("pixelate", "Pixelate"),
+        ("dissolve", "Dissolve"), ("triangular_fold", "Triangular Fold"), ("origami", "Origami"),
+        ("streak_wipe", "Streak Wipe"), ("circles", "Circles"),
     ];
-    if capabilities.text {
-        kinds.push(string_choice(("morph", "Morph")));
+    if cap.text { kinds.push(("morph", "Morph")); }
+    if cap.drawing { kinds.push(("drawing", "Drawing")); }
+    if cap.vector_transitions {
+        kinds.extend([
+            ("write", if side == TransitionSide::Intro { "Write" } else { "Unwrite" }),
+            ("create", "Create"), ("facet_assembly", "Facet Assembly"), ("coalesce", "Coalesce"),
+            ("contour_current", "Contour Current"), ("soft_refraction", "Soft Refraction"),
+            ("morphological_resolve", "Morphological Resolve"), ("living_fill", "Living Fill"),
+            if side == TransitionSide::Intro { ("reverse_diffusion", "Reverse Diffusion") } else { ("diffusion", "Diffusion") },
+        ]);
     }
-    if capabilities.drawing {
-        kinds.push(string_choice(("drawing", "Drawing")));
+    b.choice("/kind", "Kind", kind, &kinds).curve();
+    if cap.text && kind == "morph" {
+        b.choice("/morph_unit", "Morph by", b.text("/morph_unit"), &[("letter", "Letter"), ("word", "Word")]);
     }
-    if capabilities.vector_transitions {
-        kinds.extend(vector_transition_choices(side));
-    }
-
-    let mut section = InspectorSection::default();
-    section.add(crate::selector::selector("/kind", "Kind", kind, kinds));
-    section.add(interpolation_control(transition, "/interpolation", "Curve"));
-    if capabilities.text && kind == "morph" {
-        section.add(crate::selector::selector(
-            "/morph_unit",
-            "Morph by",
-            text(transition, "/morph_unit"),
-            [("letter", "Letter"), ("word", "Word")].map(string_choice),
-        ));
-    }
-    if capabilities.drawing && kind == "drawing" {
-        section.add(
-            scaled_number_control(
-                transition,
-                "/drawing_stroke_overlap",
-                "Stroke overlap",
-                100.0,
-                NumberSpec {
-                    minimum: -100.0,
-                    maximum: 100.0,
-                    drag_step: 1.0,
-                    digits: 0,
-                    unit: "%",
-                },
-            )
-            .store_multiplier(0.01)
-            .live_commit("transition-drawing-overlap"),
-        );
-        section.add(
-            scaled_number_control(
-                transition,
-                "/drawing_stroke_length_weight",
-                "Length timing",
-                100.0,
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 100.0,
-                    drag_step: 1.0,
-                    digits: 0,
-                    unit: "%",
-                },
-            )
-            .store_multiplier(0.01)
-            .live_commit("transition-drawing-length"),
-        );
-        section.add(crate::selector::selector(
-            "/drawing_fill_mode",
-            "Fill",
-            text(transition, "/drawing_fill_mode"),
-            [
-                ("fade_together", "Fade together"),
-                ("fade_sequentially", "Fade one by one"),
-                ("direct", "Direct"),
-            ]
-            .map(string_choice),
-        ));
+    if cap.drawing && kind == "drawing" {
+        b.pct("/drawing_stroke_overlap", "Stroke overlap", int_range(-100.0, 100.0, "%"), Some("transition-drawing-overlap"))
+            .pct("/drawing_stroke_length_weight", "Length timing", PCT_SPEC, Some("transition-drawing-length"))
+            .choice("/drawing_fill_mode", "Fill", b.text("/drawing_fill_mode"), &[("fade_together", "Fade together"), ("fade_sequentially", "Fade one by one"), ("direct", "Direct")]);
     }
     if matches!(kind, "slide" | "slide_fade") {
-        section.add(
-            number_control(
-                transition,
-                "/slide_rotation_degrees",
-                "Rotation",
-                NumberSpec {
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                    ..NumberSpec::default()
-                },
-            )
-            .live_commit("transition-slide-rotation"),
-        );
-        section.add(
-            number_control(
-                transition,
-                "/slide_distance",
-                "Distance",
-                NumberSpec {
-                    minimum: 0.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "px",
-                    ..NumberSpec::default()
-                },
-            )
-            .live_commit("transition-slide-distance"),
-        );
+        let def = NumberSpec::default();
+        b.num_commit("/slide_rotation_degrees", "Rotation", num(def.minimum, def.maximum, 1.0, 1, "°"), "transition-slide-rotation")
+            .num_commit("/slide_distance", "Distance", num(0.0, def.maximum, 1.0, 1, "px"), "transition-slide-distance");
     }
     match kind {
-        "wipe" => {
-            section.add(direction_control(transition));
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Softness",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 0.5,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-        }
+        "wipe" => { b.num("/effect_angle_degrees", "Direction", DIR_SPEC).num("/effect_detail", "Softness", range(0.0, 0.5, "")); }
         "iris" => {
-            let amount = number(transition, "/effect_amount");
-            let (inside, outside) = match side {
-                TransitionSide::Intro => ("1", "0"),
-                TransitionSide::Outro => ("0", "1"),
-            };
-            section.add(crate::selector::selector(
-                "/effect_amount",
-                "Direction",
-                if match side {
-                    TransitionSide::Intro => amount >= 0.5,
-                    TransitionSide::Outro => amount < 0.5,
-                } {
-                    inside
-                } else {
-                    outside
-                },
-                [
-                    (inside.to_string(), "From inside".to_string()),
-                    (outside.to_string(), "From outside".to_string()),
-                ],
-            ));
-            add_center_controls(&mut section, transition);
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Softness",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 0.5,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
+            let amt = b.f64("/effect_amount");
+            let (inside, outside) = if side == TransitionSide::Intro { ("1", "0") } else { ("0", "1") };
+            let sel = if (side == TransitionSide::Intro) == (amt >= 0.5) { inside } else { outside };
+            b.choice("/effect_amount", "Direction", sel, &[(inside, "From inside"), (outside, "From outside")])
+                .center("/iris_center")
+                .num("/effect_detail", "Softness", range(0.0, 0.5, ""));
         }
         "clock_wipe" => {
-            section.add(effect_number(
-                transition,
-                "/effect_angle_degrees",
-                "Starting angle",
-                NumberSpec {
-                    minimum: -180.0,
-                    maximum: 180.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Softness",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 0.25,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(crate::selector::selector(
-                "/effect_amount",
-                "Direction",
-                if number(transition, "/effect_amount") >= 0.5 {
-                    "1"
-                } else {
-                    "0"
-                },
-                [("1", "Clockwise"), ("0", "Counterclockwise")].map(string_choice),
-            ));
+            let sel = if b.f64("/effect_amount") >= 0.5 { "1" } else { "0" };
+            b.num("/effect_angle_degrees", "Starting angle", DIR_SPEC)
+                .num("/effect_detail", "Softness", range(0.0, 0.25, ""))
+                .choice("/effect_amount", "Direction", sel, &[("1", "Clockwise"), ("0", "Counterclockwise")]);
         }
-        "zoom" => section.add(effect_number(
-            transition,
-            "/effect_amount",
-            "Starting scale",
-            NumberSpec {
-                minimum: 0.0,
-                maximum: 2.0,
-                drag_step: 0.01,
-                digits: 2,
-                unit: "x",
-            },
-        )),
+        "zoom" => { b.num("/effect_amount", "Starting scale", range(0.0, 2.0, "x")); }
         "spin" => {
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Starting scale",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 2.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "x",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_angle_degrees",
-                "Rotation",
-                NumberSpec {
-                    minimum: -1440.0,
-                    maximum: 1440.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
+            b.num("/effect_amount", "Starting scale", range(0.0, 2.0, "x"))
+                .num("/effect_angle_degrees", "Rotation", num(-1440.0, 1440.0, 1.0, 1, "°"));
         }
         "blur" | "pixelate" => {
-            let (label, maximum) = if kind == "blur" {
-                ("Maximum radius", 100.0)
-            } else {
-                ("Maximum block size", 512.0)
-            };
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                label,
-                NumberSpec {
-                    minimum: 1.0,
-                    maximum,
-                    drag_step: 1.0,
-                    digits: 0,
-                    unit: "px",
-                },
-            ));
-            section.add(boolean_control(transition, "/effect_fade", "Fade opacity"));
+            let (lbl, max) = if kind == "blur" { ("Maximum radius", 100.0) } else { ("Maximum block size", 512.0) };
+            b.num("/effect_amount", lbl, int_range(1.0, max, "px")).toggle("/effect_fade", "Fade opacity");
         }
-        "dissolve" => section.add(effect_number(
-            transition,
-            "/effect_detail",
-            "Grain size",
-            NumberSpec {
-                minimum: 1.0,
-                maximum: 64.0,
-                drag_step: 1.0,
-                digits: 0,
-                unit: "px",
-            },
-        )),
+        "dissolve" => { b.num("/effect_detail", "Grain size", int_range(1.0, 64.0, "px")); }
         "triangular_fold" => {
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Fold size",
-                NumberSpec {
-                    minimum: 32.0,
-                    maximum: 512.0,
-                    drag_step: 1.0,
-                    digits: 0,
-                    unit: "px",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Fold depth",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 1.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(direction_control(transition));
+            b.num("/effect_detail", "Fold size", int_range(32.0, 512.0, "px"))
+                .num("/effect_amount", "Fold depth", UNIT)
+                .num("/effect_angle_degrees", "Direction", DIR_SPEC);
         }
         "origami" => {
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Complexity",
-                NumberSpec {
-                    minimum: 2.0,
-                    maximum: 6.0,
-                    drag_step: 1.0,
-                    digits: 0,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Fold depth",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 1.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(direction_control(transition));
+            b.num("/effect_detail", "Complexity", int_range(2.0, 6.0, ""))
+                .num("/effect_amount", "Fold depth", UNIT)
+                .num("/effect_angle_degrees", "Direction", DIR_SPEC);
         }
         "streak_wipe" => {
-            section.add(direction_control(transition));
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Line width",
-                NumberSpec {
-                    minimum: 1.0,
-                    maximum: 256.0,
-                    drag_step: 1.0,
-                    digits: 0,
-                    unit: "px",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Variation",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 1.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_softness",
-                "Edge softness",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 128.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "px",
-                },
-            ));
+            b.num("/effect_angle_degrees", "Direction", DIR_SPEC)
+                .num("/effect_detail", "Line width", int_range(1.0, 256.0, "px"))
+                .num("/effect_amount", "Variation", UNIT)
+                .num("/effect_softness", "Edge softness", num(0.0, 128.0, 1.0, 1, "px"));
         }
         "circles" => {
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Circle size",
-                NumberSpec {
-                    minimum: 4.0,
-                    maximum: 1024.0,
-                    drag_step: 1.0,
-                    digits: 0,
-                    unit: "px",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Row offset",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 1.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            add_center_controls(&mut section, transition);
-            section.add(direction_control(transition));
-            for (path, label) in [
-                ("/circle_direction_strength", "Direction strength"),
-                ("/circle_growth_feather", "Growth feather"),
-            ] {
-                section.add(
-                    scaled_number_control(
-                        transition,
-                        path,
-                        label,
-                        100.0,
-                        NumberSpec {
-                            minimum: 0.0,
-                            maximum: 100.0,
-                            drag_step: 1.0,
-                            digits: 0,
-                            unit: "%",
-                        },
-                    )
-                    .store_multiplier(0.01),
-                );
-            }
+            b.num("/effect_detail", "Circle size", int_range(4.0, 1024.0, "px"))
+                .num("/effect_amount", "Row offset", UNIT)
+                .center("/iris_center")
+                .num("/effect_angle_degrees", "Direction", DIR_SPEC)
+                .pct("/circle_direction_strength", "Direction strength", PCT_SPEC, None)
+                .pct("/circle_growth_feather", "Growth feather", PCT_SPEC, None);
         }
-        "coalesce" => {
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Softness",
-                NumberSpec {
-                    minimum: 0.25,
-                    maximum: 2.5,
-                    drag_step: 0.05,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Pools",
-                NumberSpec {
-                    minimum: 2.0,
-                    maximum: 5.0,
-                    drag_step: 1.0,
-                    digits: 0,
-                    unit: "",
-                },
-            ));
-        }
-        "contour_current" => {
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Line width",
-                NumberSpec {
-                    minimum: 0.25,
-                    maximum: 4.0,
-                    drag_step: 0.05,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Trail length",
-                NumberSpec {
-                    minimum: 0.04,
-                    maximum: 0.7,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-        }
-        "soft_refraction" => {
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Strength",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 3.0,
-                    drag_step: 0.05,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Texture scale",
-                NumberSpec {
-                    minimum: 0.25,
-                    maximum: 3.0,
-                    drag_step: 0.05,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-        }
-        "morphological_resolve" => {
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Amount",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 3.0,
-                    drag_step: 0.05,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Softness",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 2.0,
-                    drag_step: 0.05,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-        }
+        "coalesce" => { b.num("/effect_amount", "Softness", num(0.25, 2.5, 0.05, 2, "")).num("/effect_detail", "Pools", int_range(2.0, 5.0, "")); }
+        "contour_current" => { b.num("/effect_amount", "Line width", num(0.25, 4.0, 0.05, 2, "")).num("/effect_detail", "Trail length", range(0.04, 0.7, "")); }
+        "soft_refraction" => { b.num("/effect_amount", "Strength", num(0.0, 3.0, 0.05, 2, "")).num("/effect_detail", "Texture scale", num(0.25, 3.0, 0.05, 2, "")); }
+        "morphological_resolve" => { b.num("/effect_amount", "Amount", num(0.0, 3.0, 0.05, 2, "")).num("/effect_detail", "Softness", num(0.0, 2.0, 0.05, 2, "")); }
         "living_fill" => {
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Band width",
-                NumberSpec {
-                    minimum: 0.03,
-                    maximum: 0.6,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Softness",
-                NumberSpec {
-                    minimum: 0.05,
-                    maximum: 1.0,
-                    drag_step: 0.01,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_angle_degrees",
-                "Direction",
-                NumberSpec {
-                    minimum: -180.0,
-                    maximum: 180.0,
-                    drag_step: 1.0,
-                    digits: 1,
-                    unit: "°",
-                },
-            ));
+            b.num("/effect_amount", "Band width", range(0.03, 0.6, ""))
+                .num("/effect_detail", "Softness", range(0.05, 1.0, ""))
+                .num("/effect_angle_degrees", "Direction", DIR_SPEC);
         }
         "diffusion" | "reverse_diffusion" => {
-            section.add(effect_number(
-                transition,
-                "/effect_amount",
-                "Amount",
-                NumberSpec {
-                    minimum: 0.0,
-                    maximum: 3.0,
-                    drag_step: 0.05,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(effect_number(
-                transition,
-                "/effect_detail",
-                "Detail",
-                NumberSpec {
-                    minimum: 0.25,
-                    maximum: 3.0,
-                    drag_step: 0.05,
-                    digits: 2,
-                    unit: "",
-                },
-            ));
-            section.add(boolean_control(transition, "/effect_fade", "Fade opacity"));
-            section.add(boolean_control(
-                transition,
-                "/effect_evolve_seed",
-                "Evolve seed",
-            ));
-            if boolean(transition, "/effect_evolve_seed") {
-                section.add(
-                    effect_number(
-                        transition,
-                        "/effect_seed_frequency",
-                        "Seed frequency",
-                        NumberSpec {
-                            minimum: 1.0,
-                            maximum: 60.0,
-                            drag_step: 1.0,
-                            digits: 0,
-                            unit: "Hz",
-                        },
-                    )
-                    .live_commit("transition-seed-frequency"),
-                );
+            b.num("/effect_amount", "Amount", num(0.0, 3.0, 0.05, 2, ""))
+                .num("/effect_detail", "Detail", num(0.25, 3.0, 0.05, 2, ""))
+                .toggle("/effect_fade", "Fade opacity")
+                .toggle("/effect_evolve_seed", "Evolve seed");
+            if b.bool("/effect_evolve_seed") {
+                b.num_commit("/effect_seed_frequency", "Seed frequency", int_range(1.0, 60.0, "Hz"), "transition-seed-frequency");
             }
         }
         _ => {}
     }
     if matches!(
         kind,
-        "write"
-            | "create"
-            | "facet_assembly"
-            | "coalesce"
-            | "contour_current"
-            | "soft_refraction"
-            | "morphological_resolve"
-            | "living_fill"
-            | "diffusion"
-            | "reverse_diffusion"
+        "write" | "create" | "facet_assembly" | "coalesce" | "contour_current"
+            | "soft_refraction" | "morphological_resolve" | "living_fill"
+            | "diffusion" | "reverse_diffusion"
     ) {
-        section.add(crate::selector::selector(
-            "/write_ordering",
-            "Ordering",
-            text(transition, "/write_ordering"),
-            [
-                ("sequential", "Sequential"),
-                ("simultaneous", "Simultaneous"),
-            ]
-            .map(string_choice),
-        ));
+        b.choice("/write_ordering", "Ordering", b.text("/write_ordering"), &[("sequential", "Sequential"), ("simultaneous", "Simultaneous")]);
     }
-    edit_controls(
-        section,
-        "edit-visual-transition",
-        "transition-effect-config",
-    )
-}
-
-fn audio_section(transition: &Value) -> InspectorSection {
-    let mut section = InspectorSection::default();
-    section.add(crate::selector::selector(
-        "/kind",
-        "Kind",
-        text(transition, "/kind"),
-        [string_choice(("fade", "Fade"))],
-    ));
-    section.add(interpolation_control(transition, "/interpolation", "Curve"));
-    edit_controls(section, "edit-audio-transition", "edit-audio-transition")
-}
-
-fn edit_controls(
-    mut section: InspectorSection,
-    immediate_name: &'static str,
-    live_name: &'static str,
-) -> InspectorSection {
-    for control in &mut section.controls {
-        if control.commit_name.is_empty() {
-            control.commit_name = match control.kind {
-                ControlKind::Number => live_name,
-                ControlKind::Boolean | ControlKind::Color | ControlKind::Selector => {
-                    control.commit_immediately = true;
-                    immediate_name
-                }
-                _ => panic!("unsupported transition control kind"),
-            }
-            .to_string();
-        }
-    }
-    section
-}
-
-fn interpolation_control(transition: &Value, path: &str, label: &str) -> InspectorControl {
-    crate::selector::selector(
-        path,
-        label,
-        text(transition, path),
-        Interpolation::CONTINUOUS.iter().copied().map(|value| {
-            (
-                serde_json::to_value(value)
-                    .expect("interpolation must serialize")
-                    .as_str()
-                    .expect("interpolation must serialize as text")
-                    .to_string(),
-                value.label().to_string(),
-            )
-        }),
-    )
-}
-
-fn vector_transition_choices(side: TransitionSide) -> Vec<(String, String)> {
-    let write = match side {
-        TransitionSide::Intro => "Write",
-        TransitionSide::Outro => "Unwrite",
-    };
-    let diffusion = match side {
-        TransitionSide::Intro => ("reverse_diffusion", "Reverse Diffusion"),
-        TransitionSide::Outro => ("diffusion", "Diffusion"),
-    };
-    [
-        ("write", write),
-        ("create", "Create"),
-        ("facet_assembly", "Facet Assembly"),
-        ("coalesce", "Coalesce"),
-        ("contour_current", "Contour Current"),
-        ("soft_refraction", "Soft Refraction"),
-        ("morphological_resolve", "Morphological Resolve"),
-        ("living_fill", "Living Fill"),
-        diffusion,
-    ]
-    .map(string_choice)
-    .into()
-}
-
-fn text<'a>(value: &'a Value, path: &str) -> &'a str {
-    value
-        .pointer(path)
-        .and_then(Value::as_str)
-        .expect("transition selector value must be text")
-}
-
-fn string_choice((value, label): (&str, &str)) -> (String, String) {
-    (value.to_string(), label.to_string())
-}
-
-fn number_control(value: &Value, path: &str, label: &str, number: NumberSpec) -> InspectorControl {
-    let value = value
-        .pointer(path)
-        .and_then(Value::as_f64)
-        .expect("transition number must be numeric");
-    InspectorControl::new(ControlKind::Number, path, label)
-        .value(value.to_string())
-        .number(number)
-}
-
-fn scaled_number_control(
-    value: &Value,
-    path: &str,
-    label: &str,
-    display_multiplier: f64,
-    spec: NumberSpec,
-) -> InspectorControl {
-    InspectorControl::new(ControlKind::Number, path, label)
-        .value((number(value, path) * display_multiplier).to_string())
-        .number(spec)
-}
-
-fn direction_control(transition: &Value) -> InspectorControl {
-    effect_number(
-        transition,
-        "/effect_angle_degrees",
-        "Direction",
-        NumberSpec {
-            minimum: -180.0,
-            maximum: 180.0,
-            drag_step: 1.0,
-            digits: 1,
-            unit: "°",
-        },
-    )
-}
-
-fn add_center_controls(section: &mut InspectorSection, transition: &Value) {
-    for (path, label) in [
-        ("/iris_center/0", "Center X"),
-        ("/iris_center/1", "Center Y"),
-    ] {
-        section.add(effect_number(
-            transition,
-            path,
-            label,
-            NumberSpec {
-                minimum: 0.0,
-                maximum: 1.0,
-                drag_step: 0.01,
-                digits: 2,
-                unit: "",
-            },
-        ));
-    }
-}
-
-fn effect_number(value: &Value, path: &str, label: &str, spec: NumberSpec) -> InspectorControl {
-    number_control(value, path, label, spec)
-}
-
-fn number(value: &Value, path: &str) -> f64 {
-    value
-        .pointer(path)
-        .and_then(Value::as_f64)
-        .expect("transition number must be numeric")
-}
-
-fn color_control(value: &Value, path: &str, label: &str, with_alpha: bool) -> InspectorControl {
-    let value = value
-        .pointer(path)
-        .and_then(Value::as_object)
-        .expect("transition color must be an object");
-    let mut components = ["r", "g", "b", "a"]
-        .map(|component| {
-            value
-                .get(component)
-                .and_then(Value::as_u64)
-                .expect("transition color component must be an integer")
-                .to_string()
-        })
-        .to_vec();
-    if !with_alpha {
-        components[3] = u8::MAX.to_string();
-    }
-    let control = InspectorControl::new(ControlKind::Color, path, label).components(components);
-    if with_alpha {
-        control
-    } else {
-        control.without_alpha()
-    }
-}
-
-fn add_center(section: &mut InspectorSection, value: &Value, path: &str) {
-    for (index, axis) in ["X", "Y"].into_iter().enumerate() {
-        section.add(number_control(
-            value,
-            &format!("{path}/{index}"),
-            &format!("Center {axis}"),
-            NumberSpec {
-                minimum: 0.0,
-                maximum: 1.0,
-                drag_step: 0.01,
-                digits: 2,
-                unit: "",
-            },
-        ));
-    }
-}
-
-fn boolean(value: &Value, path: &str) -> bool {
-    value
-        .pointer(path)
-        .and_then(Value::as_bool)
-        .expect("transition toggle must be boolean")
-}
-
-fn boolean_control(value: &Value, path: &str, label: &str) -> InspectorControl {
-    InspectorControl::new(ControlKind::Boolean, path, label).value(boolean(value, path).to_string())
+    b.finish("edit-visual-transition", "transition-effect-config")
 }

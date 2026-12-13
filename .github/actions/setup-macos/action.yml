@@ -1,5 +1,5 @@
 name: Set up macOS build
-description: Prepare the AppKit toolchain and native and Cargo caches.
+description: Prepare the macOS toolchain and native and Cargo caches.
 inputs:
   profile:
     description: Cargo profile for the application cache.

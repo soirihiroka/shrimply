@@ -49,6 +49,18 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 type RpcClient = rpc::project_service_client::ProjectServiceClient<Channel>;
 type Document = BTreeMap<String, Value>;
 
+macro_rules! rpc {
+    ($self:expr, $method:ident, $msg:expr) => {
+        call($self.rpc(false).$method($self.request($msg)?))
+    };
+    (bulk $self:expr, $method:ident, $msg:expr) => {
+        call($self.rpc(true).$method($self.request($msg)?))
+    };
+    (unit $self:expr, $method:ident, $msg:expr) => {
+        call($self.rpc(false).$method($self.request($msg)?)).map(|_| ())
+    };
+}
+
 #[derive(Debug)]
 pub enum RequestError {
     Transport(reqwest::Error),
@@ -181,14 +193,12 @@ impl ProjectClient {
                 STANDARD.encode(format!("{username}:{password}"))
             ),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(str_err)?;
         let mut login = rpc::project_sign_in_client::ProjectSignInClient::with_origin(
             client.control.clone(),
             client.origin.clone(),
         );
-        let token = call(login.sign_in(request))
-            .map_err(|error| error.to_string())?
-            .token;
+        let token = call(login.sign_in(request)).map_err(str_err)?.token;
         if token.is_empty()
             || token.chars().any(char::is_whitespace)
             || header::HeaderValue::from_str(&token).is_err()
@@ -197,15 +207,10 @@ impl ProjectClient {
         }
         let path = client.session_path;
         let directory = path.parent().expect("project server session directory");
-        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-        let mut staged =
-            tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
-        staged
-            .write_all(token.as_bytes())
-            .map_err(|error| error.to_string())?;
-        staged
-            .persist(path)
-            .map_err(|error| error.error.to_string())?;
+        std::fs::create_dir_all(directory).map_err(str_err)?;
+        let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(str_err)?;
+        staged.write_all(token.as_bytes()).map_err(str_err)?;
+        staged.persist(path).map_err(|e| e.error.to_string())?;
         Ok(client.base.as_str().trim_end_matches('/').to_owned())
     }
 
@@ -259,7 +264,7 @@ impl ProjectClient {
     }
 
     fn parse_base(base: &str) -> Result<Url, String> {
-        let base = Url::parse(base).map_err(|error| error.to_string())?;
+        let base = Url::parse(base).map_err(str_err)?;
         if !matches!(base.scheme(), "http" | "https")
             || base.host().is_none()
             || !base.username().is_empty()
@@ -274,20 +279,17 @@ impl ProjectClient {
 
     fn from_url(base: Url) -> Result<Self, String> {
         let client = Client::builder()
-            .timeout(Duration::from_secs(15))
+            .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|error| error.to_string())?;
+            .map_err(str_err)?;
+        let trimmed = base.as_str().trim_end_matches('/');
         let session_path = shrimply_path_core::config_directory()
             .join("project-server-sessions")
             .join(shrimply_resource_pipeline::fingerprint::digest(
-                base.as_str().trim_end_matches('/').as_bytes(),
+                trimmed.as_bytes(),
             ));
-        let origin: http::Uri = base
-            .as_str()
-            .trim_end_matches('/')
-            .parse()
-            .map_err(|error: http::uri::InvalidUri| error.to_string())?;
+        let origin: http::Uri = trimmed.parse().map_err(str_err)?;
         let mut endpoint = Endpoint::from(origin.clone())
             .connect_timeout(REQUEST_TIMEOUT)
             .initial_stream_window_size(STREAM_WINDOW_BYTES)
@@ -298,14 +300,12 @@ impl ProjectClient {
             let verifier = rustls_platform_verifier::Verifier::new(Arc::new(
                 rustls::crypto::aws_lc_rs::default_provider(),
             ))
-            .map_err(|error| error.to_string())?;
+            .map_err(str_err)?;
             endpoint = endpoint
                 .tls_config_with_verifier(ClientTlsConfig::new(), Arc::new(verifier))
-                .map_err(|error| error.to_string())?;
+                .map_err(str_err)?;
         }
-        let _runtime = shrimply_rpc::client_runtime()
-            .map_err(|error| error.to_string())?
-            .enter();
+        let _runtime = shrimply_rpc::client_runtime().map_err(str_err)?.enter();
         Ok(Self {
             client,
             origin,
@@ -323,9 +323,20 @@ impl ProjectClient {
             .max_encoding_message_size(MAX_RPC_BYTES)
     }
 
+    fn maintenance(
+        &self,
+    ) -> maintenance::project_maintenance_client::ProjectMaintenanceClient<Channel> {
+        maintenance::project_maintenance_client::ProjectMaintenanceClient::with_origin(
+            self.control.clone(),
+            self.origin.clone(),
+        )
+    }
+
     fn request<T>(&self, message: T) -> Result<Request<T>, RequestError> {
-        let token = self.session_token().map_err(rejected)?;
-        authorized(message, format!("Bearer {token}"))
+        authorized(
+            message,
+            format!("Bearer {}", self.session_token().map_err(rejected)?),
+        )
     }
 
     pub fn create(&self, id: Uuid, project: &Project) -> Result<ProjectVersion, RequestError> {
@@ -338,15 +349,18 @@ impl ProjectClient {
         project.clear_view_state();
         project.ensure_ids();
         project.validate().map_err(RequestError::InvalidProject)?;
-        let request = self.request(rpc::CreateRequest {
-            project: id.to_string(),
-            document: encode_payload(&project)?,
-        })?;
-        decode_document(call(self.rpc(false).create(request))?)
+        decode_document(rpc!(
+            self,
+            create,
+            rpc::CreateRequest {
+                project: id.to_string(),
+                document: encode_payload(&project)?,
+            }
+        )?)
     }
 
     pub fn list_projects(&self) -> Result<(Vec<ProjectSummary>, Option<String>), RequestError> {
-        let reply = call(self.rpc(false).catalog(self.request(rpc::Empty {})?))?;
+        let reply = rpc!(self, catalog, rpc::Empty {})?;
         let projects = reply
             .projects
             .into_iter()
@@ -378,35 +392,22 @@ impl ProjectClient {
     }
 
     pub fn storage_info(&self) -> Result<Option<rpc::StorageInfoReply>, RequestError> {
-        let result = call(self.rpc(false).storage_info(self.request(rpc::Empty {})?));
-        match result {
+        match rpc!(self, storage_info, rpc::Empty {}) {
             Err(RequestError::Rpc(status)) if status.code() == Code::Unimplemented => Ok(None),
             result => result.map(Some),
         }
     }
 
     pub fn maintenance_plan(&self) -> Result<maintenance::Plan, RequestError> {
-        let mut rpc =
-            maintenance::project_maintenance_client::ProjectMaintenanceClient::with_origin(
-                self.control.clone(),
-                self.origin.clone(),
-            );
-        call(rpc.available(self.request(maintenance::Empty {})?))
+        call(self.maintenance().available(self.request(maintenance::Empty {})?))
     }
 
     pub fn apply_maintenance(&self, plan: maintenance::Plan) -> Result<(), String> {
-        let mut rpc =
-            maintenance::project_maintenance_client::ProjectMaintenanceClient::with_origin(
-                self.control.clone(),
-                self.origin.clone(),
-            );
         call(
-            rpc.apply(
-                self.request(plan.clone())
-                    .map_err(|error| error.to_string())?,
-            ),
+            self.maintenance()
+                .apply(self.request(plan.clone()).map_err(str_err)?),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(str_err)?;
         let deadline = std::time::Instant::now() + Duration::from_secs(50);
         while std::time::Instant::now() < deadline {
             if self.version().is_ok_and(|version| {
@@ -422,10 +423,7 @@ impl ProjectClient {
     }
 
     pub fn get(&self, id: Uuid) -> Result<ProjectVersion, RequestError> {
-        let request = self.request(rpc::ProjectId {
-            project: id.to_string(),
-        })?;
-        decode_document(call(self.rpc(false).get(request))?)
+        decode_document(rpc!(self, get, project_id(id))?)
     }
 
     pub fn waveform(&self, id: Uuid, key: &str) -> Result<Option<Vec<u8>>, RequestError> {
@@ -433,29 +431,26 @@ impl ProjectClient {
             project: id.to_string(),
             key: key.into(),
         })?;
-        match call_raw(self.rpc(true).get_waveform(request)) {
-            Ok(peaks) => Ok(Some(peaks.bins)),
-            Err(error) if error.code() == tonic::Code::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        Ok(not_found_none(call_raw(self.rpc(true).get_waveform(request)))?.map(|p| p.bins))
     }
 
     pub fn put_waveform(&self, id: Uuid, key: &str, bins: Vec<u8>) -> Result<(), RequestError> {
-        let request = self.request(rpc::WaveformUpload {
-            key: Some(rpc::WaveformKey {
-                project: id.to_string(),
-                key: key.into(),
-            }),
-            bins,
-        })?;
-        call(self.rpc(true).put_waveform(request)).map(|_| ())
+        rpc!(
+            bulk self,
+            put_waveform,
+            rpc::WaveformUpload {
+                key: Some(rpc::WaveformKey {
+                    project: id.to_string(),
+                    key: key.into(),
+                }),
+                bins,
+            }
+        )
+        .map(|_| ())
     }
 
     pub fn delete(&self, id: Uuid) -> Result<(), RequestError> {
-        let request = self.request(rpc::ProjectId {
-            project: id.to_string(),
-        })?;
-        call(self.rpc(false).delete(request)).map(|_| ())
+        rpc!(unit self, delete, project_id(id))
     }
 
     pub(super) fn publish(
@@ -463,17 +458,20 @@ impl ProjectClient {
         id: Uuid,
         request: &PublishRequest<&Project>,
     ) -> Result<ProjectVersionReceipt, RequestError> {
-        let request = self.request(rpc::PublishRequest {
-            project: id.to_string(),
-            operation: request.operation_id.to_string(),
-            operation_digest: request.operation_digest.clone(),
-            base_revision: request.base_revision,
-            document: encode_payload(request.project)?,
-            media: request.media.clone(),
-            label: request.label.clone(),
-            protocol: crate::SERVER_PROTOCOL,
-        })?;
-        call(self.rpc(false).publish(request))
+        rpc!(
+            self,
+            publish,
+            rpc::PublishRequest {
+                project: id.to_string(),
+                operation: request.operation_id.to_string(),
+                operation_digest: request.operation_digest.clone(),
+                base_revision: request.base_revision,
+                document: encode_payload(request.project)?,
+                media: request.media.clone(),
+                label: request.label.clone(),
+                protocol: crate::SERVER_PROTOCOL,
+            }
+        )
     }
 
     pub fn revisions(
@@ -482,20 +480,19 @@ impl ProjectClient {
         before: Option<u64>,
         limit: u32,
     ) -> Result<rpc::RevisionList, RequestError> {
-        let request = self.request(rpc::RevisionListRequest {
-            project: id.to_string(),
-            before,
-            limit,
-        })?;
-        call(self.rpc(false).list_revisions(request))
+        rpc!(
+            self,
+            list_revisions,
+            rpc::RevisionListRequest {
+                project: id.to_string(),
+                before,
+                limit,
+            }
+        )
     }
 
     pub fn revision(&self, id: Uuid, revision: u64) -> Result<ProjectVersion, RequestError> {
-        let request = self.request(rpc::RevisionId {
-            project: id.to_string(),
-            revision,
-        })?;
-        decode_document(call(self.rpc(false).get_revision(request))?)
+        decode_document(rpc!(self, get_revision, revision_id(id, revision))?)
     }
 
     pub fn name_revision(
@@ -504,14 +501,14 @@ impl ProjectClient {
         revision: u64,
         name: String,
     ) -> Result<rpc::RevisionInfo, RequestError> {
-        let request = self.request(rpc::RevisionName {
-            version: Some(rpc::RevisionId {
-                project: id.to_string(),
-                revision,
-            }),
-            name,
-        })?;
-        call(self.rpc(false).name_revision(request))
+        rpc!(
+            self,
+            name_revision,
+            rpc::RevisionName {
+                version: Some(revision_id(id, revision)),
+                name,
+            }
+        )
     }
 
     pub(super) fn restore_revision(
@@ -521,15 +518,16 @@ impl ProjectClient {
         expected_head: u64,
         operation: Uuid,
     ) -> Result<u64, RequestError> {
-        let request = self.request(rpc::RevisionRestore {
-            version: Some(rpc::RevisionId {
-                project: id.to_string(),
-                revision,
-            }),
-            expected_head,
-            operation: operation.to_string(),
-        })?;
-        call(self.rpc(false).restore_revision(request)).map(|receipt| receipt.revision)
+        rpc!(
+            self,
+            restore_revision,
+            rpc::RevisionRestore {
+                version: Some(revision_id(id, revision)),
+                expected_head,
+                operation: operation.to_string(),
+            }
+        )
+        .map(|receipt| receipt.revision)
     }
 
     pub(super) fn receipt(
@@ -541,16 +539,11 @@ impl ProjectClient {
             project: id.to_string(),
             operation: operation.to_string(),
         })?;
-        match call_raw(self.rpc(false).operation_receipt(request)) {
-            Ok(reply) => Ok(Some(reply)),
-            Err(status) if status.code() == Code::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        not_found_none(call_raw(self.rpc(false).operation_receipt(request)))
     }
 
     pub fn sync(&self, id: Uuid, request: &SyncRequest) -> Result<SyncResponse, RequestError> {
-        let request = self.request(project_value(id, request)?)?;
-        let reply = call(self.rpc(false).sync(request))?;
+        let reply = rpc!(self, sync, project_value(id, request)?)?;
         let reply: shrimply_project_protocol::SyncResponse<Document, crate::Presence> =
             decode_payload(&reply.msgpack)?;
         Ok(SyncResponse {
@@ -565,16 +558,18 @@ impl ProjectClient {
     }
 
     pub fn register_mesh_node(&self, id: Uuid, node: &MeshHostDevices) -> Result<(), RequestError> {
-        let request = self.request(project_value(id, node)?)?;
-        call(self.rpc(false).register_node(request)).map(|_| ())
+        rpc!(unit self, register_node, project_value(id, node)?)
     }
 
     pub fn unregister_mesh_node(&self, id: Uuid, host_id: &str) -> Result<(), RequestError> {
-        let request = self.request(rpc::Node {
-            project: id.to_string(),
-            host: host_id.into(),
-        })?;
-        call(self.rpc(false).unregister_node(request)).map(|_| ())
+        rpc!(
+            unit self,
+            unregister_node,
+            rpc::Node {
+                project: id.to_string(),
+                host: host_id.into(),
+            }
+        )
     }
 
     pub fn announce_live_session(
@@ -583,11 +578,14 @@ impl ProjectClient {
         publisher: Uuid,
         summary: &LiveSessionSummary,
     ) -> Result<LiveControlState, RequestError> {
-        let request = self.request(rpc::LiveAnnouncement {
-            live: Some(live_id(id, summary.item_id, Some(publisher))),
-            msgpack: encode_payload(summary)?,
-        })?;
-        call(self.rpc(false).announce_live(request))
+        rpc!(
+            self,
+            announce_live,
+            rpc::LiveAnnouncement {
+                live: Some(live_id(id, summary.item_id, Some(publisher))),
+                msgpack: encode_payload(summary)?,
+            }
+        )
     }
 
     pub fn close_live_session(
@@ -596,8 +594,7 @@ impl ProjectClient {
         item_id: Uuid,
         publisher: Uuid,
     ) -> Result<(), RequestError> {
-        let request = self.request(live_id(id, item_id, Some(publisher)))?;
-        call(self.rpc(false).close_live(request)).map(|_| ())
+        rpc!(unit self, close_live, live_id(id, item_id, Some(publisher)))
     }
 
     pub fn watch_live_control(
@@ -606,13 +603,11 @@ impl ProjectClient {
         item_id: Uuid,
         publisher: Uuid,
     ) -> Result<LiveStream<LiveControlState>, RequestError> {
-        let request = self.request(live_id(id, item_id, Some(publisher)))?;
-        call(self.rpc(false).watch_live_control(request)).map(LiveStream)
+        rpc!(self, watch_live_control, live_id(id, item_id, Some(publisher))).map(LiveStream)
     }
 
     pub fn request_remote_screen_pick(&self, id: Uuid, item_id: Uuid) -> Result<(), RequestError> {
-        let request = self.request(live_id(id, item_id, None))?;
-        call(self.rpc(false).pick_screen(request)).map(|_| ())
+        rpc!(unit self, pick_screen, live_id(id, item_id, None))
     }
 
     pub fn start_coordinated_recording(
@@ -620,12 +615,11 @@ impl ProjectClient {
         id: Uuid,
         state: &LiveRecordingSessionState,
     ) -> Result<LiveRecordingSessionState, RequestError> {
-        let request = self.request(project_value(id, state)?)?;
-        let mut client = self.rpc(false);
+        let msg = project_value(id, state)?;
         let reply = if state.manual {
-            call(client.start_manual_clip_recording(request))?
+            rpc!(self, start_manual_clip_recording, msg)?
         } else {
-            call(client.start_clip_recording(request))?
+            rpc!(self, start_clip_recording, msg)?
         };
         decode_payload(&reply.msgpack)
     }
@@ -636,12 +630,15 @@ impl ProjectClient {
         recording_id: Uuid,
         finalized: bool,
     ) -> Result<(), RequestError> {
-        let request = self.request(rpc::RecordingId {
-            project: id.to_string(),
-            recording_id: recording_id.to_string(),
-            finalized,
-        })?;
-        call(self.rpc(false).stop_clip_recording(request)).map(|_| ())
+        rpc!(
+            unit self,
+            stop_clip_recording,
+            rpc::RecordingId {
+                project: id.to_string(),
+                recording_id: recording_id.to_string(),
+                finalized,
+            }
+        )
     }
 
     pub fn open_live_stream(
@@ -649,8 +646,7 @@ impl ProjectClient {
         id: Uuid,
         item_id: Uuid,
     ) -> Result<LiveStream<LiveFrame>, RequestError> {
-        let request = self.request(live_id(id, item_id, None))?;
-        call(self.rpc(false).subscribe_live(request)).map(LiveStream)
+        rpc!(self, subscribe_live, live_id(id, item_id, None)).map(LiveStream)
     }
 
     pub fn publish_live_stream(
@@ -687,8 +683,7 @@ impl ProjectClient {
     }
 
     pub fn media_blob(&self, id: Uuid, digest: &str) -> Result<MediaBlob, RequestError> {
-        let request = self.request(blob_id(id, digest)?)?;
-        let blob = call(self.rpc(true).stat_blob(request))?;
+        let blob = rpc!(bulk self, stat_blob, blob_id(id, digest)?)?;
         if blob.digest != digest {
             return Err(invalid_media(
                 "project server did not identify the requested media revision",
@@ -699,6 +694,7 @@ impl ProjectClient {
             length: blob.length,
         })
     }
+
     pub fn open_media(
         &self,
         id: Uuid,
@@ -709,8 +705,7 @@ impl ProjectClient {
     }
 
     pub(super) fn blob_metadata(&self, id: Uuid, digest: &str) -> Result<Vec<u8>, RequestError> {
-        let request = self.request(blob_id(id, digest)?)?;
-        call(self.rpc(false).blob_metadata(request)).map(|metadata| metadata.msgpack)
+        rpc!(self, blob_metadata, blob_id(id, digest)?).map(|metadata| metadata.msgpack)
     }
 
     pub(super) fn resolve_http_asset(
@@ -719,12 +714,15 @@ impl ProjectClient {
         url: &str,
         lease: &str,
     ) -> Result<rpc::HttpAsset, RequestError> {
-        let request = self.request(rpc::HttpAssetRequest {
-            project: id.to_string(),
-            url: url.to_owned(),
-            lease: lease.to_owned(),
-        })?;
-        call(self.rpc(false).resolve_http_asset(request))
+        rpc!(
+            self,
+            resolve_http_asset,
+            rpc::HttpAssetRequest {
+                project: id.to_string(),
+                url: url.to_owned(),
+                lease: lease.to_owned(),
+            }
+        )
     }
 
     pub(super) fn finish_http_asset(
@@ -734,20 +732,20 @@ impl ProjectClient {
         lease: &str,
         digest: Option<String>,
     ) -> Result<rpc::HttpAsset, RequestError> {
-        let request = self.request(rpc::HttpAssetCapture {
-            project: id.to_string(),
-            url: url.to_owned(),
-            lease: lease.to_owned(),
-            digest,
-        })?;
-        call(self.rpc(false).finish_http_asset(request))
+        rpc!(
+            self,
+            finish_http_asset,
+            rpc::HttpAssetCapture {
+                project: id.to_string(),
+                url: url.to_owned(),
+                lease: lease.to_owned(),
+                digest,
+            }
+        )
     }
 
     pub(super) fn http_assets(&self, id: Uuid) -> Result<Vec<rpc::HttpAsset>, RequestError> {
-        let request = self.request(rpc::ProjectId {
-            project: id.to_string(),
-        })?;
-        call(self.rpc(false).list_http_assets(request)).map(|response| response.assets)
+        rpc!(self, list_http_assets, project_id(id)).map(|response| response.assets)
     }
     pub fn upload_file(&self, id: Uuid, path: &Path) -> Result<MediaBlob, RequestError> {
         self.upload_named_file(
@@ -937,6 +935,31 @@ fn call_raw<T>(future: impl Future<Output = Result<Response<T>, Status>>) -> Res
 
 fn call<T>(future: impl Future<Output = Result<Response<T>, Status>>) -> Result<T, RequestError> {
     call_raw(future).map_err(Into::into)
+}
+
+fn not_found_none<T>(result: Result<T, Status>) -> Result<Option<T>, RequestError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(status) if status.code() == Code::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn project_id(project: Uuid) -> rpc::ProjectId {
+    rpc::ProjectId {
+        project: project.to_string(),
+    }
+}
+
+fn revision_id(project: Uuid, revision: u64) -> rpc::RevisionId {
+    rpc::RevisionId {
+        project: project.to_string(),
+        revision,
+    }
+}
+
+fn str_err(error: impl fmt::Display) -> String {
+    error.to_string()
 }
 
 fn authorized<T>(message: T, credentials: String) -> Result<Request<T>, RequestError> {

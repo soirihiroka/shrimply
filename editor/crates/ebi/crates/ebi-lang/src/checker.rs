@@ -544,9 +544,40 @@ struct Checker<'a> {
     result_expression: Option<usize>,
     collects_output: bool,
 }
+fn is_numeric_range(name: &str, args: &[TypeExpr]) -> bool {
+    name != "List"
+        && args
+            .iter()
+            .any(|arg| matches!(arg.argument().1, TypeExpr::NumericArgument(_)))
+}
+fn prelude_type_def(name: &str) -> Option<&'static prelude::TypeDefinition> {
+    prelude::types().get(name).map(|d| &d.definition)
+}
+pub(super) fn param_index(builtin: &prelude::Builtin, name: &str) -> Option<usize> {
+    builtin.parameters.iter().position(|p| p.name == name)
+}
+
 impl Checker<'_> {
     fn error(&self, code: &str, message: impl Into<String>, span: Span) -> Diagnostic {
         Diagnostic::new(code, message, self.source, span)
+    }
+    fn charge_type_bytes(&self, bytes: usize, message: &str, span: Span) -> Result<(), Diagnostic> {
+        self.type_budget.set(
+            self.type_budget
+                .get()
+                .checked_sub(bytes)
+                .ok_or_else(|| self.error("S105", message, span))?,
+        );
+        Ok(())
+    }
+    pub(super) fn charge_type(&self, ty: &Type, span: Span) -> Result<(), Diagnostic> {
+        crate::type_algebra::charge(ty, self.type_budget).map_err(|e| self.error("S105", e, span))
+    }
+    pub(super) fn lookup_binding(&self, name: &str) -> Option<&BindingInfo> {
+        self.binding_scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name))
     }
     fn builtin(&self, name: &str) -> Option<&prelude::Builtin> {
         match self.interface {
@@ -609,11 +640,7 @@ impl Checker<'_> {
             ));
         }
         let ty = env.get(name).ok_or_else(|| self.error("S120", format!("cannot assign unknown binding '{name}'; declare it first with mut {name} = value"), span))?;
-        let binding = self
-            .binding_scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name));
+        let binding = self.lookup_binding(name);
         match binding.map(|binding| binding.kind) {
             Some(BindingKind::Mut) => {}
             Some(BindingKind::Sig) => return Err(self.error("S130", format!("signal '{name}' is read-only; assign one of its mut dependencies instead"), span)),
@@ -683,9 +710,7 @@ impl Checker<'_> {
                 .as_ref()
                 .map(|expr| {
                     if let TypeExpr::Named(name, args) = expr
-                        && let Some(prelude::TypeDefinition::Bound(bound)) = prelude::types()
-                            .get(name.as_str())
-                            .map(|declaration| &declaration.definition)
+                        && let Some(prelude::TypeDefinition::Bound(bound)) = prelude_type_def(name)
                     {
                         if !args.is_empty() {
                             return Err(self.error(
@@ -747,21 +772,19 @@ impl Checker<'_> {
         if depth > 64 {
             return Err(self.error("S105", "generic type nesting limit exceeded", span));
         }
-        self.type_budget.set(
-            self.type_budget
-                .get()
-                .checked_sub(std::mem::size_of::<TypeExpr>())
-                .ok_or_else(|| self.error("S105", "generic type budget exceeded", span))?,
-        );
+        self.charge_type_bytes(
+            std::mem::size_of::<TypeExpr>(),
+            "generic type budget exceeded",
+            span,
+        )?;
         let depends = match expr {
             TypeExpr::NumericArgument(_) | TypeExpr::NamedArgument(..) => {
                 return Err(self.error("S105", "expected a type, found a type argument", span));
             }
-            TypeExpr::Refined(inner, _, _) => {
+            TypeExpr::Refined(inner, _, _) | TypeExpr::Signal(inner) => {
                 self.validate_template(inner, variables, depth + 1, span)?
             }
             TypeExpr::StringLiteral(_) => false,
-            TypeExpr::Signal(inner) => self.validate_template(inner, variables, depth + 1, span)?,
             TypeExpr::Function(_, parameters, result) => {
                 for (_, _, ty) in parameters {
                     self.validate_template(ty, variables, depth + 1, span)?;
@@ -769,11 +792,7 @@ impl Checker<'_> {
                 self.validate_template(result, variables, depth + 1, span)?
             }
             TypeExpr::Named(name, args) => {
-                if name != "List"
-                    && args
-                        .iter()
-                        .any(|arg| matches!(arg.argument().1, TypeExpr::NumericArgument(_)))
-                {
+                if is_numeric_range(name, args) {
                     crate::ast::type_argument_slots(args, &["min", "max", "step"])
                         .map_err(|message| self.error("S105", message, span))?;
                     return if self.validate_template(
@@ -788,12 +807,7 @@ impl Checker<'_> {
                             .map(|_| false)
                     };
                 }
-                if matches!(
-                    prelude::types()
-                        .get(name.as_str())
-                        .map(|declaration| &declaration.definition),
-                    Some(prelude::TypeDefinition::List)
-                ) {
+                if matches!(prelude_type_def(name), Some(prelude::TypeDefinition::List)) {
                     let (inner, _) = self.list_type_arguments(args, span)?;
                     return self.validate_template(inner, variables, depth + 1, span);
                 }
@@ -807,39 +821,36 @@ impl Checker<'_> {
                     }
                     true
                 } else {
-                    if !prelude::types().contains_key(name.as_str())
+                    if prelude_type_def(name).is_none()
                         && !self.aliases.contains_key(name)
                         && !self.schemas.contains_key(name)
                     {
                         return Err(self.error("S105", format!("unknown type '{name}'"), span));
                     }
-                    let mut dependent = false;
-                    for arg in args {
-                        let (_, arg) = arg.argument();
-                        if !matches!(arg, TypeExpr::NumericArgument(_)) {
-                            dependent |= self.validate_template(arg, variables, depth + 1, span)?;
+                    args.iter().try_fold(false, |dependent, arg| {
+                        match arg.argument().1 {
+                            TypeExpr::NumericArgument(_) => Ok(dependent),
+                            arg => {
+                                Ok(dependent
+                                    | self.validate_template(arg, variables, depth + 1, span)?)
+                            }
                         }
-                    }
-                    dependent
+                    })?
                 }
             }
             TypeExpr::Record(fields) => {
                 let mut seen = BTreeSet::new();
-                let mut dependent = false;
-                for (name, value) in fields {
+                fields.iter().try_fold(false, |dependent, (name, value)| {
                     if !seen.insert(name) {
                         return Err(self.error("S103", format!("duplicate field '{name}'"), span));
                     }
-                    dependent |= self.validate_template(value, variables, depth + 1, span)?;
-                }
-                dependent
+                    Ok(dependent | self.validate_template(value, variables, depth + 1, span)?)
+                })?
             }
             TypeExpr::Intersection(values) | TypeExpr::Union(values) => {
-                let mut dependent = false;
-                for value in values {
-                    dependent |= self.validate_template(value, variables, depth + 1, span)?;
-                }
-                dependent
+                values.iter().try_fold(false, |dependent, value| {
+                    Ok(dependent | self.validate_template(value, variables, depth + 1, span)?)
+                })?
             }
             TypeExpr::Difference(left, right) => {
                 self.validate_template(left, variables, depth + 1, span)?
@@ -879,12 +890,11 @@ impl Checker<'_> {
         if depth > 64 {
             return Err(self.error("S105", "type expansion limit exceeded", span));
         }
-        self.type_budget.set(
-            self.type_budget
-                .get()
-                .checked_sub(std::mem::size_of::<Type>())
-                .ok_or_else(|| self.error("S105", "resolved type budget exceeded", span))?,
-        );
+        self.charge_type_bytes(
+            std::mem::size_of::<Type>(),
+            "resolved type budget exceeded",
+            span,
+        )?;
         match expr {
             TypeExpr::NumericArgument(_) | TypeExpr::NamedArgument(..) => {
                 Err(self.error("S105", "expected a type, found a type argument", span))
@@ -906,20 +916,12 @@ impl Checker<'_> {
                     .map_err(|reason| self.error("S106", reason, span))
             }
             TypeExpr::StringLiteral(value) => {
-                self.type_budget.set(
-                    self.type_budget
-                        .get()
-                        .checked_sub(value.len())
-                        .ok_or_else(|| self.error("S105", "resolved type budget exceeded", span))?,
-                );
+                self.charge_type_bytes(value.len(), "resolved type budget exceeded", span)?;
                 Ok(Type::StringLiteral(value.clone().into()))
             }
-            TypeExpr::Signal(inner) => Ok(Type::Signal(Box::new(self.resolve(
-                inner,
-                variables,
-                depth + 1,
-                span,
-            )?))),
+            TypeExpr::Signal(inner) => {
+                Ok(Type::signal(self.resolve(inner, variables, depth + 1, span)?))
+            }
             TypeExpr::Intersection(values) => {
                 let mut values = values.iter();
                 let first = values.next().ok_or_else(|| {
@@ -965,11 +967,7 @@ impl Checker<'_> {
                 Ok(Type::Record(out))
             }
             TypeExpr::Named(name, args) => {
-                if name != "List"
-                    && args
-                        .iter()
-                        .any(|arg| matches!(arg.argument().1, TypeExpr::NumericArgument(_)))
-                {
+                if is_numeric_range(name, args) {
                     let base = self.resolve(
                         &TypeExpr::Named(name.clone(), vec![]),
                         variables,
@@ -1012,10 +1010,7 @@ impl Checker<'_> {
                     }
                     return self.copy_type(ty, span);
                 }
-                if let Some(definition) = prelude::types()
-                    .get(name.as_str())
-                    .map(|declaration| &declaration.definition)
-                {
+                if let Some(definition) = prelude_type_def(name) {
                     if matches!(definition, prelude::TypeDefinition::List) {
                         let (inner, length) = self.list_type_arguments(args, span)?;
                         return Ok(Type::List(
@@ -1092,6 +1087,34 @@ impl Checker<'_> {
             Ok(())
         } else {
             Err(self.error("S106",format!("type mismatch: expected {expected}, found {actual}. Units and record fields must match; no lossy conversion is applied."),span))
+        }
+    }
+    pub(super) fn expect_coerced(
+        &mut self,
+        expected: &Type,
+        actual: Type,
+        span: Span,
+        context: CastContext,
+    ) -> Result<Type, Diagnostic> {
+        let actual = self.coerce_scalar(expected, actual, span, context)?;
+        self.expect(expected, &actual, span)?;
+        Ok(actual)
+    }
+    pub(super) fn check_and_expect(
+        &mut self,
+        expr: &Expr,
+        expected: &Type,
+        env: &Environment,
+        variables: &BTreeMap<String, Type>,
+        context: Option<CastContext>,
+    ) -> Result<Type, Diagnostic> {
+        let actual = self.expression(expr, env, Some(expected), variables)?;
+        match context {
+            Some(context) => self.expect_coerced(expected, actual, expr.span, context),
+            None => {
+                self.expect(expected, &actual, expr.span)?;
+                Ok(actual)
+            }
         }
     }
     fn coerce_argument(

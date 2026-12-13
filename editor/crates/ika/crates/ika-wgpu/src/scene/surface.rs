@@ -85,19 +85,15 @@ impl SurfacePresenter {
             .filter(|v| v.texture().size() == extent && v.texture().format() == self.format())
             .cloned()
             .unwrap_or_else(|| {
-                device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: Some("Ika surface crop"),
-                        size: extent,
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: self.format(),
-                        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
-                        texture_binding_view_dimension: None,
-                    })
-                    .create_view(&Default::default())
+                crate::texture_2d(
+                    device,
+                    "Ika surface crop",
+                    size,
+                    self.format(),
+                    1,
+                    wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+                .create_view(&Default::default())
             });
         self.snapshot = Some((
             wgpu::Origin3d {
@@ -114,26 +110,25 @@ impl SurfacePresenter {
         self.configured = false;
     }
 
-    pub fn present_slices(
+    pub fn present(
         &mut self,
         renderer: &mut GpuRenderer,
-        size: [u32; 2],
-        canvases: &[&Canvas],
+        canvas: &Canvas,
         clear: Color,
     ) -> Result<bool, String> {
-        self.present_slices_with(renderer, size, canvases, clear, || {})
+        self.present_with(renderer, canvas, clear, || {})
     }
 
-    fn present_slices_with(
+    /// Notify the window system only once the frame is ready to present.
+    pub fn present_with(
         &mut self,
         renderer: &mut GpuRenderer,
-        size: [u32; 2],
-        canvases: &[&Canvas],
+        canvas: &Canvas,
         clear: Color,
         before_present: impl FnOnce(),
     ) -> Result<bool, String> {
         let snapshot = self.snapshot.take();
-        let [width, height] = size;
+        let [width, height] = canvas.size();
         if width == 0 || height == 0 {
             return Ok(false);
         }
@@ -168,7 +163,7 @@ impl SurfacePresenter {
         #[cfg(not(target_arch = "wasm32"))]
         let acquired = start.map(|t| t.elapsed()).unwrap_or_default();
         let target = surface_texture.texture.create_view(&Default::default());
-        Canvas::render_composite(size, canvases, renderer, &target, clear)?;
+        canvas.render(renderer, &target, clear)?;
         if let Some((origin, view)) = snapshot {
             let extent = view.texture().size();
             if extent.width > width.saturating_sub(origin.x)
@@ -200,25 +195,5 @@ impl SurfacePresenter {
             );
         }
         Ok(true)
-    }
-
-    pub fn present(
-        &mut self,
-        renderer: &mut GpuRenderer,
-        canvas: &Canvas,
-        clear: Color,
-    ) -> Result<bool, String> {
-        self.present_slices(renderer, canvas.size(), &[canvas], clear)
-    }
-
-    /// Notify the window system only once the frame is ready to present.
-    pub fn present_with(
-        &mut self,
-        renderer: &mut GpuRenderer,
-        canvas: &Canvas,
-        clear: Color,
-        before_present: impl FnOnce(),
-    ) -> Result<bool, String> {
-        self.present_slices_with(renderer, canvas.size(), &[canvas], clear, before_present)
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu;
 
 #[allow(dead_code)]
 mod bindings {
@@ -27,13 +28,9 @@ impl Area {
         sigma: f32,
         displacement: f32,
     ) -> Option<Self> {
-        let bounds = geometry.bounds;
-        let min = Vec2::new(bounds.min.x, bounds.min.y);
-        let max = Vec2::new(bounds.max.x, bounds.max.y);
-        let corners = [min, Vec2::new(max.x, min.y), Vec2::new(min.x, max.y), max];
-        let origin = Vec2::from_array(region.origin.map(|value| value as f32));
-        let size = Vec2::from_array(region.size.map(|value| value as f32));
-        let points = corners.map(|point| geometry.transform.transform_point2(point) - origin);
+        let origin = gpu::u32_vec2(region.origin);
+        let size = gpu::u32_vec2(region.size);
+        let points = gpu::transformed_corners(geometry.bounds, geometry.transform).map(|p| p - origin);
         // Leave room for displaced, bilinearly sampled pixels and for the
         // vertical filter's reads from the intermediate attachment.
         let pad = Vec2::splat(displacement.max(0.) + 2.);
@@ -69,42 +66,27 @@ impl Pass {
         format: wgpu::TextureFormat,
         bindings: &wgpu::BindGroupLayout,
     ) -> Self {
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Ika backdrop blur layout"),
-            bind_group_layouts: &[Some(bindings)],
-            immediate_size: 0,
-        });
-        let shader = slang_shader(
+        let layout = gpu::pipeline_layout(device, "Ika backdrop blur layout", &[Some(bindings)]);
+        let shader = gpu::wgsl_module(
             device,
             "Ika separable Gaussian backdrop",
             include_str!(concat!(env!("OUT_DIR"), "/backdrop_blur.wgsl")),
         );
+        let targets = [Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
         Self(
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Ika Gaussian backdrop"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(bindings::VERTEX_ENTRY),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(bindings::FRAGMENT_ENTRY),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            }),
+            gpu::RenderPipelineBuilder::new(
+                "Ika Gaussian backdrop",
+                &layout,
+                &shader,
+                bindings::VERTEX_ENTRY,
+                bindings::FRAGMENT_ENTRY,
+                &targets,
+            )
+            .build(device),
         )
     }
 

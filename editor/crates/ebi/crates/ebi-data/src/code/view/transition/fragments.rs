@@ -1,7 +1,8 @@
 //! Sub-token edit identity, prepared once with the transition plan. Native runs
 //! stay intact everywhere except the changed tokens, preserving ligatures and
 //! avoiding the per-character draw overhead of globally splitting the document.
-use super::{at, boundaries, common_graphemes, correspondence, identify, prefix, text};
+use super::super::{MAX_CACHE_ITEMS, length_f64, token_tag};
+use super::{at, boundaries, common_graphemes, correspondence, identify, prefix, same_revision, text};
 use ebi_core::{Geometry, code::view::Token};
 use imbl::Vector;
 use std::{
@@ -16,7 +17,7 @@ pub(super) fn prepare(
     to: &Vector<Token>,
     typing: bool,
 ) -> Result<Prepared, String> {
-    let mut work = super::MAX_TRANSITION_ITEMS;
+    let mut work = MAX_CACHE_ITEMS;
     let leading = typing
         .then(|| split_leading_prefix(from, to, &mut work))
         .transpose()?;
@@ -24,14 +25,12 @@ pub(super) fn prepare(
     let matches = correspondence::matches(from, to, typing);
     // Same-source fold/selection changes already have exact source coordinates.
     // Never match a hidden token to an unrelated visible repeated word.
-    if from
-        .front()
-        .zip(to.front())
-        .is_some_and(|(a, b)| a.revision == b.revision)
-    {
-        if to.iter().zip(&matches).all(|(token, matched)| {
-            token.key.split(':').next() != Some("token") || matched.is_some()
-        }) {
+    if same_revision(from, to) {
+        if to
+            .iter()
+            .zip(&matches)
+            .all(|(token, matched)| token_tag(token) != "token" || matched.is_some())
+        {
             return Ok((from.clone(), to.clone(), matches));
         }
         return reflow(from, to, typing);
@@ -73,7 +72,7 @@ pub(super) fn prepare(
         let Some(old) = old else {
             continue;
         };
-        if from[old].key.split(':').next() != to[new].key.split(':').next() {
+        if token_tag(&from[old]) != token_tag(&to[new]) {
             continue;
         }
         // A shaped paragraph may wrap or run right-to-left. Keep its native
@@ -135,9 +134,7 @@ fn split_leading_prefix(
         })
     }
     for ((i, old, a), (j, new, b)) in source_tokens(from).zip(source_tokens(to)) {
-        if (old.line, old.column) != (new.line, new.column)
-            || old.key.split(':').next() != new.key.split(':').next()
-        {
+        if (old.line, old.column) != (new.line, new.column) || token_tag(old) != token_tag(new) {
             break;
         }
         if a == b {
@@ -183,7 +180,7 @@ fn replace(tokens: &mut Vector<Token>, index: usize, parts: Vec<Token>) {
 fn reflow(from: &Vector<Token>, to: &Vector<Token>, typing: bool) -> Result<Prepared, String> {
     let mut boundaries: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for token in from.iter().chain(to) {
-        if token.key.split(':').next() != Some("token") {
+        if token_tag(token) != "token" {
             continue;
         }
         if let Some(word) = text(&token.element) {
@@ -197,11 +194,11 @@ fn reflow(from: &Vector<Token>, to: &Vector<Token>, typing: bool) -> Result<Prep
             );
         }
     }
-    let mut work = super::MAX_TRANSITION_ITEMS;
+    let mut work = MAX_CACHE_ITEMS;
     let mut split = |tokens: &Vector<Token>| -> Result<Vector<Token>, String> {
         let mut replacements = vec![None; tokens.len()];
         for (index, token) in tokens.iter().enumerate() {
-            if token.key.split(':').next() != Some("token") {
+            if token_tag(token) != "token" {
                 continue;
             }
             let Some(word) = text(&token.element) else {
@@ -261,18 +258,10 @@ fn parts(token: &Token, cuts: &[usize], work: &mut usize) -> Result<Vec<Token>, 
         element.position.values[0] += offset;
         identify(&mut element, &format!("/@fragment/{start}:{end}"));
         if matches!(element.geometry.as_ref(), Geometry::Box { .. }) {
-            element.layout.width = Some(ebi_core::Number {
-                value: ebi_core::math::from_f64(advance)?,
-                unit: ebi_core::Unit::Length,
-            });
+            element.layout.width = Some(length_f64(advance)?);
         }
         let mut fragment = token.clone();
-        fragment.key = format!(
-            "{}:{}",
-            token.key.split(':').next().unwrap_or("token"),
-            &source[start..end]
-        )
-        .into();
+        fragment.key = format!("{}:{}", token_tag(token), &source[start..end]).into();
         fragment.column += source[..start].chars().count();
         fragment.position = element.position;
         fragment.element = Arc::new(element);

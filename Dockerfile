@@ -15,10 +15,6 @@ RUN dnf install -y \
 COPY Makefile ./
 RUN make deps-fedora DNF="dnf -y"
 
-
-RUN rpm -q gtk4-devel && pkg-config --exists gtk4 \
-    && echo "gtk4-devel OK: $(pkg-config --modversion gtk4)"
-
 # Add CUDA from Nvidia source
 RUN . /etc/os-release && \
     curl -fsSL -o /etc/yum.repos.d/cuda-fedora.repo \
@@ -39,15 +35,11 @@ RUN ln -sf libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1
 ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64/stubs:${LD_LIBRARY_PATH}
 ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs:${LIBRARY_PATH}
 
-RUN make install nori-release DESTDIR=/stage PREFIX=/usr && \
-    install -Dm755 target/release/shrimply-nori /stage/usr/bin/shrimply-nori && \
-    install -m644 assets/dev.shrimply.Shrimply.Nori.desktop /stage/usr/share/applications/
+RUN make install DESTDIR=/stage PREFIX=/usr
 
 # --- Bundle the runtime libraries
 RUN mkdir -p /stage/usr/lib/shrimply && \
-    for bin in bin/shrimply bin/shrimply-nori; do \
-        ldd "/stage/usr/$bin" | awk '{print $3}' | grep '^/'; \
-    done | sort -u \
+    ldd /stage/usr/bin/shrimply | awk '{print $3}' | grep '^/' | sort -u \
       | grep -Ev '/(ld-linux[^/]*|libc|libm|libdl|libpthread|librt|libresolv)\.so' \
       | grep -Ev '/lib(GL|EGL|GLX|GLdispatch|drm|gbm)\.so' \
       | grep -Ev '/libcuda\.so|/libnvidia-' \
@@ -77,21 +69,11 @@ RUN mkdir -p /stage/usr/lib/shrimply/flexiblas && \
         patchelf --set-rpath '$ORIGIN:$ORIGIN/..' "$lib"; \
     done
 
-# GI typelibs, compiled GSettings schemas, and icon themes: non-.so runtime data ldd can't see, but GTK4/libadwaita needs at runtime.
-# NOTE: Claude helped troubleshooting this one as well
-RUN mkdir -p /stage/usr/lib/shrimply/girepository-1.0 /stage/usr/share/glib-2.0/schemas /stage/usr/share/icons && \
-    cp -a /usr/lib64/girepository-1.0/. /stage/usr/lib/shrimply/girepository-1.0/ && \
-    cp -a /usr/share/glib-2.0/schemas/. /stage/usr/share/glib-2.0/schemas/ && \
-    cp -a /usr/share/icons/Adwaita /stage/usr/share/icons/ && \
-    cp -a /usr/share/icons/hicolor /stage/usr/share/icons/
-
-# Wrap the GTK and Nori executables with their installed runtime paths
-RUN for bin in bin/shrimply bin/shrimply-nori; do \
-        patchelf --set-rpath '$ORIGIN/../lib/shrimply' "/stage/usr/$bin"; \
-        mv "/stage/usr/$bin" "/stage/usr/$bin.bin"; \
-        printf '#!/bin/sh\nhere="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nprefix="$(CDPATH= cd -- "$here/%s" && pwd)"\nexport GI_TYPELIB_PATH="$prefix/lib/shrimply/girepository-1.0"\nexport GSETTINGS_SCHEMA_DIR="$prefix/share/glib-2.0/schemas"\nexport XDG_DATA_DIRS="$prefix/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"\nexport FLEXIBLASRC="$prefix/lib/shrimply/flexiblasrc"\nexport FLEXIBLAS_LIBRARY_PATH="$prefix/lib/shrimply/flexiblas"\nexec "$here/%s.bin" "$@"\n' ".." "${bin##*/}" > "/stage/usr/$bin"; \
-        chmod 0755 "/stage/usr/$bin"; \
-    done
+# Wrap the executable with its installed runtime paths
+RUN patchelf --set-rpath '$ORIGIN/../lib/shrimply' /stage/usr/bin/shrimply && \
+    mv /stage/usr/bin/shrimply /stage/usr/bin/shrimply.bin && \
+    printf '#!/bin/sh\nhere="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nprefix="$(CDPATH= cd -- "$here/.." && pwd)"\nexport XDG_DATA_DIRS="$prefix/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"\nexport FLEXIBLASRC="$prefix/lib/shrimply/flexiblasrc"\nexport FLEXIBLAS_LIBRARY_PATH="$prefix/lib/shrimply/flexiblas"\nexec "$here/shrimply.bin" "$@"\n' > /stage/usr/bin/shrimply && \
+    chmod 0755 /stage/usr/bin/shrimply
 
 FROM scratch AS export
 COPY --from=builder /stage /

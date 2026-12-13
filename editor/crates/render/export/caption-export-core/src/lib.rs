@@ -26,35 +26,19 @@ pub enum CaptionFormat {
 impl CaptionFormat {
     pub const ALL: [Self; 5] = [Self::Ytt, Self::Ass, Self::Srt, Self::Vtt, Self::Txt];
 
-    pub fn label(self) -> &'static str {
+    fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Ytt => "YouTube captions (YTT)",
-            Self::Ass => "Advanced SubStation Alpha (ASS)",
-            Self::Srt => "SubRip (SRT)",
-            Self::Vtt => "WebVTT (VTT)",
-            Self::Txt => "Plain text (TXT)",
+            Self::Ytt => ("YouTube captions (YTT)", "ytt", "application/xml"),
+            Self::Ass => ("Advanced SubStation Alpha (ASS)", "ass", "text/x-ssa"),
+            Self::Srt => ("SubRip (SRT)", "srt", "application/x-subrip"),
+            Self::Vtt => ("WebVTT (VTT)", "vtt", "text/vtt"),
+            Self::Txt => ("Plain text (TXT)", "txt", "text/plain"),
         }
     }
 
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Ytt => "ytt",
-            Self::Ass => "ass",
-            Self::Srt => "srt",
-            Self::Vtt => "vtt",
-            Self::Txt => "txt",
-        }
-    }
-
-    pub fn mime_type(self) -> &'static str {
-        match self {
-            Self::Ytt => "application/xml",
-            Self::Ass => "text/x-ssa",
-            Self::Srt => "application/x-subrip",
-            Self::Vtt => "text/vtt",
-            Self::Txt => "text/plain",
-        }
-    }
+    pub fn label(self) -> &'static str { self.info().0 }
+    pub fn extension(self) -> &'static str { self.info().1 }
+    pub fn mime_type(self) -> &'static str { self.info().2 }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,27 +77,18 @@ pub fn prepare_export(
     settings: ExportSettings,
 ) -> Result<Vec<CaptionOutput>, String> {
     let mut path = path.to_path_buf();
-    if !path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(settings.format.extension()))
-    {
-        path.set_extension(settings.format.extension());
+    let ext = settings.format.extension();
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+        path.set_extension(ext);
     }
     let tracks = project.caption_tracks.iter().filter(|track| track.enabled);
     let groups: Vec<(PathBuf, Vec<&CaptionItem>)> = match settings.mode {
-        ExportMode::Merge => vec![(
-            path.clone(),
-            tracks.flat_map(|track| &track.items).collect(),
-        )],
+        ExportMode::Merge => vec![(path.clone(), tracks.flat_map(|t| &t.items).collect())],
         ExportMode::Separate => tracks
             .enumerate()
             .map(|(index, track)| {
                 let mut stem = path.file_stem().unwrap_or_default().to_os_string();
-                stem.push(format!(
-                    "-track-{}.{}",
-                    index + 1,
-                    settings.format.extension()
-                ));
+                stem.push(format!("-track-{}.{ext}", index + 1));
                 (path.with_file_name(stem), track.items.iter().collect())
             })
             .collect(),
@@ -142,14 +117,14 @@ pub fn prepare_export(
             CaptionFormat::Srt => text::document(&items, false)?,
             CaptionFormat::Vtt => text::document(&items, true)?,
             CaptionFormat::Txt => {
-                let paragraphs = items
+                let paragraphs: Vec<_> = items
                     .iter()
                     .map(|item| {
                         markup::plain_text(&item.text)
                             .replace("\r\n", "\n")
                             .replace('\r', "\n")
                     })
-                    .collect::<Vec<_>>();
+                    .collect();
                 format!("{}\n", paragraphs.join("\n\n"))
             }
         };
@@ -163,22 +138,18 @@ pub fn prepare_export(
 
 /// Writes prepared files directly. Callers must confirm replacement first.
 pub fn write_export(outputs: Vec<CaptionOutput>) -> Result<Vec<PathBuf>, String> {
-    let mut written: Vec<PathBuf> = Vec::with_capacity(outputs.len());
+    let mut written = Vec::with_capacity(outputs.len());
     for CaptionOutput { path, content } in outputs {
         if let Err(error) = std::fs::write(&path, content) {
             let completed = written
                 .iter()
-                .map(|path| path.display().to_string())
+                .map(|p: &PathBuf| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join("\n");
             return Err(format!(
                 "Could not save {}: {error}.\nFiles already exported: {}",
                 path.display(),
-                if completed.is_empty() {
-                    "none"
-                } else {
-                    &completed
-                }
+                if completed.is_empty() { "none" } else { &completed },
             ));
         }
         written.push(path);

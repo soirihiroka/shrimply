@@ -84,7 +84,7 @@ impl FontCache {
         let Font::Asset(font) = font else {
             return format!(
                 "family:{}:{:?}",
-                ebi_core::digest(&serde_json::to_vec(font).expect("font descriptors serialize")),
+                ebi_core::digest_json(font).expect("font descriptors serialize"),
                 ebi_data::font::system_font_epoch()
             );
         };

@@ -1,4 +1,8 @@
 use super::*;
+use shrimply_editor_state::preferences::remote::{
+    DiscoveredServerInfo, DiscoveryState, FormSpec, FormSubmit, FormTarget, SettingsCommand,
+    SettingsDocument,
+};
 
 pub(crate) struct Form {
     pub model: Value,
@@ -7,23 +11,28 @@ pub(crate) struct Form {
     pub feedback: String,
     pub feedback_bounds: nori_ui::canvas::Rect,
     pub discovery: Value,
+    spec: FormSpec,
+    #[cfg(not(target_arch = "wasm32"))]
+    discovering: bool,
+    servers: Vec<DiscoveredServerInfo>,
     probe: Option<shrimply_settings_ffi::ComputeProbe>,
     valid: bool,
 }
 
 impl Form {
     pub(crate) fn selected_server(&self) -> Option<usize> {
-        model::items(&self.discovery["servers"])
+        self.servers
             .iter()
-            .position(|server| server["url"] == self.fields[0].text())
+            .position(|server| server.url == self.fields[0].text())
     }
 
     pub(crate) fn can_submit(&self) -> bool {
         self.valid && !self.pending
     }
+
     pub(crate) fn changed(&mut self) {
         self.feedback.clear();
-        if self.model["probe_server"] != true {
+        if !self.spec.probe_server {
             return;
         }
         self.probe = None;
@@ -40,44 +49,74 @@ impl Form {
             }
         }
     }
+
+    fn set_discovery(&mut self, state: Option<DiscoveryState>) {
+        match state {
+            Some(state) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.discovering = state.pending;
+                }
+                self.discovery = state.to_view_value();
+                self.servers = state.servers;
+            }
+            None => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.discovering = false;
+                }
+                self.discovery = Value::Null;
+                self.servers.clear();
+            }
+        }
+    }
 }
 
 impl App {
-    pub(in crate::app) fn open_form(&mut self, model: Value) -> Result<(), String> {
-        let fields = model::items(&model["fields"])
+    pub(in crate::app) fn open_form(&mut self, target: FormTarget) -> Result<(), String> {
+        let FormTarget::Editor(spec) = target else {
+            return Err("Settings editor has no fields".into());
+        };
+        let fields = spec
+            .fields
             .iter()
-            .map(|field| {
-                TextField::new(model::text(field, "value").into())
-                    .password(field["keyboard"] == "password")
-            })
+            .map(|field| TextField::new(field.value.clone()).password(field.password))
             .collect::<Vec<_>>();
         if fields.is_empty() {
             return Err("Settings editor has no fields".into());
         }
-        let discovery = if model["discovery"].is_object() {
+        let discovery = if spec.discover_project_servers {
             let store = self.preferences.clone();
-            self.settings.bridge.apply(&store, &model["discovery"])?["project_server_discovery"]
-                .take()
+            self.settings
+                .bridge
+                .apply(&store, SettingsCommand::ProjectServerDiscover)?
+                .project_server_discovery
         } else {
-            Value::Null
+            None
         };
-        let mut dialog = Dialog::new(model::text(&model, "title"), vec![])
+        let mut dialog = Dialog::new(spec.title.clone(), vec![])
             .return_to(self.settings.page.unwrap_or(PreferencePage::Appearance));
         let mut form = Form {
-            model,
+            model: spec.to_view_value(),
             fields,
-            discovery,
+            discovery: Value::Null,
+            spec,
+            #[cfg(not(target_arch = "wasm32"))]
+            discovering: false,
+            servers: Vec::new(),
             pending: false,
             valid: true,
             feedback: String::new(),
             feedback_bounds: Default::default(),
             probe: None,
         };
+        form.set_discovery(discovery);
         form.changed();
         dialog.form = Some(Box::new(form));
         self.ui.dialog = Some(dialog);
         Ok(())
     }
+
     pub(in crate::app) fn submit_form(&mut self) {
         let store = self.preferences.clone();
         let Some(form) = self
@@ -89,28 +128,44 @@ impl App {
         else {
             return;
         };
-        let mut request = form.model["command"].clone();
-        request["values"] = Value::Array(
+        let field = |index: usize| {
             form.fields
-                .iter()
-                .map(|f| Value::String(f.text().into()))
-                .collect(),
-        );
-        match self.settings.bridge.apply(&store, &request) {
+                .get(index)
+                .map_or_else(String::new, |field| field.text().to_owned())
+        };
+        let command = match &form.spec.submit {
+            FormSubmit::ComputeServerAdd => SettingsCommand::ServerAdd { url: field(0) },
+            FormSubmit::ComputeServerEdit(previous) => SettingsCommand::ServerEdit {
+                previous: previous.clone(),
+                url: field(0),
+            },
+            FormSubmit::ProjectServerSignIn(previous) => SettingsCommand::ProjectServerSignIn {
+                previous: previous.clone(),
+                address: field(0),
+                username: field(1),
+                password: field(2),
+            },
+            FormSubmit::PreferenceText(id) => SettingsCommand::SetText {
+                id: *id,
+                value: field(0),
+            },
+        };
+        match self.settings.bridge.apply(&store, command) {
             Err(err) => form.feedback = err,
             Ok(document) => self.finish_form(document),
         }
     }
-    fn finish_form(&mut self, document: Value) {
+
+    fn finish_form(&mut self, document: SettingsDocument) {
         let form = self.ui.dialog.as_mut().unwrap().form.as_mut().unwrap();
-        if let Some(key) = form.model["status"].as_str() {
-            form.pending = document[key]["pending"] == true;
+        if let Some(pending_label) = form.spec.pending_label.as_deref() {
+            form.pending = document.project_server_sign_in.pending;
             if form.pending {
-                form.feedback = model::text(&form.model, "pending_label").into();
+                form.feedback = pending_label.into();
                 return;
             }
-            if let Some(error) = document[key]["error"].as_str() {
-                form.feedback = error.into();
+            if let Some(error) = document.project_server_sign_in.error {
+                form.feedback = error;
                 let field = form
                     .fields
                     .iter()
@@ -126,6 +181,7 @@ impl App {
         let closed = self.ui.dialog.replace(panel);
         self.animate_closed_dialog(closed);
     }
+
     pub(in crate::app) fn poll_form(&mut self) -> bool {
         let Some(form) = self.ui.dialog.as_mut().and_then(|d| d.form.as_mut()) else {
             return false;
@@ -144,7 +200,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let pending = form.pending;
-            let discovering = form.discovery["pending"] == true;
+            let discovering = form.discovering;
             if !pending && !discovering {
                 return false;
             }
@@ -158,7 +214,7 @@ impl App {
             };
             if discovering && let Some(form) = self.ui.dialog.as_mut().and_then(|d| d.form.as_mut())
             {
-                form.discovery = snapshot["project_server_discovery"].take();
+                form.set_discovery(snapshot.project_server_discovery.take());
             }
             if pending {
                 self.finish_form(snapshot);
@@ -170,20 +226,19 @@ impl App {
             false
         }
     }
+
     pub(in crate::app) fn nearby_menu(&mut self) {
         let Some(form) = self.ui.dialog.as_ref().and_then(|d| d.form.as_ref()) else {
             return;
         };
         let selected = form.selected_server();
-        let choices = model::items(&form.discovery["servers"])
+        let choices = form
+            .servers
             .iter()
             .enumerate()
-            .map(|(index, item)| Choice {
+            .map(|(index, server)| Choice {
                 selected: selected == Some(index),
-                ..Choice::new(
-                    model::text(item, "label"),
-                    Command::UseServer(model::text(item, "url").into()),
-                )
+                ..Choice::new(&server.label, Command::UseServer(server.url.clone()))
             })
             .collect();
         self.present_dropdown(Action::Nearby, choices);

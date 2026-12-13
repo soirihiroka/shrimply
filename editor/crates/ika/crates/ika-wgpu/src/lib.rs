@@ -8,6 +8,8 @@ pub mod audio_scope;
 #[cfg(feature = "scene")]
 pub mod canvas;
 #[cfg(feature = "scene")]
+mod gpu;
+#[cfg(feature = "scene")]
 pub mod scene;
 #[cfg(feature = "scene")]
 pub mod waveform;

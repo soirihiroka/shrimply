@@ -71,10 +71,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: gtk
-            app: dev.shrimply.Shrimply
-            command: shrimply
-            package: shrimply-launcher-gtk
           - variant: nori
             app: dev.shrimply.Shrimply.Nori
             command: shrimply-nori

@@ -11,18 +11,22 @@ pub struct ScrollBehavior {
     pub rebound: Timing,
 }
 
+impl ScrollBehavior {
+    pub(crate) const DEFAULT: Self = Self {
+        overshoot_limit: None,
+        refresh_threshold: 64.0,
+        pull_multiplier: 1.0,
+        displace_content: true,
+        rebound: Timing {
+            duration: Duration::from_millis(200),
+            easing: panko_interpolation::ease_out_cubic,
+        },
+    };
+}
+
 impl Default for ScrollBehavior {
     fn default() -> Self {
-        Self {
-            overshoot_limit: None,
-            refresh_threshold: 64.0,
-            pull_multiplier: 1.0,
-            displace_content: true,
-            rebound: Timing {
-                duration: Duration::from_millis(200),
-                easing: panko_interpolation::ease_out_cubic,
-            },
-        }
+        Self::DEFAULT
     }
 }
 

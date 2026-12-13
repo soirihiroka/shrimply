@@ -337,11 +337,7 @@ impl Svg {
     fn mask_coverage(&self, canvas: &Canvas, mask: &usvg::Mask) {
         let content = || {
             canvas.save();
-            let rect = mask.rect();
-            canvas.clip_rect(
-                draw::rect([rect.left(), rect.top(), rect.right(), rect.bottom()]),
-                Corners::Round(0.),
-            );
+            canvas.clip_rect(usvg_rect(mask.rect()), Corners::Round(0.));
             self.group(canvas, mask.root());
             canvas.restore();
         };
@@ -509,7 +505,7 @@ fn tree(bytes: &[u8], depth: usize) -> Result<(usvg::Tree, Option<Viewport>, Vec
     let dimensions = ["width", "height"].map(|axis| {
         root.attribute(axis)
             .and_then(|value| value.parse::<svgtypes::Length>().ok())
-            .and_then(absolute_length)
+            .and_then(|len| css_length(len, None, None).map(|v| v as f32))
     });
     let natural_size = panko::math::intrinsic_size(
         dimensions,
@@ -519,19 +515,29 @@ fn tree(bytes: &[u8], depth: usize) -> Result<(usvg::Tree, Option<Viewport>, Vec
     Ok((parsed, viewport, natural_size))
 }
 
-fn absolute_length(length: svgtypes::Length) -> Option<f32> {
+fn usvg_rect(rect: usvg::Rect) -> Rect {
+    draw::rect([rect.left(), rect.top(), rect.right(), rect.bottom()])
+}
+
+fn css_length(
+    length: svgtypes::Length,
+    font_size: Option<f64>,
+    extent: Option<f64>,
+) -> Option<f64> {
     use svgtypes::LengthUnit;
-    const CSS_PIXELS_PER_INCH: f32 = 96.;
-    let pixels_per_unit = match length.unit {
+    const CSS_DPI: f64 = 96.;
+    let scale = match length.unit {
         LengthUnit::None | LengthUnit::Px => 1.,
-        LengthUnit::In => CSS_PIXELS_PER_INCH,
-        LengthUnit::Cm => CSS_PIXELS_PER_INCH / 2.54,
-        LengthUnit::Mm => CSS_PIXELS_PER_INCH / 25.4,
-        LengthUnit::Pt => CSS_PIXELS_PER_INCH / 72.,
-        LengthUnit::Pc => CSS_PIXELS_PER_INCH / 6.,
-        _ => return None,
+        LengthUnit::In => CSS_DPI,
+        LengthUnit::Cm => CSS_DPI / 2.54,
+        LengthUnit::Mm => CSS_DPI / 25.4,
+        LengthUnit::Pt => CSS_DPI / 72.,
+        LengthUnit::Pc => CSS_DPI / 6.,
+        LengthUnit::Em => font_size?,
+        LengthUnit::Ex => font_size? * 0.5,
+        LengthUnit::Percent => extent? / 100.,
     };
-    Some(length.number as f32 * pixels_per_unit)
+    Some(length.number * scale)
 }
 
 impl Prepared {
@@ -605,18 +611,20 @@ impl Prepared {
                 self.inspect(image.root(), depth + 1)?;
             }
         }
-        let mut clip = group.clip_path();
-        let mut level = depth + 1;
-        while let Some(layer) = clip {
-            self.inspect(layer.root(), level)?;
-            clip = layer.clip_path();
-            level += 1;
-        }
-        let mut mask = group.mask();
-        let mut level = depth + 1;
-        while let Some(layer) = mask {
-            self.inspect(layer.root(), level)?;
-            mask = layer.mask();
+        self.inspect_chain(group.clip_path(), depth + 1, usvg::ClipPath::root, usvg::ClipPath::clip_path)?;
+        self.inspect_chain(group.mask(), depth + 1, usvg::Mask::root, usvg::Mask::mask)
+    }
+
+    fn inspect_chain<'a, T>(
+        &mut self,
+        mut current: Option<&'a T>,
+        mut level: usize,
+        root: impl Fn(&'a T) -> &'a usvg::Group,
+        next: impl Fn(&'a T) -> Option<&'a T>,
+    ) -> Result<(), String> {
+        while let Some(layer) = current {
+            self.inspect(root(layer), level)?;
+            current = next(layer);
             level += 1;
         }
         Ok(())

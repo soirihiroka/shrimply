@@ -1,4 +1,4 @@
-use crate::{Buffer, Renderer};
+use crate::{Buffer, Renderer, device::checked_rgba_bytes};
 
 impl Renderer {
     pub fn gaussian(
@@ -7,11 +7,7 @@ impl Renderer {
         size: (u32, u32),
         parameters: &shrimply_3dgs_core::RenderParams,
     ) -> Result<Buffer, String> {
-        let length = (size.0 as usize)
-            .checked_mul(size.1 as usize)
-            .and_then(|count| count.checked_mul(4))
-            .ok_or("Gaussian output size overflow")?;
-        let output = self.allocate(length)?;
+        let output = self.allocate(checked_rgba_bytes(size.0, size.1, "Gaussian output")?)?;
         let pipeline_cache = self.device.pipeline_cache_handle();
         let _guard = self.device.queue_lock();
         if self.gaussian.is_none() {

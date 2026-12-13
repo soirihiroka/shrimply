@@ -1,5 +1,5 @@
-use crate::Limits;
-use ebi_core::{Fraction, Number, Type, Unit, Value};
+use crate::{Limits, consume};
+use ebi_core::{Fraction, Type, Unit, Value};
 use std::io::{Cursor, Read};
 
 pub fn archive(bytes: &[u8], ty: &Type, limits: Limits) -> Result<Value, String> {
@@ -10,16 +10,14 @@ pub fn archive(bytes: &[u8], ty: &Type, limits: Limits) -> Result<Value, String>
     if zip.len() != fields.len() {
         return Err("NPZ entry count does not match schema".into());
     }
-    let mut output = std::collections::BTreeMap::new();
+    let mut output = Vec::with_capacity(fields.len());
     let mut budget = limits.max_bytes;
     for (name, ty) in fields {
         let mut file = zip
             .by_name(&format!("{name}.npy"))
             .map_err(|e| format!("NPZ {name}: {e}"))?;
         let size = usize::try_from(file.size()).map_err(|_| "NPZ entry too large")?;
-        budget = budget
-            .checked_sub(size)
-            .ok_or("NPZ expanded byte limit exceeded")?;
+        consume(&mut budget, size, "NPZ expanded byte limit exceeded")?;
         let mut content = vec![];
         file.by_ref()
             .take((size as u64) + 1)
@@ -28,9 +26,9 @@ pub fn archive(bytes: &[u8], ty: &Type, limits: Limits) -> Result<Value, String>
         if content.len() != size {
             return Err("NPZ entry size mismatch".into());
         }
-        output.insert(name.clone(), decode(&content, ty, limits)?);
+        output.push((name.clone(), decode(&content, ty, limits)?));
     }
-    Ok(Value::Record(output.into_iter().collect()))
+    Ok(Value::record(output))
 }
 
 pub fn decode(bytes: &[u8], ty: &Type, limits: Limits) -> Result<Value, String> {
@@ -150,21 +148,13 @@ fn parse(bytes: &[u8], limits: Limits) -> Result<Parsed<'_>, String> {
         1 => (
             10,
             usize::from(u16::from_le_bytes(
-                bytes
-                    .get(8..10)
-                    .ok_or("truncated NPY header")?
-                    .try_into()
-                    .map_err(|_| "NPY header")?,
+                bytes.get(8..10).ok_or("truncated NPY header")?.try_into().unwrap(),
             )),
         ),
         2 | 3 => (
             12,
             usize::try_from(u32::from_le_bytes(
-                bytes
-                    .get(8..12)
-                    .ok_or("truncated NPY header")?
-                    .try_into()
-                    .map_err(|_| "NPY header")?,
+                bytes.get(8..12).ok_or("truncated NPY header")?.try_into().unwrap(),
             ))
             .map_err(|_| "NPY header too large")?,
         ),
@@ -293,32 +283,16 @@ impl Parsed<'_> {
             }
         }
         let bits = u64::from_le_bytes(padded);
-        if *inner == Type::Data {
-            let number = match kind {
-                b'u' => serde_json::Value::from(bits),
-                b'i' => {
-                    let shift = 64 - width * 8;
-                    serde_json::Value::from(((bits << shift) as i64) >> shift)
-                }
-                b'f' => {
-                    let number = if width == 4 {
-                        f32::from_bits(bits as u32) as f64
-                    } else {
-                        f64::from_bits(bits)
-                    };
-                    serde_json::Number::from_f64(number)
-                        .map(serde_json::Value::Number)
-                        .ok_or("NPY contains non-finite value")?
-                }
-                _ => return Err("unsupported NPY math component".into()),
-            };
-            return Ok(Value::Data(number.into()));
+        enum RawScalar {
+            Unsigned(u64),
+            Signed(i64),
+            Float(f64),
         }
-        let value = match kind {
-            b'u' => Fraction::from(bits),
+        let raw = match kind {
+            b'u' => RawScalar::Unsigned(bits),
             b'i' => {
                 let shift = 64 - width * 8;
-                Fraction::from(((bits << shift) as i64) >> shift)
+                RawScalar::Signed(((bits << shift) as i64) >> shift)
             }
             b'f' => {
                 let value = if width == 4 {
@@ -329,17 +303,29 @@ impl Parsed<'_> {
                 if !value.is_finite() {
                     return Err("NPY contains non-finite value".into());
                 }
-                ebi_core::math::from_f64(value)?
+                RawScalar::Float(value)
             }
             _ => return Err("unsupported NPY kind".into()),
+        };
+        if *inner == Type::Data {
+            let number = match raw {
+                RawScalar::Unsigned(v) => serde_json::Value::from(v),
+                RawScalar::Signed(v) => serde_json::Value::from(v),
+                RawScalar::Float(v) => serde_json::Number::from_f64(v)
+                    .map(serde_json::Value::Number)
+                    .ok_or("NPY contains non-finite value")?,
+            };
+            return Ok(Value::Data(number.into()));
+        }
+        let value = match raw {
+            RawScalar::Unsigned(v) => Fraction::from(v),
+            RawScalar::Signed(v) => Fraction::from(v),
+            RawScalar::Float(v) => ebi_core::math::from_f64(v)?,
         };
         let decoded = if *inner == Type::Fraction {
             Value::Fraction(value)
         } else {
-            Value::Number(Number {
-                value,
-                unit: Unit::Number,
-            })
+            Value::scalar(value)
         };
         ebi_core::validate_value(inner, &decoded)?;
         Ok(decoded)

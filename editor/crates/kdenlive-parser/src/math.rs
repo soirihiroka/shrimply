@@ -1,9 +1,9 @@
 use num_traits::ToPrimitive;
 use panko::{Mat3, Vec2};
-use panko_core::{Fraction, fraction_denominator, fraction_numerator};
+use panko_core::Fraction;
 use panko_geometry::Rect;
 use panko_interpolation::Interpolation;
-use shrimply_project_document::Time;
+use shrimply_project_document::{CanvasSize, Time};
 
 const FULL_TURN_DEGREES: f32 = 360.0;
 const PERCENT: f32 = 100.0;
@@ -23,34 +23,37 @@ pub struct RectValue {
 }
 
 pub fn time(frame: i64, fps: Fraction) -> Time {
-    let magnitude = Fraction::from(frame.unsigned_abs()) / fps;
+    source_time(frame, Fraction::from(1_u64), fps)
+}
+
+pub fn source_time(frame: i64, speed: Fraction, fps: Fraction) -> Time {
+    let magnitude = Fraction::from(frame.unsigned_abs()) * speed / fps;
     Time {
         seconds: if frame < 0 { -magnitude } else { magnitude },
     }
 }
 
-pub fn ceil_positive_fraction(value: Fraction) -> Option<i64> {
-    let numerator = fraction_numerator(value);
-    let denominator = fraction_denominator(value);
-    if numerator <= 0 || denominator <= 0 {
-        return None;
-    }
-    numerator
-        .checked_add(denominator - 1)?
-        .checked_div(denominator)
+pub fn canvas_vec2(canvas_size: CanvasSize) -> Vec2 {
+    Vec2::new(
+        canvas_size.width.max(1) as f32,
+        canvas_size.height.max(1) as f32,
+    )
 }
 
-pub fn fit_durations(first: &mut Time, second: &mut Time, available: Time) {
-    let total = first.seconds + second.seconds;
-    if total <= available.seconds || total == Fraction::from(0_u64) {
-        return;
+pub fn oriented_size(size: Vec2, rotation_degrees: f32) -> Vec2 {
+    if ((rotation_degrees / 90.0).round() as i32).rem_euclid(2) != 0 {
+        Vec2::new(size.y, size.x)
+    } else {
+        size
     }
-    first.seconds = available.seconds * first.seconds / total;
-    second.seconds = available.seconds - first.seconds;
 }
 
-pub fn fit_scale(container: panko::Vec2, content: panko::Vec2) -> f32 {
-    (container / content.max(panko::Vec2::ONE)).min_element()
+pub fn lerp_f32(from: f32, to: f32, progress: f32) -> f32 {
+    from + (to - from) * progress
+}
+
+pub fn fit_scale(container: Vec2, content: Vec2) -> f32 {
+    (container / content.max(Vec2::ONE)).min_element()
 }
 
 pub fn crop_percentages(crop: Rect, bounds: Rect) -> [f32; 4] {
@@ -154,16 +157,6 @@ pub fn frei0r_tilt_degrees(value: f32) -> f32 {
 }
 
 pub fn scalar_animation(value: &str, fps: Fraction) -> Result<Vec<Keyframe<f32>>, String> {
-    if !value.contains('=') {
-        return Ok(vec![Keyframe {
-            frame: 0,
-            value: value
-                .trim()
-                .parse()
-                .map_err(|error| format!("invalid animated number: {error}"))?,
-            interpolation: Interpolation::Linear,
-        }]);
-    }
     animation(value, fps, |value| {
         value
             .trim()
@@ -189,12 +182,8 @@ pub fn scalar_pair_animation(
     Ok(frames
         .into_iter()
         .map(|frame| {
-            let x = value_at(&first, frame, |from, to, progress| {
-                from + (to - from) * progress
-            });
-            let y = value_at(&second, frame, |from, to, progress| {
-                from + (to - from) * progress
-            });
+            let x = value_at(&first, frame, lerp_f32);
+            let y = value_at(&second, frame, lerp_f32);
             let interpolation = first
                 .iter()
                 .find(|keyframe| keyframe.frame == frame)
@@ -211,7 +200,7 @@ pub fn scalar_pair_animation(
 }
 
 pub fn point_animation(value: &str, fps: Fraction) -> Result<Vec<Keyframe<Vec2>>, String> {
-    let parse = |value: &str| {
+    animation(value, fps, |value| {
         let values = value.split_whitespace().collect::<Vec<_>>();
         if values.len() < 2 {
             return Err("animated point has fewer than two values".to_owned());
@@ -224,15 +213,7 @@ pub fn point_animation(value: &str, fps: Fraction) -> Result<Vec<Keyframe<Vec2>>
                 .parse()
                 .map_err(|error| format!("invalid animated point: {error}"))?,
         ))
-    };
-    if !value.contains('=') {
-        return Ok(vec![Keyframe {
-            frame: 0,
-            value: parse(value)?,
-            interpolation: Interpolation::Linear,
-        }]);
-    }
-    animation(value, fps, parse)
+    })
 }
 
 pub fn rect_animation(
@@ -240,13 +221,6 @@ pub fn rect_animation(
     fps: Fraction,
     frame_size: Vec2,
 ) -> Result<Vec<Keyframe<RectValue>>, String> {
-    if !value.contains('=') {
-        return Ok(vec![Keyframe {
-            frame: 0,
-            value: parse_rect(value, frame_size)?,
-            interpolation: Interpolation::Linear,
-        }]);
-    }
     animation(value, fps, |value| parse_rect(value, frame_size))
 }
 
@@ -311,6 +285,13 @@ fn animation<T>(
     fps: Fraction,
     parse_value: impl Fn(&str) -> Result<T, String>,
 ) -> Result<Vec<Keyframe<T>>, String> {
+    if !value.contains('=') {
+        return Ok(vec![Keyframe {
+            frame: 0,
+            value: parse_value(value)?,
+            interpolation: Interpolation::Linear,
+        }]);
+    }
     let mut keyframes = Vec::new();
     for part in value.split(';').filter(|part| !part.trim().is_empty()) {
         let (marker, value) = part
@@ -373,6 +354,39 @@ fn decimal_fraction(value: &str) -> Result<Fraction, String> {
     }
 }
 
+const EASING_INTERPOLATIONS: [Interpolation; 30] = [
+    Interpolation::SineIn,
+    Interpolation::SineOut,
+    Interpolation::SineInOut,
+    Interpolation::QuadIn,
+    Interpolation::QuadOut,
+    Interpolation::QuadInOut,
+    Interpolation::CubicIn,
+    Interpolation::CubicOut,
+    Interpolation::CubicInOut,
+    Interpolation::QuartIn,
+    Interpolation::QuartOut,
+    Interpolation::QuartInOut,
+    Interpolation::QuintIn,
+    Interpolation::QuintOut,
+    Interpolation::QuintInOut,
+    Interpolation::ExpoIn,
+    Interpolation::ExpoOut,
+    Interpolation::ExpoInOut,
+    Interpolation::CircIn,
+    Interpolation::CircOut,
+    Interpolation::CircInOut,
+    Interpolation::BackIn,
+    Interpolation::BackOut,
+    Interpolation::BackInOut,
+    Interpolation::ElasticIn,
+    Interpolation::ElasticOut,
+    Interpolation::ElasticInOut,
+    Interpolation::BounceIn,
+    Interpolation::BounceOut,
+    Interpolation::BounceInOut,
+];
+
 fn marker_interpolation(marker: &str) -> (&str, Interpolation) {
     let Some(last) = marker.chars().last() else {
         return (marker, Interpolation::Linear);
@@ -380,36 +394,8 @@ fn marker_interpolation(marker: &str) -> (&str, Interpolation) {
     let interpolation = match last {
         '|' | '!' => Interpolation::Jump,
         '~' | '$' | '-' => Interpolation::ManimSmooth,
-        'a' => Interpolation::SineIn,
-        'b' => Interpolation::SineOut,
-        'c' => Interpolation::SineInOut,
-        'd' => Interpolation::QuadIn,
-        'e' => Interpolation::QuadOut,
-        'f' => Interpolation::QuadInOut,
-        'g' => Interpolation::CubicIn,
-        'h' => Interpolation::CubicOut,
-        'i' => Interpolation::CubicInOut,
-        'j' => Interpolation::QuartIn,
-        'k' => Interpolation::QuartOut,
-        'l' => Interpolation::QuartInOut,
-        'm' => Interpolation::QuintIn,
-        'n' => Interpolation::QuintOut,
-        'o' => Interpolation::QuintInOut,
-        'p' => Interpolation::ExpoIn,
-        'q' => Interpolation::ExpoOut,
-        'r' => Interpolation::ExpoInOut,
-        's' => Interpolation::CircIn,
-        't' => Interpolation::CircOut,
-        'u' => Interpolation::CircInOut,
-        'v' => Interpolation::BackIn,
-        'w' => Interpolation::BackOut,
-        'x' => Interpolation::BackInOut,
-        'y' => Interpolation::ElasticIn,
-        'z' => Interpolation::ElasticOut,
-        'A' => Interpolation::ElasticInOut,
-        'B' => Interpolation::BounceIn,
-        'C' => Interpolation::BounceOut,
-        'D' => Interpolation::BounceInOut,
+        'a'..='z' => EASING_INTERPOLATIONS[(last as u8 - b'a') as usize],
+        'A'..='D' => EASING_INTERPOLATIONS[(26 + last as u8 - b'A') as usize],
         _ => return (marker, Interpolation::Linear),
     };
     (&marker[..marker.len() - last.len_utf8()], interpolation)

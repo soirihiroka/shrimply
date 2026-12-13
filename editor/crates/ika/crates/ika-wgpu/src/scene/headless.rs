@@ -27,18 +27,8 @@ pub fn copy_headless_frame(
     commands: &[impl DrawCommand],
     clear: wgpu::Color,
 ) -> Result<RgbaReadback, String> {
-    copy_with_background(size, commands, clear, None)
-}
-
-pub(crate) fn copy_with_background(
-    size: [u32; 2],
-    commands: &[impl DrawCommand],
-    clear: wgpu::Color,
-    background: Option<&[u8]>,
-) -> Result<RgbaReadback, String> {
     let mut renderer = headless_renderer()?;
-    let (readback, submission) =
-        renderer.copy_frame_with_background(size, commands, clear, background)?;
+    let (readback, submission) = renderer.copy_frame(size, commands, clear)?;
     let device = renderer.device().clone();
     drop(renderer);
     readback.wait(&device, submission)?;

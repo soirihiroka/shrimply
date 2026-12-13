@@ -1,4 +1,6 @@
 import logging
+import os
+import tempfile
 from collections.abc import Callable, Iterator
 from http import HTTPStatus
 from queue import Empty, Full, Queue
@@ -65,7 +67,149 @@ def log_request(request: Request, operation: str) -> None:
     )
 
 
+def register_job_or_error(request: Request) -> resource.ManagedJob | Response:
+    try:
+        return resource.register_job(request.headers.get(resource.JOB_HEADER))
+    except resource.InvalidJobId as exception:
+        return respond_error(HTTPStatus.BAD_REQUEST, "invalid_job_id", str(exception))
+    except resource.DuplicateJobId as exception:
+        return respond_error(HTTPStatus.CONFLICT, "duplicate_job_id", str(exception))
+    except resource.JobCancelled as exception:
+        return respond_error(HTTPStatus.CONFLICT, exception.code, str(exception))
+
+
+async def read_msgpack_request(
+    request: Request,
+    *,
+    max_bytes: int,
+    label: str,
+    max_label: str,
+    precheck: Callable[[], Response | None] | None = None,
+) -> tuple[resource.ManagedJob, bytes] | Response:
+    job = register_job_or_error(request)
+    if isinstance(job, Response):
+        return job
+
+    def reject(response: Response) -> Response:
+        resource.finish_job(job)
+        return response
+
+    if request_content_type(request) != MESSAGE_PACK:
+        return reject(
+            respond_error(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                f"Expected {MESSAGE_PACK}",
+            )
+        )
+    try:
+        content_length = int(request.headers.get("content-length", ""))
+    except ValueError:
+        return reject(
+            respond_error(
+                HTTPStatus.LENGTH_REQUIRED,
+                "content_length_required",
+                "A valid Content-Length header is required",
+            )
+        )
+    if content_length <= 0 or content_length > max_bytes:
+        return reject(
+            respond_error(
+                HTTPStatus.BAD_REQUEST,
+                "invalid_content_length",
+                f"{label} must be between 1 byte and {max_label}",
+            )
+        )
+    if precheck is not None:
+        rejected = precheck()
+        if rejected is not None:
+            return reject(rejected)
+    try:
+        received = bytearray()
+        async for chunk in request.stream():
+            job.check_cancelled()
+            if len(chunk) > content_length - len(received):
+                raise ValueError(f"{label} body exceeds Content-Length")
+            received.extend(chunk)
+        if len(received) != content_length:
+            raise ValueError(f"{label} length does not match Content-Length")
+        return job, bytes(received)
+    except resource.JobCancelled as exception:
+        return reject(
+            respond_error(HTTPStatus.CONFLICT, exception.code, str(exception))
+        )
+    except ValueError as exception:
+        return reject(
+            respond_error(
+                HTTPStatus.BAD_REQUEST, "invalid_content_length", str(exception)
+            )
+        )
+    except BaseException:
+        resource.finish_job(job)
+        raise
+
+
+async def stream_to_tempfile(
+    request: Request,
+    job: resource.ManagedJob,
+    content_length: int,
+    *,
+    prefix: str,
+    label: str,
+    truncated_message: str | None = None,
+) -> str:
+    path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix=prefix, delete=False) as temporary:
+            path = temporary.name
+            remaining = content_length
+            async for chunk in request.stream():
+                job.check_cancelled()
+                if len(chunk) > remaining:
+                    raise ValueError(f"{label} body exceeds Content-Length")
+                temporary.write(chunk)
+                remaining -= len(chunk)
+            job.check_cancelled()
+            if remaining:
+                raise ValueError(
+                    truncated_message or f"{label} length does not match Content-Length"
+                )
+        return path
+    except BaseException:
+        if path is not None:
+            os.unlink(path)
+        raise
+
+
 EventType = TypeVar("EventType", bound=BaseModel)
+
+
+def failure_handler(
+    job: resource.ManagedJob,
+    logger: logging.Logger,
+    label: str,
+    error_type: Callable[..., EventType],
+    *,
+    sanitize: Callable[[Exception], str] | None = None,
+    log_error: Callable[[logging.Logger, str, Exception], None] | None = None,
+) -> Callable[[Exception], EventType]:
+    def failure(exception: Exception) -> EventType:
+        try:
+            job.check_cancelled()
+        except resource.JobCancelled as cancellation:
+            exception = cancellation
+        if isinstance(exception, resource.JobCancelled):
+            return error_type(code=exception.code, message=str(exception))
+        if log_error is not None:
+            log_error(logger, f"{label} failed", exception)
+        else:
+            logger.exception("%s failed", label)
+        return error_type(
+            code="worker_failed",
+            message=sanitize(exception) if sanitize is not None else str(exception),
+        )
+
+    return failure
 
 
 def stream_events(

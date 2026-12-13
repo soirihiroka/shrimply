@@ -37,8 +37,8 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
 
     for group in groups {
         let kind = match group.tag_name().name() {
-            "VideoTrackGroup" => TrackKind::Video,
-            "AudioTrackGroup" => TrackKind::Audio,
+            "VideoTrackGroup" => MediaTrackKind::Video,
+            "AudioTrackGroup" => MediaTrackKind::Audio,
             "DataTrackGroup" => {
                 if tracks(group).next().is_some() {
                     warnings
@@ -55,11 +55,7 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
             }
         };
         let mut tracks: Vec<_> = tracks(group).collect();
-        tracks.sort_by_key(|track| {
-            track
-                .attribute("Index")
-                .and_then(|index| index.parse::<u32>().ok())
-        });
+        tracks.sort_by_key(|track| attr::<u32>(*track, "Index"));
         for reference in tracks {
             let Some(track) = graph
                 .resolve(reference)
@@ -95,7 +91,7 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
         return Err("The Premiere sequence has no readable video or audio tracks".into());
     }
     warnings.insert("Premiere effects, graphics, mixer settings, and markers are outside the native importer’s scope.".into());
-    finish(project, warnings)
+    document(project, warnings)
 }
 
 struct Graph<'a, 'input> {
@@ -142,7 +138,7 @@ impl<'a, 'input> Graph<'a, 'input> {
         &self,
         path: &Path,
         item: Node<'a, 'input>,
-        kind: TrackKind,
+        kind: MediaTrackKind,
         warnings: &mut BTreeSet<String>,
     ) -> Option<Clip> {
         let Some((binding, timing, subclip)) = self.clip_binding(item) else {
@@ -171,8 +167,8 @@ impl<'a, 'input> Graph<'a, 'input> {
             return None;
         };
         let stream_tag = match kind {
-            TrackKind::Video => "VideoStream",
-            TrackKind::Audio => "AudioStream",
+            MediaTrackKind::Video => "VideoStream",
+            MediaTrackKind::Audio => "AudioStream",
         };
         let duration = self
             .follow(media, &[stream_tag])
@@ -267,7 +263,7 @@ fn native_path(
         else {
             continue;
         };
-        match media_path(project, reference) {
+        match resolve_media_path(project, reference) {
             Ok(path) if path.is_file() => return Some(path),
             Ok(path) => {
                 offline.get_or_insert(path);
@@ -278,7 +274,7 @@ fn native_path(
         }
     }
     if let Some(path) = &offline {
-        warnings.insert(format!("Media is offline: {}", path.display()));
+        warn_if_offline(path, warnings);
     }
     offline
 }

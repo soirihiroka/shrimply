@@ -21,7 +21,7 @@ impl From<access::Event> for Event {
 
 impl App {
     pub(super) fn update_accessibility(&mut self, scale: f32) {
-        let inset = self.window_host().inset();
+        let origin = self.window_host().content_origin();
         let mut tree = std::mem::take(&mut self.ui.access_tree);
         let mut adapter = self.ui.access_adapter.take().expect("window accessibility");
         adapter.update_if_active(|| {
@@ -45,7 +45,7 @@ impl App {
             {
                 root.set_description(dialog.message.as_str());
             }
-            tree.update(root, scale, inset, |update| {
+            tree.update(root, scale, origin, |update| {
                 self.accessible_panes(update);
                 self.accessible_controls(update);
             })

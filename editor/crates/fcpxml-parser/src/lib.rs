@@ -3,13 +3,16 @@ mod math;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use panko_core::Time;
-use roxmltree::{Document, Node, ParsingOptions};
-use shrimply_media_import::interchange::{MediaClip, document, interchange_url, pack_tracks};
+use roxmltree::{Document, Node};
+use shrimply_media_import::interchange::{
+    MediaClip, document, interchange_url, intersect_range, pack_tracks, project_base, project_name,
+    snapped_range, warn_if_offline,
+    xml::{Element, attr, child, children, parse_str, read_file},
+};
 use shrimply_media_import::{FileKind, file_kind};
 use shrimply_project_document::{
     AudioItem, AudioTrack, CanvasSize, CaptionTrack, CommentItem, CommentTrack, Project, VideoItem,
@@ -17,13 +20,12 @@ use shrimply_project_document::{
 };
 use shrimply_property_model::timeline_value::TimelineValue;
 
-use math::{frame_rate, intersect, predefined_format, time_attribute};
+use math::{frame_rate, predefined_format, time_attribute};
 
 pub use shrimply_project_document::InterchangeDocument as ImportResult;
 
 const MAX_STORY_DEPTH: usize = 96;
 
-type Element<'a> = Node<'a, 'a>;
 type Timed<T> = (Range<Time>, T);
 
 pub fn from_file(path: &Path) -> Result<ImportResult, String> {
@@ -35,22 +37,15 @@ pub fn from_file(path: &Path) -> Result<ImportResult, String> {
     } else {
         path.to_owned()
     };
-    let xml = fs::read_to_string(&xml_path)
-        .map_err(|error| format!("Could not read {}: {error}", xml_path.display()))?;
-    let xml = Document::parse_with_options(
-        &xml,
-        ParsingOptions {
-            allow_dtd: true,
-            ..ParsingOptions::default()
-        },
-    )
-    .map_err(|error| format!("Could not parse {}: {error}", xml_path.display()))?;
+    let xml = read_file(&xml_path)?;
+    let xml = parse_str(&xml)
+        .map_err(|error| format!("Could not parse {}: {error}", xml_path.display()))?;
     from_document(&xml_path, &xml)
 }
 
 pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, String> {
     let root = xml.root_element();
-    if !is(root, "fcpxml") {
+    if !root.has_tag_name("fcpxml") {
         return Err("Expected a Final Cut Pro FCPXML document".into());
     }
 
@@ -61,7 +56,7 @@ pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, St
         .collect::<HashMap<_, _>>();
     let mut projects = root
         .descendants()
-        .filter(|node| is(*node, "project"))
+        .filter(|node| node.has_tag_name("project"))
         .filter_map(|project| child(project, "sequence").map(|sequence| (project, sequence)));
     let (source, sequence) = projects
         .next()
@@ -77,21 +72,16 @@ pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, St
     } else {
         path
     };
-    let name = source
-        .attribute("name")
-        .filter(|name| !name.is_empty())
-        .or_else(|| exported_file.file_stem().and_then(|stem| stem.to_str()))
-        .unwrap_or("Imported Final Cut Pro project")
-        .to_owned();
     let mut project = Project {
-        name,
+        name: project_name(
+            source.attribute("name"),
+            exported_file,
+            "Imported Final Cut Pro project",
+        ),
         ..Project::default()
     };
     let mut importer = Importer {
-        base: path
-            .parent()
-            .filter(|base| !base.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new(".")),
+        base: project_base(path),
         resources,
         warnings: BTreeSet::new(),
         canvas: project.canvas_size,
@@ -175,7 +165,7 @@ pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, St
             ..CommentTrack::default()
         })
         .collect();
-    document(project, importer.warnings.into_iter().collect())
+    document(project, importer.warnings)
 }
 
 #[derive(Clone, Copy)]
@@ -270,7 +260,7 @@ impl<'a> Importer<'a> {
     }
 
     fn frame_range(&mut self, range: Range<Time>) -> Option<Range<Time>> {
-        let aligned = math::frame_range(&range, self.frame_duration);
+        let aligned = snapped_range(&range, self.frame_duration);
         if aligned.is_empty() {
             self.warn(
                 "A Final Cut Pro edit collapsed when aligned to the frame grid and was skipped.",
@@ -290,14 +280,9 @@ impl<'a> Importer<'a> {
             return Ok((None, None));
         };
         let predefined = format.attribute("name").and_then(predefined_format);
-        let width = format
-            .attribute("width")
-            .and_then(|value| value.parse::<u32>().ok())
-            .or_else(|| predefined.map(|(size, _)| size.width));
-        let height = format
-            .attribute("height")
-            .and_then(|value| value.parse::<u32>().ok())
-            .or_else(|| predefined.map(|(size, _)| size.height));
+        let width = attr::<u32>(format, "width").or_else(|| predefined.map(|(size, _)| size.width));
+        let height =
+            attr::<u32>(format, "height").or_else(|| predefined.map(|(size, _)| size.height));
         let size = width.zip(height).and_then(|(width, height)| {
             (width > 0 && height > 0).then_some(CanvasSize { width, height })
         });
@@ -356,14 +341,11 @@ impl<'a> Importer<'a> {
             };
         }
 
-        let lane = node
-            .attribute("lane")
-            .and_then(|lane| lane.parse::<i32>().ok())
-            .unwrap_or(0);
+        let lane = attr::<i32>(node, "lane").unwrap_or(0);
         let resource = node
             .attribute("ref")
             .and_then(|id| self.resources.get(id).copied());
-        let asset = resource.filter(|node| is(*node, "asset"));
+        let asset = resource.filter(|node| node.has_tag_name("asset"));
         let nested =
             resource.and_then(|node| child(node, "sequence").or_else(|| child(node, "multicam")));
         let asset_start = asset
@@ -419,8 +401,8 @@ impl<'a> Importer<'a> {
         };
         let scope = Scope {
             origin,
-            video: intersect(&(timeline_start..timeline_end), &parent.video),
-            audio: intersect(&(audio_start..audio_end), &parent.audio),
+            video: intersect_range(&(timeline_start..timeline_end), &parent.video),
+            audio: intersect_range(&(audio_start..audio_end), &parent.audio),
             layer: parent.layer.child(lane),
             components: parent.components.selected(node.attribute("srcEnable")),
             enabled: parent.enabled && node.attribute("enabled") != Some("0"),
@@ -448,7 +430,7 @@ impl<'a> Importer<'a> {
             }
             "ref-clip" | "mc-clip" => {
                 if let Some(nested) = nested {
-                    if is(nested, "sequence") {
+                    if nested.has_tag_name("sequence") {
                         if let Some(spine) = child(nested, "spine") {
                             self.warn(
                                 "Final Cut Pro compound clips were flattened to editable clips.",
@@ -493,15 +475,14 @@ impl<'a> Importer<'a> {
         scope: &Scope,
         start: Time,
     ) -> Result<(), String> {
-        let selections = node.children().filter(|node| is(*node, "mc-source"));
         let mut found = false;
-        for source in selections {
+        for source in children(node, "mc-source") {
             let Some(angle_id) = source.attribute("angleID") else {
                 continue;
             };
-            let Some(angle) = multicam.children().find(|angle| {
-                is(*angle, "mc-angle") && angle.attribute("angleID") == Some(angle_id)
-            }) else {
+            let Some(angle) = children(multicam, "mc-angle")
+                .find(|angle| angle.attribute("angleID") == Some(angle_id))
+            else {
                 continue;
             };
             found = true;
@@ -533,14 +514,12 @@ impl<'a> Importer<'a> {
         if proxy {
             self.warn(format!("Using proxy media for {}", path.display()));
         }
-        if !path.is_file() {
-            self.warn(format!("Media is offline: {}", path.display()));
-        }
+        warn_if_offline(&path, &mut self.warnings);
         let source_begin = scope.origin.saturating_add(asset_start);
         let source_end = duration.filter(|&duration| duration > Time::ZERO);
         let media_range = source_begin..Time::from_seconds(i64::MAX);
-        let video_range = intersect(&scope.video, &media_range);
-        let audio_range = intersect(&scope.audio, &media_range);
+        let video_range = intersect_range(&scope.video, &media_range);
+        let audio_range = intersect_range(&scope.audio, &media_range);
         let tag = node.tag_name().name();
         let audio_only = matches!(file_kind(&path), Some(FileKind::Audio));
         let video = scope.components.video
@@ -555,11 +534,7 @@ impl<'a> Importer<'a> {
                 || (tag == "asset-clip"
                     && (audio_only || asset.attribute("hasAudio") == Some("1"))))
             && adjustments::audio_enabled(node);
-        let stream = node
-            .attribute("srcID")
-            .and_then(|id| id.parse::<u32>().ok())
-            .unwrap_or(1)
-            .saturating_sub(1);
+        let stream = attr::<u32>(node, "srcID").unwrap_or(1).saturating_sub(1);
         let media_clip = |importer: &mut Self, range: Range<Time>| {
             let source_offset = range.start.saturating_sub(source_begin);
             Some(MediaClip {
@@ -611,7 +586,7 @@ impl<'a> Importer<'a> {
     fn path(&mut self, asset: Element<'a>) -> Option<(PathBuf, bool)> {
         let mut original = asset.attribute("src");
         let mut proxy = None;
-        for media in asset.children().filter(|node| is(*node, "media-rep")) {
+        for media in children(asset, "media-rep") {
             match media.attribute("kind") {
                 Some("proxy-media") => proxy = media.attribute("src"),
                 Some("original-media") => original = media.attribute("src").or(original),
@@ -688,7 +663,7 @@ impl<'a> Importer<'a> {
             let duration = time_attribute(marker, "duration")?
                 .unwrap_or(Time::ZERO)
                 .max(self.frame_duration);
-            let range = intersect(&(position..position.saturating_add(duration)), &scope.video);
+            let range = intersect_range(&(position..position.saturating_add(duration)), &scope.video);
             if range.start < range.end
                 && let Some(range) = self.frame_range(range)
             {
@@ -715,7 +690,7 @@ impl<'a> Importer<'a> {
                     self.warn("Final Cut Pro effects and color grades were omitted.");
                 }
                 "adjust-volume" | "adjust-transform" | "adjust-conform" | "adjust-blend" => {
-                    if adjustment.children().any(|node| is(node, "param")) {
+                    if child(adjustment, "param").is_some() {
                         self.warn("Animated Final Cut Pro adjustments were reduced to their static values.");
                     }
                     if matches!(name, "adjust-transform" | "adjust-conform" | "adjust-blend")
@@ -742,14 +717,6 @@ impl<'a> Importer<'a> {
     }
 }
 
-fn child<'a>(node: Element<'a>, name: &str) -> Option<Element<'a>> {
-    node.children().find(|node| is(*node, name))
-}
-
-fn is(node: Node<'_, '_>, name: &str) -> bool {
-    node.has_tag_name(name)
-}
-
 fn is_story(node: Node<'_, '_>) -> bool {
     matches!(
         node.tag_name().name(),
@@ -770,9 +737,7 @@ fn is_story(node: Node<'_, '_>) -> bool {
 }
 
 fn story_text(node: Element<'_>) -> Option<String> {
-    let texts = node
-        .children()
-        .filter(|node| is(*node, "text"))
+    let texts = children(node, "text")
         .map(|text| {
             text.descendants()
                 .filter(Node::is_text)

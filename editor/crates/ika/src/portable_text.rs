@@ -155,10 +155,10 @@ pub fn glyph_bitmap(glyph: BitmapGlyph<'_>, color: Color) -> Result<Bitmap, Stri
             let alpha = mask
                 .decode(size[0], size[1])
                 .map_err(|error| format!("font bitmap: {error:?}"))?;
-            let rgba = alpha
-                .into_iter()
-                .flat_map(|alpha| [r, g, b, alpha])
-                .collect::<Vec<_>>();
+            let mut rgba = Vec::with_capacity(alpha.len() * 4);
+            for a in alpha {
+                rgba.extend_from_slice(&[r, g, b, a]);
+            }
             Bitmap::new(size, rgba)
         }
     }

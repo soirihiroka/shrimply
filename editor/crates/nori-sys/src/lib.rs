@@ -1,7 +1,6 @@
 //! Native file selection. Keep the parent alive until the platform releases
 //! the handle. Send results to the requesting window through its event loop.
 #[cfg(target_os = "android")]
-#[path = "../../../../packaging/android-nori/system.rs"]
 pub mod android;
 #[cfg(target_os = "android")]
 pub use android::{FileDialog, choose_file, clipboard};

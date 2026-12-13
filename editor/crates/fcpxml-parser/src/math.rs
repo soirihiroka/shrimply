@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use panko_core::{Fraction, Time, fraction_denominator, fraction_numerator};
 use roxmltree::Node;
 use shrimply_project_document::CanvasSize;
@@ -26,14 +24,6 @@ fn parse_time(value: &str) -> Option<Time> {
         numerator.parse().ok()?,
         i64::from(denominator),
     ))
-}
-
-pub fn intersect(first: &Range<Time>, second: &Range<Time>) -> Range<Time> {
-    first.start.max(second.start)..first.end.min(second.end)
-}
-
-pub fn frame_range(range: &Range<Time>, step: Time) -> Range<Time> {
-    range.start.snapped(step)..range.end.snapped(step)
 }
 
 pub fn frame_rate(duration: Time) -> Option<Fraction> {

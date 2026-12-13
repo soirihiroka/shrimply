@@ -473,38 +473,21 @@ pub fn move_dragged_group(project: &mut Project, group: &DraggedGroup) -> Option
 
     let mut selection = Vec::with_capacity(placements.len());
     let overwrite = group.collision_mode == DragCollisionMode::Overwrite;
-    move_comment_items(
-        project,
-        &placements,
-        &new_track_indices(group, TrackKind::Comment),
-        overwrite,
-        &mut selection,
-    )?;
-    move_caption_items(
-        project,
-        &placements,
-        &new_track_indices(group, TrackKind::Caption),
-        overwrite,
-        &mut selection,
-    )?;
-    move_video_items(
-        project,
-        &placements,
-        &new_track_indices(group, TrackKind::Video),
-        overwrite,
-        &mut selection,
-    )?;
-    move_audio_items(
-        project,
-        &placements,
-        &new_track_indices(group, TrackKind::Audio),
-        overwrite,
-        &mut selection,
-    )?;
+    for kind in [
+        TrackKind::Comment,
+        TrackKind::Caption,
+        TrackKind::Video,
+        TrackKind::Audio,
+    ] {
+        let new_tracks = new_track_indices(group, kind);
+        dispatch_track_kind!(kind, |T| {
+            move_track_items::<T>(project, &placements, &new_tracks, overwrite, &mut selection)?
+        });
+    }
     Some(selection)
 }
 
-pub fn move_comment_items(
+fn move_track_items<T: TimelineTrack>(
     project: &mut Project,
     placements: &[ItemPlacement],
     new_track_indices: &[usize],
@@ -515,175 +498,31 @@ pub fn move_comment_items(
     for placement in placements
         .iter()
         .copied()
-        .filter(|placement| placement.key.kind == TrackKind::Comment)
+        .filter(|placement| placement.key.kind == T::KIND)
     {
-        let item = project
-            .comment_tracks
+        let item = T::tracks(project)
             .get(placement.key.track_index)?
-            .items
+            .items()
             .get(placement.key.item_index)?
             .clone();
         moved.push((placement, item));
     }
 
-    remove_comment_items(project, placements)?;
+    remove_track_items::<T>(project, placements)?;
     if overwrite {
-        overwrite_comment_items(project, placements, new_track_indices)?;
+        overwrite_track_items::<T>(project, placements, new_track_indices)?;
     }
-    insert_new_tracks(&mut project.comment_tracks, new_track_indices)?;
+    insert_new_tracks(T::tracks_mut(project), new_track_indices)?;
     for (placement, mut item) in moved {
-        item.start = placement.start;
-        item.end = placement.end;
-        let target_items = &mut project
-            .comment_tracks
+        item.set_times(placement.start, placement.end);
+        let target_items = T::tracks_mut(project)
             .get_mut(placement.target_track_index)?
-            .items;
+            .items_mut();
         let item_index = insert_sorted(target_items, item);
         push_moved_selection(
             selection,
             ItemKey {
-                kind: TrackKind::Comment,
-                track_index: placement.target_track_index,
-                item_index,
-            },
-        );
-    }
-    Some(())
-}
-
-pub fn move_caption_items(
-    project: &mut Project,
-    placements: &[ItemPlacement],
-    new_track_indices: &[usize],
-    overwrite: bool,
-    selection: &mut Vec<ItemKey>,
-) -> Option<()> {
-    let mut moved = Vec::new();
-    for placement in placements
-        .iter()
-        .copied()
-        .filter(|placement| placement.key.kind == TrackKind::Caption)
-    {
-        let item = project
-            .caption_tracks
-            .get(placement.key.track_index)?
-            .items
-            .get(placement.key.item_index)?
-            .clone();
-        moved.push((placement, item));
-    }
-
-    remove_caption_items(project, placements)?;
-    if overwrite {
-        overwrite_caption_items(project, placements, new_track_indices)?;
-    }
-    insert_new_tracks(&mut project.caption_tracks, new_track_indices)?;
-    for (placement, mut item) in moved {
-        item.start = placement.start;
-        item.end = placement.end;
-        let target_items = &mut project
-            .caption_tracks
-            .get_mut(placement.target_track_index)?
-            .items;
-        let item_index = insert_sorted(target_items, item);
-        push_moved_selection(
-            selection,
-            ItemKey {
-                kind: TrackKind::Caption,
-                track_index: placement.target_track_index,
-                item_index,
-            },
-        );
-    }
-    Some(())
-}
-
-pub fn move_video_items(
-    project: &mut Project,
-    placements: &[ItemPlacement],
-    new_track_indices: &[usize],
-    overwrite: bool,
-    selection: &mut Vec<ItemKey>,
-) -> Option<()> {
-    let mut moved = Vec::new();
-    for placement in placements
-        .iter()
-        .copied()
-        .filter(|placement| placement.key.kind == TrackKind::Video)
-    {
-        let item = project
-            .video_tracks
-            .get(placement.key.track_index)?
-            .items
-            .get(placement.key.item_index)?
-            .clone();
-        moved.push((placement, item));
-    }
-
-    remove_video_items(project, placements)?;
-    if overwrite {
-        overwrite_video_items(project, placements, new_track_indices)?;
-    }
-    insert_new_tracks(&mut project.video_tracks, new_track_indices)?;
-    for (placement, mut item) in moved {
-        item.start = placement.start;
-        item.end = placement.end;
-        let target_items = &mut project
-            .video_tracks
-            .get_mut(placement.target_track_index)?
-            .items;
-        let item_index = insert_sorted(target_items, item);
-        push_moved_selection(
-            selection,
-            ItemKey {
-                kind: TrackKind::Video,
-                track_index: placement.target_track_index,
-                item_index,
-            },
-        );
-    }
-    Some(())
-}
-
-pub fn move_audio_items(
-    project: &mut Project,
-    placements: &[ItemPlacement],
-    new_track_indices: &[usize],
-    overwrite: bool,
-    selection: &mut Vec<ItemKey>,
-) -> Option<()> {
-    let mut moved = Vec::new();
-    for placement in placements
-        .iter()
-        .copied()
-        .filter(|placement| placement.key.kind == TrackKind::Audio)
-    {
-        let item = project
-            .audio_tracks
-            .get(placement.key.track_index)?
-            .items
-            .get(placement.key.item_index)?
-            .clone();
-        moved.push((placement, item));
-    }
-
-    remove_audio_items(project, placements)?;
-    if overwrite {
-        overwrite_audio_items(project, placements, new_track_indices)?;
-    }
-    insert_new_tracks(&mut project.audio_tracks, new_track_indices)?;
-    for (placement, mut item) in moved {
-        item.start = placement.start;
-        item.end = placement.end;
-        let target_items = &mut project
-            .audio_tracks
-            .get_mut(placement.target_track_index)?
-            .items;
-        let item_index = insert_sorted(target_items, item);
-        push_moved_selection(
-            selection,
-            ItemKey {
-                kind: TrackKind::Audio,
+                kind: T::KIND,
                 track_index: placement.target_track_index,
                 item_index,
             },

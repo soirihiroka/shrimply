@@ -111,7 +111,6 @@
       };
       devShells.${system} = {
         default = devShell;
-        gtk = devShell;
       };
     };
 }

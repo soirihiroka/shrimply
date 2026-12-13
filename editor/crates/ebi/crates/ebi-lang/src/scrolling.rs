@@ -1,88 +1,36 @@
 //! Scroll operations use the same tracks, native layout and viewport bounds as rendering.
 use crate::{
     native::Context,
-    prelude::{Builtin, Execution, Parameter},
+    prelude::{Builtin, accepting_methods, opt, req},
 };
-use ebi_core::*;
+use ebi_core::{args::Args, *};
 use std::sync::OnceLock;
 
 pub(crate) fn methods() -> &'static [Builtin] {
     static METHODS: OnceLock<Vec<Builtin>> = OnceLock::new();
     METHODS.get_or_init(|| {
-        let dimension = Type::union([Type::Numeric(Unit::Length), Type::Numeric(Unit::Percent)])
-            .expect("scroll units");
-        let mut method = Builtin {
-            name: "Element.scroll_to",
-            documentation: "Animate a scroll container to a coordinate, line, or source range.",
-            parameters: vec![
-                Parameter {
-                    name: "view",
-                    ty: Type::Element,
-                    required: true,
-                },
-                Parameter {
-                    name: "to",
-                    ty: Type::union([
-                        Type::List(
-                            Box::new(Type::Numeric(Unit::Length)),
-                            ebi_core::ListLength::Exact(2),
-                        ),
-                        Type::List(
-                            Box::new(Type::Numeric(Unit::Percent)),
-                            ebi_core::ListLength::Exact(2),
-                        ),
-                    ])
-                    .expect("scroll vector units"),
-                    required: false,
-                },
-                Parameter {
-                    name: "x",
-                    ty: dimension.clone(),
-                    required: false,
-                },
-                Parameter {
-                    name: "y",
-                    ty: dimension,
-                    required: false,
-                },
-                Parameter {
-                    name: "line",
-                    ty: Type::Numeric(Unit::Number),
-                    required: false,
-                },
-                Parameter {
-                    name: "range",
-                    ty: code::values::range_type(),
-                    required: false,
-                },
-                Parameter {
-                    name: "align",
-                    ty: alignment_type(),
-                    required: false,
-                },
+        let dimension = Type::union_of([Type::length(), Type::percent()]);
+        let mut method = Builtin::pure(
+            "Element.scroll_to",
+            "Animate a scroll container to a coordinate, line, or source range.",
+            vec![
+                req("view", Type::Element),
+                opt("to", Type::coordinates()),
+                opt("x", dimension.clone()),
+                opt("y", dimension),
+                opt("line", Type::number()),
+                opt("range", code::values::range_type()),
+                opt("align", alignment_type()),
+                opt("duration", crate::animation_plan::duration_type()),
+                opt("ease", easing_type()),
             ],
-            result: Type::Animation,
-            state_effect: false,
-            content: Default::default(),
-            timing: crate::timing::Timing {
-                default: Fraction::new(3u64, 10u64),
-                ..Default::default()
-            },
-            execute: Execution::Native(execute),
-            check: crate::native_types::fixed,
-        };
-        method.parameters.extend([
-            Parameter {
-                name: "duration",
-                ty: crate::animation_plan::duration_type(),
-                required: false,
-            },
-            Parameter {
-                name: "ease",
-                ty: ebi_core::easing_type(),
-                required: false,
-            },
-        ]);
+            Type::Animation,
+            execute,
+        )
+        .with_timing(crate::timing::Timing {
+            default: Fraction::new(3u64, 10u64),
+            ..Default::default()
+        });
         crate::prelude::finalize(&mut method);
         vec![method]
     })
@@ -92,8 +40,7 @@ pub(crate) fn alignment_type() -> Type {
 }
 
 pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
-    let supported = Type::Element.accepts(receiver);
-    methods().iter().filter(move |_| supported)
+    accepting_methods(methods(), receiver)
 }
 
 fn layout_work(elements: &[Element]) -> usize {
@@ -132,9 +79,8 @@ pub(crate) fn execute_effect(
     args: &imbl::OrdMap<String, Value>,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
-    let Some(Value::Element(view)) = args.get("view") else {
-        return Err("scroll_to requires a scrollable element receiver".into());
-    };
+    let a = Args::new(args);
+    let view = a.element("view")?;
     if !view.layout.clips() {
         return Err(format!(
             "{}.scroll_to requires a container with overflow=\"auto\", \"scroll\" or \"hidden\" and explicit width and height",
@@ -181,28 +127,23 @@ pub(crate) fn execute_effect(
         .layout
         .scroll
         .expect("scroll viewport retained by native layout");
+    let as_percent = |v: Vec2| {
+        Vec2::new(
+            if maximum[0] == 0. { 0. } else { v.values[0] / maximum[0] },
+            if maximum[1] == 0. { 0. } else { v.values[1] / maximum[1] },
+            Unit::Percent,
+        )
+    };
     let mut to = from;
-    if let Some(value) = args.get("to") {
-        to = value.vec2()?;
+    if let Some(target) = a.opt_vec2("to")? {
+        to = target;
     } else if args.contains_key("x") || args.contains_key("y") {
-        to.unit = args
-            .get("x")
-            .or_else(|| args.get("y"))
-            .expect("axis target")
-            .number()?
-            .unit;
+        to.unit = a.get("x").or_else(|| a.get("y")).expect("axis target").number()?.unit;
         if to.unit == Unit::Percent {
-            for (axis, maximum) in maximum.into_iter().enumerate() {
-                to.values[axis] = if maximum == 0. {
-                    0.
-                } else {
-                    from.values[axis] / maximum
-                };
-            }
+            to = as_percent(from);
         }
         for (axis, name) in ["x", "y"].into_iter().enumerate() {
-            if let Some(value) = args.get(name) {
-                let value = value.number()?;
+            if let Some(value) = a.opt_number(name)? {
                 if value.unit != to.unit {
                     return Err("scroll_to x= and y= must use the same unit; use points for both or percentages for both".into());
                 }
@@ -214,14 +155,10 @@ pub(crate) fn execute_effect(
             return Err("line= and range= scrolling require Code".into());
         };
         context.charge_work(document.text.len() + document.scopes.len())?;
-        let selected = if let Some(value) = args.get("range") {
+        let selected = if let Some(value) = a.get("range") {
             code::values::range(value)?
         } else {
-            let line = args
-                .get("line")
-                .expect("source line target")
-                .number()?
-                .usize()?;
+            let line = a.usize("line")?;
             code::view::Range {
                 start_line: line,
                 start_column: 1,
@@ -231,27 +168,14 @@ pub(crate) fn execute_effect(
             }
         };
         let [top, bottom] = ebi_data::code::range_bounds(rendered, &selected)?;
-        let viewport = ebi_core::scrolling::viewport(rendered)?;
+        let viewport = scrolling::viewport(rendered)?;
         let viewport_height = viewport[3] - viewport[1];
-        to.values[1] = match args
-            .get("align")
-            .map(Value::string)
-            .transpose()?
-            .unwrap_or("nearest")
-        {
-            "nearest" => {
-                if top < from.values[1] {
-                    top
-                } else if bottom > from.values[1] + viewport_height {
-                    if bottom - top > viewport_height {
-                        top
-                    } else {
-                        bottom - viewport_height
-                    }
-                } else {
-                    from.values[1]
-                }
+        to.values[1] = match a.str_or("align", "nearest")? {
+            "nearest" if top < from.values[1] => top,
+            "nearest" if bottom > from.values[1] + viewport_height => {
+                if bottom - top > viewport_height { top } else { bottom - viewport_height }
             }
+            "nearest" => from.values[1],
             "start" => top,
             "center" => (top + bottom - viewport_height) / 2.,
             "end" => bottom - viewport_height,
@@ -262,53 +186,17 @@ pub(crate) fn execute_effect(
             }
         };
     }
-    ebi_core::scrolling::validate(rendered, to)?;
+    scrolling::validate(rendered, to)?;
     for (axis, maximum) in maximum.into_iter().enumerate() {
-        to.values[axis] = to.values[axis].clamp(
-            0.,
-            if to.unit == Unit::Percent {
-                1.
-            } else {
-                maximum
-            },
-        );
+        let cap = if to.unit == Unit::Percent { 1. } else { maximum };
+        to.values[axis] = to.values[axis].clamp(0., cap);
     }
-    let from = if to.unit == Unit::Percent {
-        Vec2 {
-            values: [
-                if maximum[0] == 0. {
-                    0.
-                } else {
-                    from.values[0] / maximum[0]
-                },
-                if maximum[1] == 0. {
-                    0.
-                } else {
-                    from.values[1] / maximum[1]
-                },
-            ],
-            unit: Unit::Percent,
-        }
-    } else {
-        from
-    };
-    context.animation.schedule_in_window(
-        &[Motion {
-            element: view.as_ref().clone(),
-            property: Property::Scroll,
-            from: Some(Value::from_vector(from.values.to_vec(), from.unit)?),
-            to: Value::from_vector(to.values.to_vec(), to.unit)?,
-            reveal: None,
-            horizontal: None,
-            easing: None,
-        }],
-        start,
-        context.duration,
-        context.easing,
-        math::temporal::Window {
-            cycle: context.cycle,
-            clip: context.clip,
-        },
+    let from = if to.unit == Unit::Percent { as_percent(from) } else { from };
+    context.schedule_property(
+        view.as_ref().clone(),
+        Property::Scroll,
+        Some(Value::from_vector(from.values.to_vec(), from.unit)?),
+        Value::from_vector(to.values.to_vec(), to.unit)?,
     )?;
     Ok(Value::Unit)
 }

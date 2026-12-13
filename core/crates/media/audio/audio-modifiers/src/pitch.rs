@@ -1,13 +1,5 @@
-use hashbrown::HashSet;
-
 use serde::{Deserialize, Serialize};
-use shrimply_property_model::{
-    modifier_model::{
-        KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span,
-    },
-    timeline_value::TimelineValue,
-};
-use uuid::Uuid;
+use shrimply_property_model::timeline_value::TimelineValue;
 
 use crate::default_true;
 
@@ -48,36 +40,9 @@ pub enum PitchQuality {
     Balanced,
 }
 
-impl ModifierModel for PitchModifier {
-    fn display_name(&self) -> &'static str {
-        "Pitch"
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        &["transpose", "semitones", "formant", "tune"]
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        ensure_timeline_value_ids(&mut self.semitones, seen);
-        ensure_timeline_value_ids(&mut self.formant_semitones, seen);
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        combine([
-            timeline_value_span(&self.semitones),
-            timeline_value_span(&self.formant_semitones),
-        ])
-    }
-
-    fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        [&self.semitones, &self.formant_semitones]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-
-    fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        [&mut self.semitones, &mut self.formant_semitones]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-}
+shrimply_property_model::impl_modifier_model!(
+    PitchModifier,
+    "Pitch",
+    keywords: ["transpose", "semitones", "formant", "tune"],
+    number: [semitones, formant_semitones],
+);

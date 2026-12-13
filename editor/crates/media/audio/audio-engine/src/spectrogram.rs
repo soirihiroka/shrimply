@@ -36,19 +36,14 @@ pub fn render_windows(
     output: mpsc::Sender<(Window, Samples)>,
     cancelled: impl Fn() -> bool + Clone + Send + 'static,
 ) {
-    let open = || {
+    let mut sampler = (|| -> Result<_, String> {
         if !crate::waveform::supports(item) {
             return Ok(None);
         }
-        let source = item
-            .uses_file_asset()
-            .then(|| item.file.snapshot())
-            .transpose()?;
-        let renderer =
-            OfflineAudioRenderer::new_with_interrupt(item, SAMPLE_RATE, cancelled.clone())?;
-        Ok::<_, String>(Some((renderer, source)))
-    };
-    let mut sampler = open();
+        let source = item.uses_file_asset().then(|| item.file.snapshot()).transpose()?;
+        let renderer = OfflineAudioRenderer::new_with_interrupt(item, SAMPLE_RATE, cancelled.clone())?;
+        Ok(Some((renderer, source)))
+    })();
     let mut previous: Option<(u64, Arc<[[f32; 2]]>)> = None;
     while let Ok(first) = windows.recv() {
         let window = windows.try_iter().last().unwrap_or(first);
@@ -58,7 +53,7 @@ pub fn render_windows(
         let result = match &mut sampler {
             Ok(Some((renderer, source))) if window.start < window.end => (|| {
                 let [start, end] = [window.start, window.end]
-                    .map(|time| item.start.saturating_add(time).as_sample_frame(SAMPLE_RATE));
+                    .map(|t| item.start.saturating_add(t).as_sample_frame(SAMPLE_RATE));
                 let mut samples = previous
                     .as_ref()
                     .and_then(|(old_start, old_samples)| {
@@ -70,7 +65,7 @@ pub fn render_windows(
                     .unwrap_or_default();
                 let next = start + samples.len() as u64;
                 if next < end {
-                    let count = usize::try_from(end - next).map_err(|error| error.to_string())?;
+                    let count = usize::try_from(end - next).map_err(|e| e.to_string())?;
                     let tail = renderer.render_frames(item, next, count)?;
                     samples.extend_from_slice(tail.as_chunks().0);
                 }

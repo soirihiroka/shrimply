@@ -114,6 +114,49 @@ impl crate::Prepared {
     }
 }
 
+type SourceSnapshot = (Arc<Vec<u8>>, String);
+
+fn snapshot_bytes(bytes: Vec<u8>) -> SourceSnapshot {
+    let fingerprint = digest(&bytes);
+    (Arc::new(bytes), fingerprint)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_REMOTE_BYTES: usize = 64 * 1024 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_remote_video(
+    path: &str,
+    http: Option<&shrimply_asset::ProjectHttpAssets>,
+) -> Result<shrimply_asset::AssetSnapshot, String> {
+    match http {
+        Some(http) => http.resolve(path)?.snapshot(),
+        None => remote::open_seekable(path),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_remote(
+    path: &str,
+    max_bytes: usize,
+    http: Option<&shrimply_asset::ProjectHttpAssets>,
+    fetch: impl FnOnce(&str, usize) -> Result<Arc<remote::Download>, String>,
+) -> Result<SourceSnapshot, String> {
+    if let Some(http) = http
+        && !is_google_font_resource(path)
+    {
+        return Ok(snapshot_bytes(
+            http.resolve(path)?.snapshot()?.read_bounded(max_bytes)?,
+        ));
+    }
+    let download = if is_google_font_resource(path) {
+        remote::load(path, max_bytes)?
+    } else {
+        fetch(path, max_bytes)?
+    };
+    Ok((download.bytes.clone(), download.fingerprint.clone()))
+}
+
 /// Hosts supply bytes; Ebi itself has no network or ambient filesystem access.
 pub trait Sources {
     fn read(&self, path: &str) -> Result<Vec<u8>, String>;
@@ -133,9 +176,7 @@ pub trait Sources {
     /// hosts may retain these together until that resource is invalidated.
     /// Plain/strict providers deliberately read fresh bytes on every request.
     fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
-        let bytes = Arc::new(self.read(path)?);
-        let fingerprint = digest(&bytes);
-        Ok((bytes, fingerprint))
+        Ok(snapshot_bytes(self.read(path)?))
     }
 }
 
@@ -166,7 +207,7 @@ pub struct TextSources(pub Arc<BTreeMap<String, Arc<str>>>);
 impl Sources for TextSources {
     #[cfg(not(target_arch = "wasm32"))]
     fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
-        remote::open_seekable(path)
+        open_remote_video(path, None)
     }
 
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -175,8 +216,8 @@ impl Sources for TextSources {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if is_google_font_resource(path) {
-            const MAX_BYTES: usize = 64 * 1024 * 1024;
-            return remote::load(path, MAX_BYTES).map(|download| (*download.bytes).clone());
+            return load_remote(path, MAX_REMOTE_BYTES, None, remote::load)
+                .map(|(bytes, _)| Arc::unwrap_or_clone(bytes));
         }
         Err(format!("project text resource {path:?} does not exist"))
     }
@@ -184,13 +225,9 @@ impl Sources for TextSources {
     #[cfg(not(target_arch = "wasm32"))]
     fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
         if is_google_font_resource(path) {
-            const MAX_BYTES: usize = 64 * 1024 * 1024;
-            let download = remote::load(path, MAX_BYTES)?;
-            return Ok((download.bytes.clone(), download.fingerprint.clone()));
+            return load_remote(path, MAX_REMOTE_BYTES, None, remote::load);
         }
-        let bytes = Arc::new(self.read(path)?);
-        let fingerprint = digest(&bytes);
-        Ok((bytes, fingerprint))
+        Ok(snapshot_bytes(self.read(path)?))
     }
 }
 
@@ -201,10 +238,7 @@ impl Sources for shrimply_asset::ProjectSources {
             return asset.snapshot();
         }
         if is_remote(path) {
-            return match &self.http {
-                Some(http) => http.resolve(path)?.snapshot(),
-                None => remote::open_seekable(path),
-            };
+            return open_remote_video(path, self.http.as_ref());
         }
         Err(format!("project video {path:?} does not exist"))
     }
@@ -213,36 +247,23 @@ impl Sources for shrimply_asset::ProjectSources {
         if let Some(text) = self.text.get(path) {
             return Ok(text.as_bytes().to_vec());
         }
-        const MAX_BYTES: usize = 64 * 1024 * 1024;
         if let Some(asset) = self.assets.get(path) {
-            return asset.snapshot()?.read_bounded(MAX_BYTES);
+            return asset.snapshot()?.read_bounded(MAX_REMOTE_BYTES);
         }
         if is_remote(path) {
-            if is_google_font_resource(path) {
-                return remote::load(path, MAX_BYTES).map(|download| (*download.bytes).clone());
-            }
-            return match &self.http {
-                Some(http) => http.resolve(path)?.snapshot()?.read_bounded(MAX_BYTES),
-                None => remote::load(path, MAX_BYTES).map(|download| (*download.bytes).clone()),
-            };
+            return load_remote(path, MAX_REMOTE_BYTES, self.http.as_ref(), remote::load)
+                .map(|(bytes, _)| Arc::unwrap_or_clone(bytes));
         }
         Err(format!("project resource {path:?} does not exist"))
     }
 
     fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
-        const MAX_BYTES: usize = 64 * 1024 * 1024;
-        if is_remote(path) && (is_google_font_resource(path) || self.http.is_none()) {
-            let download = remote::load(path, MAX_BYTES)?;
-            return Ok((download.bytes.clone(), download.fingerprint.clone()));
+        if is_remote(path) && !self.text.contains_key(path) && !self.assets.contains_key(path) {
+            return load_remote(path, MAX_REMOTE_BYTES, self.http.as_ref(), remote::load);
         }
-        let bytes = Arc::new(self.read(path)?);
-        let fingerprint = digest(&bytes);
-        Ok((bytes, fingerprint))
+        Ok(snapshot_bytes(self.read(path)?))
     }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-type SourceSnapshot = (Arc<Vec<u8>>, String);
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
@@ -272,7 +293,7 @@ impl FileSources {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, String> {
         Ok(Self {
             root: root.as_ref().canonicalize().map_err(|e| e.to_string())?,
-            max_bytes: 64 * 1024 * 1024,
+            max_bytes: MAX_REMOTE_BYTES,
             downloads: Arc::new(Mutex::new(Cache::new(128 * 1024 * 1024, 128))),
             entry: None,
             project_http: None,
@@ -281,8 +302,7 @@ impl FileSources {
 
     /// Supply an in-memory entry while resolving its resources from the same root.
     pub fn with_entry(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
-        let fingerprint = digest(&bytes);
-        self.entry = Some((path.into(), (Arc::new(bytes), fingerprint)));
+        self.entry = Some((path.into(), snapshot_bytes(bytes)));
         self
     }
 
@@ -356,23 +376,9 @@ impl FileSources {
             return Some(Ok(snapshot.clone()));
         }
         is_remote(path).then(|| {
-            if let Some(assets) = &self.project_http
-                && !is_google_font_resource(path)
-            {
-                let bytes = Arc::new(
-                    assets
-                        .resolve(path)?
-                        .snapshot()?
-                        .read_bounded(self.max_bytes)?,
-                );
-                return Ok((bytes.clone(), digest(&bytes)));
-            }
-            let download = if is_google_font_resource(path) {
-                remote::load(path, self.max_bytes)?
-            } else {
-                self.download(path)?
-            };
-            Ok((download.bytes.clone(), download.fingerprint.clone()))
+            load_remote(path, self.max_bytes, self.project_http.as_ref(), |url, _| {
+                self.download(url)
+            })
         })
     }
 }
@@ -380,10 +386,7 @@ impl FileSources {
 impl Sources for FileSources {
     fn open_video(&self, path: &str) -> Result<shrimply_asset::AssetSnapshot, String> {
         if is_remote(path) {
-            return match &self.project_http {
-                Some(assets) => assets.resolve(path)?.snapshot(),
-                None => remote::open_seekable(path),
-            };
+            return open_remote_video(path, self.project_http.as_ref());
         }
         let path = self.local_path(path)?;
         if !path.is_file() {
@@ -403,12 +406,8 @@ impl Sources for FileSources {
     }
 
     fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
-        if let Some(snapshot) = self.pinned(path) {
-            return snapshot;
-        }
-        let bytes = self.read_local(path)?;
-        let fingerprint = digest(&bytes);
-        Ok((Arc::new(bytes), fingerprint))
+        self.pinned(path)
+            .unwrap_or_else(|| self.read_local(path).map(snapshot_bytes))
     }
 }
 

@@ -1,20 +1,18 @@
 //! One transition engine for every code view, including signal-controlled styles.
 mod correspondence;
 mod fragments;
+use super::{MAX_CACHE_BYTES, box_element, length_f64, retained_bytes};
 use ebi_core::{
-    Element, Fraction, Geometry, List, Number, Type, Unit, Value,
-    cache::Cache,
+    Element, Fraction, Geometry, Number, Unit, Value,
+    cache::SharedCache,
     code::view::{PatchAnimation, Style, Token},
     math,
 };
 use imbl::Vector;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
-const MAX_TRANSITION_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TRANSITION_ENTRIES: usize = 128;
-const MAX_TRANSITION_ITEMS: usize = 1_000_000;
-const MAX_TRANSITION_DEPTH: usize = 256;
 const PARAGRAPH: &str = "paragraph";
 
 pub(super) struct FoldClip<'a> {
@@ -30,28 +28,23 @@ impl FoldClip<'_> {
         for child in &mut children {
             child.position.values[1] -= self.top;
         }
-        let mut viewport = super::element(
+        let mut viewport = box_element(
             format!("{}/@fold-body", self.id),
-            Arc::new(Geometry::Box {
-                children,
-                radius: Default::default(),
-            }),
             [0., self.top],
+            [length_f64(self.width)?, length_f64(self.height)?],
             ebi_core::Color::from([0.into(); 4]),
-            1.into(),
+            Default::default(),
+            children,
         );
-        for (dimension, size) in [
-            (&mut viewport.layout.width, self.width),
-            (&mut viewport.layout.height, self.height),
-        ] {
-            *dimension = Some(Number {
-                value: math::from_f64(size)?,
-                unit: Unit::Length,
-            });
-        }
         viewport.layout.overflow_y = ebi_core::Overflow::Hidden;
         Ok(viewport)
     }
+}
+
+fn same_revision(from: &Vector<Token>, to: &Vector<Token>) -> bool {
+    from.front()
+        .zip(to.front())
+        .is_some_and(|(a, b)| a.revision == b.revision)
 }
 
 struct Incoming {
@@ -115,19 +108,14 @@ fn plan(
     target: &Vector<Token>,
     animation: PatchAnimation,
 ) -> Result<Arc<Plan>, String> {
-    type Key = (usize, usize, u8);
-    static CACHE: OnceLock<Mutex<Cache<Key, Plan>>> = OnceLock::new();
+    static CACHE: SharedCache<(usize, usize, u8), Plan> =
+        SharedCache::new(MAX_CACHE_BYTES, MAX_TRANSITION_ENTRIES);
     let key = (
         std::ptr::from_ref(source) as usize,
         std::ptr::from_ref(target) as usize,
         animation as u8,
     );
-    let cache =
-        CACHE.get_or_init(|| Mutex::new(Cache::new(MAX_TRANSITION_BYTES, MAX_TRANSITION_ENTRIES)));
-    if let Some(plan) = cache
-        .lock()
-        .expect("code transition cache poisoned")
-        .get(&key)
+    if let Some(plan) = CACHE.get(&key)
         && plan.source.ptr_eq(source)
         && plan.target.ptr_eq(target)
     {
@@ -205,32 +193,15 @@ fn plan(
         .checked_add(deletion_characters)
         .ok_or("typewriter edit count overflow")?;
     let mut seen = std::collections::HashSet::new();
-    let retained_tokens: Vec<_> = source
+    let retained_tokens = source
         .iter()
         .chain(target)
         .chain(&from)
         .chain(&to)
-        .filter(|token| seen.insert(Arc::as_ptr(&token.element)))
-        .collect();
-    let retained = Value::List(List::typed(
-        Type::Element,
-        retained_tokens
-            .iter()
-            .map(|token| Value::Element(token.element.clone()))
-            .collect(),
-    ));
-    let mut bytes = MAX_TRANSITION_BYTES;
-    let mut items = MAX_TRANSITION_ITEMS;
-    ebi_core::value_budget::charge(&retained, &mut bytes, &mut items, MAX_TRANSITION_DEPTH)?;
+        .filter(|token| seen.insert(Arc::as_ptr(&token.element)));
     let metadata = std::mem::size_of::<Plan>()
         + incoming.len() * std::mem::size_of::<Incoming>()
         + outgoing.len() * std::mem::size_of::<Outgoing>()
-        + retained_tokens
-            .iter()
-            .map(|token| {
-                token.key.len() + std::mem::size_of::<Style>() + std::mem::size_of::<Token>()
-            })
-            .sum::<usize>()
         + incoming
             .iter()
             .map(|item| std::mem::size_of_val(item.boundaries.as_ref()))
@@ -239,12 +210,7 @@ fn plan(
             .iter()
             .map(|item| std::mem::size_of_val(item.boundaries.as_ref()))
             .sum::<usize>();
-    let size = (MAX_TRANSITION_BYTES - bytes)
-        .checked_add(metadata)
-        .ok_or("code transition byte size overflow")?;
-    if size > MAX_TRANSITION_BYTES {
-        return Err("code transition exceeds its retained byte budget".into());
-    }
+    let size = retained_bytes(retained_tokens, [], 0, metadata, "code transition")?;
     let value = Arc::new(Plan {
         source: source.clone(),
         target: target.clone(),
@@ -255,14 +221,11 @@ fn plan(
         characters,
         deletion_characters,
     });
-    cache
-        .lock()
-        .expect("code transition cache poisoned")
-        .insert(key, value.clone(), size);
+    CACHE.lock().insert(key, value.clone(), size);
     Ok(value)
 }
 
-fn at(token: &Token) -> Element {
+pub(super) fn at(token: &Token) -> Element {
     let mut element = token.element.as_ref().clone();
     element.position = token.position;
     element
@@ -316,10 +279,7 @@ fn prefix(element: &mut Element, value: &str, token: &Token) -> Result<f64, Stri
     let advance = prefix(glyph, value, token)?;
     for child in children {
         if matches!(child.geometry.as_ref(), Geometry::Box { .. }) {
-            child.layout.width = Some(Number {
-                value: math::from_f64(advance)?,
-                unit: Unit::Length,
-            });
+            child.layout.width = Some(length_f64(advance)?);
         } else if let Geometry::Line { end, .. } = Arc::make_mut(&mut child.geometry) {
             end.values[0] = advance;
         }
@@ -458,6 +418,23 @@ pub fn transition_tokens(
     )
 }
 
+fn truncate_token(
+    element: &mut Element,
+    token: &Token,
+    boundaries: &[usize],
+    count: usize,
+) -> Result<bool, String> {
+    if count == 0 {
+        return Ok(false);
+    }
+    if count < boundaries.len() {
+        let full = text(element).ok_or("typewriter token has no native text")?;
+        let value = full[..boundaries[count - 1]].to_owned();
+        prefix(element, &value, token)?;
+    }
+    Ok(true)
+}
+
 pub(super) fn sample(
     from: &Vector<Token>,
     to: &Vector<Token>,
@@ -492,19 +469,17 @@ pub(super) fn sample(
         let new_ends = boundaries(after);
         let deletes = old_ends.len() - common;
         let step = typing_steps(raw_progress, deletes + new_ends.len() - common)?;
-        let (token, value, ends, count) = if step <= deletes && before != after {
-            (old, before, &old_ends, old_ends.len() - step)
+        let (token, ends, count) = if step <= deletes && before != after {
+            (old, &old_ends, old_ends.len() - step)
         } else {
-            (new, after, &new_ends, common + step - deletes)
+            (new, &new_ends, common + step - deletes)
         };
-        if count == 0 {
-            return Ok(Vector::new());
-        }
         let mut element = at(token);
-        if count < ends.len() {
-            prefix(&mut element, &value[..ends[count - 1]], token)?;
-        }
-        return Ok(Vector::unit(element));
+        return if truncate_token(&mut element, token, ends, count)? {
+            Ok(Vector::unit(element))
+        } else {
+            Ok(Vector::new())
+        };
     }
     let plan = plan(from, to, animation)?;
     let from = &plan.from;
@@ -514,14 +489,22 @@ pub(super) fn sample(
     } else {
         0
     };
+    let inv_appearance = math::arithmetic("-", 1.into(), appearance)?;
     let [removed_opacity, inserted_opacity] = if animation == PatchAnimation::Morph {
         math::paint::edit_opacities(appearance)?
     } else {
-        [math::arithmetic("-", 1.into(), appearance)?, appearance]
+        [inv_appearance, appearance]
     };
     let mut children = Vector::new();
     let mut highlights = Vector::new();
     let mut body = Vector::new();
+    let mut push = |token: &Token, el: Element| {
+        if token.is_selection() {
+            highlights.push_back(el);
+        } else {
+            children.push_back(el);
+        }
+    };
     for (token, item) in to.iter().zip(&plan.incoming) {
         if fold
             .as_ref()
@@ -530,11 +513,6 @@ pub(super) fn sample(
             body.push_back(at(token));
             continue;
         }
-        let layer = if token.is_selection() {
-            &mut highlights
-        } else {
-            &mut children
-        };
         let mut element = at(token);
         if let Some(previous) = item.previous {
             let previous = &from[previous];
@@ -545,11 +523,8 @@ pub(super) fn sample(
             {
                 let mut old = at(previous);
                 identify(&mut old, "/@leaving");
-                old.opacity = math::visual_product(
-                    old.opacity,
-                    math::arithmetic("-", 1.into(), appearance)?,
-                )?;
-                layer.push_back(old);
+                old.opacity = math::visual_product(old.opacity, inv_appearance)?;
+                push(token, old);
                 element.opacity = math::visual_product(element.opacity, appearance)?;
             } else if animation != PatchAnimation::Fade {
                 if token.is_selection()
@@ -589,13 +564,8 @@ pub(super) fn sample(
                 .saturating_sub(plan.deletion_characters)
                 .saturating_sub(item.before)
                 .min(item.boundaries.len());
-            if count == 0 {
+            if !truncate_token(&mut element, token, &item.boundaries, count)? {
                 continue;
-            }
-            if count < item.boundaries.len() {
-                let full = text(&element).ok_or("typewriter token has no native text")?;
-                let value = full[..item.boundaries[count - 1]].to_owned();
-                prefix(&mut element, &value, token)?;
             }
         } else if animation != PatchAnimation::Typewriter {
             element.opacity = math::visual_product(
@@ -607,7 +577,7 @@ pub(super) fn sample(
                 },
             )?;
         }
-        layer.push_back(element);
+        push(token, element);
     }
     for item in &plan.outgoing {
         let token = &from[item.index];
@@ -625,29 +595,20 @@ pub(super) fn sample(
                 .boundaries
                 .len()
                 .saturating_sub(typed.saturating_sub(item.before));
-            if count == 0 {
+            if !truncate_token(&mut old, token, &item.boundaries, count)? {
                 continue;
-            }
-            if count < item.boundaries.len() {
-                let full = text(&old).ok_or("typewriter token has no native text")?;
-                let value = full[..item.boundaries[count - 1]].to_owned();
-                prefix(&mut old, &value, token)?;
             }
         } else {
             old.opacity = math::visual_product(
                 old.opacity,
                 if token.is_gutter() {
-                    math::arithmetic("-", 1.into(), appearance)?
+                    inv_appearance
                 } else {
                     removed_opacity
                 },
             )?;
         }
-        if token.is_selection() {
-            highlights.push_back(old);
-        } else {
-            children.push_back(old);
-        }
+        push(token, old);
     }
     if let Some(clip) = fold.filter(|clip| clip.height > 0. && !body.is_empty()) {
         children.push_back(clip.clip(body)?);

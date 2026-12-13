@@ -13,149 +13,123 @@ pub struct TrackRow {
 }
 
 pub fn rows(project: &Project) -> Vec<TrackRow> {
-    let mut rows = project
-        .comment_tracks
-        .iter()
-        .enumerate()
-        .rev()
-        .map(|(track_index, track)| {
-            let root_key = TrackKey {
+    let mut rows = Vec::new();
+    for (track_index, track) in project.comment_tracks.iter().enumerate().rev() {
+        rows.push(TrackRow {
+            address: TrackAddress::Comment { track_id: track.id },
+            root_key: Some(TrackKey {
                 kind: TrackKind::Comment,
                 track_index,
-            };
-            TrackRow {
-                address: TrackAddress::Comment { track_id: track.id },
-                root_key: Some(root_key),
-                depth: 0,
-            }
-        })
-        .collect::<Vec<_>>();
-    rows.extend(
-        project
-            .caption_tracks
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(track_index, track)| {
-                let root_key = TrackKey {
-                    kind: TrackKind::Caption,
-                    track_index,
-                };
-                TrackRow {
-                    address: TrackAddress::Caption { track_id: track.id },
-                    root_key: Some(root_key),
-                    depth: 0,
-                }
-            })
-            .collect::<Vec<_>>(),
-    );
+            }),
+            depth: 0,
+        });
+    }
+    for (track_index, track) in project.caption_tracks.iter().enumerate().rev() {
+        rows.push(TrackRow {
+            address: TrackAddress::Caption { track_id: track.id },
+            root_key: Some(TrackKey {
+                kind: TrackKind::Caption,
+                track_index,
+            }),
+            depth: 0,
+        });
+    }
     for (track_index, track) in project.video_tracks.iter().enumerate().rev() {
-        let root_key = TrackKey {
-            kind: TrackKind::Video,
-            track_index,
-        };
         rows.push(TrackRow {
             address: TrackAddress::Video {
                 sequence_path: Vec::new(),
                 track_id: track.id,
             },
-            root_key: Some(root_key),
+            root_key: Some(TrackKey {
+                kind: TrackKind::Video,
+                track_index,
+            }),
             depth: 0,
         });
-        if project.expanded_sequence_paths.is_empty() {
-            continue;
-        }
-        for item in &track.items {
-            let VideoItemContent::FoldedSequence(reference) = item.content else {
-                continue;
-            };
-            let path = vec![item.id];
-            if project
-                .expanded_sequence_paths
-                .iter()
-                .any(|expanded| expanded == &path)
-            {
-                append_video_rows(project, reference, &path, 1, &mut rows, &mut Vec::new());
-            }
-        }
+        append_nested_items(
+            project,
+            TrackKind::Video,
+            video_folded_hosts(&track.items),
+            &[],
+            1,
+            &mut rows,
+            &mut Vec::new(),
+        );
     }
     for (track_index, track) in project.audio_tracks.iter().enumerate() {
-        let root_key = TrackKey {
-            kind: TrackKind::Audio,
-            track_index,
-        };
         rows.push(TrackRow {
             address: TrackAddress::Audio {
                 sequence_path: Vec::new(),
                 track_id: track.id,
             },
-            root_key: Some(root_key),
+            root_key: Some(TrackKey {
+                kind: TrackKind::Audio,
+                track_index,
+            }),
             depth: 0,
         });
-        if project.expanded_sequence_paths.is_empty() {
-            continue;
-        }
-        for item in &track.items {
-            let AudioSource::FoldedSequence(reference) = item.source else {
-                continue;
-            };
-            let path = vec![item.id];
-            if project
-                .expanded_sequence_paths
-                .iter()
-                .any(|expanded| expanded == &path)
-            {
-                append_audio_rows(project, reference, &path, 1, &mut rows, &mut Vec::new());
-            }
-        }
+        append_nested_items(
+            project,
+            TrackKind::Audio,
+            audio_folded_hosts(&track.items),
+            &[],
+            1,
+            &mut rows,
+            &mut Vec::new(),
+        );
     }
     rows
 }
 
-fn append_video_rows(
-    project: &Project,
-    reference: SequenceReference,
-    path: &[Uuid],
-    depth: usize,
-    rows: &mut Vec<TrackRow>,
-    stack: &mut Vec<Uuid>,
-) {
-    if stack.contains(&reference.sequence_id) {
-        return;
-    }
-    let Some(sequence) = project.folded_sequence(reference.sequence_id) else {
-        return;
-    };
-    stack.push(reference.sequence_id);
-    for track in sequence.video_tracks.iter().rev() {
-        rows.push(TrackRow {
-            address: TrackAddress::Video {
-                sequence_path: path.to_vec(),
-                track_id: track.id,
-            },
-            root_key: None,
-            depth,
-        });
-        for item in &track.items {
-            let VideoItemContent::FoldedSequence(reference) = item.content else {
-                continue;
-            };
-            let mut nested_path = path.to_vec();
-            nested_path.push(item.id);
-            if project
-                .expanded_sequence_paths
-                .iter()
-                .any(|expanded| expanded == &nested_path)
-            {
-                append_video_rows(project, reference, &nested_path, depth + 1, rows, stack);
-            }
-        }
-    }
-    stack.pop();
+fn video_folded_hosts(
+    items: &[super::project::VideoItem],
+) -> impl Iterator<Item = (Uuid, SequenceReference)> + '_ {
+    items.iter().filter_map(|item| match item.content {
+        VideoItemContent::FoldedSequence(reference) => Some((item.id, reference)),
+        _ => None,
+    })
 }
 
-fn append_audio_rows(
+fn audio_folded_hosts(
+    items: &[super::project::AudioItem],
+) -> impl Iterator<Item = (Uuid, SequenceReference)> + '_ {
+    items.iter().filter_map(|item| match item.source {
+        AudioSource::FoldedSequence(reference) => Some((item.id, reference)),
+        AudioSource::Media
+        | AudioSource::Tts(_)
+        | AudioSource::Generator(_)
+        | AudioSource::Live(_) => None,
+    })
+}
+
+fn append_nested_items(
     project: &Project,
+    kind: TrackKind,
+    hosts: impl Iterator<Item = (Uuid, SequenceReference)>,
+    path: &[Uuid],
+    depth: usize,
+    rows: &mut Vec<TrackRow>,
+    stack: &mut Vec<Uuid>,
+) {
+    if project.expanded_sequence_paths.is_empty() {
+        return;
+    }
+    for (id, reference) in hosts {
+        let mut nested_path = path.to_vec();
+        nested_path.push(id);
+        if project
+            .expanded_sequence_paths
+            .iter()
+            .any(|expanded| expanded == &nested_path)
+        {
+            append_sequence_rows(project, kind, reference, &nested_path, depth, rows, stack);
+        }
+    }
+}
+
+fn append_sequence_rows(
+    project: &Project,
+    kind: TrackKind,
     reference: SequenceReference,
     path: &[Uuid],
     depth: usize,
@@ -169,29 +143,50 @@ fn append_audio_rows(
         return;
     };
     stack.push(reference.sequence_id);
-    for track in &sequence.audio_tracks {
-        rows.push(TrackRow {
-            address: TrackAddress::Audio {
-                sequence_path: path.to_vec(),
-                track_id: track.id,
-            },
-            root_key: None,
-            depth,
-        });
-        for item in &track.items {
-            let AudioSource::FoldedSequence(reference) = item.source else {
-                continue;
-            };
-            let mut nested_path = path.to_vec();
-            nested_path.push(item.id);
-            if project
-                .expanded_sequence_paths
-                .iter()
-                .any(|expanded| expanded == &nested_path)
-            {
-                append_audio_rows(project, reference, &nested_path, depth + 1, rows, stack);
+    match kind {
+        TrackKind::Video => {
+            for track in sequence.video_tracks.iter().rev() {
+                rows.push(TrackRow {
+                    address: TrackAddress::Video {
+                        sequence_path: path.to_vec(),
+                        track_id: track.id,
+                    },
+                    root_key: None,
+                    depth,
+                });
+                append_nested_items(
+                    project,
+                    kind,
+                    video_folded_hosts(&track.items),
+                    path,
+                    depth + 1,
+                    rows,
+                    stack,
+                );
             }
         }
+        TrackKind::Audio => {
+            for track in &sequence.audio_tracks {
+                rows.push(TrackRow {
+                    address: TrackAddress::Audio {
+                        sequence_path: path.to_vec(),
+                        track_id: track.id,
+                    },
+                    root_key: None,
+                    depth,
+                });
+                append_nested_items(
+                    project,
+                    kind,
+                    audio_folded_hosts(&track.items),
+                    path,
+                    depth + 1,
+                    rows,
+                    stack,
+                );
+            }
+        }
+        TrackKind::Comment | TrackKind::Caption => {}
     }
     stack.pop();
 }
@@ -211,6 +206,27 @@ pub fn track_at_y(project: &Project, y: f64) -> Option<(TrackKind, usize, usize)
     }
 
     let row = ((y - RULER_HEIGHT) / TRACK_HEIGHT).floor() as usize;
+    if project.expanded_sequence_paths.is_empty() {
+        let mut cursor = 0;
+        for (kind, count) in [
+            (TrackKind::Comment, project.comment_tracks.len()),
+            (TrackKind::Caption, project.caption_tracks.len()),
+            (TrackKind::Video, project.video_tracks.len()),
+            (TrackKind::Audio, project.audio_tracks.len()),
+        ] {
+            if row < cursor + count {
+                let offset = row - cursor;
+                let track_index = if reversed(kind) {
+                    count - 1 - offset
+                } else {
+                    offset
+                };
+                return Some((kind, track_index, row));
+            }
+            cursor += count;
+        }
+        return None;
+    }
     let key = rows(project).get(row)?.root_key?;
     Some((key.kind, key.track_index, row))
 }
@@ -420,12 +436,17 @@ fn root_track_row_span(project: &Project, kind: TrackKind, track_index: usize) -
 fn track_block_rows(project: &Project, kind: TrackKind) -> (usize, usize) {
     let comment_end = project.comment_tracks.len();
     let caption_end = comment_end + project.caption_tracks.len();
-    let video_end = caption_end
-        + project.video_tracks.len()
-        + expanded_rows_before(project, TrackKind::Video, project.video_tracks.len());
-    let audio_end = video_end
-        + project.audio_tracks.len()
-        + expanded_rows_before(project, TrackKind::Audio, project.audio_tracks.len());
+    let (expanded_video, expanded_audio) = if project.expanded_sequence_paths.is_empty() {
+        (0, 0)
+    } else {
+        let all_rows = rows(project);
+        (
+            count_expanded_rows_before(&all_rows, TrackKind::Video, project.video_tracks.len()),
+            count_expanded_rows_before(&all_rows, TrackKind::Audio, project.audio_tracks.len()),
+        )
+    };
+    let video_end = caption_end + project.video_tracks.len() + expanded_video;
+    let audio_end = video_end + project.audio_tracks.len() + expanded_audio;
     match kind {
         TrackKind::Comment => (0, comment_end),
         TrackKind::Caption => (comment_end, caption_end),
@@ -438,8 +459,12 @@ pub fn expanded_rows_before(project: &Project, kind: TrackKind, end: usize) -> u
     if project.expanded_sequence_paths.is_empty() {
         return 0;
     }
+    count_expanded_rows_before(&rows(project), kind, end)
+}
+
+fn count_expanded_rows_before(all_rows: &[TrackRow], kind: TrackKind, end: usize) -> usize {
     let mut count = 0;
-    for row in rows(project) {
+    for row in all_rows {
         if row
             .root_key
             .is_some_and(|key| key.kind == kind && key.track_index >= end)

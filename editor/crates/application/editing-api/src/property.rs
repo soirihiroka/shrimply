@@ -80,6 +80,10 @@ pub fn delete_keyframes(
     })
 }
 
+fn strip_expression_path(path: &str) -> &str {
+    path.strip_suffix("/expression").unwrap_or(path)
+}
+
 pub fn upsert_expression(
     project: &mut Project,
     request: &UpsertPropertyExpressionRequest,
@@ -92,11 +96,7 @@ pub fn upsert_expression(
     {
         return Err("provide a nonempty source or an enabled state".into());
     }
-    let path = request
-        .property_path
-        .strip_suffix("/expression")
-        .unwrap_or(&request.property_path);
-    edit_property(project, &request.address, path, |property| {
+    edit_property(project, &request.address, strip_expression_path(&request.property_path), |property| {
         let slot = &mut property["expression"];
         let current: Option<TimelineExpression> =
             serde_json::from_value(slot.take()).map_err(|error| error.to_string())?;
@@ -122,11 +122,7 @@ pub fn delete_expression(
     project: &mut Project,
     request: &DeletePropertyExpressionRequest,
 ) -> Result<Uuid, String> {
-    let path = request
-        .property_path
-        .strip_suffix("/expression")
-        .unwrap_or(&request.property_path);
-    edit_property(project, &request.address, path, |property| {
+    edit_property(project, &request.address, strip_expression_path(&request.property_path), |property| {
         if property["expression"].take().is_null() {
             return Err("property has no expression".into());
         }

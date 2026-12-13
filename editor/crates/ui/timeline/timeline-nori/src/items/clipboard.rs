@@ -78,38 +78,46 @@ pub fn paste_items(
         sequence_instance_map: HashMap::new(),
         item_map: HashMap::new(),
     };
-    paste_comment_items(
+    paste_root_items::<CommentTrack>(
         project,
         clipboard,
         sequence_scope,
         timeline_start,
-        &mut result,
-        &mut remapping.next_group_id,
-        &mut remapping.group_map,
+        &mut result.selection,
+        &mut remapping,
+        |item| match item {
+            ProjectItem::Comment(item) => Some(item.clone()),
+            _ => None,
+        },
+        |track_id, item_id| ItemAddress::Comment { track_id, item_id },
     );
-    paste_caption_items(
+    result.captions = paste_root_items::<CaptionTrack>(
         project,
         clipboard,
         sequence_scope,
         timeline_start,
-        &mut result,
-        &mut remapping.next_group_id,
-        &mut remapping.group_map,
+        &mut result.selection,
+        &mut remapping,
+        |item| match item {
+            ProjectItem::Caption(item) => Some(item.clone()),
+            _ => None,
+        },
+        |track_id, item_id| ItemAddress::Caption { track_id, item_id },
     );
-    paste_video_items(
+    result.video = paste_scoped_items::<VisualTrack>(
         project,
         clipboard,
         sequence_scope,
         timeline_start,
-        &mut result,
+        &mut result.selection,
         &mut remapping,
     );
-    paste_audio_items(
+    result.audio = paste_scoped_items::<AudioTrack>(
         project,
         clipboard,
         sequence_scope,
         timeline_start,
-        &mut result,
+        &mut result.selection,
         &mut remapping,
     );
     result
@@ -163,400 +171,299 @@ pub fn remap_item_group_id(
     })
 }
 
-pub fn paste_comment_items(
+#[allow(clippy::too_many_arguments)]
+fn paste_root_items<T: TimelineTrack>(
     project: &mut Project,
     clipboard: &TimelineClipboard,
     sequence_scope: &SequenceScopeId,
     start: Time,
-    result: &mut PasteResult,
-    next_group_id: &mut u64,
-    group_map: &mut HashMap<u64, u64>,
-) {
+    selection: &mut Vec<ItemAddress>,
+    remapping: &mut PasteRemapping,
+    extract: impl Fn(&ProjectItem) -> Option<T::Item>,
+    make_address: impl Fn(Uuid, Uuid) -> ItemAddress,
+) -> bool {
     if !sequence_scope.is_root() {
-        return;
+        return false;
     }
     let items: Vec<_> = clipboard
         .items
         .iter()
-        .filter_map(|copied| match &copied.item {
-            ProjectItem::Comment(item) => Some((
-                copied.track_index,
-                copied.start_offset,
-                copied.duration,
-                item.clone(),
-            )),
-            ProjectItem::Caption(_) | ProjectItem::Video(_) | ProjectItem::Audio(_) => None,
-        })
-        .map(|(track_index, start_offset, duration, mut item)| {
-            item.id = uuid::Uuid::new_v4();
-            item.group_id = remap_item_group_id(next_group_id, group_map, item.group_id);
-            let item_start = start.saturating_add(start_offset);
-            (
-                track_index,
-                item_start,
-                item_start.saturating_add(duration),
-                item,
-            )
-        })
-        .collect();
-    if items.is_empty() {
-        return;
-    }
-
-    let (source_base, footprint) = paste_footprint(&items);
-    let target_base = choose_track_base(
-        project.comment_tracks.len(),
-        &footprint,
-        Some(source_base),
-        |track_index, start, end| {
-            timeline_search::collides(&project.comment_tracks[track_index].items, start, end)
-        },
-        |_, _, _| false,
-    );
-    ensure_tracks(
-        &mut project.comment_tracks,
-        target_base + track_footprint_span(&footprint),
-    );
-
-    for (source_track, start, end, mut item) in items {
-        let track_index = target_base + source_track - source_base;
-        item.start = start;
-        item.end = end;
-        let Some(track) = project.comment_tracks.get_mut(track_index) else {
-            continue;
-        };
-        let item_id = item.id;
-        insert_sorted(&mut track.items, item);
-        result.selection.push(ItemAddress::Comment {
-            track_id: track.id,
-            item_id,
-        });
-    }
-}
-
-pub fn paste_caption_items(
-    project: &mut Project,
-    clipboard: &TimelineClipboard,
-    sequence_scope: &SequenceScopeId,
-    start: Time,
-    result: &mut PasteResult,
-    next_group_id: &mut u64,
-    group_map: &mut HashMap<u64, u64>,
-) {
-    if !sequence_scope.is_root() {
-        return;
-    }
-    let items: Vec<_> = clipboard
-        .items
-        .iter()
-        .filter_map(|copied| match &copied.item {
-            ProjectItem::Caption(item) => Some((
-                copied.track_index,
-                copied.start_offset,
-                copied.duration,
-                item.clone(),
-            )),
-            ProjectItem::Comment(_) | ProjectItem::Video(_) | ProjectItem::Audio(_) => None,
-        })
-        .map(|(track_index, start_offset, duration, mut item)| {
-            item.id = uuid::Uuid::new_v4();
-            item.group_id = remap_item_group_id(next_group_id, group_map, item.group_id);
-            let item_start = start.saturating_add(start_offset);
-            (
-                track_index,
-                item_start,
-                item_start.saturating_add(duration),
-                item,
-            )
-        })
-        .collect();
-    if items.is_empty() {
-        return;
-    }
-
-    let (source_base, footprint) = paste_footprint(&items);
-    let target_base = choose_track_base(
-        project.caption_tracks.len(),
-        &footprint,
-        Some(source_base),
-        |track_index, start, end| {
-            timeline_search::collides(&project.caption_tracks[track_index].items, start, end)
-        },
-        |_, _, _| false,
-    );
-    ensure_tracks(
-        &mut project.caption_tracks,
-        target_base + track_footprint_span(&footprint),
-    );
-
-    for (source_track, start, end, mut item) in items {
-        let track_index = target_base + source_track - source_base;
-        item.start = start;
-        item.end = end;
-        let Some(track) = project.caption_tracks.get_mut(track_index) else {
-            continue;
-        };
-        let item_id = item.id;
-        insert_sorted(&mut track.items, item);
-        result.selection.push(ItemAddress::Caption {
-            track_id: track.id,
-            item_id,
-        });
-    }
-    result.captions = true;
-}
-
-fn paste_video_items(
-    project: &mut Project,
-    clipboard: &TimelineClipboard,
-    sequence_scope: &SequenceScopeId,
-    timeline_start: Time,
-    result: &mut PasteResult,
-    remapping: &mut PasteRemapping,
-) {
-    let Some(sequence_path) =
-        project.sequence_path_for_scope(crate::project::ItemKind::Video, sequence_scope)
-    else {
-        return;
-    };
-    let mut items: Vec<_> = clipboard
-        .items
-        .iter()
-        .filter_map(|copied| match &copied.item {
-            ProjectItem::Video(item) => Some((
-                copied.track_index,
-                copied.start_offset,
-                copied.duration,
-                item.as_ref().clone(),
-            )),
-            ProjectItem::Comment(_) | ProjectItem::Caption(_) | ProjectItem::Audio(_) => None,
-        })
-        .filter_map(|(track_index, start_offset, duration, mut item)| {
-            let source_id = item.id;
-            item.id = uuid::Uuid::new_v4();
-            remapping.item_map.insert(source_id, item.id);
-            item.group_id = remap_item_group_id(
+        .filter_map(|copied| {
+            let mut item = extract(&copied.item)?;
+            item.set_id(Uuid::new_v4());
+            let group_id = remap_item_group_id(
                 &mut remapping.next_group_id,
                 &mut remapping.group_map,
-                item.group_id,
+                item.group_id(),
             );
-            if let VideoItemContent::FoldedSequence(reference) = &mut item.content {
-                reference.instance_id = *remapping
-                    .sequence_instance_map
-                    .entry(reference.instance_id)
-                    .or_insert_with(Uuid::new_v4);
-            }
-            let timeline_item_start = timeline_start.saturating_add(start_offset);
-            let timeline_item_end = timeline_item_start.saturating_add(duration);
-            let first = project
-                .timeline_time_to_sequence_path(
-                    crate::project::ItemKind::Video,
-                    &sequence_path,
-                    timeline_item_start,
-                )?
-                .snapped(project.frame_step());
-            let second = project
-                .timeline_time_to_sequence_path(
-                    crate::project::ItemKind::Video,
-                    &sequence_path,
-                    timeline_item_end,
-                )?
-                .snapped(project.frame_step());
-            (first != second).then_some((track_index, first.min(second), first.max(second), item))
-        })
-        .collect();
-    for (_, _, _, item) in &mut items {
-        if let Some(transition) = item.transitions.to_next.as_mut() {
-            match remapping.item_map.get(&transition.target_item_id) {
-                Some(target) => transition.target_item_id = *target,
-                None => item.transitions.to_next = None,
-            }
-        }
-    }
-    if items.is_empty() {
-        return;
-    }
-
-    let Some(tracks) = project.video_tracks_for_path(&sequence_path) else {
-        return;
-    };
-    let (source_base, footprint) = paste_footprint(&items);
-    let target_base = choose_track_base(
-        tracks.len(),
-        &footprint,
-        None,
-        |track_index, start, end| timeline_search::collides(&tracks[track_index].items, start, end),
-        |track_index, start, end| visual_track_is_obscured(tracks, track_index, start, end),
-    );
-    let required_tracks = target_base + track_footprint_span(&footprint);
-    let Some(tracks) = video_tracks_mut_for_path(project, &sequence_path) else {
-        return;
-    };
-    ensure_tracks(tracks, required_tracks);
-
-    for (source_track, start, end, mut item) in items {
-        let track_index = target_base + source_track - source_base;
-        item.start = start;
-        item.end = end;
-        let Some(track) = tracks.get_mut(track_index) else {
-            continue;
-        };
-        let item_id = item.id;
-        insert_sorted(&mut track.items, item);
-        result.selection.push(ItemAddress::Video {
-            sequence_path: sequence_path.clone(),
-            track_id: track.id,
-            item_id,
-        });
-    }
-    result.video = true;
-}
-
-fn paste_audio_items(
-    project: &mut Project,
-    clipboard: &TimelineClipboard,
-    sequence_scope: &SequenceScopeId,
-    timeline_start: Time,
-    result: &mut PasteResult,
-    remapping: &mut PasteRemapping,
-) {
-    let Some(sequence_path) =
-        project.sequence_path_for_scope(crate::project::ItemKind::Audio, sequence_scope)
-    else {
-        return;
-    };
-    let mut items: Vec<_> = clipboard
-        .items
-        .iter()
-        .filter_map(|copied| match &copied.item {
-            ProjectItem::Audio(item) => Some((
+            item.set_group_id(group_id);
+            let item_start = start.saturating_add(copied.start_offset);
+            Some((
                 copied.track_index,
-                copied.start_offset,
-                copied.duration,
-                item.as_ref().clone(),
-            )),
-            ProjectItem::Comment(_) | ProjectItem::Caption(_) | ProjectItem::Video(_) => None,
-        })
-        .filter_map(|(track_index, start_offset, duration, mut item)| {
-            let source_id = item.id;
-            item.id = uuid::Uuid::new_v4();
-            remapping.item_map.insert(source_id, item.id);
-            item.group_id = remap_item_group_id(
-                &mut remapping.next_group_id,
-                &mut remapping.group_map,
-                item.group_id,
-            );
-            if let AudioSource::FoldedSequence(reference) = &mut item.source {
-                reference.instance_id = *remapping
-                    .sequence_instance_map
-                    .entry(reference.instance_id)
-                    .or_insert_with(Uuid::new_v4);
-            }
-            let timeline_item_start = timeline_start.saturating_add(start_offset);
-            let timeline_item_end = timeline_item_start.saturating_add(duration);
-            let first = project
-                .timeline_time_to_sequence_path(
-                    crate::project::ItemKind::Audio,
-                    &sequence_path,
-                    timeline_item_start,
-                )?
-                .snapped(project.frame_step());
-            let second = project
-                .timeline_time_to_sequence_path(
-                    crate::project::ItemKind::Audio,
-                    &sequence_path,
-                    timeline_item_end,
-                )?
-                .snapped(project.frame_step());
-            (first != second).then_some((track_index, first.min(second), first.max(second), item))
+                item_start,
+                item_start.saturating_add(copied.duration),
+                item,
+            ))
         })
         .collect();
-    for (_, _, _, item) in &mut items {
-        if let Some(transition) = item.transitions.to_next.as_mut() {
-            match remapping.item_map.get(&transition.target_item_id) {
-                Some(target) => transition.target_item_id = *target,
-                None => item.transitions.to_next = None,
-            }
-        }
-    }
     if items.is_empty() {
-        return;
+        return false;
     }
 
-    let Some(tracks) = project.audio_tracks_for_path(&sequence_path) else {
-        return;
-    };
     let (source_base, footprint) = paste_footprint(&items);
+    let tracks = T::tracks_mut(project);
     let target_base = choose_track_base(
         tracks.len(),
         &footprint,
         Some(source_base),
-        |track_index, start, end| timeline_search::collides(&tracks[track_index].items, start, end),
+        |track_index, start, end| timeline_search::collides(tracks[track_index].items(), start, end),
         |_, _, _| false,
     );
-    let required_tracks = target_base + track_footprint_span(&footprint);
-    let Some(tracks) = audio_tracks_mut_for_path(project, &sequence_path) else {
-        return;
-    };
-    ensure_tracks(tracks, required_tracks);
+    ensure_tracks(tracks, target_base + track_footprint_span(&footprint));
 
     for (source_track, start, end, mut item) in items {
         let track_index = target_base + source_track - source_base;
-        item.start = start;
-        item.end = end;
+        item.set_times(start, end);
         let Some(track) = tracks.get_mut(track_index) else {
             continue;
         };
-        let item_id = item.id;
-        insert_sorted(&mut track.items, item);
-        result.selection.push(ItemAddress::Audio {
-            sequence_path: sequence_path.clone(),
-            track_id: track.id,
-            item_id,
-        });
+        let item_id = item.id();
+        insert_sorted(track.items_mut(), item);
+        selection.push(make_address(track.id(), item_id));
     }
-    result.audio = true;
+    true
 }
 
-fn video_tracks_mut_for_path<'a>(
-    project: &'a mut Project,
-    sequence_path: &[Uuid],
-) -> Option<&'a mut Vec<VisualTrack>> {
-    let Some((host_id, parent_path)) = sequence_path.split_last() else {
-        return Some(&mut project.video_tracks);
-    };
-    let sequence_id = project
-        .video_tracks_for_path(parent_path)?
-        .iter()
-        .flat_map(|track| &track.items)
-        .find(|item| item.id == *host_id)
-        .and_then(|item| match &item.content {
-            VideoItemContent::FoldedSequence(reference) => Some(reference.sequence_id),
+trait ScopedMediaTrack: TimelineTrack {
+    const ITEM_KIND: ItemKind;
+    const PREFER_SOURCE_TRACK: bool;
+
+    fn extract(item: &ProjectItem) -> Option<Self::Item>;
+    fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]>;
+    fn folded_sequence_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self>;
+    fn folded_reference(item: &Self::Item) -> Option<SequenceReference>;
+    fn folded_reference_mut(item: &mut Self::Item) -> Option<&mut SequenceReference>;
+    fn remap_to_next(item: &mut Self::Item, item_map: &HashMap<Uuid, Uuid>);
+    fn is_obscured(tracks: &[Self], track_index: usize, start: Time, end: Time) -> bool;
+    fn make_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress;
+}
+
+impl ScopedMediaTrack for VisualTrack {
+    const ITEM_KIND: ItemKind = ItemKind::Video;
+    const PREFER_SOURCE_TRACK: bool = false;
+
+    fn extract(item: &ProjectItem) -> Option<Self::Item> {
+        match item {
+            ProjectItem::Video(item) => Some(item.as_ref().clone()),
             _ => None,
-        })?;
-    Some(&mut project.folded_sequence_mut(sequence_id)?.video_tracks)
+        }
+    }
+
+    fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]> {
+        project.video_tracks_for_path(path)
+    }
+
+    fn folded_sequence_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self> {
+        &mut sequence.video_tracks
+    }
+
+    fn folded_reference(item: &Self::Item) -> Option<SequenceReference> {
+        match item.content {
+            VideoItemContent::FoldedSequence(reference) => Some(reference),
+            _ => None,
+        }
+    }
+
+    fn folded_reference_mut(item: &mut Self::Item) -> Option<&mut SequenceReference> {
+        match &mut item.content {
+            VideoItemContent::FoldedSequence(reference) => Some(reference),
+            _ => None,
+        }
+    }
+
+    fn remap_to_next(item: &mut Self::Item, item_map: &HashMap<Uuid, Uuid>) {
+        if let Some(transition) = item.transitions.to_next.as_mut() {
+            match item_map.get(&transition.target_item_id) {
+                Some(target) => transition.target_item_id = *target,
+                None => item.transitions.to_next = None,
+            }
+        }
+    }
+
+    fn is_obscured(tracks: &[Self], track_index: usize, start: Time, end: Time) -> bool {
+        visual_track_is_obscured(tracks, track_index, start, end)
+    }
+
+    fn make_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress {
+        ItemAddress::Video {
+            sequence_path,
+            track_id,
+            item_id,
+        }
+    }
 }
 
-fn audio_tracks_mut_for_path<'a>(
-    project: &'a mut Project,
-    sequence_path: &[Uuid],
-) -> Option<&'a mut Vec<AudioTrack>> {
-    let Some((host_id, parent_path)) = sequence_path.split_last() else {
-        return Some(&mut project.audio_tracks);
-    };
-    let sequence_id = project
-        .audio_tracks_for_path(parent_path)?
-        .iter()
-        .flat_map(|track| &track.items)
-        .find(|item| item.id == *host_id)
-        .and_then(|item| match item.source {
-            AudioSource::FoldedSequence(reference) => Some(reference.sequence_id),
+impl ScopedMediaTrack for AudioTrack {
+    const ITEM_KIND: ItemKind = ItemKind::Audio;
+    const PREFER_SOURCE_TRACK: bool = true;
+
+    fn extract(item: &ProjectItem) -> Option<Self::Item> {
+        match item {
+            ProjectItem::Audio(item) => Some(item.as_ref().clone()),
+            _ => None,
+        }
+    }
+
+    fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]> {
+        project.audio_tracks_for_path(path)
+    }
+
+    fn folded_sequence_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self> {
+        &mut sequence.audio_tracks
+    }
+
+    fn folded_reference(item: &Self::Item) -> Option<SequenceReference> {
+        match item.source {
+            AudioSource::FoldedSequence(reference) => Some(reference),
             AudioSource::Media
             | AudioSource::Tts(_)
             | AudioSource::Generator(_)
             | AudioSource::Live(_) => None,
-        })?;
-    Some(&mut project.folded_sequence_mut(sequence_id)?.audio_tracks)
+        }
+    }
+
+    fn folded_reference_mut(item: &mut Self::Item) -> Option<&mut SequenceReference> {
+        match &mut item.source {
+            AudioSource::FoldedSequence(reference) => Some(reference),
+            AudioSource::Media
+            | AudioSource::Tts(_)
+            | AudioSource::Generator(_)
+            | AudioSource::Live(_) => None,
+        }
+    }
+
+    fn remap_to_next(item: &mut Self::Item, item_map: &HashMap<Uuid, Uuid>) {
+        if let Some(transition) = item.transitions.to_next.as_mut() {
+            match item_map.get(&transition.target_item_id) {
+                Some(target) => transition.target_item_id = *target,
+                None => item.transitions.to_next = None,
+            }
+        }
+    }
+
+    fn is_obscured(_tracks: &[Self], _track_index: usize, _start: Time, _end: Time) -> bool {
+        false
+    }
+
+    fn make_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress {
+        ItemAddress::Audio {
+            sequence_path,
+            track_id,
+            item_id,
+        }
+    }
+}
+
+fn paste_scoped_items<T: ScopedMediaTrack>(
+    project: &mut Project,
+    clipboard: &TimelineClipboard,
+    sequence_scope: &SequenceScopeId,
+    timeline_start: Time,
+    selection: &mut Vec<ItemAddress>,
+    remapping: &mut PasteRemapping,
+) -> bool {
+    let Some(sequence_path) = project.sequence_path_for_scope(T::ITEM_KIND, sequence_scope) else {
+        return false;
+    };
+    let mut items: Vec<_> = clipboard
+        .items
+        .iter()
+        .filter_map(|copied| {
+            let mut item = T::extract(&copied.item)?;
+            let source_id = item.id();
+            item.set_id(Uuid::new_v4());
+            remapping.item_map.insert(source_id, item.id());
+            let group_id = remap_item_group_id(
+                &mut remapping.next_group_id,
+                &mut remapping.group_map,
+                item.group_id(),
+            );
+            item.set_group_id(group_id);
+            if let Some(reference) = T::folded_reference_mut(&mut item) {
+                reference.instance_id = *remapping
+                    .sequence_instance_map
+                    .entry(reference.instance_id)
+                    .or_insert_with(Uuid::new_v4);
+            }
+            let timeline_item_start = timeline_start.saturating_add(copied.start_offset);
+            let timeline_item_end = timeline_item_start.saturating_add(copied.duration);
+            let first = project
+                .timeline_time_to_sequence_path(T::ITEM_KIND, &sequence_path, timeline_item_start)?
+                .snapped(project.frame_step());
+            let second = project
+                .timeline_time_to_sequence_path(T::ITEM_KIND, &sequence_path, timeline_item_end)?
+                .snapped(project.frame_step());
+            (first != second).then_some((
+                copied.track_index,
+                first.min(second),
+                first.max(second),
+                item,
+            ))
+        })
+        .collect();
+    for (_, _, _, item) in &mut items {
+        T::remap_to_next(item, &remapping.item_map);
+    }
+    if items.is_empty() {
+        return false;
+    }
+
+    let Some(tracks) = T::tracks_for_path(project, &sequence_path) else {
+        return false;
+    };
+    let (source_base, footprint) = paste_footprint(&items);
+    let target_base = choose_track_base(
+        tracks.len(),
+        &footprint,
+        T::PREFER_SOURCE_TRACK.then_some(source_base),
+        |track_index, start, end| timeline_search::collides(tracks[track_index].items(), start, end),
+        |track_index, start, end| T::is_obscured(tracks, track_index, start, end),
+    );
+    let required_tracks = target_base + track_footprint_span(&footprint);
+    let Some(tracks) = tracks_mut_for_path::<T>(project, &sequence_path) else {
+        return false;
+    };
+    ensure_tracks(tracks, required_tracks);
+
+    for (source_track, start, end, mut item) in items {
+        let track_index = target_base + source_track - source_base;
+        item.set_times(start, end);
+        let Some(track) = tracks.get_mut(track_index) else {
+            continue;
+        };
+        let item_id = item.id();
+        insert_sorted(track.items_mut(), item);
+        selection.push(T::make_address(sequence_path.clone(), track.id(), item_id));
+    }
+    true
+}
+
+fn tracks_mut_for_path<'a, T: ScopedMediaTrack>(
+    project: &'a mut Project,
+    sequence_path: &[Uuid],
+) -> Option<&'a mut Vec<T>> {
+    let Some((host_id, parent_path)) = sequence_path.split_last() else {
+        return Some(T::tracks_mut(project));
+    };
+    let sequence_id = T::tracks_for_path(project, parent_path)?
+        .iter()
+        .flat_map(|track| track.items())
+        .find(|item| item.id() == *host_id)
+        .and_then(T::folded_reference)?
+        .sequence_id;
+    Some(T::folded_sequence_tracks_mut(
+        project.folded_sequence_mut(sequence_id)?,
+    ))
 }
 
 fn paste_footprint<T>(items: &[(usize, Time, Time, T)]) -> (usize, Vec<TrackFootprintItem>) {

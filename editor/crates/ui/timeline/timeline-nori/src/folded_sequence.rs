@@ -1,11 +1,12 @@
 use crate::Fraction;
 use crate::items::{
-    DragCollisionMode, DragPreviewStatus, ItemKey, OverwriteItem, TrackKind, fit_audio_transitions,
-    fit_visual_transitions, hit_item_at, overwrite_items,
+    DragCollisionMode, DragPreviewStatus, ItemKey, TimelineItem, TimelineTrack, TrackKind,
+    fit_audio_transitions, fit_visual_transitions, hit_item_at, overwrite_track_mut,
 };
 use crate::project::{
-    AudioItem, AudioSource, ItemAddress, ItemKind, Project, ProjectItem, SequenceReference, Time,
-    TrackAddress, TrackMut, VideoItem, VideoItemContent, scaled_time_delta, unscaled_time_delta,
+    AudioItem, AudioSource, AudioTrack, FoldedSequence, ItemAddress, ItemKind, Project,
+    ProjectItem, SequenceReference, Time, TrackAddress, VideoItem, VideoItemContent, VisualTrack,
+    scaled_time_delta, unscaled_time_delta,
 };
 use uuid::Uuid;
 
@@ -51,6 +52,132 @@ pub struct ProjectedItemHit {
     pub end: Time,
 }
 
+pub struct ProjectedTrack<T> {
+    pub row: usize,
+    pub sequence_path: Vec<Uuid>,
+    pub track_id: Uuid,
+    pub items: Vec<ProjectedItem<T>>,
+}
+
+pub struct ProjectedItem<T> {
+    pub item: T,
+    pub sequence_path: Option<Vec<Uuid>>,
+    pub played_range: Option<(Time, Time)>,
+}
+
+pub type ProjectedVideoTrack = ProjectedTrack<VideoItem>;
+pub type ProjectedVideoItem = ProjectedItem<VideoItem>;
+pub type ProjectedAudioTrack = ProjectedTrack<AudioItem>;
+pub type ProjectedAudioItem = ProjectedItem<AudioItem>;
+
+#[derive(Clone, Copy)]
+struct ProjectionHost<'a, T> {
+    item: &'a T,
+    played_range: Option<(Time, Time)>,
+}
+
+trait FoldedMediaTrack: TimelineTrack {
+    const REVERSE_NESTED: bool;
+
+    fn sequence_tracks(sequence: &FoldedSequence) -> &[Self];
+    fn folded_reference(item: &Self::Item) -> Option<SequenceReference>;
+    fn time_offset(item: &Self::Item) -> Time;
+    fn playback_speed(item: &Self::Item) -> Fraction;
+    fn apply_mapped_timing(
+        item: &mut Self::Item,
+        host: &Self::Item,
+        nested: &Self::Item,
+        source_delta: Time,
+    );
+    fn make_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress;
+}
+
+impl FoldedMediaTrack for VisualTrack {
+    const REVERSE_NESTED: bool = true;
+
+    fn sequence_tracks(sequence: &FoldedSequence) -> &[Self] {
+        &sequence.video_tracks
+    }
+
+    fn folded_reference(item: &Self::Item) -> Option<SequenceReference> {
+        match item.content {
+            VideoItemContent::FoldedSequence(reference) => Some(reference),
+            _ => None,
+        }
+    }
+
+    fn time_offset(item: &Self::Item) -> Time {
+        item.time_offset
+    }
+
+    fn playback_speed(item: &Self::Item) -> Fraction {
+        item.playback_speed
+    }
+
+    fn apply_mapped_timing(
+        item: &mut Self::Item,
+        host: &Self::Item,
+        nested: &Self::Item,
+        source_delta: Time,
+    ) {
+        item.time_offset = nested.time_offset.saturating_add(source_delta);
+        item.animation_time_offset = nested.animation_time_offset.saturating_add(source_delta);
+        item.playback_speed *= host.playback_speed;
+    }
+
+    fn make_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress {
+        ItemAddress::Video {
+            sequence_path,
+            track_id,
+            item_id,
+        }
+    }
+}
+
+impl FoldedMediaTrack for AudioTrack {
+    const REVERSE_NESTED: bool = false;
+
+    fn sequence_tracks(sequence: &FoldedSequence) -> &[Self] {
+        &sequence.audio_tracks
+    }
+
+    fn folded_reference(item: &Self::Item) -> Option<SequenceReference> {
+        match item.source {
+            AudioSource::FoldedSequence(reference) => Some(reference),
+            AudioSource::Media
+            | AudioSource::Tts(_)
+            | AudioSource::Generator(_)
+            | AudioSource::Live(_) => None,
+        }
+    }
+
+    fn time_offset(item: &Self::Item) -> Time {
+        item.time_offset
+    }
+
+    fn playback_speed(item: &Self::Item) -> Fraction {
+        item.playback_speed
+    }
+
+    fn apply_mapped_timing(
+        item: &mut Self::Item,
+        host: &Self::Item,
+        nested: &Self::Item,
+        source_delta: Time,
+    ) {
+        item.time_offset = nested.time_offset.saturating_add(source_delta);
+        item.playback_speed *= host.playback_speed;
+    }
+
+    fn make_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress {
+        ItemAddress::Audio {
+            sequence_path,
+            track_id,
+            item_id,
+        }
+    }
+}
+
 pub fn hit_folded_item(
     project: &Project,
     view: TimelineViewState,
@@ -64,30 +191,27 @@ pub fn hit_folded_item(
     }
 
     let row = ((y + view.scroll_y - super::RULER_HEIGHT) / TRACK_HEIGHT).floor() as usize;
-    for track_index in 0..project.video_tracks.len() {
-        let parent_row = crate::items::row_for_track(project, TrackKind::Video, track_index)?;
-        for track in projected_video_tracks(project, track_index, parent_row) {
-            if track.row == row {
-                for item in track.items {
-                    if let Some(path) = item.sequence_path
-                        && hits_item(x, item.item.start, item.item.end, view)
-                    {
-                        return Some(path);
-                    }
-                }
+    hit_folded_item_for::<VisualTrack>(project, view, x, row)
+        .or_else(|| hit_folded_item_for::<AudioTrack>(project, view, x, row))
+}
+
+fn hit_folded_item_for<T: FoldedMediaTrack>(
+    project: &Project,
+    view: TimelineViewState,
+    x: f64,
+    row: usize,
+) -> Option<Vec<Uuid>> {
+    for track_index in 0..T::tracks(project).len() {
+        let parent_row = crate::items::row_for_track(project, T::KIND, track_index)?;
+        for track in projected_tracks::<T>(project, track_index, parent_row) {
+            if track.row != row {
+                continue;
             }
-        }
-    }
-    for track_index in 0..project.audio_tracks.len() {
-        let parent_row = crate::items::row_for_track(project, TrackKind::Audio, track_index)?;
-        for track in projected_audio_tracks(project, track_index, parent_row) {
-            if track.row == row {
-                for item in track.items {
-                    if let Some(path) = item.sequence_path
-                        && hits_item(x, item.item.start, item.item.end, view)
-                    {
-                        return Some(path);
-                    }
+            for item in track.items {
+                if let Some(path) = item.sequence_path
+                    && hits_item(x, item.item.start(), item.item.end(), view)
+                {
+                    return Some(path);
                 }
             }
         }
@@ -105,45 +229,30 @@ pub fn hit_projected_item(
         return None;
     }
     let row = ((y + view.scroll_y - super::RULER_HEIGHT) / TRACK_HEIGHT).floor() as usize;
-    for track_index in 0..project.video_tracks.len() {
-        let parent_row = crate::items::row_for_track(project, TrackKind::Video, track_index)?;
-        for track in projected_video_tracks(project, track_index, parent_row) {
+    hit_projected_item_for::<VisualTrack>(project, view, x, row)
+        .or_else(|| hit_projected_item_for::<AudioTrack>(project, view, x, row))
+}
+
+fn hit_projected_item_for<T: FoldedMediaTrack>(
+    project: &Project,
+    view: TimelineViewState,
+    x: f64,
+    row: usize,
+) -> Option<ProjectedItemHit> {
+    for track_index in 0..T::tracks(project).len() {
+        let parent_row = crate::items::row_for_track(project, T::KIND, track_index)?;
+        for track in projected_tracks::<T>(project, track_index, parent_row) {
             if track.row != row {
                 continue;
             }
             let item = track
                 .items
                 .iter()
-                .find(|item| hits_item(x, item.item.start, item.item.end, view))?;
+                .find(|item| hits_item(x, item.item.start(), item.item.end(), view))?;
             return Some(ProjectedItemHit {
-                key: ItemAddress::Video {
-                    sequence_path: track.sequence_path,
-                    track_id: track.track_id,
-                    item_id: item.item.id,
-                },
-                start: item.item.start,
-                end: item.item.end,
-            });
-        }
-    }
-    for track_index in 0..project.audio_tracks.len() {
-        let parent_row = crate::items::row_for_track(project, TrackKind::Audio, track_index)?;
-        for track in projected_audio_tracks(project, track_index, parent_row) {
-            if track.row != row {
-                continue;
-            }
-            let item = track
-                .items
-                .iter()
-                .find(|item| hits_item(x, item.item.start, item.item.end, view))?;
-            return Some(ProjectedItemHit {
-                key: ItemAddress::Audio {
-                    sequence_path: track.sequence_path,
-                    track_id: track.track_id,
-                    item_id: item.item.id,
-                },
-                start: item.item.start,
-                end: item.item.end,
+                key: T::make_address(track.sequence_path, track.track_id, item.item.id()),
+                start: item.item.start(),
+                end: item.item.end(),
             });
         }
     }
@@ -393,10 +502,13 @@ fn apply_group_drag(
         )?;
         let mut item = candidate.take_item(&member.key)?;
         match &mut item {
-            ProjectItem::Comment(_) => return None,
-            ProjectItem::Caption(_) => return None,
-            ProjectItem::Video(item) => apply_video_drag(item, drag.kind, start, end),
-            ProjectItem::Audio(item) => apply_audio_drag(item, drag.kind, start, end),
+            ProjectItem::Comment(_) | ProjectItem::Caption(_) => return None,
+            ProjectItem::Video(item) => {
+                apply_media_drag(item.as_mut(), drag.kind, start, end, fit_visual_transitions);
+            }
+            ProjectItem::Audio(item) => {
+                apply_media_drag(item.as_mut(), drag.kind, start, end, fit_audio_transitions);
+            }
         }
         placements.push(FoldedPlacement {
             source: member.key.clone(),
@@ -456,12 +568,11 @@ fn apply_group_drag(
     }
     if collision_mode == DragCollisionMode::Overwrite {
         for placement in &placements {
-            overwrite_track(
-                &mut candidate,
-                &placement.target,
+            overwrite_track_mut(
+                candidate.track_mut(&placement.target)?,
                 placement.start,
                 placement.end,
-            )?;
+            );
         }
     }
 
@@ -485,40 +596,12 @@ fn apply_group_drag(
 }
 
 fn track_collides(project: &Project, track: &TrackAddress, start: Time, end: Time) -> bool {
-    match project.track(track) {
-        Some(crate::project::TrackRef::Comment(track)) => track
-            .items
-            .iter()
-            .any(|item| item.start < end && item.end > start),
-        Some(crate::project::TrackRef::Caption(track)) => track
-            .items
-            .iter()
-            .any(|item| item.start < end && item.end > start),
-        Some(crate::project::TrackRef::Video(track)) => track
-            .items
-            .iter()
-            .any(|item| item.start < end && item.end > start),
-        Some(crate::project::TrackRef::Audio(track)) => track
-            .items
-            .iter()
-            .any(|item| item.start < end && item.end > start),
-        None => true,
-    }
-}
-
-fn overwrite_track(
-    project: &mut Project,
-    track: &TrackAddress,
-    start: Time,
-    end: Time,
-) -> Option<()> {
-    match project.track_mut(track)? {
-        TrackMut::Comment(track) => overwrite_items(&mut track.items, start, end),
-        TrackMut::Caption(track) => overwrite_items(&mut track.items, start, end),
-        TrackMut::Video(track) => overwrite_items(&mut track.items, start, end),
-        TrackMut::Audio(track) => overwrite_items(&mut track.items, start, end),
-    }
-    Some(())
+    project.track(track).is_none_or(|track| {
+        track.items().any(|item| {
+            let (item_start, item_end) = item.times();
+            item_start < end && item_end > start
+        })
+    })
 }
 
 pub fn can_apply_drag(project: &Project, drag: &FoldedDrag) -> bool {
@@ -566,60 +649,39 @@ fn overwrite_drag(
     }
     let mut item = project.take_item(address)?;
     match &mut item {
-        ProjectItem::Comment(item) => {
-            item.start = start;
-            item.end = end;
+        ProjectItem::Comment(item) => item.set_times(start, end),
+        ProjectItem::Caption(item) => item.set_times(start, end),
+        ProjectItem::Video(item) => {
+            apply_media_drag(item.as_mut(), kind, start, end, fit_visual_transitions);
         }
-        ProjectItem::Caption(item) => {
-            item.start = start;
-            item.end = end;
+        ProjectItem::Audio(item) => {
+            apply_media_drag(item.as_mut(), kind, start, end, fit_audio_transitions);
         }
-        ProjectItem::Video(item) => apply_video_drag(item, kind, start, end),
-        ProjectItem::Audio(item) => apply_audio_drag(item, kind, start, end),
     }
-    match (project.track_mut(track), &item) {
-        (Some(TrackMut::Comment(track)), ProjectItem::Comment(_)) => {
-            overwrite_items(&mut track.items, start, end);
-        }
-        (Some(TrackMut::Caption(track)), ProjectItem::Caption(_)) => {
-            overwrite_items(&mut track.items, start, end);
-        }
-        (Some(TrackMut::Video(track)), ProjectItem::Video(_)) => {
-            overwrite_items(&mut track.items, start, end);
-        }
-        (Some(TrackMut::Audio(track)), ProjectItem::Audio(_)) => {
-            overwrite_items(&mut track.items, start, end);
-        }
-        _ => panic!("prevalidated folded item insertion must succeed"),
-    }
+    let track_mut = project
+        .track_mut(track)
+        .expect("prevalidated folded item insertion must succeed");
+    assert_eq!(track.kind(), item.kind(), "prevalidated folded item insertion must succeed");
+    overwrite_track_mut(track_mut, start, end);
     let address = project
         .insert_item(track, item)
         .expect("prevalidated folded item insertion must succeed");
     Some(address)
 }
 
-fn apply_video_drag(item: &mut VideoItem, kind: FoldedDragKind, start: Time, end: Time) {
+fn apply_media_drag<T: TimelineItem>(
+    item: &mut T,
+    kind: FoldedDragKind,
+    start: Time,
+    end: Time,
+    fit_transitions: impl FnOnce(&mut T),
+) {
     match kind {
-        FoldedDragKind::Move => {
-            item.start = start;
-            item.end = end;
-        }
+        FoldedDragKind::Move => item.set_times(start, end),
         FoldedDragKind::ResizeStart => item.trim_start(start),
         FoldedDragKind::ResizeEnd => item.set_end(end),
     }
-    fit_visual_transitions(item);
-}
-
-fn apply_audio_drag(item: &mut AudioItem, kind: FoldedDragKind, start: Time, end: Time) {
-    match kind {
-        FoldedDragKind::Move => {
-            item.start = start;
-            item.end = end;
-        }
-        FoldedDragKind::ResizeStart => item.trim_start(start),
-        FoldedDragKind::ResizeEnd => item.set_end(end),
-    }
-    fit_audio_transitions(item);
+    fit_transitions(item);
 }
 
 pub fn update_drag(drag: &mut FoldedDrag, target: Time, minimum_duration: Time) {
@@ -675,31 +737,21 @@ fn hits_item(x: f64, start: Time, end: Time, view: TimelineViewState) -> bool {
 
 pub fn reference(project: &Project, key: ItemKey) -> Option<SequenceReference> {
     match key.kind {
-        TrackKind::Video => match &project
-            .video_tracks
-            .get(key.track_index)?
-            .items
-            .get(key.item_index)?
-            .content
-        {
-            VideoItemContent::FoldedSequence(reference) => Some(*reference),
-            _ => None,
-        },
-        TrackKind::Audio => match project
-            .audio_tracks
-            .get(key.track_index)?
-            .items
-            .get(key.item_index)?
-            .source
-        {
-            AudioSource::FoldedSequence(reference) => Some(reference),
-            AudioSource::Media
-            | AudioSource::Tts(_)
-            | AudioSource::Generator(_)
-            | AudioSource::Live(_) => None,
-        },
-        TrackKind::Comment => None,
-        TrackKind::Caption => None,
+        TrackKind::Video => VisualTrack::folded_reference(
+            project
+                .video_tracks
+                .get(key.track_index)?
+                .items
+                .get(key.item_index)?,
+        ),
+        TrackKind::Audio => AudioTrack::folded_reference(
+            project
+                .audio_tracks
+                .get(key.track_index)?
+                .items
+                .get(key.item_index)?,
+        ),
+        TrackKind::Comment | TrackKind::Caption => None,
     }
 }
 
@@ -717,47 +769,8 @@ fn item_id(project: &Project, key: ItemKey) -> Option<Uuid> {
             .items
             .get(key.item_index)
             .map(|item| item.id),
-        TrackKind::Comment => None,
-        TrackKind::Caption => None,
+        TrackKind::Comment | TrackKind::Caption => None,
     }
-}
-
-pub struct ProjectedVideoTrack {
-    pub row: usize,
-    pub sequence_path: Vec<Uuid>,
-    pub track_id: Uuid,
-    pub items: Vec<ProjectedVideoItem>,
-}
-
-pub struct ProjectedVideoItem {
-    pub item: VideoItem,
-    pub sequence_path: Option<Vec<Uuid>>,
-    pub played_range: Option<(Time, Time)>,
-}
-
-pub struct ProjectedAudioTrack {
-    pub row: usize,
-    pub sequence_path: Vec<Uuid>,
-    pub track_id: Uuid,
-    pub items: Vec<ProjectedAudioItem>,
-}
-
-pub struct ProjectedAudioItem {
-    pub item: AudioItem,
-    pub sequence_path: Option<Vec<Uuid>>,
-    pub played_range: Option<(Time, Time)>,
-}
-
-#[derive(Clone, Copy)]
-struct VideoProjectionHost<'a> {
-    item: &'a VideoItem,
-    played_range: Option<(Time, Time)>,
-}
-
-#[derive(Clone, Copy)]
-struct AudioProjectionHost<'a> {
-    item: &'a AudioItem,
-    played_range: Option<(Time, Time)>,
 }
 
 pub fn expanded(project: &Project, path: &[Uuid]) -> bool {
@@ -768,39 +781,31 @@ pub fn expanded(project: &Project, path: &[Uuid]) -> bool {
 }
 
 pub fn expanded_timeline_end(project: &Project) -> Time {
-    let mut end = project
+    project
         .comment_tracks
         .iter()
         .flat_map(|track| &track.items)
         .map(|item| item.end)
         .max()
         .unwrap_or_default()
-        .max(project.duration());
-    for track in &project.video_tracks {
-        for host in &track.items {
-            if let VideoItemContent::FoldedSequence(reference) = host.content
-                && expanded(project, &[host.id])
+        .max(project.duration())
+        .max(expanded_kind_end::<VisualTrack>(project))
+        .max(expanded_kind_end::<AudioTrack>(project))
+}
+
+fn expanded_kind_end<T: FoldedMediaTrack>(project: &Project) -> Time {
+    let mut end = Time::ZERO;
+    for track in T::tracks(project) {
+        for host in track.items() {
+            let host_id = host.id();
+            if let Some(reference) = T::folded_reference(host)
+                && expanded(project, &[host_id])
             {
-                end = end.max(expanded_video_end(
+                end = end.max(expanded_end::<T>(
                     project,
                     reference,
                     host,
-                    &[host.id],
-                    &mut Vec::new(),
-                ));
-            }
-        }
-    }
-    for track in &project.audio_tracks {
-        for host in &track.items {
-            if let AudioSource::FoldedSequence(reference) = host.source
-                && expanded(project, &[host.id])
-            {
-                end = end.max(expanded_audio_end(
-                    project,
-                    reference,
-                    host,
-                    &[host.id],
+                    &[host_id],
                     &mut Vec::new(),
                 ));
             }
@@ -809,10 +814,10 @@ pub fn expanded_timeline_end(project: &Project) -> Time {
     end
 }
 
-fn expanded_video_end(
+fn expanded_end<T: FoldedMediaTrack>(
     project: &Project,
     reference: SequenceReference,
-    host: &VideoItem,
+    host: &T::Item,
     path: &[Uuid],
     stack: &mut Vec<Uuid>,
 ) -> Time {
@@ -824,29 +829,29 @@ fn expanded_video_end(
     };
     stack.push(reference.sequence_id);
     let mut end = Time::ZERO;
-    for track in &sequence.video_tracks {
-        for item in &track.items {
+    for track in T::sequence_tracks(sequence) {
+        for item in track.items() {
             end = end.max(
                 map_time(
-                    host.start,
-                    host.time_offset,
-                    host.playback_speed,
-                    item.start,
+                    host.start(),
+                    T::time_offset(host),
+                    T::playback_speed(host),
+                    item.start(),
                 )
                 .max(map_time(
-                    host.start,
-                    host.time_offset,
-                    host.playback_speed,
-                    item.end,
+                    host.start(),
+                    T::time_offset(host),
+                    T::playback_speed(host),
+                    item.end(),
                 )),
             );
-            if let VideoItemContent::FoldedSequence(reference) = item.content {
+            if let Some(reference) = T::folded_reference(item) {
                 let mut nested_path = path.to_vec();
-                nested_path.push(item.id);
+                nested_path.push(item.id());
                 if expanded(project, &nested_path)
-                    && let Some(mapped) = map_video_item(host, item)
+                    && let Some(mapped) = map_item::<T>(host, item)
                 {
-                    end = end.max(expanded_video_end(
+                    end = end.max(expanded_end::<T>(
                         project,
                         reference,
                         &mapped,
@@ -859,81 +864,6 @@ fn expanded_video_end(
     }
     stack.pop();
     end
-}
-
-fn expanded_audio_end(
-    project: &Project,
-    reference: SequenceReference,
-    host: &AudioItem,
-    path: &[Uuid],
-    stack: &mut Vec<Uuid>,
-) -> Time {
-    if stack.contains(&reference.sequence_id) {
-        return Time::ZERO;
-    }
-    let Some(sequence) = project.folded_sequence(reference.sequence_id) else {
-        return Time::ZERO;
-    };
-    stack.push(reference.sequence_id);
-    let mut end = Time::ZERO;
-    for track in &sequence.audio_tracks {
-        for item in &track.items {
-            end = end.max(
-                map_time(
-                    host.start,
-                    host.time_offset,
-                    host.playback_speed,
-                    item.start,
-                )
-                .max(map_time(
-                    host.start,
-                    host.time_offset,
-                    host.playback_speed,
-                    item.end,
-                )),
-            );
-            if let AudioSource::FoldedSequence(reference) = item.source {
-                let mut nested_path = path.to_vec();
-                nested_path.push(item.id);
-                if expanded(project, &nested_path)
-                    && let Some(mapped) = map_audio_item(host, item)
-                {
-                    end = end.max(expanded_audio_end(
-                        project,
-                        reference,
-                        &mapped,
-                        &nested_path,
-                        stack,
-                    ));
-                }
-            }
-        }
-    }
-    stack.pop();
-    end
-}
-
-pub fn child_tracks_before(project: &Project, kind: TrackKind, end: usize) -> usize {
-    let mut count = 0;
-    for row in crate::items::track_rows(project) {
-        if row
-            .root_key
-            .is_some_and(|key| key.kind == kind && key.track_index >= end)
-        {
-            break;
-        }
-        if row.root_key.is_none()
-            && matches!(
-                (&row.address, kind),
-                (TrackAddress::Caption { .. }, TrackKind::Caption)
-                    | (TrackAddress::Video { .. }, TrackKind::Video)
-                    | (TrackAddress::Audio { .. }, TrackKind::Audio)
-            )
-        {
-            count += 1;
-        }
-    }
-    count
 }
 
 pub fn projected_video_tracks(
@@ -941,32 +871,7 @@ pub fn projected_video_tracks(
     track_index: usize,
     parent_row: usize,
 ) -> Vec<ProjectedVideoTrack> {
-    let Some(track) = project.video_tracks.get(track_index) else {
-        return Vec::new();
-    };
-    let mut row = parent_row + 1;
-    let mut projected = Vec::new();
-    for host in &track.items {
-        let VideoItemContent::FoldedSequence(reference) = host.content else {
-            continue;
-        };
-        let path = vec![host.id];
-        if expanded(project, &path) {
-            project_video_sequence(
-                project,
-                reference,
-                VideoProjectionHost {
-                    item: host,
-                    played_range: Some((host.start, host.end)),
-                },
-                &path,
-                &mut row,
-                &mut projected,
-                &mut Vec::new(),
-            );
-        }
-    }
-    projected
+    projected_tracks::<VisualTrack>(project, track_index, parent_row)
 }
 
 pub fn projected_audio_tracks(
@@ -974,23 +879,31 @@ pub fn projected_audio_tracks(
     track_index: usize,
     parent_row: usize,
 ) -> Vec<ProjectedAudioTrack> {
-    let Some(track) = project.audio_tracks.get(track_index) else {
+    projected_tracks::<AudioTrack>(project, track_index, parent_row)
+}
+
+fn projected_tracks<T: FoldedMediaTrack>(
+    project: &Project,
+    track_index: usize,
+    parent_row: usize,
+) -> Vec<ProjectedTrack<T::Item>> {
+    let Some(track) = T::tracks(project).get(track_index) else {
         return Vec::new();
     };
     let mut row = parent_row + 1;
     let mut projected = Vec::new();
-    for host in &track.items {
-        let AudioSource::FoldedSequence(reference) = host.source else {
+    for host in track.items() {
+        let Some(reference) = T::folded_reference(host) else {
             continue;
         };
-        let path = vec![host.id];
+        let path = vec![host.id()];
         if expanded(project, &path) {
-            project_audio_sequence(
+            project_sequence::<T>(
                 project,
                 reference,
-                AudioProjectionHost {
+                ProjectionHost {
                     item: host,
-                    played_range: Some((host.start, host.end)),
+                    played_range: Some((host.start(), host.end())),
                 },
                 &path,
                 &mut row,
@@ -1002,13 +915,13 @@ pub fn projected_audio_tracks(
     projected
 }
 
-fn project_video_sequence(
+fn project_sequence<T: FoldedMediaTrack>(
     project: &Project,
     reference: SequenceReference,
-    host: VideoProjectionHost<'_>,
+    host: ProjectionHost<'_, T::Item>,
     path: &[Uuid],
     row: &mut usize,
-    projected: &mut Vec<ProjectedVideoTrack>,
+    projected: &mut Vec<ProjectedTrack<T::Item>>,
     stack: &mut Vec<Uuid>,
 ) {
     if stack.contains(&reference.sequence_id) {
@@ -1018,53 +931,56 @@ fn project_video_sequence(
         return;
     };
     stack.push(reference.sequence_id);
-    for track in sequence.video_tracks.iter().rev() {
+    let tracks = T::sequence_tracks(sequence);
+    for index in 0..tracks.len() {
+        let track = &tracks[if T::REVERSE_NESTED {
+            tracks.len() - 1 - index
+        } else {
+            index
+        }];
         let items = track
-            .items
+            .items()
             .iter()
-            .filter_map(|item| map_video_item(host.item, item))
+            .filter_map(|item| map_item::<T>(host.item, item))
             .map(|item| {
-                let sequence_path = match item.content {
-                    VideoItemContent::FoldedSequence(_) => {
-                        let mut nested = path.to_vec();
-                        nested.push(item.id);
-                        Some(nested)
-                    }
-                    _ => None,
-                };
-                ProjectedVideoItem {
+                let sequence_path = T::folded_reference(&item).map(|_| {
+                    let mut nested = path.to_vec();
+                    nested.push(item.id());
+                    nested
+                });
+                ProjectedItem {
                     item,
                     sequence_path,
                     played_range: host.played_range,
                 }
             })
             .collect();
-        projected.push(ProjectedVideoTrack {
+        projected.push(ProjectedTrack {
             row: *row,
             sequence_path: path.to_vec(),
-            track_id: track.id,
+            track_id: track.id(),
             items,
         });
         *row += 1;
 
-        for nested_host in &track.items {
-            let VideoItemContent::FoldedSequence(nested_reference) = nested_host.content else {
+        for nested_host in track.items() {
+            let Some(nested_reference) = T::folded_reference(nested_host) else {
                 continue;
             };
             let mut nested_path = path.to_vec();
-            nested_path.push(nested_host.id);
+            nested_path.push(nested_host.id());
             if !expanded(project, &nested_path) {
                 continue;
             }
-            let Some(mapped_host) = map_video_item(host.item, nested_host) else {
+            let Some(mapped_host) = map_item::<T>(host.item, nested_host) else {
                 continue;
             };
             let nested_played_range =
-                intersect_range(host.played_range, mapped_host.start, mapped_host.end);
-            project_video_sequence(
+                intersect_range(host.played_range, mapped_host.start(), mapped_host.end());
+            project_sequence::<T>(
                 project,
                 nested_reference,
-                VideoProjectionHost {
+                ProjectionHost {
                     item: &mapped_host,
                     played_range: nested_played_range,
                 },
@@ -1078,142 +994,31 @@ fn project_video_sequence(
     stack.pop();
 }
 
-fn project_audio_sequence(
-    project: &Project,
-    reference: SequenceReference,
-    host: AudioProjectionHost<'_>,
-    path: &[Uuid],
-    row: &mut usize,
-    projected: &mut Vec<ProjectedAudioTrack>,
-    stack: &mut Vec<Uuid>,
-) {
-    if stack.contains(&reference.sequence_id) {
-        return;
-    }
-    let Some(sequence) = project.folded_sequence(reference.sequence_id) else {
-        return;
-    };
-    stack.push(reference.sequence_id);
-    for track in &sequence.audio_tracks {
-        let items = track
-            .items
-            .iter()
-            .filter_map(|item| map_audio_item(host.item, item))
-            .map(|item| {
-                let sequence_path = match item.source {
-                    AudioSource::FoldedSequence(_) => {
-                        let mut nested = path.to_vec();
-                        nested.push(item.id);
-                        Some(nested)
-                    }
-                    AudioSource::Media
-                    | AudioSource::Tts(_)
-                    | AudioSource::Generator(_)
-                    | AudioSource::Live(_) => None,
-                };
-                ProjectedAudioItem {
-                    item,
-                    sequence_path,
-                    played_range: host.played_range,
-                }
-            })
-            .collect();
-        projected.push(ProjectedAudioTrack {
-            row: *row,
-            sequence_path: path.to_vec(),
-            track_id: track.id,
-            items,
-        });
-        *row += 1;
-
-        for nested_host in &track.items {
-            let AudioSource::FoldedSequence(nested_reference) = nested_host.source else {
-                continue;
-            };
-            let mut nested_path = path.to_vec();
-            nested_path.push(nested_host.id);
-            if !expanded(project, &nested_path) {
-                continue;
-            }
-            let Some(mapped_host) = map_audio_item(host.item, nested_host) else {
-                continue;
-            };
-            let nested_played_range =
-                intersect_range(host.played_range, mapped_host.start, mapped_host.end);
-            project_audio_sequence(
-                project,
-                nested_reference,
-                AudioProjectionHost {
-                    item: &mapped_host,
-                    played_range: nested_played_range,
-                },
-                &nested_path,
-                row,
-                projected,
-                stack,
-            );
-        }
-    }
-    stack.pop();
-}
-
-fn map_video_item(host: &VideoItem, nested: &VideoItem) -> Option<VideoItem> {
+fn map_item<T: FoldedMediaTrack>(host: &T::Item, nested: &T::Item) -> Option<T::Item> {
     let mut item = nested.clone();
     let start = map_time(
-        host.start,
-        host.time_offset,
-        host.playback_speed,
-        nested.start,
+        host.start(),
+        T::time_offset(host),
+        T::playback_speed(host),
+        nested.start(),
     );
     let end = map_time(
-        host.start,
-        host.time_offset,
-        host.playback_speed,
-        nested.end,
+        host.start(),
+        T::time_offset(host),
+        T::playback_speed(host),
+        nested.end(),
     );
-    item.start = start.min(end);
-    item.end = start.max(end);
-    (item.end > item.start).then(|| {
-        let nested_speed = item.playback_speed;
-        let sequence_time = host.time_offset.saturating_add(scaled_time_delta(
-            item.start.signed_sub(host.start),
-            host.playback_speed,
+    let (mapped_start, mapped_end) = (start.min(end), start.max(end));
+    item.set_times(mapped_start, mapped_end);
+    (mapped_end > mapped_start).then(|| {
+        let nested_speed = T::playback_speed(&item);
+        let sequence_time = T::time_offset(host).saturating_add(scaled_time_delta(
+            mapped_start.signed_sub(host.start()),
+            T::playback_speed(host),
         ));
-        let source_delta = scaled_time_delta(sequence_time.signed_sub(nested.start), nested_speed);
-        item.time_offset = nested.time_offset.saturating_add(source_delta);
-        item.animation_time_offset = nested.animation_time_offset.saturating_add(source_delta);
-        item.playback_speed *= host.playback_speed;
-        item
-    })
-}
-
-fn map_audio_item(host: &AudioItem, nested: &AudioItem) -> Option<AudioItem> {
-    let mut item = nested.clone();
-    let start = map_time(
-        host.start,
-        host.time_offset,
-        host.playback_speed,
-        nested.start,
-    );
-    let end = map_time(
-        host.start,
-        host.time_offset,
-        host.playback_speed,
-        nested.end,
-    );
-    item.start = start.min(end);
-    item.end = start.max(end);
-    (item.end > item.start).then(|| {
-        let nested_speed = item.playback_speed;
-        let sequence_time = host.time_offset.saturating_add(scaled_time_delta(
-            item.start.signed_sub(host.start),
-            host.playback_speed,
-        ));
-        item.time_offset = nested.time_offset.saturating_add(scaled_time_delta(
-            sequence_time.signed_sub(nested.start),
-            nested_speed,
-        ));
-        item.playback_speed *= host.playback_speed;
+        let source_delta =
+            scaled_time_delta(sequence_time.signed_sub(nested.start()), nested_speed);
+        T::apply_mapped_timing(&mut item, host, nested, source_delta);
         item
     })
 }

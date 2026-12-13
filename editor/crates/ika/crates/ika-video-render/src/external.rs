@@ -1,7 +1,11 @@
 use super::texture::{MEMORY_HANDLE, SEMAPHORE_HANDLE};
-#[cfg(feature = "preview")]
-use super::texture::{Texture, TextureKind};
-use crate::{Buffer, Renderer, Submission, device::Device};
+use crate::{
+    Buffer, Renderer, Submission,
+    device::{
+        Device, buffer_image_copy, checked_rgba_bytes, color_range, image_2d_info, image_barrier,
+        mem_barrier,
+    },
+};
 use ash::vk;
 use shrimply_gpu_vulkan::ExportedFrame;
 #[cfg(target_os = "linux")]
@@ -22,55 +26,35 @@ pub struct ExternalImage {
 
 impl ExternalImage {
     fn ownership(&self, acquire: bool, access: vk::AccessFlags) -> vk::ImageMemoryBarrier<'static> {
-        let (from, to) = if acquire {
-            (vk::QUEUE_FAMILY_EXTERNAL, self.device.family)
+        let (from, to, src_a, dst_a) = if acquire {
+            (vk::QUEUE_FAMILY_EXTERNAL, self.device.family, vk::AccessFlags::empty(), access)
         } else {
-            (self.device.family, vk::QUEUE_FAMILY_EXTERNAL)
+            (self.device.family, vk::QUEUE_FAMILY_EXTERNAL, access, vk::AccessFlags::empty())
         };
-        let barrier = vk::ImageMemoryBarrier::default()
-            .image(self.image)
-            .subresource_range(color_range())
-            .old_layout(vk::ImageLayout::GENERAL)
-            .new_layout(vk::ImageLayout::GENERAL)
-            .src_queue_family_index(from)
-            .dst_queue_family_index(to);
-        if acquire {
-            barrier.dst_access_mask(access)
-        } else {
-            barrier.src_access_mask(access)
-        }
+        image_barrier(
+            self.image,
+            vk::ImageLayout::GENERAL,
+            vk::ImageLayout::GENERAL,
+            src_a,
+            dst_a,
+            from,
+            to,
+            color_range(1),
+        )
     }
 
     pub fn new(exported: ExportedFrame) -> Result<Self, String> {
         let device = Device::get()?;
         let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(MEMORY_HANDLE);
-        let image = unsafe {
-            device.raw.create_image(
-                &vk::ImageCreateInfo::default()
-                    .image_type(vk::ImageType::TYPE_2D)
-                    .format(vk::Format::R8G8B8A8_UNORM)
-                    .extent(vk::Extent3D {
-                        width: exported.width,
-                        height: exported.height,
-                        depth: 1,
-                    })
-                    .mip_levels(1)
-                    .array_layers(1)
-                    .samples(vk::SampleCountFlags::TYPE_1)
-                    .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(
-                        vk::ImageUsageFlags::COLOR_ATTACHMENT
-                            | vk::ImageUsageFlags::STORAGE
-                            | vk::ImageUsageFlags::TRANSFER_SRC
-                            | vk::ImageUsageFlags::TRANSFER_DST
-                            | vk::ImageUsageFlags::SAMPLED,
-                    )
-                    .sharing_mode(vk::SharingMode::EXCLUSIVE)
-                    .push_next(&mut external),
-                None,
-            )
-        }
-        .map_err(|error| format!("Create shared Vulkan image: {error:?}"))?;
+        let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
+            | vk::ImageUsageFlags::STORAGE
+            | vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | vk::ImageUsageFlags::SAMPLED;
+        let info = image_2d_info(exported.width, exported.height, vk::Format::R8G8B8A8_UNORM, 1, usage)
+            .push_next(&mut external);
+        let image = unsafe { device.raw.create_image(&info, None) }
+            .map_err(|e| format!("Create shared Vulkan image: {e:?}"))?;
         let mut imported = Self {
             device,
             image,
@@ -107,56 +91,51 @@ impl ExternalImage {
                 None,
             )
         }
-        .map_err(|error| format!("Import shared Vulkan memory: {error:?}"))?;
+        .map_err(|e| format!("Import shared Vulkan memory: {e:?}"))?;
         #[cfg(target_os = "linux")]
-        let _ = exported.fd.into_raw_fd(); // Vulkan owns the FD after a successful import.
-        unsafe {
-            imported
-                .device
-                .raw
-                .bind_image_memory(image, imported.memory, 0)
-        }
-        .map_err(|error| format!("Bind shared Vulkan image: {error:?}"))?;
+        let _ = exported.fd.into_raw_fd();
+        unsafe { imported.device.raw.bind_image_memory(image, imported.memory, 0) }
+            .map_err(|e| format!("Bind shared Vulkan image: {e:?}"))?;
         let mut timeline =
             vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
         imported.semaphore = unsafe {
-            imported.device.raw.create_semaphore(
-                &vk::SemaphoreCreateInfo::default().push_next(&mut timeline),
-                None,
-            )
+            imported
+                .device
+                .raw
+                .create_semaphore(&vk::SemaphoreCreateInfo::default().push_next(&mut timeline), None)
         }
-        .map_err(|error| format!("Create shared Vulkan semaphore: {error:?}"))?;
+        .map_err(|e| format!("Create shared Vulkan semaphore: {e:?}"))?;
         #[cfg(target_os = "linux")]
         {
-            let extension = ash::khr::external_semaphore_fd::Device::new(
+            let ext = ash::khr::external_semaphore_fd::Device::new(
                 &imported.device.instance,
                 &imported.device.raw,
             );
             unsafe {
-                extension.import_semaphore_fd(
+                ext.import_semaphore_fd(
                     &vk::ImportSemaphoreFdInfoKHR::default()
                         .semaphore(imported.semaphore)
                         .handle_type(SEMAPHORE_HANDLE)
                         .fd(exported.semaphore_fd.as_raw_fd()),
                 )
             }
-            .map_err(|error| format!("Import shared Vulkan semaphore: {error:?}"))?;
+            .map_err(|e| format!("Import shared Vulkan semaphore: {e:?}"))?;
             let _ = exported.semaphore_fd.into_raw_fd();
         }
         #[cfg(windows)]
         unsafe {
-            let extension = ash::khr::external_semaphore_win32::Device::new(
+            let ext = ash::khr::external_semaphore_win32::Device::new(
                 &imported.device.instance,
                 &imported.device.raw,
             );
-            extension.import_semaphore_win32_handle(
+            ext.import_semaphore_win32_handle(
                 &vk::ImportSemaphoreWin32HandleInfoKHR::default()
                     .semaphore(imported.semaphore)
                     .handle_type(SEMAPHORE_HANDLE)
                     .handle(exported.semaphore_handle.as_raw_handle() as isize),
             )
         }
-        .map_err(|error| format!("Import shared Vulkan semaphore: {error:?}"))?;
+        .map_err(|e| format!("Import shared Vulkan semaphore: {e:?}"))?;
         Ok(imported)
     }
 }
@@ -172,88 +151,6 @@ impl Drop for ExternalImage {
 }
 
 impl Renderer {
-    #[cfg(feature = "preview")]
-    pub(crate) fn copy_external_to_display(
-        &self,
-        source: &ExternalImage,
-        ready: u64,
-        done: u64,
-    ) -> Result<(Texture, Submission), String> {
-        let display = Texture::new(
-            self.device.clone(),
-            source.width,
-            source.height,
-            TextureKind::Shared,
-        )?;
-        let command = self.command()?;
-        let target = vk::ImageMemoryBarrier::default()
-            .image(display.image())
-            .subresource_range(color_range());
-        let pixel = vk::ImageSubresourceLayers::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .layer_count(1);
-        unsafe {
-            let gpu = &self.device.raw;
-            gpu.cmd_pipeline_barrier(
-                command,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[
-                    source.ownership(true, vk::AccessFlags::TRANSFER_READ),
-                    target
-                        .old_layout(vk::ImageLayout::UNDEFINED)
-                        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE),
-                ],
-            );
-            gpu.cmd_copy_image(
-                command,
-                source.image,
-                vk::ImageLayout::GENERAL,
-                display.image(),
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[vk::ImageCopy::default()
-                    .src_subresource(pixel)
-                    .dst_subresource(pixel)
-                    .extent(vk::Extent3D {
-                        width: source.width,
-                        height: source.height,
-                        depth: 1,
-                    })],
-            );
-            gpu.cmd_pipeline_barrier(
-                command,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[
-                    source.ownership(false, vk::AccessFlags::TRANSFER_READ),
-                    target
-                        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                        .new_layout(vk::ImageLayout::GENERAL)
-                        .src_queue_family_index(self.device.family)
-                        .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE),
-                ],
-            );
-        }
-        let mut submission = self.submit_with_semaphores(
-            command,
-            Vec::new(),
-            &[(source.semaphore, ready)],
-            &[(source.semaphore, done)],
-        )?;
-        submission._textures.push(display.clone());
-        Ok((display, submission))
-    }
-
     /// Copies GPU storage only. Completing the transfer lets WGPU reuse its target.
     pub fn copy_external(&self, source: &ExternalImage, value: u64) -> Result<Buffer, String> {
         let (output, transfer) = self.read_external(source, value, None)?;
@@ -279,11 +176,7 @@ impl Renderer {
         ready: u64,
         done: Option<u64>,
     ) -> Result<(Buffer, Submission), String> {
-        let length = (source.width as usize)
-            .checked_mul(source.height as usize)
-            .and_then(|count| count.checked_mul(4))
-            .ok_or("External frame size overflow")?;
-        let output = self.allocate(length)?;
+        let output = self.allocate(checked_rgba_bytes(source.width, source.height, "External frame")?)?;
         let transfer = self.transfer_external(source, &output, ready, done, false)?;
         Ok((output, transfer))
     }
@@ -312,8 +205,7 @@ impl Renderer {
         ready: u64,
         done: u64,
     ) -> Result<Submission, String> {
-        let required = image.width as u64 * image.height as u64 * 4;
-        if (input.len() as u64) < required {
+        if (input.len() as u64) < image.width as u64 * image.height as u64 * 4 {
             return Err("external Vulkan image input is smaller than its dimensions".into());
         }
         self.transfer_external(image, input, ready, Some(done), true)
@@ -333,55 +225,27 @@ impl Renderer {
         } else {
             vk::AccessFlags::TRANSFER_READ
         };
-        let source_buffer = [vk::MemoryBarrier::default()
-            .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
-            .dst_access_mask(vk::AccessFlags::TRANSFER_READ)];
+        let source_buffer = mem_barrier(vk::AccessFlags::MEMORY_WRITE, vk::AccessFlags::TRANSFER_READ);
+        let regions = [buffer_image_copy(source.width, source.height, vk::ImageAspectFlags::COLOR, 0)];
         unsafe {
-            self.device.raw.cmd_pipeline_barrier(
+            self.device.cmd_barrier(
                 command,
                 vk::PipelineStageFlags::ALL_COMMANDS,
                 vk::PipelineStageFlags::TRANSFER,
-                vk::DependencyFlags::empty(),
                 if write { &source_buffer } else { &[] },
                 &[],
                 &[source.ownership(true, access)],
             );
-            let regions = &[vk::BufferImageCopy::default()
-                .image_subresource(
-                    vk::ImageSubresourceLayers::default()
-                        .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .layer_count(1),
-                )
-                .image_extent(vk::Extent3D {
-                    width: source.width,
-                    height: source.height,
-                    depth: 1,
-                })];
             if write {
-                self.device.raw.cmd_copy_buffer_to_image(
-                    command,
-                    buffer.raw(),
-                    source.image,
-                    vk::ImageLayout::GENERAL,
-                    regions,
-                );
+                self.device.raw.cmd_copy_buffer_to_image(command, buffer.raw(), source.image, vk::ImageLayout::GENERAL, &regions);
             } else {
-                self.device.raw.cmd_copy_image_to_buffer(
-                    command,
-                    source.image,
-                    vk::ImageLayout::GENERAL,
-                    buffer.raw(),
-                    regions,
-                );
+                self.device.raw.cmd_copy_image_to_buffer(command, source.image, vk::ImageLayout::GENERAL, buffer.raw(), &regions);
             }
-            self.device.raw.cmd_pipeline_barrier(
+            self.device.cmd_barrier(
                 command,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::ALL_COMMANDS,
-                vk::DependencyFlags::empty(),
-                &[vk::MemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                    .dst_access_mask(vk::AccessFlags::MEMORY_READ)],
+                &mem_barrier(vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::MEMORY_READ),
                 &[],
                 &[source.ownership(false, access)],
             );
@@ -394,11 +258,4 @@ impl Renderer {
             signal.as_slice(),
         )
     }
-}
-
-fn color_range() -> vk::ImageSubresourceRange {
-    vk::ImageSubresourceRange::default()
-        .aspect_mask(vk::ImageAspectFlags::COLOR)
-        .level_count(1)
-        .layer_count(1)
 }

@@ -32,9 +32,14 @@ pub(super) struct Cache {
     last_saved: Option<Instant>,
 }
 
+#[cfg(feature = "renderer")]
+fn checksum(data: &[u8]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    hash.write(data);
+    hash.finish()
+}
+
 impl super::Device {
-    /// The native host supplies a private application-cache location at startup.
-    /// Other hosts can use the same cache without configuring disk persistence.
     pub fn set_pipeline_cache_path(path: PathBuf) -> Result<(), String> {
         if PATH.set(path.clone()).is_err() && PATH.get() != Some(&path) {
             return Err("Vulkan pipeline cache location cannot change after startup".into());
@@ -43,58 +48,41 @@ impl super::Device {
     }
 
     #[cfg(feature = "renderer")]
-    fn ensure_pipeline_cache<'a>(
-        &self,
-        cache: &'a mut Option<Cache>,
-    ) -> Result<&'a mut Cache, String> {
+    fn ensure_pipeline_cache<'a>(&self, cache: &'a mut Option<Cache>) -> Result<&'a mut Cache, String> {
         if cache.is_none() {
-            let properties = unsafe { self.instance.get_physical_device_properties(self.physical) };
+            let props = unsafe { self.instance.get_physical_device_properties(self.physical) };
             let initial = PATH
                 .get()
                 .and_then(|path| {
-                    let file = fs::File::open(path).ok()?;
                     let mut bytes = Vec::new();
-                    file.take(MAX_CACHE_BYTES + 1)
-                        .read_to_end(&mut bytes)
-                        .ok()?;
+                    fs::File::open(path).ok()?.take(MAX_CACHE_BYTES + 1).read_to_end(&mut bytes).ok()?;
                     if bytes.len() as u64 > MAX_CACHE_BYTES {
                         return None;
                     }
-                    let checksum =
-                        u64::from_le_bytes(bytes.get(..CHECKSUM_BYTES)?.try_into().ok()?);
+                    let expected = u64::from_le_bytes(bytes.get(..CHECKSUM_BYTES)?.try_into().ok()?);
                     let data = bytes.get(CHECKSUM_BYTES..)?;
-                    let mut hash = DefaultHasher::new();
-                    hash.write(data);
-                    if checksum != hash.finish() || data.len() < HEADER_BYTES {
+                    if expected != checksum(data) || data.len() < HEADER_BYTES {
                         return None;
                     }
-                    // Vulkan headers are tightly packed little-endian words, even
-                    // on hosts with a different native byte order.
-                    let header = data[..HEADER_WORDS * size_of::<u32>()]
-                        .as_chunks::<{ size_of::<u32>() }>()
-                        .0
-                        .iter()
-                        .copied()
-                        .map(u32::from_le_bytes)
-                        .collect::<Vec<_>>();
-                    if header
-                        != [
+                    let words: [u32; HEADER_WORDS] = std::array::from_fn(|i| {
+                        u32::from_le_bytes(data[i * 4..(i + 1) * 4].try_into().unwrap())
+                    });
+                    let valid = words
+                        == [
                             HEADER_BYTES as u32,
                             vk::PipelineCacheHeaderVersion::ONE.as_raw() as u32,
-                            properties.vendor_id,
-                            properties.device_id,
+                            props.vendor_id,
+                            props.device_id,
                         ]
-                        || data[HEADER_WORDS * size_of::<u32>()..HEADER_BYTES]
-                            != properties.pipeline_cache_uuid
-                    {
-                        return None;
-                    }
-                    Some(data.to_vec())
+                        && data[HEADER_WORDS * 4..HEADER_BYTES] == props.pipeline_cache_uuid;
+                    valid.then(|| data.to_vec())
                 })
                 .unwrap_or_default();
-            let info = vk::PipelineCacheCreateInfo::default().initial_data(&initial);
-            let handle = unsafe { self.raw.create_pipeline_cache(&info, None) }
-                .map_err(|error| format!("Create Vulkan pipeline cache: {error:?}"))?;
+            let handle = unsafe {
+                self.raw
+                    .create_pipeline_cache(&vk::PipelineCacheCreateInfo::default().initial_data(&initial), None)
+            }
+            .map_err(|e| format!("Create Vulkan pipeline cache: {e:?}"))?;
             *cache = Some(Cache {
                 device: self.raw.clone(),
                 handle,
@@ -107,10 +95,7 @@ impl super::Device {
 
     #[cfg(feature = "renderer")]
     pub(crate) fn pipeline_cache_handle(&self) -> vk::PipelineCache {
-        let mut cache = self
-            .pipeline_cache
-            .lock()
-            .expect("Vulkan pipeline cache poisoned");
+        let mut cache = self.pipeline_cache.lock().expect("Vulkan pipeline cache poisoned");
         self.ensure_pipeline_cache(&mut cache)
             .map_or(vk::PipelineCache::null(), |cache| cache.handle)
     }
@@ -120,28 +105,17 @@ impl super::Device {
         &self,
         info: vk::ComputePipelineCreateInfo<'_>,
     ) -> Result<vk::Pipeline, String> {
-        let mut cache = self
-            .pipeline_cache
-            .lock()
-            .expect("Vulkan pipeline cache poisoned");
+        let mut cache = self.pipeline_cache.lock().expect("Vulkan pipeline cache poisoned");
         let cache = self.ensure_pipeline_cache(&mut cache)?;
-        let pipeline = unsafe {
-            self.raw
-                .create_compute_pipelines(cache.handle, &[info], None)
-        }
-        .map_err(|(created, error)| {
-            for pipeline in created {
-                unsafe {
-                    self.raw.destroy_pipeline(pipeline, None);
+        let pipeline = unsafe { self.raw.create_compute_pipelines(cache.handle, &[info], None) }
+            .map_err(|(created, error)| {
+                for pipeline in created {
+                    unsafe { self.raw.destroy_pipeline(pipeline, None) };
                 }
-            }
-            format!("Compile Vulkan compute pipeline: {error:?}")
-        })?[0];
+                format!("Compile Vulkan compute pipeline: {error:?}")
+            })?[0];
         cache.dirty = true;
-        if cache
-            .last_saved
-            .is_none_or(|saved| saved.elapsed() >= SAVE_DEBOUNCE)
-        {
+        if cache.last_saved.is_none_or(|saved| saved.elapsed() >= SAVE_DEBOUNCE) {
             cache.save();
         }
         Ok(pipeline)
@@ -175,18 +149,16 @@ impl Cache {
             .name("shrimply-vk-cache".into())
             .spawn(move || {
                 let _guard = SAVE_LOCK.lock().expect("Vulkan pipeline cache save lock");
-                let mut hash = DefaultHasher::new();
-                hash.write(&bytes);
-                let data = [hash.finish().to_le_bytes().as_slice(), &bytes].concat();
+                let data = [checksum(&bytes).to_le_bytes().as_slice(), &bytes].concat();
                 let saved = path
                     .parent()
                     .ok_or_else(|| "Vulkan cache path requires a directory".to_owned())
                     .and_then(|parent| {
-                        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-                        fs::write(&temporary, data)
-                            .and_then(|_| fs::rename(&temporary, &path))
-                            .map_err(|error| error.to_string())
+                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+                        fs::write(&tmp, data)
+                            .and_then(|_| fs::rename(&tmp, &path))
+                            .map_err(|e| e.to_string())
                     });
                 if let Err(error) = saved {
                     tracing::debug!(%error, "Could not persist optional Vulkan pipeline cache");
@@ -201,8 +173,6 @@ impl Drop for Cache {
         if self.dirty {
             self.save();
         }
-        unsafe {
-            self.device.destroy_pipeline_cache(self.handle, None);
-        }
+        unsafe { self.device.destroy_pipeline_cache(self.handle, None) };
     }
 }

@@ -72,16 +72,6 @@ impl AudioGenerator {
             .find(|value| value.id == id)
     }
 
-    pub fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        [
-            &mut self.frequency_hz,
-            &mut self.pulse_width,
-            &mut self.seed,
-        ]
-        .into_iter()
-        .find(|value| value.id == id)
-    }
-
     pub fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
         ensure_timeline_value_ids(&mut self.frequency_hz, seen);
         ensure_timeline_value_ids(&mut self.pulse_width, seen);

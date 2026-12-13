@@ -228,30 +228,27 @@ impl Gif {
                 return Err("GIF color index is outside the palette".into());
             }
             let current = self.next == index;
+            self.next += 1;
             if frame.control.disposal == 3 {
                 if current {
                     let mut pixels = self.canvas.clone();
                     frame.draw(&mut pixels, width, &indices, palette);
-                    self.next += 1;
                     return Raster::from_rgba8(self.size, pixels);
                 }
-            } else {
-                frame.draw(&mut self.canvas, width, &indices, palette);
-                let pixels = current.then(|| self.canvas.clone());
-                if frame.control.disposal == 2 {
-                    let [left, top] = frame.origin;
-                    let [w, h] = frame.size;
-                    for row in top..top + h {
-                        let start = (row * width + left) * 4;
-                        self.canvas[start..start + w * 4].fill(0);
-                    }
-                }
-                if let Some(pixels) = pixels {
-                    self.next += 1;
-                    return Raster::from_rgba8(self.size, pixels);
+                continue;
+            }
+            frame.draw(&mut self.canvas, width, &indices, palette);
+            let pixels = current.then(|| self.canvas.clone());
+            if frame.control.disposal == 2 {
+                let ([left, top], [w, h]) = (frame.origin, frame.size);
+                for row in top..top + h {
+                    let start = (row * width + left) * 4;
+                    self.canvas[start..start + w * 4].fill(0);
                 }
             }
-            self.next += 1;
+            if let Some(pixels) = pixels {
+                return Raster::from_rgba8(self.size, pixels);
+            }
         }
         unreachable!("the requested GIF frame returns from its decoding iteration")
     }

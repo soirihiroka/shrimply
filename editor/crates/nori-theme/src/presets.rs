@@ -1,18 +1,18 @@
-use super::math::{FAST_EFFECTS, FAST_SPATIAL};
-use super::{ButtonAppearance, PlatformPalette, Typography};
+use super::chrome::MATERIAL_DIALOG_RADIUS;
+use super::math::{FAST_EFFECTS, FAST_SPATIAL, NAVIGATION, OVERSHOOT_MAX_DISTANCE, REBOUND, SHEET};
+use super::{
+    ButtonAppearance, ButtonStyle, CaptionStyle, DismissPlacement, DropdownIndicator,
+    DropdownPlacement, DropdownStyle, HeaderStyle, ModalStyle, ModalTransition, PlatformPalette,
+    Radius, ScrollBehavior, ScrollbarLayout, SheetButton, SheetFooter, SheetStyle, StepperStyle,
+    Style, Timing, Typography, math,
+};
 use ika_fonts::typography::{FontStack, FontWeight, HeadingLevel, TextStyle};
-use panko::{Color, perceptual::material::Expressive};
+use panko::{Color, Vec2, perceptual::material::Expressive};
 use std::{
     cell::Cell,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
-
-pub(super) trait ThemeStyle {
-    fn palette(&self, dark: bool, material_seed: Color<u8>) -> Option<PlatformPalette>;
-    fn button(&self) -> ButtonAppearance;
-    fn shell(&self) -> SurfaceShapes;
-    fn typography(&self) -> Arc<Typography>;
-}
 
 #[derive(Clone, Copy)]
 pub struct SurfaceShapes {
@@ -23,36 +23,334 @@ pub struct SurfaceShapes {
     pub tonal_buttons: bool,
 }
 
-pub(super) struct Adwaita;
-
-impl ThemeStyle for Adwaita {
-    fn typography(&self) -> Arc<Typography> {
-        static STYLE: LazyLock<Arc<Typography>> = LazyLock::new(|| {
-            // GNOME's default 11-point interface font at 96 logical dpi.
-            let body = interface_font("Adwaita Sans").size(11.0 * 4.0 / 3.0);
-            Arc::new(Typography::new(body.clone()).label(body.weight(FontWeight::Bold)))
-        });
-        STYLE.clone()
-    }
-
-    fn palette(&self, _: bool, _: Color<u8>) -> Option<PlatformPalette> {
-        None
-    }
-
-    fn button(&self) -> ButtonAppearance {
-        ButtonAppearance::default()
-    }
-
-    fn shell(&self) -> SurfaceShapes {
-        SurfaceShapes {
-            corner_radius: 12.0,
-            window_radius: 15.0,
-            list_radius: 12.0,
-            bordered_surfaces: false,
-            tonal_buttons: false,
-        }
-    }
+pub(crate) struct StyleSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub button: ButtonAppearance,
+    pub surfaces: SurfaceShapes,
+    pub header: HeaderStyle,
+    pub sheet: SheetStyle,
+    pub modal: ModalStyle,
+    pub scroll_behavior: ScrollBehavior,
+    pub stepper: StepperStyle,
+    pub scrollbar_layout: ScrollbarLayout,
+    pub dropdown: DropdownStyle,
 }
+
+const ZERO_EASE_OUT: Timing = Timing {
+    duration: Duration::ZERO,
+    easing: panko_interpolation::ease_out_cubic,
+};
+
+const STANDARD_BACK: SheetButton = SheetButton {
+    size: 34.,
+    radius: Radius::Style,
+    style: ButtonStyle::TEXT,
+};
+
+const STANDARD_FOOTER: SheetFooter = SheetFooter {
+    height: 64.,
+    inset: 16.,
+    size: Vec2::new(80., 34.),
+    radius: Radius::Style,
+};
+
+const ADWAITA_CLOSE: SheetButton = SheetButton {
+    size: 24.,
+    radius: Radius::Full,
+    style: ButtonStyle::SURFACE,
+};
+
+const MATERIAL_NAV: SheetButton = SheetButton {
+    size: 30.,
+    radius: Radius::Full,
+    style: ButtonStyle::NAVIGATION,
+};
+
+pub(crate) const ADWAITA: StyleSpec = StyleSpec {
+    id: "adwaita",
+    label: "Adwaita",
+    button: ButtonAppearance::DEFAULT,
+    surfaces: SurfaceShapes {
+        corner_radius: 12.0,
+        window_radius: 15.0,
+        list_radius: 12.0,
+        bordered_surfaces: false,
+        tonal_buttons: false,
+    },
+    header: HeaderStyle {
+        height: 48.,
+        caption: CaptionStyle::Symbolic(Radius::Full),
+        glass_actions: false,
+        button_size: Vec2::new(24., 24.),
+        gap: 3.,
+        inset: 10.,
+    },
+    sheet: SheetStyle {
+        navigation: NAVIGATION,
+        header_height: 46.,
+        dismiss: DismissPlacement::Header(ADWAITA_CLOSE),
+        back: STANDARD_BACK,
+        actions_in_header: true,
+        form_max_height: None,
+        footer: STANDARD_FOOTER,
+        margin: 18.,
+        sidebar_search: None,
+        grouped_sidebar: false,
+        detail_opacity: 0.,
+        row_height: 52.,
+        control_height: 34.,
+        search_radius: Radius::Fixed(9.),
+        undershoot: true,
+        drag_backdrop: true,
+    },
+    modal: ModalStyle {
+        bottom_sheet: math::adwaita_bottom_sheet,
+        transition: ModalTransition::Zoom(0.8),
+        motion: Timing {
+            duration: Duration::from_millis(350),
+            easing: math::adwaita_dialog_open,
+        },
+        exit: Timing {
+            duration: Duration::from_millis(200),
+            easing: panko_interpolation::ease_out_cubic,
+        },
+        shadow: 7.0,
+        shadow_strength: 1.,
+        scrim_opacity: 0.38,
+        outer_padding: |size| {
+            let progress = ((size - Vec2::splat(720.0)) / 720.0).max(Vec2::ZERO);
+            let minimum = Vec2::new(30.0, 20.0);
+            minimum + (Vec2::splat(120.0) - minimum) * progress
+        },
+    },
+    scroll_behavior: ScrollBehavior {
+        overshoot_limit: Some(OVERSHOOT_MAX_DISTANCE as f32),
+        displace_content: false,
+        rebound: REBOUND,
+        ..ScrollBehavior::DEFAULT
+    },
+    stepper: StepperStyle::STANDARD,
+    scrollbar_layout: ScrollbarLayout::OVERLAY,
+    dropdown: DropdownStyle {
+        // libadwaita's menu and popover stylesheet metrics.
+        radius: 15.0,
+        // widgets/_popovers.scss: y-offset, spread, blur, alpha.
+        shadows: &[(2., 3., 14., 0.05), (1., 1., 5., 0.09), (0., 1., 0., 0.05)],
+        row_radius: 9.0,
+        padding: 6.0,
+        border: Color::TRANSPARENT,
+        row_height: 34.0,
+        gap: 12.0,
+        minimum_width: 120.0,
+        separator_height: 13., // _menus.scss: 6px margin either side
+        placement: DropdownPlacement::BelowCenter,
+        indicator: DropdownIndicator::AfterLabel,
+        arrow_width: 24.0,
+        trigger_padding: None,
+        opening_scale: 1.0,
+        motion: ZERO_EASE_OUT,
+        exit: ZERO_EASE_OUT,
+        ..DropdownStyle::BASE
+    },
+};
+
+pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
+    id: "material-expressive",
+    label: "Material Expressive",
+    button: ButtonAppearance {
+        radius: f32::MAX,
+        timing: FAST_EFFECTS,
+        spatial_timing: FAST_SPATIAL,
+        pressed_scale: 1.0,
+        pressed_radius: Some(8.0),
+        selected_radius: Some(12.0),
+        ripple: true,
+    },
+    surfaces: SurfaceShapes {
+        corner_radius: 24.0,
+        window_radius: 16.0,
+        list_radius: 4.0,
+        bordered_surfaces: false,
+        tonal_buttons: true,
+    },
+    header: HeaderStyle {
+        height: 48.,
+        caption: CaptionStyle::Symbolic(Radius::Full),
+        glass_actions: false,
+        button_size: Vec2::new(30., 30.),
+        gap: 6.,
+        inset: 10.,
+    },
+    sheet: SheetStyle {
+        navigation: FAST_SPATIAL,
+        // A square slot puts the button and the dialog corner on the same center.
+        header_height: 2. * MATERIAL_DIALOG_RADIUS,
+        dismiss: DismissPlacement::Header(MATERIAL_NAV),
+        back: MATERIAL_NAV,
+        actions_in_header: false,
+        form_max_height: Some(620.),
+        footer: STANDARD_FOOTER,
+        margin: 18.,
+        sidebar_search: Some(52.),
+        grouped_sidebar: true,
+        detail_opacity: 0.,
+        row_height: 52.,
+        control_height: 34.,
+        search_radius: Radius::Style,
+        undershoot: false,
+        drag_backdrop: false,
+    },
+    modal: ModalStyle {
+        bottom_sheet: math::material_bottom_sheet,
+        // Material3 dialog's m3_motion_fade_enter and m3_motion_fade_exit.
+        transition: ModalTransition::ZoomIn(0.8),
+        motion: Timing {
+            duration: Duration::from_millis(400),
+            easing: math::material_dialog_enter,
+        },
+        exit: Timing {
+            duration: Duration::from_millis(150),
+            easing: math::material_dialog_exit,
+        },
+        ..ModalStyle::DEFAULT
+    },
+    scroll_behavior: ScrollBehavior {
+        // Material3 PullToRefreshDefaults.PositionalThreshold and DragMultiplier.
+        refresh_threshold: 80.0,
+        pull_multiplier: 0.5,
+        displace_content: false,
+        ..ScrollBehavior::DEFAULT
+    },
+    stepper: StepperStyle::STANDARD,
+    scrollbar_layout: ScrollbarLayout {
+        // AndroidX Compose Material3 InteractiveScrollbarDefaults.
+        thickness: [8.0; 2],
+        edge_inset: [2.0; 2],
+        end_inset: 2.0,
+        min_thumb: 24.0,
+        max_thumb_fraction: 0.9,
+        fade: None,
+    },
+    dropdown: DropdownStyle {
+        trigger_padding: None,
+        shadows: &[(1., 0., 2., 0.16), (2., 0., 4., 0.08)],
+        radius: 16.,
+        row_radius: 12.,
+        padding: 4.,
+        row_padding: 12.,
+        row_gap: 4.,
+        separator_height: 5.,
+        separator_inset: 8.,
+        shortcut_opacity: 0.86,
+        row_height: 40.0,
+        gap: 0.0,
+        placement: DropdownPlacement::BelowStart,
+        match_trigger_width: true,
+        minimum_width: 112.0,
+        opening_scale: 0.8,
+        motion: FAST_SPATIAL,
+        exit: FAST_EFFECTS,
+        ..DropdownStyle::BASE
+    },
+};
+
+pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
+    id: "liquid-glass",
+    label: "LiquidGlass",
+    button: ButtonAppearance {
+        radius: 6.0,
+        ..ButtonAppearance::DEFAULT
+    },
+    surfaces: SurfaceShapes {
+        corner_radius: 10.0,
+        window_radius: 26.0,
+        list_radius: 12.0,
+        bordered_surfaces: true,
+        tonal_buttons: false,
+    },
+    header: HeaderStyle {
+        height: 48.,
+        caption: CaptionStyle::TrafficLights,
+        glass_actions: true,
+        button_size: Vec2::new(24., 24.),
+        gap: 0.,
+        inset: 12.,
+    },
+    sheet: SheetStyle {
+        navigation: SHEET,
+        header_height: 46.,
+        dismiss: DismissPlacement::Footer,
+        back: STANDARD_BACK,
+        actions_in_header: false,
+        form_max_height: Some(620.),
+        footer: SheetFooter {
+            height: 64.,
+            inset: 20.,
+            size: Vec2::new(64., 24.),
+            radius: Radius::Full,
+        },
+        margin: 32.,
+        sidebar_search: Some(28.),
+        grouped_sidebar: false,
+        detail_opacity: 0.90,
+        row_height: 38.,
+        control_height: 34.,
+        search_radius: Radius::Style,
+        undershoot: false,
+        drag_backdrop: false,
+    },
+    modal: ModalStyle {
+        transition: ModalTransition::SlideFromTop,
+        motion: SHEET,
+        exit: Timing {
+            duration: Duration::from_millis(200),
+            easing: |t| t * t,
+        },
+        shadow: 12.,
+        shadow_strength: 2.5,
+        scrim_opacity: 0.32,
+        ..ModalStyle::DEFAULT
+    },
+    scroll_behavior: ScrollBehavior::DEFAULT,
+    stepper: StepperStyle::Vertical {
+        size: Vec2::new(20., 28.),
+        spacing: 4.,
+        arrow: 12.,
+    },
+    scrollbar_layout: ScrollbarLayout {
+        thickness: [6., 10.],
+        edge_inset: [3., 2.],
+        end_inset: 3.,
+        min_thumb: 26.,
+        max_thumb_fraction: 1.,
+        fade: None,
+    },
+    dropdown: DropdownStyle {
+        radius: 14.,
+        shadows: &[(5., 0., 28., 0.18), (1., 0., 4., 0.08)],
+        motion: ZERO_EASE_OUT,
+        opening_scale: 1.,
+        exit: Timing {
+            duration: Duration::from_millis(95),
+            easing: panko_interpolation::ease_out_cubic,
+        },
+        trigger_padding: None,
+        row_radius: 8.0,
+        padding: 6.0,
+        row_height: 24.0,
+        placement: DropdownPlacement::OverSelected,
+        indicator: DropdownIndicator::Leading,
+        minimum_width: 126.0,
+        indicator_size: 12.,
+        indicator_gap: 4.,
+        separator_align_label: true,
+        row_padding: 8.,
+        search_minimum: Vec2::new(160., 0.),
+        search_height: 28.,
+        ..DropdownStyle::BASE
+    },
+};
 
 pub(super) fn material_roles(dark: bool, seed: Color<u8>) -> Expressive {
     thread_local! {
@@ -72,52 +370,90 @@ pub(super) fn material_roles(dark: bool, seed: Color<u8>) -> Expressive {
         colors[usize::from(dark)]
     })
 }
-pub(super) struct MaterialExpressive;
 
-impl ThemeStyle for MaterialExpressive {
-    fn typography(&self) -> Arc<Typography> {
-        static STYLE: LazyLock<Arc<Typography>> = LazyLock::new(|| {
-            let body = interface_font("Roboto");
-            Arc::new(Typography::new(body.clone()).label(body))
-        });
-        STYLE.clone()
-    }
-
-    fn palette(&self, dark: bool, seed: Color<u8>) -> Option<PlatformPalette> {
-        let colors = material_roles(dark, seed);
-        Some(PlatformPalette {
-            window_bg: colors.surface_container,
-            window_fg: colors.on_surface,
-            view_bg: colors.surface_bright,
-            view_fg: colors.on_surface,
-            alternate_bg: colors.surface_container_low,
-            button_bg: colors.secondary_container,
-            button_fg: colors.on_secondary_container,
-            border: colors.outline_variant,
-            accent_bg: colors.primary,
-            accent_fg: colors.on_primary,
-        })
-    }
-
-    fn button(&self) -> ButtonAppearance {
-        ButtonAppearance {
-            radius: f32::MAX,
-            timing: FAST_EFFECTS,
-            spatial_timing: FAST_SPATIAL,
-            pressed_scale: 1.0,
-            pressed_radius: Some(8.0),
-            selected_radius: Some(12.0),
-            ripple: true,
+pub(crate) fn palette(style: Style, dark: bool, seed: Color<u8>) -> Option<PlatformPalette> {
+    match style {
+        Style::Adwaita => None,
+        Style::MaterialExpressive => {
+            let colors = material_roles(dark, seed);
+            Some(PlatformPalette {
+                window_bg: colors.surface_container,
+                window_fg: colors.on_surface,
+                view_bg: colors.surface_bright,
+                view_fg: colors.on_surface,
+                alternate_bg: colors.surface_container_low,
+                button_bg: colors.secondary_container,
+                button_fg: colors.on_secondary_container,
+                border: colors.outline_variant,
+                accent_bg: colors.primary,
+                accent_fg: colors.on_primary,
+            })
+        }
+        Style::LiquidGlass => {
+            let color =
+                |light, dim| Color::from(Color::from_rgb_u32(if dark { dim } else { light }));
+            let foreground = color(0x1e1e1e, 0xf3f3f3);
+            Some(PlatformPalette {
+                window_bg: color(0xf7f7f7, 0x252525),
+                window_fg: foreground,
+                view_bg: color(0xfbfbfb, 0x1e1e1e),
+                view_fg: foreground,
+                alternate_bg: color(0xededed, 0x151515),
+                button_bg: color(0xffffff, 0x363636),
+                button_fg: foreground,
+                border: color(0xd5d5d5, 0x3c3c3c),
+                accent_bg: color(0x1a60d9, 0x2467ce),
+                accent_fg: color(0xffffff, 0xffffff),
+            })
         }
     }
+}
 
-    fn shell(&self) -> SurfaceShapes {
-        SurfaceShapes {
-            corner_radius: 24.0,
-            window_radius: 16.0,
-            list_radius: 4.0,
-            bordered_surfaces: false,
-            tonal_buttons: true,
+pub(crate) fn typography(style: Style) -> Arc<Typography> {
+    match style {
+        Style::Adwaita => {
+            static STYLE: LazyLock<Arc<Typography>> = LazyLock::new(|| {
+                // GNOME's default 11-point interface font at 96 logical dpi.
+                let body = interface_font("Adwaita Sans").size(11.0 * 4.0 / 3.0);
+                Arc::new(Typography::new(body.clone()).label(body.weight(FontWeight::Bold)))
+            });
+            STYLE.clone()
+        }
+        Style::MaterialExpressive => {
+            static STYLE: LazyLock<Arc<Typography>> = LazyLock::new(|| {
+                let body = interface_font("Roboto");
+                Arc::new(Typography::new(body.clone()).label(body))
+            });
+            STYLE.clone()
+        }
+        Style::LiquidGlass => {
+            static STYLE: LazyLock<Arc<Typography>> = LazyLock::new(|| {
+                // Apple HIG macOS text styles. The platform supplies SF Pro where available.
+                let body = interface_font("SF Pro Text").size(13.0);
+                Arc::new(
+                    [
+                        (HeadingLevel::H1, 26.0),
+                        (HeadingLevel::H2, 22.0),
+                        (HeadingLevel::H3, 17.0),
+                        (HeadingLevel::H4, 15.0),
+                        (HeadingLevel::H5, 13.0),
+                        (HeadingLevel::H6, 13.0),
+                    ]
+                    .into_iter()
+                    .fold(
+                        Typography::new(body.clone())
+                            .label(body.clone())
+                            .supporting(body.clone().size(11.0)),
+                        |typography, (level, size)| {
+                            typography.heading(
+                                level,
+                                body.clone().size(size).weight(FontWeight::Semibold),
+                            )
+                        },
+                    ),
+                )
+            });
+            STYLE.clone()
         }
     }
 }
@@ -128,70 +464,4 @@ fn interface_font(preferred: &str) -> TextStyle {
             .fallback("system-ui")
             .fallback("sans-serif"),
     )
-}
-
-pub(super) struct LiquidGlass;
-
-impl ThemeStyle for LiquidGlass {
-    fn typography(&self) -> Arc<Typography> {
-        static STYLE: LazyLock<Arc<Typography>> = LazyLock::new(|| {
-            // Apple HIG macOS text styles. The platform supplies SF Pro where available.
-            let body = interface_font("SF Pro Text").size(13.0);
-            Arc::new(
-                [
-                    (HeadingLevel::H1, 26.0),
-                    (HeadingLevel::H2, 22.0),
-                    (HeadingLevel::H3, 17.0),
-                    (HeadingLevel::H4, 15.0),
-                    (HeadingLevel::H5, 13.0),
-                    (HeadingLevel::H6, 13.0),
-                ]
-                .into_iter()
-                .fold(
-                    Typography::new(body.clone())
-                        .label(body.clone())
-                        .supporting(body.clone().size(11.0)),
-                    |typography, (level, size)| {
-                        typography
-                            .heading(level, body.clone().size(size).weight(FontWeight::Semibold))
-                    },
-                ),
-            )
-        });
-        STYLE.clone()
-    }
-
-    fn palette(&self, dark: bool, _: Color<u8>) -> Option<PlatformPalette> {
-        let color = |light, dim| Color::from(Color::from_rgb_u32(if dark { dim } else { light }));
-        let foreground = color(0x1e1e1e, 0xf3f3f3);
-        Some(PlatformPalette {
-            window_bg: color(0xf7f7f7, 0x252525),
-            window_fg: foreground,
-            view_bg: color(0xfbfbfb, 0x1e1e1e),
-            view_fg: foreground,
-            alternate_bg: color(0xededed, 0x151515),
-            button_bg: color(0xffffff, 0x363636),
-            button_fg: foreground,
-            border: color(0xd5d5d5, 0x3c3c3c),
-            accent_bg: color(0x1a60d9, 0x2467ce),
-            accent_fg: color(0xffffff, 0xffffff),
-        })
-    }
-
-    fn button(&self) -> ButtonAppearance {
-        ButtonAppearance {
-            radius: 6.0,
-            ..ButtonAppearance::default()
-        }
-    }
-
-    fn shell(&self) -> SurfaceShapes {
-        SurfaceShapes {
-            corner_radius: 10.0,
-            window_radius: 26.0,
-            list_radius: 12.0,
-            bordered_surfaces: true,
-            tonal_buttons: false,
-        }
-    }
 }

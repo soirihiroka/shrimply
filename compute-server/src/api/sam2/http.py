@@ -1,23 +1,31 @@
 import asyncio
 import logging
 import os
-import tempfile
+from functools import partial
 from http import HTTPStatus
 
 import msgspec
 from fastapi import Request
 from fastapi.responses import Response
-from pydantic import ValidationError
 
-from api import log_request, request_content_type, respond_error, stream_events
-from api import resource, sam2
+from api import (
+    failure_handler,
+    log_request,
+    register_job_or_error,
+    request_content_type,
+    resource,
+    respond_error,
+    sam2,
+    stream_events,
+    stream_to_tempfile,
+)
 from api.sam2.protocol import (
     ANALYSIS_REQUEST_VALIDATOR,
     ARCHIVE_MAGIC,
     MAXIMUM_ARCHIVE_BYTES,
+    MAXIMUM_FRAME_BYTES,
     AnalysisRequest,
     ErrorEvent,
-    MAXIMUM_FRAME_BYTES,
 )
 
 logger = logging.getLogger("shrimply.server")
@@ -54,14 +62,9 @@ def read_header(path: str, job: resource.ManagedJob) -> AnalysisRequest:
 
 async def handle_request(request: Request) -> Response:
     log_request(request, "SAM2 analysis")
-    try:
-        job = resource.register_job(request.headers.get(resource.JOB_HEADER))
-    except resource.InvalidJobId as exception:
-        return respond_error(HTTPStatus.BAD_REQUEST, "invalid_job_id", str(exception))
-    except resource.DuplicateJobId as exception:
-        return respond_error(HTTPStatus.CONFLICT, "duplicate_job_id", str(exception))
-    except resource.JobCancelled as exception:
-        return respond_error(HTTPStatus.CONFLICT, exception.code, str(exception))
+    job = register_job_or_error(request)
+    if isinstance(job, Response):
+        return job
 
     def reject(response: Response) -> Response:
         resource.finish_job(job)
@@ -99,21 +102,16 @@ async def handle_request(request: Request) -> Response:
         )
     path: str | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            prefix="shrimply-sam2-", delete=False
-        ) as temporary:
-            path = temporary.name
-            remaining = content_length
-            async for chunk in request.stream():
-                job.check_cancelled()
-                if len(chunk) > remaining:
-                    raise ValueError("SAM2 request body exceeds Content-Length")
-                temporary.write(chunk)
-                remaining -= len(chunk)
-            if remaining:
-                raise ValueError("Truncated SAM2 request body")
+        path = await stream_to_tempfile(
+            request,
+            job,
+            content_length,
+            prefix="shrimply-sam2-",
+            label="SAM2 request",
+            truncated_message="Truncated SAM2 request body",
+        )
         analysis_request = await asyncio.to_thread(read_header, path, job)
-    except (ValueError, msgspec.DecodeError, ValidationError) as exception:
+    except (ValueError, msgspec.DecodeError) as exception:
         if path is not None:
             os.unlink(path)
         return reject(
@@ -130,7 +128,6 @@ async def handle_request(request: Request) -> Response:
             os.unlink(path)
         resource.finish_job(job)
         raise
-    assert path is not None
     client = request.client.host if request.client is not None else "unknown"
     logger.info(
         "Accepted SAM2 request from %s model=%s with %d archive bytes",
@@ -138,20 +135,10 @@ async def handle_request(request: Request) -> Response:
         analysis_request.model,
         content_length,
     )
-
-    def analyze(send_event):
-        sam2.analyze(job, analysis_request.model, path, send_event)
-
-    def failure(exception: Exception) -> ErrorEvent:
-        try:
-            job.check_cancelled()
-        except resource.JobCancelled as cancellation:
-            exception = cancellation
-        if isinstance(exception, resource.JobCancelled):
-            return ErrorEvent(code=exception.code, message=str(exception))
-        logger.exception("SAM2 request failed")
-        return ErrorEvent(code="worker_failed", message=str(exception))
-
     return stream_events(
-        analyze, failure, "sam2-request", job, lambda: os.unlink(path)
+        partial(sam2.analyze, job, analysis_request.model, path),
+        failure_handler(job, logger, "SAM2 request", ErrorEvent),
+        "sam2-request",
+        job,
+        lambda: os.unlink(path),
     )

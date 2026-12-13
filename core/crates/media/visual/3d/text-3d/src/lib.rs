@@ -188,6 +188,12 @@ impl ModifierModel for Text3dModifier {
         .find(|value| value.id == id)
     }
 
+    fn color(&self, id: Uuid) -> Option<&TimelineValue<shrimply_property_model::Color<u8>>> {
+        shrimply_scene_3d::material_colors(&self.material)
+            .into_iter()
+            .find(|value| value.id == id)
+    }
+
     fn color_mut(
         &mut self,
         id: Uuid,

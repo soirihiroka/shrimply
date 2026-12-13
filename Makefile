@@ -22,9 +22,9 @@ FFMPEG_RUNTIME_ENV = PATH="$(FFMPEG_PREFIX)/bin:$(PATH)" LD_LIBRARY_PATH="$(FFMP
 HOST_MEDIA_ENV = $(FFMPEG_RUNTIME_ENV) FFMPEG_DIR="$(FFMPEG_PREFIX)" SHRIMPLY_FFMPEG_PREFIX="$(FFMPEG_PREFIX)" \
     PKG_CONFIG_PATH="$(FFMPEG_PREFIX)/lib/pkgconfig:$(PKG_CONFIG_PATH)" LIBRARY_PATH="$(FFMPEG_PREFIX)/lib:$${LIBRARY_PATH}"
 else ifeq ($(HOST_OS),Darwin)
-FFMPEG_PREFIX = $(APPKIT_FFMPEG)/install
+FFMPEG_PREFIX = $(MACOS_FFMPEG)/install
 FFMPEG_RUNTIME_ENV = PATH="$(FFMPEG_PREFIX)/bin:$(PATH)" FFMPEG_DIR="$(FFMPEG_PREFIX)"
-HOST_MEDIA_ENV = $(FFMPEG_RUNTIME_ENV) PKG_CONFIG_PATH="$(APPKIT_FFMPEG)/install/lib/pkgconfig:$$PKG_CONFIG_PATH"
+HOST_MEDIA_ENV = $(FFMPEG_RUNTIME_ENV) PKG_CONFIG_PATH="$(MACOS_FFMPEG)/install/lib/pkgconfig:$$PKG_CONFIG_PATH"
 else ifeq ($(HOST_OS),Windows_NT)
 FFMPEG_PREFIX = $(FFMPEG_DIR)
 FFMPEG_RUNTIME_ENV = FFMPEG_DIR="$(FFMPEG_PREFIX)" PATH="$(FFMPEG_PREFIX)/bin:$(PATH)"
@@ -55,26 +55,10 @@ DEV_BUILD_ENV = $(BUILD_ENV) RUSTFLAGS="$(strip $(FFMPEG_LINK_FLAG) $(DEV_RUSTFL
 
 APP_NAME := Shrimply
 BIN_NAME := shrimply
-EDITOR_PACKAGE := shrimply-editor-gtk
-LAUNCHER_PACKAGE := shrimply-launcher-gtk
-APPKIT_LAUNCHER_PACKAGE := shrimply-launcher-appkit
-APPKIT_EDITOR_PACKAGE := shrimply-editor-appkit
-APPKIT_COMPONENT_METAL_PACKAGE := shrimply-framegraph-appkit
-FRAMEGRAPH_CORE_PACKAGE := shrimply-framegraph-nori
-APPKIT_COMPONENTS_PACKAGE := shrimply-components-appkit
-APPKIT_COMPONENTS_DEMO_PACKAGE := shrimply-components-demo-appkit
-GTK_COMPONENTS_DEMO_PACKAGE := shrimply-components-demo-gtk
 NORI_PACKAGE := shrimply-editor-nori
 NORI_BIN := shrimply-nori
-BINARY_PACKAGES := \
-	$(EDITOR_PACKAGE) \
-	$(LAUNCHER_PACKAGE) \
-	$(APPKIT_LAUNCHER_PACKAGE) \
-	$(APPKIT_EDITOR_PACKAGE) \
-	$(APPKIT_COMPONENTS_DEMO_PACKAGE) \
-	$(GTK_COMPONENTS_DEMO_PACKAGE) \
-	$(NORI_PACKAGE)
-RUST_LOG ?= info,shrimply=debug,shrimply_editor=debug,shrimply_launcher=debug,shrimply_nori=debug,shrimply_timeline_gtk=debug
+BINARY_PACKAGES := $(NORI_PACKAGE)
+RUST_LOG ?= info,shrimply=debug,shrimply_editor=debug,shrimply_launcher=debug,shrimply_nori=debug
 DEV_LOG ?= target/$(BIN_NAME)-dev.log
 CRASH_CORE ?= target/$(BIN_NAME).core
 CRASH_STACK ?= target/$(BIN_NAME).stack
@@ -96,10 +80,10 @@ ifneq ($(PREFIX),/app)
 DESKTOP_PATHS = -e 's|^Exec=.*|Exec="$(BINDIR)/$(BIN_NAME)" %f|' -e 's|^TryExec=.*|TryExec=$(BINDIR)/$(BIN_NAME)|'
 endif
 APP_ICON := assets/icons/dev.shrimply.Shrimply.svg
-APPKIT_ICON_SOURCE := packaging/macos/Shrimply.icon
-APPKIT_ICON_DIR := $(CARGO_TARGET_DIR)/macos-icon
-APPKIT_APP := $(CARGO_TARGET_DIR)/debug/Shrimply.app
-APPKIT_DEPLOYMENT_TARGET ?= 15.0
+MACOS_ICON_SOURCE := packaging/macos/Shrimply.icon
+MACOS_ICON_DIR := $(CARGO_TARGET_DIR)/macos-icon
+MACOS_APP := $(CARGO_TARGET_DIR)/debug/Shrimply.app
+MACOS_DEPLOYMENT_TARGET ?= 15.0
 RSVG_CONVERT ?= rsvg-convert
 LIP_SYNC_LICENSE_DIR := $(DATADIR)/licenses/shrimply
 ICON_LICENSES := $(wildcard editor/crates/ika-icons/catalogs/*-LICENSE)
@@ -135,12 +119,8 @@ FEDORA_PACKAGES := \
 	x264-devel \
 	x265-devel \
 	alsa-lib-devel \
-	gtk4-devel \
-	libadwaita-devel \
 	pipewire-devel \
 	libglvnd-devel \
-	gtksourceview5-devel \
-	vte291-gtk4-devel \
 	poppler-glib-devel \
 	freetype-devel \
 	spirv-tools
@@ -170,7 +150,7 @@ dev: build
 dev: SHELL := /bin/bash
 dev:
 	@started="$$(date --iso-8601=seconds)"; \
-	$(BUILD_ENV) RUST_LOG=$(RUST_LOG) "$(CARGO_TARGET_DIR)/debug/$(BIN_NAME)" 2>&1 \
+	$(BUILD_ENV) RUST_LOG=$(RUST_LOG) "$(CARGO_TARGET_DIR)/debug/$(NORI_BIN)" 2>&1 \
 		| tee >(sed -E 's/\x1B\[[0-9;]*[[:alpha:]]//g' > "$(DEV_LOG)"); \
 	status=$${PIPESTATUS[0]}; \
 	if [[ $$status -ne 0 ]]; then \
@@ -180,63 +160,55 @@ dev:
 	exit $$status
 endif
 
-APPKIT_FFMPEG := $(abspath $(CARGO_TARGET_DIR)/macos-ffmpeg)
-appkit-ffmpeg:
-	MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) uv run --no-project --python 3.13 python packaging/macos-ffmpeg.py "$(APPKIT_FFMPEG)"
+MACOS_FFMPEG := $(abspath $(CARGO_TARGET_DIR)/macos-ffmpeg)
+macos-ffmpeg:
+	MACOSX_DEPLOYMENT_TARGET=$(MACOS_DEPLOYMENT_TARGET) uv run --no-project --python 3.13 python packaging/macos-ffmpeg.py "$(MACOS_FFMPEG)"
 
-APPKIT_BUILD_ENV = $(HOST_MEDIA_ENV) RUSTFLAGS="-C prefer-dynamic -C link-arg=-Wl,-rpath,$(RUST_LIBDIR)" LIBRARY_PATH="$(APPKIT_FFMPEG)/install/lib:$$(brew --prefix)/lib" PKG_CONFIG="$$(brew --prefix pkgconf)/bin/pkg-config" CLANG_PATH="$$(brew --prefix llvm@22)/bin/clang" LIBCLANG_PATH="$$(brew --prefix llvm@22)/lib"
+MACOS_BUILD_ENV = $(HOST_MEDIA_ENV) RUSTFLAGS="-C prefer-dynamic -C link-arg=-Wl,-rpath,$(RUST_LIBDIR)" LIBRARY_PATH="$(MACOS_FFMPEG)/install/lib:$$(brew --prefix)/lib" PKG_CONFIG="$$(brew --prefix pkgconf)/bin/pkg-config" CLANG_PATH="$$(brew --prefix llvm@22)/bin/clang" LIBCLANG_PATH="$$(brew --prefix llvm@22)/lib"
 
-appkit-icon:
-	mkdir -p "$(APPKIT_ICON_DIR)"
-	xcrun actool "$(APPKIT_ICON_SOURCE)" --compile "$(APPKIT_ICON_DIR)" \
+macos-icon:
+	mkdir -p "$(MACOS_ICON_DIR)"
+	xcrun actool "$(MACOS_ICON_SOURCE)" --compile "$(MACOS_ICON_DIR)" \
 		--app-icon Shrimply --platform macosx --target-device mac \
-		--minimum-deployment-target $(APPKIT_DEPLOYMENT_TARGET) \
-		--output-partial-info-plist "$(APPKIT_ICON_DIR)/Info.plist" \
+		--minimum-deployment-target $(MACOS_DEPLOYMENT_TARGET) \
+		--output-partial-info-plist "$(MACOS_ICON_DIR)/Info.plist" \
 		--output-format human-readable-text --warnings --notices
 
 ifeq ($(HOST_OS),Darwin)
-build: appkit-ffmpeg appkit-icon
-	$(APPKIT_BUILD_ENV) $(CARGO) build -p $(APPKIT_LAUNCHER_PACKAGE) -p $(APPKIT_EDITOR_PACKAGE) --bins
-	MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(MAKE) -C vendor/nonfree-codec worker
-	mkdir -p "$(APPKIT_APP)/Contents/MacOS" "$(APPKIT_APP)/Contents/Resources/licenses"
-	cp $(CARGO_TARGET_DIR)/debug/$(BIN_NAME) "$(APPKIT_APP)/Contents/MacOS/$(BIN_NAME)"
+build: macos-ffmpeg macos-icon
+	$(MACOS_BUILD_ENV) $(CARGO) build -p $(NORI_PACKAGE) --bins
+	MACOSX_DEPLOYMENT_TARGET=$(MACOS_DEPLOYMENT_TARGET) $(MAKE) -C vendor/nonfree-codec worker
+	mkdir -p "$(MACOS_APP)/Contents/MacOS" "$(MACOS_APP)/Contents/Resources/licenses"
+	cp $(CARGO_TARGET_DIR)/debug/$(NORI_BIN) "$(MACOS_APP)/Contents/MacOS/$(BIN_NAME)"
 	cp target/nonfree-codec/shrimply-red-worker target/nonfree-codec/shrimply-braw-worker \
-		"$(APPKIT_APP)/Contents/MacOS/"
-	cp "$(APPKIT_FFMPEG)/install/bin/ffmpeg" "$(APPKIT_APP)/Contents/MacOS/shrimply-ffmpeg"
-	uv run --no-project --python 3.13 python packaging/macos/info-plist.py "$(APPKIT_APP)/Contents/Info.plist"
-	cp "$(APPKIT_ICON_DIR)/Assets.car" "$(APPKIT_ICON_DIR)/Shrimply.icns" "$(APPKIT_APP)/Contents/Resources/"
-	cp vendor/vision/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/OpenCV-Vision.txt"
-	cp vendor/rubberband/COPYING "$(APPKIT_APP)/Contents/Resources/licenses/Rubber-Band.txt"
-	cp vendor/libvpx/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/libvpx.txt"
-	cp vendor/libvpx/PATENTS "$(APPKIT_APP)/Contents/Resources/licenses/libvpx-PATENTS.txt"
-	cp core/crates/panko/src/css/LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color.txt"
-	cp core/crates/panko/src/css/NOTICE "$(APPKIT_APP)/Contents/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
-	cp core/crates/panko/src/perceptual/material-LICENSE "$(APPKIT_APP)/Contents/Resources/licenses/Material-Color-Utilities.txt"
-	cp core/crates/panko/crates/panko-media/LICENSE-FunDSP "$(APPKIT_APP)/Contents/Resources/licenses/FunDSP.txt"
-	cp $(ICON_LICENSES) "$(APPKIT_APP)/Contents/Resources/licenses/"
+		"$(MACOS_APP)/Contents/MacOS/"
+	cp "$(MACOS_FFMPEG)/install/bin/ffmpeg" "$(MACOS_APP)/Contents/MacOS/shrimply-ffmpeg"
+	uv run --no-project --python 3.13 python packaging/macos/info-plist.py "$(MACOS_APP)/Contents/Info.plist"
+	cp "$(MACOS_ICON_DIR)/Assets.car" "$(MACOS_ICON_DIR)/Shrimply.icns" "$(MACOS_APP)/Contents/Resources/"
+	cp vendor/vision/LICENSE "$(MACOS_APP)/Contents/Resources/licenses/OpenCV-Vision.txt"
+	cp vendor/rubberband/COPYING "$(MACOS_APP)/Contents/Resources/licenses/Rubber-Band.txt"
+	cp vendor/libvpx/LICENSE "$(MACOS_APP)/Contents/Resources/licenses/libvpx.txt"
+	cp vendor/libvpx/PATENTS "$(MACOS_APP)/Contents/Resources/licenses/libvpx-PATENTS.txt"
+	cp core/crates/panko/src/css/LICENSE "$(MACOS_APP)/Contents/Resources/licenses/GTK-Pango-Color.txt"
+	cp core/crates/panko/src/css/NOTICE "$(MACOS_APP)/Contents/Resources/licenses/GTK-Pango-Color-NOTICE.txt"
+	cp core/crates/panko/src/perceptual/material-LICENSE "$(MACOS_APP)/Contents/Resources/licenses/Material-Color-Utilities.txt"
+	cp core/crates/panko/crates/panko-media/LICENSE-FunDSP "$(MACOS_APP)/Contents/Resources/licenses/FunDSP.txt"
+	cp $(ICON_LICENSES) "$(MACOS_APP)/Contents/Resources/licenses/"
 
 dev: dev-mac
 dev-mac: build
-	$(HOST_MEDIA_ENV) RUST_LOG=$(RUST_LOG) "$(APPKIT_APP)/Contents/MacOS/$(BIN_NAME)"
-release: appkit-release
+	$(HOST_MEDIA_ENV) RUST_LOG=$(RUST_LOG) "$(MACOS_APP)/Contents/MacOS/$(BIN_NAME)"
+release: macos-release
 endif
 
-appkit-release macos-release: appkit-ffmpeg appkit-icon
-	@test "$$(uname -s)" = Darwin || { echo "AppKit release requires macOS" >&2; exit 1; }
-	MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(MAKE) -C vendor/nonfree-codec worker
-	$(APPKIT_BUILD_ENV) RUSTFLAGS="" CARGO_TERM_COLOR=always MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(CARGO) build --release -p $(APPKIT_LAUNCHER_PACKAGE) -p $(APPKIT_EDITOR_PACKAGE) $(if $(filter macos-release,$@),-p $(NORI_PACKAGE)) --bins
-
-appkit-check: appkit-ffmpeg
-	@test "$$(uname -s)" = Darwin || { echo "AppKit lint requires macOS" >&2; exit 1; }
-	$(APPKIT_BUILD_ENV) $(CARGO) clippy -p $(APPKIT_EDITOR_PACKAGE) -p $(APPKIT_LAUNCHER_PACKAGE) -p $(FRAMEGRAPH_CORE_PACKAGE) -p $(APPKIT_COMPONENT_METAL_PACKAGE) -p $(APPKIT_COMPONENTS_PACKAGE) -p $(APPKIT_COMPONENTS_DEMO_PACKAGE) --all-targets -- -D warnings
-
-appkit-components-showcase: appkit-ffmpeg
-	@test "$$(uname -s)" = Darwin || { echo "AppKit components require macOS" >&2; exit 1; }
-	$(APPKIT_BUILD_ENV) $(CARGO) run -p $(APPKIT_COMPONENTS_DEMO_PACKAGE)
+macos-release: macos-ffmpeg macos-icon
+	@test "$$(uname -s)" = Darwin || { echo "macOS release requires macOS" >&2; exit 1; }
+	MACOSX_DEPLOYMENT_TARGET=$(MACOS_DEPLOYMENT_TARGET) $(MAKE) -C vendor/nonfree-codec worker
+	$(MACOS_BUILD_ENV) RUSTFLAGS="" CARGO_TERM_COLOR=always MACOSX_DEPLOYMENT_TARGET=$(MACOS_DEPLOYMENT_TARGET) $(CARGO) build --release -p $(NORI_PACKAGE) --bins
 
 ifeq ($(HOST_OS),Darwin)
-NORI_DEPS := appkit-ffmpeg
-NORI_ENV = $(APPKIT_BUILD_ENV)
+NORI_DEPS := macos-ffmpeg
+NORI_ENV = $(MACOS_BUILD_ENV)
 else ifeq ($(HOST_OS),Windows_NT)
 NORI_DEPS := windows-native-deps
 NORI_ENV = $(BUILD_ENV)
@@ -313,11 +285,11 @@ docs-check: docs
 
 ifeq ($(HOST_OS),Linux)
 build release: native-deps
-	$(if $(filter release,$@),$(BUILD_ENV),$(DEV_BUILD_ENV)) $(CARGO) build $(if $(filter release,$@),--release) -p $(LAUNCHER_PACKAGE) --bins
+	$(if $(filter release,$@),$(BUILD_ENV),$(DEV_BUILD_ENV)) $(CARGO) build $(if $(filter release,$@),--release) -p $(NORI_PACKAGE) --bins
 
-check: fmt-check lint nori-check ebi-check project-server-check compute-server-check manim-python-check docs-check
+check: fmt-check nori-check ebi-check project-server-check compute-server-check manim-python-check docs-check
 else ifeq ($(HOST_OS),Darwin)
-check: appkit-check nori-check fmt-check
+check: nori-check fmt-check
 else ifeq ($(HOST_OS),Windows_NT)
 build: windows-build
 dev: windows-dev
@@ -356,9 +328,6 @@ windows-package:
 	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "packaging/windows/windows-release.ps1" -VcpkgRoot "$(VCPKG_ROOT)" -InstalledDir "$(VCPKG_INSTALLED_DIR)" -CargoTargetDir "$(CARGO_TARGET_DIR)" -NoriPackage "$(NORI_PACKAGE)"
 
 	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package.ps1
-
-gtk-components-showcase: native-deps
-	$(DEV_BUILD_ENV) $(CARGO) run -p $(GTK_COMPONENTS_DEMO_PACKAGE)
 
 ebi-check:
 	$(HOST_MEDIA_ENV) $(MAKE) -C editor/crates/ebi check CARGO="$(CARGO)"
@@ -404,8 +373,7 @@ fmt fmt-check:
 	$(CARGO) fmt --manifest-path core/Cargo.toml $(if $(filter fmt-check,$@),--check)
 	$(CARGO) fmt --manifest-path project-server/Cargo.toml $(if $(filter fmt-check,$@),--check)
 
-lint: native-deps
-	$(DEV_BUILD_ENV) $(CARGO) clippy -p $(EDITOR_PACKAGE) -p $(LAUNCHER_PACKAGE) --lib --bins -- -D warnings
+lint: nori-check
 
 test: $(if $(filter Linux,$(HOST_OS)),native-deps)
 	$(DEV_BUILD_ENV) $(CARGO) test $(ARGS)
@@ -441,7 +409,7 @@ install: release
 	$(INSTALL) -Dm644 $(APP_ICON) "$(DESTDIR)$(ICONDIR)/$(APP_ID).svg"
 	$(INSTALL) -Dm644 $(PROJECT_ICON) "$(DESTDIR)$(MIME_ICONDIR)/$(APP_ID)-project.svg"
 	sed 's|dev\.shrimply\.Shrimply-project|$(APP_ID)-project|' $(PROJECT_MIME) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(MIMEDIR)/packages/$(APP_ID)-mime.xml"
-	$(INSTALL) -Dm755 $(CARGO_TARGET_DIR)/release/$(BIN_NAME) "$(DESTDIR)$(BINDIR)/$(BIN_NAME)"
+	$(INSTALL) -Dm755 $(CARGO_TARGET_DIR)/release/$(NORI_BIN) "$(DESTDIR)$(BINDIR)/$(BIN_NAME)"
 	@test "$$(readlink "$(DESTDIR)$(BINDIR)/ebi" 2>/dev/null)" = "$(BIN_NAME)" || ln -sT "$(BIN_NAME)" "$(DESTDIR)$(BINDIR)/ebi"
 ifneq ($(FFMPEG_PREFIX),$(abspath $(DESTDIR)$(PREFIX)))
 	sh packaging/linux/install-ffmpeg.sh "$(FFMPEG_PREFIX)" "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(PREFIX)/lib/shrimply/ffmpeg" "$(BIN_NAME)"
@@ -501,8 +469,7 @@ ANDROID_SERIAL ?=
 ANDROID_ADB = adb -s "$(ANDROID_SERIAL)"
 ANDROID_PROFILE ?= debug
 ANDROID_DEV_SIGN ?= false
-ANDROID_NORI ?= false
-ANDROID_GRADLE ?= $(CURDIR)/android/gradlew
+ANDROID_GRADLE ?= $(CURDIR)/packaging/android/gradlew
 ANDROID_ENV = HOST_CC="$(CC)" HOST_CXX="$(CXX)" ANDROID_HOME="$(ANDROID_SDK_ROOT)" ANDROID_NDK_HOME="$(ANDROID_NDK_HOME)" ANDROID_NDK_ROOT="$(ANDROID_NDK_HOME)" ANDROID_NDK="$(ANDROID_NDK_HOME)" PATH="$(ANDROID_TOOLCHAIN)/bin:$(PATH)" CC="$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG)" CXX="$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG)++" AR="$(ANDROID_TOOLCHAIN)/bin/llvm-ar" RUSTFLAGS="-C linker=$(ANDROID_TOOLCHAIN)/bin/$(ANDROID_CLANG) -C link-arg=-Wl,-z,max-page-size=16384"
 android-deps:
 	@test "$(ANDROID_ABI)" = arm64-v8a -o "$(ANDROID_ABI)" = x86_64 || { echo "Unsupported Android ABI" >&2; exit 1; }
@@ -513,25 +480,22 @@ android-deps:
 	ln -sfn "$(ANDROID_MEDIA_PREFIX)/lib/pkgconfig" "$(ANDROID_MEDIA_PREFIX)/../pkgconfig-$$(cat '$(ANDROID_MEDIA_PREFIX)/../build.sha256')"
 
 android-native: android-deps | prepare-winit
-	$(ANDROID_ENV) $(ANDROID_MEDIA_ENV) PKG_CONFIG_ALL_STATIC=1 $(CARGO) build -p shrimply-editor-android $(if $(filter true,$(ANDROID_NORI)),--features nori) --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release)
-	mkdir -p android/app/src/main/jniLibs/$(ANDROID_ABI)
-	cp $(CARGO_TARGET_DIR)/$(ANDROID_TARGET)/$(ANDROID_PROFILE)/libshrimply_android.so android/app/src/main/jniLibs/$(ANDROID_ABI)/
-	cp "$(ANDROID_TOOLCHAIN)/sysroot/usr/lib/$(ANDROID_TARGET)/libc++_shared.so" android/app/src/main/jniLibs/$(ANDROID_ABI)/
+	$(ANDROID_ENV) $(ANDROID_MEDIA_ENV) PKG_CONFIG_ALL_STATIC=1 $(CARGO) build -p shrimply-editor-android --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release)
+	mkdir -p packaging/android/app/src/main/jniLibs/$(ANDROID_ABI)
+	cp $(CARGO_TARGET_DIR)/$(ANDROID_TARGET)/$(ANDROID_PROFILE)/libshrimply_android.so packaging/android/app/src/main/jniLibs/$(ANDROID_ABI)/
+	cp "$(ANDROID_TOOLCHAIN)/sysroot/usr/lib/$(ANDROID_TARGET)/libc++_shared.so" packaging/android/app/src/main/jniLibs/$(ANDROID_ABI)/
 
 android-build: android-native
 	@test -n "$(ANDROID_GRADLE)" || { echo "Set ANDROID_GRADLE to Gradle 9.8.0's executable" >&2; exit 1; }
-	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p android -PnativeAbi=$(ANDROID_ABI) -PdevSigning=$(ANDROID_DEV_SIGN) -Pnori=$(ANDROID_NORI) assemble$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
+	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) -PdevSigning=$(ANDROID_DEV_SIGN) assemble$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
 
 android-install: ANDROID_DEV_SIGN = true
 android-install: android-device-check android-build
-	$(ANDROID_ADB) install -r android/app/build/outputs/apk/$(ANDROID_PROFILE)/app-$(ANDROID_PROFILE)$(if $(and $(filter release,$(ANDROID_PROFILE)),$(filter-out true,$(ANDROID_DEV_SIGN))),-unsigned).apk
+	$(ANDROID_ADB) install -r packaging/android/app/build/outputs/apk/$(ANDROID_PROFILE)/app-$(ANDROID_PROFILE)$(if $(and $(filter release,$(ANDROID_PROFILE)),$(filter-out true,$(ANDROID_DEV_SIGN))),-unsigned).apk
 
 android-check: android-deps android-dependency-check
-	$(ANDROID_ENV) $(ANDROID_MEDIA_ENV) PKG_CONFIG_ALL_STATIC=1 $(CARGO) clippy -p shrimply-editor-android --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release) --no-deps -- -D warnings
-	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p android -PnativeAbi=$(ANDROID_ABI) compile$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)Kotlin lint$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
-
-android-benchmark: android-device-check
-	ANDROID_SERIAL="$(ANDROID_SERIAL)" python3 packaging/android-benchmark.py $(or $(STRESS),false)
+	$(ANDROID_ENV) $(ANDROID_MEDIA_ENV) PKG_CONFIG_ALL_STATIC=1 $(CARGO) clippy -p shrimply-editor-android -p $(NORI_PACKAGE) --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release) --no-deps -- -D warnings
+	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) compile$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)Kotlin lint$(if $(filter release,$(ANDROID_PROFILE)),Release,Debug)
 
 android-dependency-check:
 	mkdir -p $(CARGO_TARGET_DIR)
@@ -549,11 +513,11 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 
 .PHONY: build release dev dev-mac install uninstall clean
 .PHONY: native-deps linux-ffmpeg deps-fedora crash-report
-.PHONY: appkit-ffmpeg appkit-icon appkit-release macos-release appkit-check appkit-components-showcase
+.PHONY: macos-ffmpeg macos-icon macos-release
 .PHONY: windows-native-deps windows-build windows-dev windows-check windows-package
-.PHONY: android-deps android-native android-build android-check android-install android-device-check android-benchmark android-dependency-check
+.PHONY: android-deps android-native android-build android-check android-install android-device-check android-dependency-check
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
-.PHONY: gtk-components-showcase ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
+.PHONY: ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
 
 .PHONY: nori-build nori-release nori-check dev-nori nori-dev
 
@@ -562,4 +526,4 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 prepare-winit:
 	@uv run --no-project --python 3.13 python packaging/winit.py
 
-build release fmt fmt-check lint test clean gtk-components-showcase appkit-check appkit-components-showcase appkit-release macos-release windows-package nori-check nori-build nori-release android-check android-dependency-check: | prepare-winit
+build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release android-check android-dependency-check: | prepare-winit

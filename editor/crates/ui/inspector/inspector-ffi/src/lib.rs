@@ -6,10 +6,6 @@ pub mod control;
 mod metadata;
 mod modifiers;
 mod project;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod remote;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod timeline_service;
 mod track;
 mod video;
 
@@ -21,8 +17,6 @@ use shrimply_inspector_core::{
 use shrimply_project_document::project::ItemAddress;
 
 pub use shrimply_inspector_core::BasicInspectorAction;
-#[cfg(not(target_arch = "wasm32"))]
-pub use shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME;
 pub use video::inspector_item as video_item;
 
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -93,23 +87,6 @@ impl InspectorDocument {
         (self.target == InspectorTarget::MediaBin)
             .then(|| media_bin_controls(&self.categories))
             .flatten()
-    }
-
-    /// Native hosts retaining only serialized widgets must refresh running controls.
-    pub fn pending(&self) -> bool {
-        self.categories
-            .iter()
-            .flat_map(|category| &category.items)
-            .any(|item| {
-                let section = match item {
-                    InspectorListItem::Item(item) => &item.section,
-                    InspectorListItem::Flat(section) => section,
-                };
-                section
-                    .controls
-                    .iter()
-                    .any(|control| control.visible && control.busy)
-            })
     }
 }
 

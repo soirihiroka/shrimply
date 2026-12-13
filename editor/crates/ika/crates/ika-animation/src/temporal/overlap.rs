@@ -29,39 +29,39 @@ impl Pulse {
         }
         Ok(Self {
             start: interval.start,
-            width: math::arithmetic("-", interval.end, interval.start)?,
+            width: math::sub(interval.end, interval.start)?,
             period: interval
                 .cycle
-                .map(|cycle| math::arithmetic("-", cycle.end(), cycle.start()))
+                .map(|cycle| math::sub(cycle.end(), cycle.start()))
                 .transpose()?,
-            until: interval.cycle.and_then(|cycle| cycle.until()),
+            until: interval.cycle.and_then(crate::cycle::Cycle::until),
         })
     }
     // The first occurrence active at time, or beginning after it. Point writers
     // occupy their exact timestamp; positive writers occupy [start, end).
     fn next(self, time: Fraction) -> Result<Option<(Fraction, Fraction)>, String> {
+        let zero = Fraction::from(0);
         let mut start = self.start;
         if let Some(period) = self.period
             && time > start
         {
-            let offset = math::arithmetic("-", time, start)?;
-            let phase = math::arithmetic("%", offset, period)?;
-            start = math::arithmetic("-", time, phase)?;
-            if phase >= self.width && !(self.width == 0.into() && phase == 0.into()) {
-                start = math::arithmetic("+", start, period)?;
+            let phase = math::rem(math::sub(time, start)?, period)?;
+            start = math::sub(time, phase)?;
+            if phase >= self.width && !(self.width == zero && phase == zero) {
+                start = math::add(start, period)?;
             }
         }
-        let mut end = math::arithmetic("+", start, self.width)?;
+        let mut end = math::add(start, self.width)?;
         if self
             .until
-            .is_some_and(|until| start > until || start == until && self.width > 0.into())
+            .is_some_and(|until| start > until || start == until && self.width > zero)
         {
             return Ok(None);
         }
         if let Some(until) = self.until {
             end = end.min(until);
         }
-        if time > end || time == end && self.width > 0.into() {
+        if time > end || time == end && self.width > zero {
             return Ok(None);
         }
         Ok(Some((start, end)))
@@ -82,18 +82,16 @@ fn lattice_possible(a: Pulse, b: Pulse) -> Result<bool, String> {
         a.period.expect("periodic pulse"),
         b.period.expect("periodic pulse"),
     );
+    let zero = Fraction::from(0);
     for _ in 0..MAX_OVERLAP_STEPS {
-        if remainder == 0.into() {
-            let delta = math::arithmetic("-", b.start, a.start)?;
-            let mut phase = math::arithmetic("%", delta, gcd)?;
-            if phase < 0.into() {
-                phase = math::arithmetic("+", phase, gcd)?;
+        if remainder == zero {
+            let mut phase = math::rem(math::sub(b.start, a.start)?, gcd)?;
+            if phase < zero {
+                phase = math::add(phase, gcd)?;
             }
-            return Ok(phase == 0.into()
-                || phase < a.width
-                || math::arithmetic("-", gcd, phase)? < b.width);
+            return Ok(phase == zero || phase < a.width || math::sub(gcd, phase)? < b.width);
         }
-        (gcd, remainder) = (remainder, math::arithmetic("%", gcd, remainder)?);
+        (gcd, remainder) = (remainder, math::rem(gcd, remainder)?);
     }
     Err("temporal overlap proof exceeded its arithmetic work budget".into())
 }
@@ -105,10 +103,7 @@ impl Interval {
         let (a, b) = (Pulse::new(self)?, Pulse::new(other)?);
         if a.period.is_none() || b.period.is_none() {
             let (fixed, periodic) = if a.period.is_none() { (a, b) } else { (b, a) };
-            let fixed = (
-                fixed.start,
-                math::arithmetic("+", fixed.start, fixed.width)?,
-            );
+            let fixed = (fixed.start, math::add(fixed.start, fixed.width)?);
             return Ok(periodic
                 .next(fixed.0)?
                 .is_some_and(|next| intersects(fixed, next)));

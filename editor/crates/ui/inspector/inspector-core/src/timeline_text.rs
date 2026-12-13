@@ -5,7 +5,6 @@ use shrimply_property_model::timeline_value::{
 };
 use uuid::Uuid;
 
-use crate::keyframe_graph::{KeyframeGraph, SpeedSegment};
 use crate::{GraphPoint, GraphSegment, InspectorRuntime, ScalarGraph};
 
 pub type TextTimeline = TimelineValue<String>;
@@ -17,10 +16,6 @@ pub fn video_value<'a>(
 ) -> Option<&'a TextTimeline> {
     crate::generated::text_value(item, path, timeline_id)
         .or_else(|| crate::visual_modifiers::visual_modifier_text(item, path, timeline_id))
-}
-
-pub fn value_at(value: &TextTimeline, time: Time) -> String {
-    value.value_at(time)
 }
 
 pub fn set_value(value: &mut TextTimeline, time: Time, next: String, frame_step: Time) -> bool {
@@ -36,55 +31,9 @@ pub fn set_value(value: &mut TextTimeline, time: Time, next: String, frame_step:
     )
 }
 
-pub fn set_keyframes_enabled(
-    value: &mut TextTimeline,
-    evaluation_time: Time,
-    keyframe_time: Time,
-    enabled: bool,
-) -> bool {
-    let current = value_at(value, evaluation_time);
-    crate::keyframe_model::set_keyframes_enabled(value, keyframe_time, current, enabled)
-}
-
-pub fn set_expression_enabled(value: &mut TextTimeline, enabled: bool) -> bool {
-    crate::keyframe_model::set_expression_enabled(
-        value,
-        enabled,
-        crate::timeline_value::SCALAR_EXPRESSION_DEFAULT,
-    )
-}
-
-pub use shrimply_property_model::timeline_value::set_expression_source;
-
 pub fn add_keyframe(value: &mut TextTimeline, time: Time, frame_step: Time) -> bool {
-    let current = value_at(value, time);
-    if !matches!(&value.base, TimelineBase::Keyframes(_)) {
-        return false;
-    }
-    set_value(value, time, current, frame_step)
-}
-
-pub fn delete_keyframe(value: &mut TextTimeline, time: Time, frame_step: Time) -> bool {
-    crate::keyframe_model::delete_discrete_keyframe(value, time, frame_step)
-}
-
-pub fn move_keyframes(value: &mut TextTimeline, moves: &[(Time, Time)]) -> bool {
-    crate::keyframe_model::move_discrete_keyframes(value, moves)
-}
-
-pub fn copy_keyframes(
-    value: &TextTimeline,
-    selected: &[Time],
-) -> Option<crate::keyframe_model::KeyframeClipboard> {
-    crate::keyframe_model::copy_keyframes(value, selected)
-}
-
-pub fn paste_keyframes(
-    value: &mut TextTimeline,
-    clipboard: &crate::keyframe_model::KeyframeClipboard,
-    times: &[Time],
-) -> Option<Vec<Time>> {
-    crate::keyframe_model::paste_keyframes(value, clipboard, times)
+    let current = value.value_at(time);
+    matches!(&value.base, TimelineBase::Keyframes(_)) && set_value(value, time, current, frame_step)
 }
 
 pub fn set_interpolation(
@@ -135,77 +84,42 @@ pub fn set_text_interpolation(
     Ok(true)
 }
 
-pub fn keyframe_graph(value: &TextTimeline) -> KeyframeGraph {
-    let TimelineBase::Keyframes(keyframes) = &value.base else {
-        return KeyframeGraph::Speed {
-            segments: Vec::new(),
-            keys: Vec::new(),
-            static_value: 0.0,
-        };
-    };
-    KeyframeGraph::Speed {
-        segments: keyframes
-            .windows(2)
-            .filter_map(|pair| {
-                let seconds = pair[1].time.signed_sub(pair[0].time).as_secs_f64();
-                (seconds > f64::EPSILON).then(|| SpeedSegment {
-                    owner_id: pair[0].id,
-                    start: pair[0].time,
-                    end: pair[1].time,
-                    value: text_edit_count(
-                        &pair[0].value,
-                        &pair[1].value,
-                        pair[0].text_interpolation_to_next,
-                    ) as f64
-                        / seconds,
-                    interpolation: pair[0].interpolation_to_next,
-                })
-            })
-            .collect(),
-        keys: keyframes.iter().map(|keyframe| keyframe.time).collect(),
-        static_value: 0.0,
-    }
-}
-
 pub fn speed_graph(value: &TextTimeline, runtime: InspectorRuntime) -> Option<ScalarGraph> {
     let TimelineBase::Keyframes(keyframes) = &value.base else {
         return None;
     };
-    Some(ScalarGraph {
-        points: keyframes
+    Some(crate::keyframe_graph::graph_shell(
+        runtime,
+        keyframes
             .iter()
-            .map(|keyframe| GraphPoint {
-                time: keyframe.time,
+            .map(|k| GraphPoint {
+                time: k.time,
                 value: 0.0,
             })
             .collect(),
-        segments: keyframes
+        keyframes
             .windows(2)
-            .filter_map(|pair| {
-                let seconds = pair[1].time.signed_sub(pair[0].time).as_secs_f64();
+            .filter_map(|p| {
+                let seconds = p[1].time.signed_sub(p[0].time).as_secs_f64();
                 (seconds > f64::EPSILON).then(|| {
                     let speed = text_edit_count(
-                        &pair[0].value,
-                        &pair[1].value,
-                        pair[0].text_interpolation_to_next,
+                        &p[0].value,
+                        &p[1].value,
+                        p[0].text_interpolation_to_next,
                     ) as f64
                         / seconds;
                     GraphSegment {
-                        owner_id: pair[0].id,
-                        start: pair[0].time,
-                        end: pair[1].time,
+                        owner_id: p[0].id,
+                        start: p[0].time,
+                        end: p[1].time,
                         start_value: speed,
                         end_value: speed,
-                        interpolation: Interpolation::KEYFRAME
-                            .iter()
-                            .position(|candidate| *candidate == pair[0].interpolation_to_next)
-                            .expect("text interpolation must be available"),
+                        interpolation: crate::keyframe_graph::interpolation_index(
+                            p[0].interpolation_to_next,
+                        ),
                     }
                 })
             })
             .collect(),
-        range: runtime.keyframe_range.unwrap_or((Time::ZERO, Time::ZERO)),
-        frame_step: runtime.frame_step,
-        playhead: runtime.keyframe_playhead.unwrap_or(Time::ZERO),
-    })
+    ))
 }

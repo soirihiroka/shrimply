@@ -16,7 +16,6 @@ from .index_tts_2_0.vocoder import (
     WeightNormConv1d,
     WeightNormConvTranspose1d,
 )
-from .index_tts_2_5.model_loader import IndexTts25Models
 
 
 class CudaGraphModule(nn.Module):
@@ -37,7 +36,7 @@ class CudaGraphModule(nn.Module):
 
 
 @torch.no_grad()
-def prepare_index_beta(models: IndexModels | IndexTts25Models) -> None:
+def prepare_index_beta(models: IndexModels) -> None:
     if models.device.type != "cuda":
         raise RuntimeError("IndexTTS Beta requires a CUDA model")
     require_triton()

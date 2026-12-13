@@ -1,6 +1,6 @@
 use crate::{
     Component, Frame, Theme,
-    canvas::{FontId, Rect, vec2},
+    canvas::{FontId, Rect},
 };
 pub use nori_theme::{ButtonColor, ButtonStyle, ButtonVariant, Radius};
 use std::{hash::Hash, rc::Rc};
@@ -23,7 +23,6 @@ pub struct Button<'a, A> {
     pub(crate) tooltip: Option<&'a str>,
     pub(crate) radius: Radius,
     pub(crate) inset: crate::canvas::Vec2,
-    pub(crate) on_middle: Option<Rc<dyn Fn(crate::canvas::Vec2) -> bool>>,
     pub(crate) on_click: Option<Click>,
     pub(crate) role: crate::Role,
     pub(crate) toggle: bool,
@@ -42,7 +41,6 @@ impl<'a, A> Button<'a, A> {
             tooltip: None,
             radius: Radius::Style,
             inset: crate::canvas::Vec2::ZERO,
-            on_middle: None,
             on_click: None,
             role: crate::Role::Button,
             toggle: false,
@@ -76,13 +74,6 @@ impl<'a, A> Button<'a, A> {
     /// Inset the painted button while retaining its entire input and hover area.
     pub fn inset(mut self, inset: crate::canvas::Vec2) -> Self {
         self.inset = inset;
-        self
-    }
-    pub fn on_middle_click(
-        mut self,
-        handler: impl Fn(crate::canvas::Vec2) -> bool + 'static,
-    ) -> Self {
-        self.on_middle = Some(Rc::new(handler));
         self
     }
     pub fn on_click(mut self, handler: impl Fn() + 'static) -> Self {
@@ -181,19 +172,9 @@ impl<'a, A> Button<'a, A> {
 
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Button<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        let label = self.label;
-        let font = self.font;
+        let (label, font) = (self.label, self.font);
         self.draw_with(frame, bounds, |painter, content, color| {
-            let size = vec2(
-                font.width(label).ceil().min(content.width()),
-                content.height(),
-            );
-            painter.system_text_ellipsized(
-                Rect::from_center_size(content.center(), size),
-                label,
-                font,
-                color,
-            );
+            painter.centered_text_ellipsized(content, label, font, color);
         });
     }
 }

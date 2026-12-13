@@ -23,15 +23,10 @@ pub(crate) fn draw_text(canvas: &Canvas, runs: &[TextRun]) -> Result<Vec<u32>, S
             continue;
         }
         let [left, center] = run.position;
-        let bounds = shape.bounds;
-        let baseline = center - ((bounds[1] + bounds[3]) / 2.) as f32;
+        let baseline = center - ((shape.bounds[1] + shape.bounds[3]) / 2.) as f32;
         canvas.save();
         canvas.translate(Vec2::new(left, baseline));
-        canvas.fill(
-            &draw::outline(&shape.outline),
-            Color::from(Color::<u8>::from(run.color)),
-            draw::FillRule::NonZero,
-        );
+        canvas.fill(&draw::outline(&shape.outline), Color::from(Color::<u8>::from(run.color)), draw::FillRule::NonZero);
         canvas.restore();
         painted.push(index as u32);
     }

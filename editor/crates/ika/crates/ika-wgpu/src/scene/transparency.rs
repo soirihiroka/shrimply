@@ -4,6 +4,7 @@ use super::{
     SAMPLES,
     scratch::{Kind, Scratch, Target},
 };
+use crate::gpu;
 use std::sync::Arc;
 use wgpu::*;
 
@@ -18,26 +19,17 @@ pub(super) const ACCUMULATED: TextureFormat = TextureFormat::Rgba16Float;
 pub(super) const REVEALAGE: TextureFormat = TextureFormat::R16Float;
 
 pub(super) fn targets() -> [Option<ColorTargetState>; 2] {
-    let blend = |src_factor, dst_factor| BlendComponent {
-        src_factor,
-        dst_factor,
-        operation: BlendOperation::Add,
-    };
-    let additive = blend(BlendFactor::One, BlendFactor::One);
     [
         Some(ColorTargetState {
             format: ACCUMULATED,
-            blend: Some(BlendState {
-                color: additive,
-                alpha: additive,
-            }),
+            blend: Some(gpu::uniform_blend(BlendFactor::One, BlendFactor::One)),
             write_mask: ColorWrites::ALL,
         }),
         Some(ColorTargetState {
             format: REVEALAGE,
             blend: Some(BlendState {
-                color: blend(BlendFactor::Zero, BlendFactor::OneMinusSrc),
-                alpha: blend(BlendFactor::Zero, BlendFactor::OneMinusSrcAlpha),
+                color: gpu::blend_component(BlendFactor::Zero, BlendFactor::OneMinusSrc),
+                alpha: gpu::blend_component(BlendFactor::Zero, BlendFactor::OneMinusSrcAlpha),
             }),
             write_mask: ColorWrites::RED,
         }),
@@ -63,15 +55,12 @@ impl Layer {
 
     pub(super) fn attachments(&self) -> [Option<RenderPassColorAttachment<'_>>; 2] {
         std::array::from_fn(|i| {
-            Some(RenderPassColorAttachment {
-                view: &self.msaa[i].view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear([Color::TRANSPARENT, Color::WHITE][i]),
-                    store: StoreOp::Store,
-                },
-            })
+            Some(gpu::color_attachment(
+                &self.msaa[i].view,
+                None,
+                LoadOp::Clear([Color::TRANSPARENT, Color::WHITE][i]),
+                StoreOp::Store,
+            ))
         })
     }
 }
@@ -83,57 +72,27 @@ pub(super) struct Composite {
 
 impl Composite {
     pub(super) fn new(device: &Device, format: TextureFormat) -> Self {
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Ika translucent layer layout"),
-            entries: &BINDINGS.map(|binding| BindGroupLayoutEntry {
-                binding,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: false },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: true,
-                },
-                count: None,
-            }),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("Ika translucent layer layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let shader = super::slang_shader(
+        let entries =
+            BINDINGS.map(|b| gpu::bgl_texture(b, ShaderStages::FRAGMENT, false, true));
+        let layout = gpu::bind_group_layout(device, "Ika translucent layer layout", &entries);
+        let pipeline_layout =
+            gpu::pipeline_layout(device, "Ika translucent layer layout", &[Some(&layout)]);
+        let shader = gpu::wgsl_module(
             device,
             "Ika transparency",
             include_str!(concat!(env!("OUT_DIR"), "/transparency.wgsl")),
         );
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("Ika translucent layer composite"),
-            layout: Some(&pipeline_layout),
-            vertex: VertexState {
-                module: &shader,
-                entry_point: Some(bindings::VERTEX_ENTRY),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(FragmentState {
-                module: &shader,
-                entry_point: Some(bindings::FRAGMENT_ENTRY),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format,
-                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
+        let targets = [Some(super::color_target(format))];
+        let pipeline = gpu::RenderPipelineBuilder::new(
+            "Ika translucent layer composite",
+            &pipeline_layout,
+            &shader,
+            bindings::VERTEX_ENTRY,
+            bindings::FRAGMENT_ENTRY,
+            &targets,
+        )
+        .samples(SAMPLES)
+        .build(device);
         Self { layout, pipeline }
     }
 
@@ -146,27 +105,18 @@ impl Composite {
         target: &TextureView,
         [width, height]: [u32; 2],
     ) {
-        let bindings = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("Ika translucent layer textures"),
-            layout: &self.layout,
-            entries: &std::array::from_fn::<_, 2, _>(|i| BindGroupEntry {
-                binding: BINDINGS[i],
-                resource: BindingResource::TextureView(&layer.msaa[i].view),
-            }),
+        let entries = std::array::from_fn::<_, 2, _>(|i| BindGroupEntry {
+            binding: BINDINGS[i],
+            resource: BindingResource::TextureView(&layer.msaa[i].view),
         });
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("Ika translucent layer composite"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: msaa,
-                depth_slice: None,
-                resolve_target: Some(target),
-                ops: Operations {
-                    load: LoadOp::Load,
-                    store: StoreOp::Discard,
-                },
-            })],
-            ..Default::default()
-        });
+        let bindings = gpu::bind_group(device, "Ika translucent layer textures", &self.layout, &entries);
+        let color = [Some(gpu::color_attachment(
+            msaa,
+            Some(target),
+            LoadOp::Load,
+            StoreOp::Discard,
+        ))];
+        let mut pass = gpu::render_pass(encoder, "Ika translucent layer composite", &color, None);
         pass.set_pipeline(&self.pipeline);
         pass.set_scissor_rect(0, 0, width, height);
         pass.set_bind_group(0, &bindings, &[]);

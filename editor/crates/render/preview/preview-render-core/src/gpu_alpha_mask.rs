@@ -10,33 +10,23 @@ pub(super) fn video(
     mask_size: (u32, u32),
     submissions: &mut Vec<Submission>,
 ) -> Result<Buffer, String> {
-    let count = (input_size.0 as usize)
-        .checked_mul(input_size.1 as usize)
-        .ok_or("Video mask raster size overflow")?;
-    let output = renderer.allocate(
-        count
-            .checked_mul(size_of::<u32>())
-            .ok_or("Video mask buffer size overflow")?,
-    )?;
-    let mut arguments = renderer.arguments("alpha_mask")?;
-    arguments
-        .set("input", &input.address().to_ne_bytes())?
+    let (count, output_count, output) = super::effects::alloc_rgba(renderer, input_size, "Video mask")?;
+    let mut args = renderer.arguments("alpha_mask")?;
+    args.set("input", &input.address().to_ne_bytes())?
         .set("output", &output.address().to_ne_bytes())?
-        .set("output_count", &(count as u64).to_ne_bytes())?
+        .set("output_count", &output_count.to_ne_bytes())?
         .set("params.mask", &mask.address().to_ne_bytes())?
         .set("params.input_width", &input_size.0.to_ne_bytes())?
         .set("params.input_height", &input_size.1.to_ne_bytes())?
         .set("params.mask_width", &mask_size.0.to_ne_bytes())?
         .set("params.mask_height", &mask_size.1.to_ne_bytes())?;
-    // Both RGBA rasters match their declared bounds and survive until completion.
     submissions.push(unsafe {
-        renderer.dispatch(arguments, vec![input, mask, output.clone()], [count, 1, 1])
+        renderer.dispatch(args, vec![input, mask, output.clone()], [count, 1, 1])
     }?);
     Ok(output)
 }
 
-/// The mask preserves the current raster dimensions and the caller's spatial state.
-/// This is CUDA's preserving-pixel path: remaining transforms are sampled afterward.
+/// Preserves current raster dimensions and caller's spatial state; remaining transforms sample afterward.
 pub(super) fn apply(
     renderer: &mut Renderer,
     input: Buffer,
@@ -46,13 +36,11 @@ pub(super) fn apply(
 ) -> Result<Buffer, String> {
     dispatch(
         renderer,
-        Pass {
-            input,
-            base: None,
-            size,
-            canvas_to_local: Mat3::IDENTITY,
-            local_size: Vec2::new(size.0 as f32, size.1 as f32),
-        },
+        input,
+        None,
+        size,
+        Mat3::IDENTITY,
+        Vec2::new(size.0 as f32, size.1 as f32),
         mask,
         submissions,
     )
@@ -98,13 +86,11 @@ pub(super) fn combine(
     let input = render(affected, plan.affected_opacity)?;
     let output = dispatch(
         renderer,
-        Pass {
-            input,
-            base: Some(base),
-            size,
-            canvas_to_local: plan.canvas_to_local,
-            local_size,
-        },
+        input,
+        Some(base),
+        size,
+        plan.canvas_to_local,
+        local_size,
         mask,
         submissions,
     )?;
@@ -120,73 +106,38 @@ pub(super) fn combine(
     ))
 }
 
-struct Pass {
+#[allow(clippy::too_many_arguments)]
+fn dispatch(
+    renderer: &mut Renderer,
     input: Buffer,
     base: Option<Buffer>,
     size: (u32, u32),
     canvas_to_local: Mat3,
     local_size: Vec2,
-}
-
-fn dispatch(
-    renderer: &mut Renderer,
-    pass: Pass,
     mask: &ResolvedShapeAlphaMask,
     submissions: &mut Vec<Submission>,
 ) -> Result<Buffer, String> {
-    let Pass {
-        input,
-        base,
-        size,
-        canvas_to_local,
-        local_size,
-    } = pass;
-    let (width, height) = size;
-    let count = (width as usize)
-        .checked_mul(height as usize)
-        .ok_or("Shape mask raster size overflow")?;
-    let bytes = count
-        .checked_mul(size_of::<u32>())
-        .ok_or("Shape mask buffer size overflow")?;
-    let output = renderer.allocate(bytes)?;
+    let (count, output_count, output) = super::effects::alloc_rgba(renderer, size, "Shape mask")?;
     let vertices = (!mask.vertices.is_empty())
         .then(|| {
-            let bytes: Vec<_> = mask
-                .vertices
-                .iter()
-                .flat_map(|point| point.to_array())
-                .flat_map(f32::to_ne_bytes)
-                .collect();
-            renderer.upload(&bytes)
+            let coords: Vec<[f32; 2]> = mask.vertices.iter().map(|p| p.to_array()).collect();
+            unsafe { super::effects::upload_pod(renderer, coords.as_flattened()) }
         })
         .transpose()?;
     let vertex_count = u32::try_from(mask.vertices.len())
         .map_err(|_| "Shape mask has too many polygon vertices")?;
-    let mut arguments = renderer.arguments("shape_alpha_mask")?;
-    arguments
-        .set("input", &input.address().to_ne_bytes())?
+    let mut args = renderer.arguments("shape_alpha_mask")?;
+    args.set("input", &input.address().to_ne_bytes())?
         .set("output", &output.address().to_ne_bytes())?
-        .set("output_count", &(count as u64).to_ne_bytes())?
-        .set(
-            "params.base",
-            &base.as_ref().map_or(0, Buffer::address).to_ne_bytes(),
-        )?
-        .set("params.input_width", &width.to_ne_bytes())?
+        .set("output_count", &output_count.to_ne_bytes())?
+        .set("params.base", &base.as_ref().map_or(0, Buffer::address).to_ne_bytes())?
+        .set("params.input_width", &size.0.to_ne_bytes())?
         .set_matrix3("params.canvas_to_local", canvas_to_local)?
         .set("params.local_width", &local_size.x.to_ne_bytes())?
         .set("params.local_height", &local_size.y.to_ne_bytes())?
-        .set(
-            "params.center",
-            mask.center.to_array().map(f32::to_ne_bytes).as_flattened(),
-        )?
-        .set(
-            "params.size",
-            mask.size.to_array().map(f32::to_ne_bytes).as_flattened(),
-        )?
-        .set(
-            "params.rotation_degrees",
-            &mask.rotation_degrees.to_ne_bytes(),
-        )?
+        .set("params.center", mask.center.to_array().map(f32::to_ne_bytes).as_flattened())?
+        .set("params.size", mask.size.to_array().map(f32::to_ne_bytes).as_flattened())?
+        .set("params.rotation_degrees", &mask.rotation_degrees.to_ne_bytes())?
         .set("params.feather", &mask.feather.to_ne_bytes())?
         .set("params.rounding", &mask.rounding.to_ne_bytes())?
         .set("params.shape", &(mask.shape as u32).to_ne_bytes())?
@@ -199,8 +150,6 @@ fn dispatch(
     let mut resources = vec![input, output.clone()];
     resources.extend(base);
     resources.extend(vertices);
-    // The current RGBA raster and packed float2 vertices match the shared shader's
-    // bounds. Retain all addressed storage until this dispatch completes.
-    submissions.push(unsafe { renderer.dispatch(arguments, resources, [count, 1, 1]) }?);
+    submissions.push(unsafe { renderer.dispatch(args, resources, [count, 1, 1]) }?);
     Ok(output)
 }

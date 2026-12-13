@@ -1,10 +1,10 @@
 //! Color selection is a draft. The host chooses how to confirm and persist it.
 use crate::{
     Color, Rect, Vec2,
-    canvas::{Stroke, StrokeKind, TimelinePainter, ika_rect, vec2},
+    canvas::{Stroke, TimelinePainter, ika_rect, vec2},
 };
 use ColorSelection::{Alpha, Hue, Plane};
-use ika::{draw::Corners, gpu::scene::Brush};
+use ika::draw::Corners;
 use nori_ui::{Frame, Icon, Label, Role, Theme};
 pub use shrimply_components_core::math::ColorSelection;
 use shrimply_components_core::{
@@ -229,12 +229,7 @@ impl ColorPicker {
                     clip.line_segment(line, Stroke::new(1., Color::WHITE));
                 }
                 if state.focused {
-                    painter.rect_stroke(
-                        track,
-                        0.,
-                        Stroke::new(2., ui.colors().primary),
-                        StrokeKind::Inside,
-                    );
+                    painter.focus_ring(track, 0., ui.colors().primary);
                 }
             } else {
                 let center = if axis == Hue {
@@ -304,12 +299,7 @@ impl ColorPicker {
                     );
                 }
                 if state.focused {
-                    p.rect_stroke(
-                        rect.outset(Vec2::splat(-2.)),
-                        radius.max(4.),
-                        Stroke::new(2., ink),
-                        StrokeKind::Inside,
-                    );
+                    p.focus_ring(rect.outset(Vec2::splat(-2.)), radius.max(4.), ink);
                 }
             };
         for (column, colors) in PALETTE.as_chunks::<5>().0.iter().enumerate() {
@@ -381,23 +371,11 @@ fn gradient<const N: usize>(
     radius: f32,
     colors: [(f64, Color<u8>); N],
 ) {
-    let end = if vertical {
-        vec2(r.left(), r.bottom())
-    } else {
-        vec2(r.right(), r.top())
-    };
-    let axis = Brush::linear_axis(r.min, end, panko::Affine2::IDENTITY);
-    let stops = colors
-        .into_iter()
-        .map(|(t, c)| {
-            let [r, g, b, a] = c.to_srgba();
-            [r, g, b, a, t as f32]
-        })
-        .collect();
-    p.canvas().rect_brush(
-        ika_rect(r),
+    p.linear_gradient(
+        r,
+        vertical,
         Corners::Round(radius),
-        Brush::linear(stops, axis, Default::default()),
+        colors.map(|(t, c)| (t as f32, Color::from(c))),
     );
 }
 fn checker(p: &TimelinePainter<'_>, r: Rect, radius: f32) {

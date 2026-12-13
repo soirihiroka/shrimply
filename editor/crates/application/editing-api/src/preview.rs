@@ -280,6 +280,10 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
     )
 }
 
+pub(crate) fn escape_json_pointer(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
 fn diff(path: &str, before: &Value, after: &Value, changes: &mut Vec<Value>) {
     if before == after {
         return;
@@ -289,7 +293,7 @@ fn diff(path: &str, before: &Value, after: &Value, changes: &mut Vec<Value>) {
             let keys: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
             for key in keys {
                 diff(
-                    &format!("{path}/{}", key.replace('~', "~0").replace('/', "~1")),
+                    &format!("{path}/{}", escape_json_pointer(key)),
                     before.get(key).unwrap_or(&Value::Null),
                     after.get(key).unwrap_or(&Value::Null),
                     changes,

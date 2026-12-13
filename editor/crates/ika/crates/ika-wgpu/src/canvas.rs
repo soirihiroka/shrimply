@@ -1,6 +1,7 @@
 mod operations;
 pub use operations::{Operation, repeat_offsets};
 
+use crate::gpu::{transformed_corners, u32_vec2};
 use crate::scene::{
     Brush, Clip, Command, DrawCommand, Geometry, GpuRenderer, Image, LayerEffect, Material, Region,
 };
@@ -242,87 +243,73 @@ impl DisplayList {
 }
 
 pub(crate) enum Item {
-    Geometry(Geometry),
-    Image(Geometry, Bitmap, ImageSampling),
+    Draw(Geometry, DrawKind),
+    Layer(Box<RecordedResource<[Item]>>, f32, Region, LayerEffect),
+}
+
+pub(crate) enum DrawKind {
+    Solid,
+    Image(Bitmap, ImageSampling),
     #[cfg(target_arch = "wasm32")]
-    ExternalVideo(Geometry, wgpu::ExternalTexture, ImageSampling),
+    ExternalVideo(wgpu::ExternalTexture, ImageSampling),
     #[cfg(target_arch = "wasm32")]
-    WebVideo(Geometry, Box<wgpu::ExternalImageSource>, u32, ImageSampling),
+    WebVideo(Box<wgpu::ExternalImageSource>, u32, ImageSampling),
     Texture(
-        Geometry,
         Box<RecordedResource<wgpu::TextureView>>,
         ImageSampling,
         bool,
     ),
-    AlphaPattern(Geometry, AlphaPattern),
-    Tile(Geometry, VectorTile, Option<Affine2>, TileSampling),
-    Material(Geometry, Material<'static>),
-    Layer(Box<RecordedResource<[Item]>>, f32, Region, LayerEffect),
+    AlphaPattern(AlphaPattern),
+    Tile(VectorTile, Option<Affine2>, TileSampling),
+    Material(Material<'static>),
 }
 
 impl Item {
-    fn geometry(&self) -> Option<&Geometry> {
-        match self {
-            Self::Geometry(geometry)
-            | Self::Image(geometry, _, _)
-            | Self::Texture(geometry, ..)
-            | Self::AlphaPattern(geometry, _)
-            | Self::Tile(geometry, ..)
-            | Self::Material(geometry, _) => Some(geometry),
-            #[cfg(target_arch = "wasm32")]
-            Self::WebVideo(geometry, ..) | Self::ExternalVideo(geometry, ..) => Some(geometry),
-            Self::Layer(..) => None,
-        }
-    }
-
     fn bounds(&self) -> Rect {
         match self {
             Self::Layer(_, _, region, _) => region_rect(*region),
             // Clamped image UVs may be a subset of the actual quad.
-            Self::Texture(g, ..) => {
+            Self::Draw(g, DrawKind::Texture(..)) => {
                 device_bounds(mesh_bounds(&g.mesh), g.transform).inflate(1., 1.)
             }
-            _ => {
-                let geometry = self.geometry().expect("canvas item geometry");
-                device_bounds(geometry.bounds, geometry.transform).inflate(1., 1.)
-            }
+            Self::Draw(g, _) => device_bounds(g.bounds, g.transform).inflate(1., 1.),
         }
     }
 
     fn depth_at(&self, point: Vec2, luminance: bool) -> Option<f32> {
-        if let Self::Layer(items, opacity, region, _) = self {
-            if *opacity <= 0. || !region_rect(*region).contains(point.to_array().into()) {
-                return None;
+        match self {
+            Self::Layer(items, opacity, region, _) => {
+                if *opacity <= 0. || !region_rect(*region).contains(point.to_array().into()) {
+                    return None;
+                }
+                pick_items(items.as_ref().borrow(), point, luminance)
             }
-            return pick_items(items.as_ref().borrow(), point, luminance);
+            Self::Draw(geometry, kind) => {
+                let local = geometry.visible_local(point)?;
+                let on_shape = geometry.mesh_contains(point, local, 0.)
+                    && match kind {
+                        DrawKind::Image(bitmap, _) => geometry
+                            .bitmap_pixel(local, bitmap.size, &bitmap.pixels)
+                            .is_some_and(|[r, g, b, a]| {
+                                a != 0 && (!luminance || r != 0 || g != 0 || b != 0)
+                            }),
+                        _ => !luminance || geometry.brush.luminance(local) > 0.,
+                    };
+                let [x, y, offset] = geometry.depth.unwrap_or_default();
+                on_shape.then_some(x * local.x + y * local.y + offset)
+            }
         }
-        let geometry = self.geometry().expect("canvas item geometry");
-        let local = geometry.visible_local(point)?;
-        let on_shape = geometry.mesh_contains(point, local, 0.)
-            && match self {
-                Self::Image(_, bitmap, _) => geometry
-                    .bitmap_pixel(local, bitmap.size, &bitmap.pixels)
-                    .is_some_and(|[r, g, b, a]| {
-                        a != 0 && (!luminance || r != 0 || g != 0 || b != 0)
-                    }),
-                _ => !luminance || geometry.brush.luminance(local) > 0.,
-            };
-        let [x, y, offset] = geometry.depth.unwrap_or_default();
-        on_shape.then_some(x * local.x + y * local.y + offset)
     }
 
     fn bytes(&self) -> usize {
         std::mem::size_of::<Self>().saturating_add(match self {
             Self::Layer(children, ..) => retained_bytes(children.as_ref().borrow()),
-            _ => {
-                let g = self.geometry().expect("canvas item geometry");
-                g.retained_bytes().saturating_add(match self {
-                    Self::Image(_, bitmap, _) => bitmap.pixels.len(),
-                    Self::AlphaPattern(_, pattern) => pattern.pixels.len(),
-                    Self::Tile(_, tile, ..) => tile.list.bytes,
-                    _ => 0,
-                })
-            }
+            Self::Draw(g, kind) => g.retained_bytes().saturating_add(match kind {
+                DrawKind::Image(bitmap, _) => bitmap.pixels.len(),
+                DrawKind::AlphaPattern(pattern) => pattern.pixels.len(),
+                DrawKind::Tile(tile, ..) => tile.list.bytes,
+                _ => 0,
+            }),
         })
     }
 }
@@ -339,92 +326,35 @@ fn pick_items(items: &[Item], point: Vec2, luminance: bool) -> Option<f32> {
                 depth = None;
             }
         } else if let Some(candidate) = item.depth_at(point, luminance) {
-            depth = Some(depth.map_or(candidate, |depth| depth.min(candidate)));
+            depth = Some(depth.map_or(candidate, |d| d.min(candidate)));
         }
     }
     depth
 }
 
 fn region_rect(region: Region) -> Rect {
-    let [left, top] = region.origin.map(|side| side as f32);
-    let [width, height] = region.size.map(|side| side as f32);
-    draw::rect([left, top, left + width, top + height])
+    let min = u32_vec2(region.origin);
+    let max = min + u32_vec2(region.size);
+    draw::rect([min.x, min.y, max.x, max.y])
 }
 
 fn device_bounds(bounds: Rect, transform: Affine2) -> Rect {
-    let Rect { min, max } = bounds;
     Rect::from_points(
-        [
-            [min.x, min.y],
-            [max.x, min.y],
-            [min.x, max.y],
-            [max.x, max.y],
-        ]
-        .map(|point| {
-            draw::Point::from(
-                transform
-                    .transform_point2(Vec2::from_array(point))
-                    .to_array(),
-            )
-        }),
+        transformed_corners(bounds, transform).map(|p| draw::Point::from(p.to_array())),
     )
 }
 
 impl DrawCommand for Item {
     fn draw_command(&self) -> Command<'_, Self> {
         match self {
-            Self::Geometry(geometry) => Command::Draw {
-                geometry,
-                projection: None,
-                image: None,
+            Self::Layer(commands, opacity, region, effect) => Command::Layer {
+                depth: false,
+                commands: commands.as_ref().borrow(),
+                opacity: *opacity,
+                region: *region,
+                effect: effect.clone(),
             },
-            Self::Image(geometry, bitmap, sampling) => Command::Draw {
-                geometry,
-                projection: None,
-                image: Some(Image::Bitmap {
-                    revision: bitmap.revision,
-                    size: bitmap.size,
-                    pixels: &bitmap.pixels,
-                    sampling: *sampling,
-                    premultiplied: bitmap.premultiplied,
-                }),
-            },
-            #[cfg(target_arch = "wasm32")]
-            Self::ExternalVideo(geometry, frame, sampling) => Command::Draw {
-                geometry,
-                projection: None,
-                image: Some(Image::ExternalVideo(frame, *sampling)),
-            },
-            #[cfg(target_arch = "wasm32")]
-            Self::WebVideo(geometry, frame, id, sampling) => Command::Draw {
-                geometry,
-                projection: None,
-                image: Some(Image::WebVideo {
-                    frame,
-                    id: *id,
-                    sampling: *sampling,
-                }),
-            },
-            Self::Texture(geometry, view, sampling, premultiplied) => Command::Draw {
-                geometry,
-                projection: None,
-                image: Some(Image::Texture {
-                    view: view.as_ref().borrow(),
-                    sampling: *sampling,
-                    premultiplied: *premultiplied,
-                }),
-            },
-            Self::AlphaPattern(geometry, pattern) => Command::Draw {
-                geometry,
-                projection: None,
-                image: Some(Image::AlphaPattern {
-                    revision: pattern.revision,
-                    size: pattern.size,
-                    pixels: &pattern.pixels,
-                    uv: pattern.uv,
-                }),
-            },
-            Self::Tile(geometry, tile, uv, sampling) => Command::Tile {
+            Self::Draw(geometry, DrawKind::Tile(tile, uv, sampling)) => Command::Tile {
                 geometry,
                 commands: tile.list.items(),
                 size: tile.list.size,
@@ -433,16 +363,45 @@ impl DrawCommand for Item {
                 uv: *uv,
                 sampling: *sampling,
             },
-            Self::Material(geometry, material) => Command::Material {
+            Self::Draw(geometry, DrawKind::Material(material)) => Command::Material {
                 geometry,
                 material: *material,
             },
-            Self::Layer(commands, opacity, region, effect) => Command::Layer {
-                depth: false,
-                commands: commands.as_ref().borrow(),
-                opacity: *opacity,
-                region: *region,
-                effect: effect.clone(),
+            Self::Draw(geometry, kind) => Command::Draw {
+                geometry,
+                projection: None,
+                image: match kind {
+                    DrawKind::Solid => None,
+                    DrawKind::Image(bitmap, sampling) => Some(Image::Bitmap {
+                        revision: bitmap.revision,
+                        size: bitmap.size,
+                        pixels: &bitmap.pixels,
+                        sampling: *sampling,
+                        premultiplied: bitmap.premultiplied,
+                    }),
+                    #[cfg(target_arch = "wasm32")]
+                    DrawKind::ExternalVideo(frame, sampling) => {
+                        Some(Image::ExternalVideo(frame, *sampling))
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    DrawKind::WebVideo(frame, id, sampling) => Some(Image::WebVideo {
+                        frame,
+                        id: *id,
+                        sampling: *sampling,
+                    }),
+                    DrawKind::Texture(view, sampling, premultiplied) => Some(Image::Texture {
+                        view: view.as_ref().borrow(),
+                        sampling: *sampling,
+                        premultiplied: *premultiplied,
+                    }),
+                    DrawKind::AlphaPattern(pattern) => Some(Image::AlphaPattern {
+                        revision: pattern.revision,
+                        size: pattern.size,
+                        pixels: &pattern.pixels,
+                        uv: pattern.uv,
+                    }),
+                    DrawKind::Tile(..) | DrawKind::Material(_) => unreachable!(),
+                },
             },
         }
     }
@@ -454,6 +413,27 @@ struct DrawingState {
     clips: Arc<Vec<Clip>>,
     depth: Option<[f32; 3]>,
     normal: Option<[f32; 3]>,
+}
+
+impl DrawingState {
+    fn geometry(
+        &self,
+        mesh: Arc<Mesh>,
+        bounds: Rect,
+        brush: Brush,
+        clips: Option<Arc<Vec<Clip>>>,
+    ) -> Geometry {
+        Geometry {
+            mesh,
+            bounds,
+            transform: self.transform,
+            clips: clips.unwrap_or_else(|| Arc::clone(&self.clips)),
+            depth: self.depth,
+            normal: self.normal,
+            brush,
+            opacity: 1.0,
+        }
+    }
 }
 
 struct Scope {
@@ -739,20 +719,15 @@ impl Canvas {
             return;
         }
         let scale = self.pixel_scale();
-        self.save_layer_with(
-            1.,
-            LayerEffect::Blur {
-                sigma: sigma * scale.y,
-                horizontal: false,
-            },
-        );
-        self.save_layer_with(
-            1.,
-            LayerEffect::Blur {
-                sigma: sigma * scale.x,
-                horizontal: true,
-            },
-        );
+        for (axis_scale, horizontal) in [(scale.y, false), (scale.x, true)] {
+            self.save_layer_with(
+                1.,
+                LayerEffect::Blur {
+                    sigma: sigma * axis_scale,
+                    horizontal,
+                },
+            );
+        }
         draw();
         self.restore();
         self.restore();
@@ -805,18 +780,13 @@ impl Canvas {
         if !recording.charge(fill.work) {
             return;
         }
-        let state = &recording.state;
-        let geometry = Geometry {
-            mesh: Arc::clone(&fill.mesh),
-            bounds: fill.bounds,
-            transform: state.transform,
-            clips: Arc::clone(&state.clips),
-            depth: state.depth,
-            normal: state.normal,
-            brush: Brush::solid(color),
-            opacity: 1.0,
-        };
-        recording.items.push(Item::Geometry(geometry));
+        let geometry = recording.state.geometry(
+            Arc::clone(&fill.mesh),
+            fill.bounds,
+            Brush::solid(color),
+            None,
+        );
+        recording.items.push(Item::Draw(geometry, DrawKind::Solid));
     }
 
     /// Composite separate RGB coverage over a solid backdrop. The axis points toward
@@ -864,9 +834,11 @@ impl Canvas {
         rule: FillRule,
         pattern: Option<AlphaPattern>,
     ) {
-        self.draw(path, rule, None, brush, |geometry| match pattern {
-            Some(pattern) => Item::AlphaPattern(geometry, pattern),
-            None => Item::Geometry(geometry),
+        self.draw(path, rule, None, brush, |geometry| {
+            Item::Draw(
+                geometry,
+                pattern.map_or(DrawKind::Solid, DrawKind::AlphaPattern),
+            )
         });
     }
 
@@ -911,8 +883,7 @@ impl Canvas {
         let bounds = if reads_backdrop(&items) {
             Some(Region::full(size))
         } else {
-            let canvas = Canvas::new(size);
-            canvas.layer_region(&items, &LayerEffect::Normal)
+            Canvas::new(size).layer_region(&items, &LayerEffect::Normal)
         };
         let bytes = retained_bytes(&items);
         (
@@ -950,7 +921,10 @@ impl Canvas {
             Brush::solid(Color::WHITE),
             |mut geometry| {
                 geometry.opacity = opacity;
-                Item::Tile(geometry, tile.clone(), Some(uv), TileSampling::Repeat)
+                Item::Draw(
+                    geometry,
+                    DrawKind::Tile(tile.clone(), Some(uv), TileSampling::Repeat),
+                )
             },
         );
     }
@@ -965,7 +939,7 @@ impl Canvas {
     ) {
         if self.record_tile(tile) {
             self.image_quad(bounds, opacity, |geometry| {
-                Item::Tile(geometry, tile.clone(), None, sampling)
+                Item::Draw(geometry, DrawKind::Tile(tile.clone(), None, sampling))
             });
         }
     }
@@ -974,7 +948,10 @@ impl Canvas {
     pub fn mask_tile(&self, bounds: Rect, tile: &VectorTile, brush: Brush) {
         if self.record_tile(tile) {
             self.draw_box(bounds, Corners::Round(0.), brush, |geometry| {
-                Item::Tile(geometry, tile.clone(), None, TileSampling::RetainedMask)
+                Item::Draw(
+                    geometry,
+                    DrawKind::Tile(tile.clone(), None, TileSampling::RetainedMask),
+                )
             });
         }
     }
@@ -996,7 +973,12 @@ impl Canvas {
                 bounds,
                 Corners::Round(0.0),
                 Brush::solid(color),
-                |geometry| Item::Tile(geometry, tile.clone(), None, TileSampling::CachedMask4x),
+                |geometry| {
+                    Item::Draw(
+                        geometry,
+                        DrawKind::Tile(tile.clone(), None, TileSampling::CachedMask4x),
+                    )
+                },
             );
         }
         true
@@ -1004,8 +986,7 @@ impl Canvas {
 
     fn record_tile(&self, tile: &VectorTile) -> bool {
         if let Some(error) = &tile.list.error {
-            let _ = self
-                .recording
+            self.recording
                 .borrow_mut()
                 .error
                 .get_or_insert_with(|| error.clone());
@@ -1031,23 +1012,20 @@ impl Canvas {
             return;
         }
         let [width, height] = self.size.map(|value| value as f32);
-        let mut viewport = Path::builder();
-        let mut corners = [
-            Vec2::ZERO,
-            Vec2::new(width, 0.),
-            Vec2::new(width, height),
-            Vec2::new(0., height),
-        ]
-        .map(|point| inverse.transform_point2(point).to_array().into())
-        .into_iter();
-        viewport.begin(corners.next().expect("viewport has four corners"));
-        for corner in corners {
-            viewport.line_to(corner);
-        }
-        viewport.close();
+        let mesh = Mesh {
+            vertices: [
+                Vec2::ZERO,
+                Vec2::new(width, 0.),
+                Vec2::new(width, height),
+                Vec2::new(0., height),
+            ]
+            .map(|p| inverse.transform_point2(p).to_array())
+            .into(),
+            indices: vec![0, 1, 2, 2, 3, 0],
+        };
 
         self.save_layer(1.);
-        self.fill_brush(&viewport.build(), brush, FillRule::NonZero, pattern);
+        self.mesh(mesh, brush, pattern);
         self.save_layer_with(1., LayerEffect::DestinationOut);
         // The viewport color already carries the clip's coverage.
         self.recording.borrow_mut().state.clips = Arc::default();
@@ -1064,15 +1042,18 @@ impl Canvas {
 
     pub fn stroke_brush(&self, path: &Path, brush: Brush, stroke: StrokeOptions) {
         if stroke.line_width > 0. {
-            self.draw(path, FillRule::NonZero, Some(stroke), brush, Item::Geometry);
+            self.draw(path, FillRule::NonZero, Some(stroke), brush, |g| {
+                Item::Draw(g, DrawKind::Solid)
+            });
         }
     }
 
     fn path(&self, path: &Path, color: Color, rule: FillRule, stroke: Option<StrokeOptions>) {
-        if color.is_transparent() {
-            return;
+        if !color.is_transparent() {
+            self.draw(path, rule, stroke, Brush::solid(color), |g| {
+                Item::Draw(g, DrawKind::Solid)
+            });
         }
-        self.draw(path, rule, stroke, Brush::solid(color), Item::Geometry);
     }
 
     pub fn rect(&self, bounds: Rect, corners: Corners, color: Color) {
@@ -1083,7 +1064,7 @@ impl Canvas {
 
     /// Analytic coverage for gradient and solid boxes uses identical corner geometry.
     pub fn rect_brush(&self, bounds: Rect, corners: Corners, brush: Brush) {
-        self.draw_box(bounds, corners, brush, Item::Geometry);
+        self.draw_box(bounds, corners, brush, |g| Item::Draw(g, DrawKind::Solid));
     }
 
     fn draw_box(
@@ -1103,10 +1084,7 @@ impl Canvas {
             return;
         }
         let mut clips = Arc::clone(&recording.state.clips);
-        let radius = match corners {
-            Corners::Round(radius) | Corners::Continuous(radius) => radius,
-        };
-        let quad = if radius > 0.0 {
+        let quad = if corners.radius() > 0.0 {
             let inverse = transform.inverse();
             let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
             Arc::make_mut(&mut clips).push(Clip {
@@ -1129,16 +1107,7 @@ impl Canvas {
             .into(),
             indices: vec![0, 1, 2, 2, 3, 0],
         });
-        let geometry = Geometry {
-            mesh,
-            bounds,
-            transform,
-            clips,
-            depth: recording.state.depth,
-            normal: recording.state.normal,
-            brush,
-            opacity: 1.0,
-        };
+        let geometry = recording.state.geometry(mesh, bounds, brush, Some(clips));
         recording.items.push(item(geometry));
     }
 
@@ -1284,7 +1253,7 @@ impl Canvas {
         sampling: ImageSampling,
     ) {
         self.image_quad(bounds, opacity, |geometry| {
-            Item::Image(geometry, bitmap.clone(), sampling)
+            Item::Draw(geometry, DrawKind::Image(bitmap.clone(), sampling))
         });
     }
 
@@ -1299,7 +1268,10 @@ impl Canvas {
         sampling: ImageSampling,
     ) {
         self.image_quad(bounds, opacity, |geometry| {
-            Item::WebVideo(geometry, Box::new(frame.clone()), id, sampling)
+            Item::Draw(
+                geometry,
+                DrawKind::WebVideo(Box::new(frame.clone()), id, sampling),
+            )
         });
     }
 
@@ -1313,7 +1285,7 @@ impl Canvas {
         sampling: ImageSampling,
     ) {
         self.image_quad(bounds, opacity, |geometry| {
-            Item::ExternalVideo(geometry, frame.clone(), sampling)
+            Item::Draw(geometry, DrawKind::ExternalVideo(frame.clone(), sampling))
         });
     }
 
@@ -1325,7 +1297,10 @@ impl Canvas {
         sampling: ImageSampling,
     ) {
         self.image_quad(bounds, opacity, |geometry| {
-            Item::Texture(geometry, Box::new(view.clone()), sampling, false)
+            Item::Draw(
+                geometry,
+                DrawKind::Texture(Box::new(view.clone()), sampling, false),
+            )
         });
     }
 
@@ -1356,16 +1331,18 @@ impl Canvas {
         self.image_quad(destination, opacity, |mut geometry| {
             // Mesh vertices define coverage. The bounds define texture UVs.
             geometry.bounds = image;
-            Item::Texture(geometry, Box::new(view.clone()), sampling, true)
+            Item::Draw(
+                geometry,
+                DrawKind::Texture(Box::new(view.clone()), sampling, true),
+            )
         });
     }
 
     fn image_quad(&self, bounds: Rect, opacity: f32, item: impl FnOnce(Geometry) -> Item) {
-        if !bounds.is_empty() && opacity > 0. {
-            self.draw(
-                &draw::rounded_rect(bounds, 0.),
-                FillRule::NonZero,
-                None,
+        if opacity > 0. {
+            self.draw_box(
+                bounds,
+                Corners::Round(0.),
                 Brush::solid(Color::WHITE),
                 |mut geometry| {
                     geometry.opacity = opacity.clamp(0., 1.);
@@ -1377,23 +1354,19 @@ impl Canvas {
 
     pub fn material(&self, bounds: Rect, corners: Corners, material: Material<'static>) {
         self.draw_box(bounds, corners, Brush::solid(Color::WHITE), |geometry| {
-            Item::Material(geometry, material)
+            Item::Draw(geometry, DrawKind::Material(material))
         });
     }
 
     pub fn mesh(&self, mesh: impl Into<Arc<Mesh>>, brush: Brush, pattern: Option<AlphaPattern>) {
         let mut recording = self.recording.borrow_mut();
-        let state = &recording.state;
-        let geometry = flat_geometry(
-            mesh.into(),
-            brush,
-            state.transform,
-            Arc::clone(&state.clips),
-        );
-        recording.items.push(match pattern {
-            Some(pattern) => Item::AlphaPattern(geometry, pattern),
-            None => Item::Geometry(geometry),
-        });
+        let mesh = mesh.into();
+        let bounds = mesh_bounds(&mesh);
+        let geometry = recording.state.geometry(mesh, bounds, brush, None);
+        recording.items.push(Item::Draw(
+            geometry,
+            pattern.map_or(DrawKind::Solid, DrawKind::AlphaPattern),
+        ));
     }
 
     fn draw(
@@ -1423,14 +1396,9 @@ impl Canvas {
         match mesh {
             Ok(mesh) if mesh.indices.is_empty() => {}
             Ok(mesh) => {
-                let mut geometry = flat_geometry(
-                    mesh.into(),
-                    brush,
-                    transform,
-                    Arc::clone(&recording.state.clips),
-                );
-                geometry.depth = recording.state.depth;
-                geometry.normal = recording.state.normal;
+                let mesh = Arc::new(mesh);
+                let bounds = mesh_bounds(&mesh);
+                let geometry = recording.state.geometry(mesh, bounds, brush, None);
                 recording.items.push(item(geometry));
             }
             Err(error) => {
@@ -1446,25 +1414,6 @@ impl Canvas {
         clear: Color,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
         renderer.render(self.size, &self.recorded()?.items, target, gpu_color(clear))
-    }
-
-    /// Render multiple recorded canvases in order within one GPU pass.
-    pub fn render_composite(
-        size: [u32; 2],
-        canvases: &[&Canvas],
-        renderer: &mut GpuRenderer,
-        target: &wgpu::TextureView,
-        clear: Color,
-    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
-        let recorded: Vec<_> = canvases
-            .iter()
-            .map(|canvas| canvas.recorded())
-            .collect::<Result<_, _>>()?;
-        let slices: Vec<&[Item]> = recorded
-            .iter()
-            .map(|entry| entry.items.as_slice())
-            .collect();
-        renderer.render_slices(size, &slices, target, gpu_color(clear))
     }
 
     /// The coverage of a transparent recording in device coordinates.
@@ -1497,13 +1446,13 @@ impl Canvas {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
-        self.readback(clear, None)?.into_pixels()
+        self.readback(clear)?.into_pixels()
     }
 
     /// Read an RGBA frame with straight alpha.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_straight_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
-        self.readback(clear, None)?.into_straight_pixels()
+        self.readback(clear)?.into_straight_pixels()
     }
 
     /// Whether the recording will change its result when drawn over a native frame.
@@ -1511,25 +1460,9 @@ impl Canvas {
         reads_backdrop(&self.recording.borrow().items)
     }
 
-    /// Composite over tightly packed premultiplied RGBA pixels in Ika color order.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn read_rgba_with_backdrop(&self, pixels: &[u8]) -> Result<Vec<u8>, String> {
-        self.readback(Color::TRANSPARENT, Some(pixels))?
-            .into_pixels()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn readback(
-        &self,
-        clear: Color,
-        background: Option<&[u8]>,
-    ) -> Result<crate::RgbaReadback, String> {
-        crate::scene::headless::copy_with_background(
-            self.size,
-            &self.recorded()?.items,
-            gpu_color(clear),
-            background,
-        )
+    fn readback(&self, clear: Color) -> Result<crate::RgbaReadback, String> {
+        crate::scene::copy_headless_frame(self.size, &self.recorded()?.items, gpu_color(clear))
     }
 
     fn recorded(&self) -> Result<std::cell::Ref<'_, Recording>, String> {

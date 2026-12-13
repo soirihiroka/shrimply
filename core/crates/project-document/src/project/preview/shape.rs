@@ -1,12 +1,16 @@
-use panko::{Mat2, Mat3, Vec2};
+use panko::Vec2;
 use shrimply_preview_provider_nori::{
-    Color, Cursor, CursorUpdate, Paint, PointerEvent, PreviewBuilder, PreviewContext,
-    PreviewEditOutcome, PreviewEditSink, PreviewFacetKey, PreviewItemGeometry, PreviewProvider,
-    PreviewRefresh, PreviewResponse, PreviewTarget, Stroke, draw_control_line, draw_control_rect,
-    draw_keypoint, hit_keypoint,
+    Color, Cursor, CursorUpdate, Modifiers, Paint, PointerButton, PointerEvent, PreviewBuilder,
+    PreviewCanvas, PreviewContext, PreviewEditSink, PreviewFacetKey, PreviewItemGeometry,
+    PreviewProvider, PreviewResponse, PreviewTarget, Rect, Stroke, draw_control_line,
+    draw_control_rect, draw_keypoint, hit_keypoint, selection_color,
 };
 
 use super::super::{ShapeItem, ShapeKind};
+use super::{
+    DragPreview, apply_shadow_drag, dispatch_pointer, draw_shadow_control, edit_outcome, editable,
+    screen_map, screen_to_local, set_scalar, shadow_offset, target_mut,
+};
 
 pub const CONTENT_FACET: PreviewFacetKey = PreviewFacetKey::new("shape.content");
 pub const APPEARANCE_FACET: PreviewFacetKey = PreviewFacetKey::new("shape.appearance");
@@ -64,58 +68,37 @@ impl Controls {
         geometry: PreviewItemGeometry,
         builder: &impl PreviewBuilder,
     ) -> Self {
+        let pct = |v: &_| builder.resolve(v).clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT);
+        let nonneg = |v: &_| builder.resolve(v).max(0.0);
+        let size = geometry.bounds.size();
         Self {
             shape: builder.resolve(&shape.shape),
             star_points: builder.resolve(&shape.star_points).clamp(3, 32),
-            star_inner_radius_percent: builder
-                .resolve(&shape.star_inner_radius_percent)
-                .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
-            star_inner_editable: super::visual_item::editable(&shape.star_inner_radius_percent),
-            arrow_shaft_width_percent: builder
-                .resolve(&shape.arrow_shaft_width_percent)
-                .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
-            arrow_shaft_editable: super::visual_item::editable(&shape.arrow_shaft_width_percent),
-            arrow_head_length_percent: builder
-                .resolve(&shape.arrow_head_length_percent)
-                .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
-            arrow_head_editable: super::visual_item::editable(&shape.arrow_head_length_percent),
-            cross_arm_thickness_percent: builder
-                .resolve(&shape.cross_arm_thickness_percent)
-                .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
-            cross_arm_editable: super::visual_item::editable(&shape.cross_arm_thickness_percent),
+            star_inner_radius_percent: pct(&shape.star_inner_radius_percent),
+            star_inner_editable: editable(&shape.star_inner_radius_percent),
+            arrow_shaft_width_percent: pct(&shape.arrow_shaft_width_percent),
+            arrow_shaft_editable: editable(&shape.arrow_shaft_width_percent),
+            arrow_head_length_percent: pct(&shape.arrow_head_length_percent),
+            arrow_head_editable: editable(&shape.arrow_head_length_percent),
+            cross_arm_thickness_percent: pct(&shape.cross_arm_thickness_percent),
+            cross_arm_editable: editable(&shape.cross_arm_thickness_percent),
             ellipse_inner_radius_percent: builder
                 .resolve(&shape.ellipse_inner_radius_percent)
                 .clamp(0.0, MAXIMUM_PERCENT),
-            ellipse_inner_editable: super::visual_item::editable(
-                &shape.ellipse_inner_radius_percent,
-            ),
+            ellipse_inner_editable: editable(&shape.ellipse_inner_radius_percent),
             ellipse_completion_degrees: builder
                 .resolve(&shape.ellipse_completion_degrees)
                 .clamp(0.0, FULL_ELLIPSE_DEGREES),
-            outline_width: builder.resolve(&shape.outline_width).max(0.0),
-            corner_radius: builder.resolve(&shape.corner_radius).max(0.0),
-            corner_editable: super::visual_item::editable(&shape.corner_radius),
-            shadow_distance: builder.resolve(&shape.shadow_distance).max(0.0),
-            shadow_distance_editable: super::visual_item::editable(&shape.shadow_distance),
+            outline_width: nonneg(&shape.outline_width),
+            corner_radius: nonneg(&shape.corner_radius).min(size.min_element().max(0.0) * 0.5),
+            corner_editable: editable(&shape.corner_radius),
+            shadow_distance: nonneg(&shape.shadow_distance),
+            shadow_distance_editable: editable(&shape.shadow_distance),
             shadow_direction_degrees: builder.resolve(&shape.shadow_direction_degrees),
-            shadow_direction_editable: super::visual_item::editable(
-                &shape.shadow_direction_degrees,
-            ),
-            shadow_width: builder.resolve(&shape.shadow_width).max(0.0),
-            shadow_blur: builder.resolve(&shape.shadow_blur).max(0.0),
+            shadow_direction_editable: editable(&shape.shadow_direction_degrees),
+            shadow_width: nonneg(&shape.shadow_width),
+            shadow_blur: nonneg(&shape.shadow_blur),
         }
-        .clamp_corner(geometry.bounds.size())
-    }
-
-    fn clamp_corner(mut self, size: Vec2) -> Self {
-        self.corner_radius = self.corner_radius.min(size.min_element().max(0.0) * 0.5);
-        self
-    }
-
-    fn shadow_offset(self, rotation_degrees: f32) -> Vec2 {
-        Mat2::from_angle(-rotation_degrees.to_radians())
-            * Vec2::from_angle(self.shadow_direction_degrees.to_radians())
-            * self.shadow_distance
     }
 }
 
@@ -145,22 +128,8 @@ struct ShapeHandler {
 }
 
 impl ShapeHandler {
-    fn screen_map(&self, context: &dyn PreviewContext) -> Mat3 {
-        context.viewport().canvas_to_screen * self.geometry.local_to_canvas
-    }
-
     fn local_to_screen(&self, point: Vec2, context: &dyn PreviewContext) -> Vec2 {
-        self.screen_map(context).transform_point2(point)
-    }
-
-    fn screen_to_local(&self, point: Vec2, context: &dyn PreviewContext) -> Option<Vec2> {
-        let map = self.screen_map(context);
-        let determinant = map.determinant();
-        if !determinant.is_finite() || determinant.abs() <= f32::EPSILON {
-            return None;
-        }
-        let point = map.inverse().transform_point2(point);
-        point.is_finite().then_some(point)
+        screen_map(self.geometry, context).transform_point2(point)
     }
 
     fn origin(&self) -> Vec2 {
@@ -173,6 +142,14 @@ impl ShapeHandler {
 
     fn center(&self) -> Vec2 {
         self.origin() + self.size() * 0.5
+    }
+
+    fn shadow_offset(&self) -> Vec2 {
+        shadow_offset(
+            self.controls.shadow_direction_degrees,
+            self.geometry.transform.rotation_degrees,
+            self.controls.shadow_distance,
+        )
     }
 
     fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> Option<Control> {
@@ -218,7 +195,6 @@ impl ShapeHandler {
                 _ => None,
             };
         }
-
         let corner = Vec2::new(
             self.origin().x + self.controls.corner_radius,
             self.origin().y,
@@ -226,12 +202,8 @@ impl ShapeHandler {
         if self.controls.corner_editable && hit(corner) {
             return Some(Control::CornerRadius);
         }
-        let shadow = self.center()
-            + self
-                .controls
-                .shadow_offset(self.geometry.transform.rotation_degrees);
         ((self.controls.shadow_distance_editable || self.controls.shadow_direction_editable)
-            && hit(shadow))
+            && hit(self.center() + self.shadow_offset()))
         .then_some(Control::Shadow)
     }
 
@@ -259,129 +231,8 @@ impl ShapeHandler {
         )
     }
 
-    fn apply_drag(
-        &mut self,
-        point: Vec2,
-        context: &dyn PreviewContext,
-        edits: &mut dyn PreviewEditSink,
-    ) -> bool {
-        let Some(control) = self.drag.as_ref().map(|drag| drag.control) else {
-            return false;
-        };
-        let Some(local) = self.screen_to_local(point, context) else {
-            return false;
-        };
-        let time = edits.keyframe_time();
-        let shape = edits
-            .target_mut(self.target)
-            .downcast_mut::<ShapeItem>()
-            .expect("shape preview target has the wrong type");
-        let changed = match control {
-            Control::StarInnerRadius => {
-                let value = (local - self.center()).length()
-                    / (self.size().min_element() * 0.5).max(1.0)
-                    * 100.0;
-                let value = value.clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT);
-                let changed = super::visual_item::set_scalar(
-                    &mut shape.star_inner_radius_percent,
-                    time,
-                    value,
-                );
-                self.controls.star_inner_radius_percent = value;
-                changed
-            }
-            Control::ArrowShaftWidth => {
-                let value =
-                    (local.y - self.center().y).abs() / (self.size().y * 0.5).max(1.0) * 100.0;
-                let value = value.clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT);
-                let changed = super::visual_item::set_scalar(
-                    &mut shape.arrow_shaft_width_percent,
-                    time,
-                    value,
-                );
-                self.controls.arrow_shaft_width_percent = value;
-                changed
-            }
-            Control::ArrowHeadLength => {
-                let value = (1.0 - (local.x - self.origin().x) / self.size().x.max(1.0)) * 100.0;
-                let value = value.clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT);
-                let changed = super::visual_item::set_scalar(
-                    &mut shape.arrow_head_length_percent,
-                    time,
-                    value,
-                );
-                self.controls.arrow_head_length_percent = value;
-                changed
-            }
-            Control::CrossArmThickness => {
-                let value =
-                    (local.x - self.center().x).abs() / (self.size().x * 0.5).max(1.0) * 100.0;
-                let value = value.clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT);
-                let changed = super::visual_item::set_scalar(
-                    &mut shape.cross_arm_thickness_percent,
-                    time,
-                    value,
-                );
-                self.controls.cross_arm_thickness_percent = value;
-                changed
-            }
-            Control::EllipseInnerRadius => {
-                let Some(ellipse) = self.ellipse_geometry() else {
-                    return false;
-                };
-                let normalized = (local - ellipse.center) / ellipse.radius.max(Vec2::ONE);
-                let value = (normalized.length() * 100.0).clamp(0.0, MAXIMUM_PERCENT);
-                let changed = super::visual_item::set_scalar(
-                    &mut shape.ellipse_inner_radius_percent,
-                    time,
-                    value,
-                );
-                self.controls.ellipse_inner_radius_percent = value;
-                changed
-            }
-            Control::CornerRadius => {
-                let value = (local.x - self.origin().x).clamp(0.0, self.size().min_element() * 0.5);
-                let changed = super::visual_item::set_scalar(&mut shape.corner_radius, time, value);
-                self.controls.corner_radius = value;
-                changed
-            }
-            Control::Shadow => {
-                let offset = local - self.center();
-                if offset.length_squared() <= f32::EPSILON {
-                    return false;
-                }
-                let distance = offset.length();
-                let direction = offset.y.atan2(offset.x).to_degrees()
-                    + self.geometry.transform.rotation_degrees;
-                let distance_changed = self.controls.shadow_distance_editable
-                    && super::visual_item::set_scalar(&mut shape.shadow_distance, time, distance);
-                let direction_changed = self.controls.shadow_direction_editable
-                    && super::visual_item::set_scalar(
-                        &mut shape.shadow_direction_degrees,
-                        time,
-                        direction,
-                    );
-                if self.controls.shadow_distance_editable {
-                    self.controls.shadow_distance = distance;
-                }
-                if self.controls.shadow_direction_editable {
-                    self.controls.shadow_direction_degrees = direction;
-                }
-                distance_changed | direction_changed
-            }
-        };
-        if changed {
-            self.drag.as_mut().expect("shape drag disappeared").changed = true;
-        }
-        changed
-    }
-
-    fn draw_content(
-        &self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
-        context: &dyn PreviewContext,
-    ) {
-        let color = shrimply_preview_provider_nori::selection_color();
+    fn draw_content(&self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
+        let color = selection_color();
         let guide = Color::new(0.88, 0.88, 0.88, 0.6);
         match self.controls.shape {
             ShapeKind::Star => {
@@ -434,44 +285,25 @@ impl ShapeHandler {
                 draw_keypoint(
                     painter,
                     self.local_to_screen(
-                        Vec2::new(
-                            self.origin().x + self.size().x * 0.35,
-                            self.center().y - half_shaft,
-                        ),
+                        Vec2::new(self.origin().x + self.size().x * 0.35, self.center().y - half_shaft),
                         context,
                     ),
                     Color::new(1.0, 0.82, 0.24, 1.0),
                 );
             }
             ShapeKind::Cross => {
-                let half_x = self.size().x * self.controls.cross_arm_thickness_percent / 200.0;
-                let half_y = self.size().y * self.controls.cross_arm_thickness_percent / 200.0;
+                let half = self.size() * self.controls.cross_arm_thickness_percent / 200.0;
                 for (start, end) in [
-                    (
-                        Vec2::new(self.center().x - half_x, self.origin().y),
-                        Vec2::new(self.center().x - half_x, self.origin().y + self.size().y),
-                    ),
-                    (
-                        Vec2::new(self.center().x + half_x, self.origin().y),
-                        Vec2::new(self.center().x + half_x, self.origin().y + self.size().y),
-                    ),
-                    (
-                        Vec2::new(self.origin().x, self.center().y - half_y),
-                        Vec2::new(self.origin().x + self.size().x, self.center().y - half_y),
-                    ),
-                    (
-                        Vec2::new(self.origin().x, self.center().y + half_y),
-                        Vec2::new(self.origin().x + self.size().x, self.center().y + half_y),
-                    ),
+                    (Vec2::new(self.center().x - half.x, self.origin().y), Vec2::new(self.center().x - half.x, self.origin().y + self.size().y)),
+                    (Vec2::new(self.center().x + half.x, self.origin().y), Vec2::new(self.center().x + half.x, self.origin().y + self.size().y)),
+                    (Vec2::new(self.origin().x, self.center().y - half.y), Vec2::new(self.origin().x + self.size().x, self.center().y - half.y)),
+                    (Vec2::new(self.origin().x, self.center().y + half.y), Vec2::new(self.origin().x + self.size().x, self.center().y + half.y)),
                 ] {
                     self.draw_local_line(painter, start, end, guide, context);
                 }
                 draw_keypoint(
                     painter,
-                    self.local_to_screen(
-                        Vec2::new(self.center().x + half_x, self.center().y),
-                        context,
-                    ),
+                    self.local_to_screen(Vec2::new(self.center().x + half.x, self.center().y), context),
                     color,
                 );
             }
@@ -479,11 +311,10 @@ impl ShapeHandler {
                 if let Some(ellipse) = self.ellipse_geometry() {
                     let points = (0..=ELLIPSE_SEGMENTS)
                         .map(|index| {
-                            let progress = index as f32 / ELLIPSE_SEGMENTS as f32;
-                            let angle = ellipse.start_radians + ellipse.sweep_radians * progress;
+                            let angle = ellipse.start_radians
+                                + ellipse.sweep_radians * (index as f32 / ELLIPSE_SEGMENTS as f32);
                             self.local_to_screen(
-                                ellipse.center
-                                    + Vec2::new(angle.cos(), angle.sin()) * ellipse.radius,
+                                ellipse.center + Vec2::new(angle.cos(), angle.sin()) * ellipse.radius,
                                 context,
                             )
                         })
@@ -504,70 +335,48 @@ impl ShapeHandler {
         }
     }
 
-    fn draw_appearance(
-        &self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
-        context: &dyn PreviewContext,
-    ) {
-        let color = shrimply_preview_provider_nori::selection_color();
+    fn draw_appearance(&self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
+        let map = screen_map(self.geometry, context);
+        let content_bounds = Rect::from_min_size(self.origin(), self.size());
         let outline = Vec2::splat(self.controls.outline_width);
         draw_control_rect(
             painter,
-            self.screen_map(context),
-            shrimply_preview_provider_nori::Rect {
-                min: self.origin() - outline,
-                max: self.origin() + self.size() + outline,
+            map,
+            Rect {
+                min: content_bounds.min - outline,
+                max: content_bounds.max + outline,
             },
-            color,
+            selection_color(),
         );
-
-        let corner = self.origin() + Vec2::splat(self.controls.corner_radius);
-        if self.controls.corner_radius > 0.0 {
+        let corner_radius = self.controls.corner_radius;
+        if corner_radius > 0.0 {
             self.draw_local_circle(
                 painter,
-                corner,
-                self.controls.corner_radius,
+                self.origin() + Vec2::splat(corner_radius),
+                corner_radius,
                 Color::new(1.0, 0.82, 0.24, 0.6),
                 context,
             );
         }
         draw_keypoint(
             painter,
-            self.local_to_screen(
-                Vec2::new(
-                    self.origin().x + self.controls.corner_radius,
-                    self.origin().y,
-                ),
-                context,
-            ),
+            self.local_to_screen(Vec2::new(self.origin().x + corner_radius, self.origin().y), context),
             Color::new(1.0, 0.82, 0.24, 1.0),
         );
-
-        let shadow = self.center()
-            + self
-                .controls
-                .shadow_offset(self.geometry.transform.rotation_degrees);
-        let shadow_color = Color::new(0.86, 0.31, 1.0, 1.0);
-        self.draw_local_line(painter, self.center(), shadow, shadow_color, context);
-        draw_keypoint(painter, self.local_to_screen(shadow, context), shadow_color);
-        let footprint = (self.controls.shadow_width + self.controls.shadow_blur).max(0.0);
-        if footprint > 0.0 {
-            let footprint = Vec2::splat(footprint);
-            draw_control_rect(
-                painter,
-                self.screen_map(context),
-                shrimply_preview_provider_nori::Rect {
-                    min: self.origin() + shadow - self.center() - footprint,
-                    max: self.origin() + self.size() + shadow - self.center() + footprint,
-                },
-                Color::new(0.86, 0.31, 1.0, 0.43),
-            );
-        }
+        draw_shadow_control(
+            painter,
+            map,
+            content_bounds,
+            self.shadow_offset(),
+            self.controls.shadow_width + self.controls.shadow_blur,
+            Color::new(0.86, 0.31, 1.0, 0.43),
+            true,
+        );
     }
 
     fn draw_local_line(
         &self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
+        painter: &PreviewCanvas,
         start: Vec2,
         end: Vec2,
         color: Color,
@@ -583,7 +392,7 @@ impl ShapeHandler {
 
     fn draw_local_circle(
         &self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
+        painter: &PreviewCanvas,
         center: Vec2,
         radius: f32,
         color: Color,
@@ -600,12 +409,150 @@ impl ShapeHandler {
     }
 }
 
-impl PreviewProvider for ShapeHandler {
-    fn on_draw(
+impl DragPreview for ShapeHandler {
+    fn hover(
         &mut self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
+        point: Vec2,
+        _modifiers: Modifiers,
         context: &dyn PreviewContext,
-    ) {
+    ) -> (Option<Cursor>, bool) {
+        (self.hit(point, context).map(|_| Cursor::Grab), false)
+    }
+
+    fn begin(
+        &mut self,
+        point: Vec2,
+        _button: PointerButton,
+        _modifiers: Modifiers,
+        context: &dyn PreviewContext,
+        edits: &mut dyn PreviewEditSink,
+    ) -> Option<(Cursor, bool)> {
+        let control = self.hit(point, context)?;
+        let snapshot = target_mut::<ShapeItem>(edits, self.target).clone();
+        self.drag = Some(DragState {
+            control,
+            changed: false,
+            snapshot,
+            controls: self.controls,
+        });
+        Some((Cursor::Grabbing, false))
+    }
+
+    fn drag(
+        &mut self,
+        point: Vec2,
+        _modifiers: Modifiers,
+        context: &dyn PreviewContext,
+        edits: &mut dyn PreviewEditSink,
+    ) -> bool {
+        let Some(control) = self.drag.as_ref().map(|drag| drag.control) else {
+            return false;
+        };
+        let Some(local) = screen_to_local(self.geometry, context, point) else {
+            return false;
+        };
+        let time = edits.keyframe_time();
+        let (origin, size, center) = (self.origin(), self.size(), self.center());
+        let ellipse = matches!(control, Control::EllipseInnerRadius)
+            .then(|| self.ellipse_geometry())
+            .flatten();
+        let shape = target_mut::<ShapeItem>(edits, self.target);
+        let update = |prop: &mut _, field: &mut f32, value: f32| {
+            let changed = set_scalar(prop, time, value);
+            *field = value;
+            changed
+        };
+        let changed = match control {
+            Control::StarInnerRadius => update(
+                &mut shape.star_inner_radius_percent,
+                &mut self.controls.star_inner_radius_percent,
+                ((local - center).length() / (size.min_element() * 0.5).max(1.0) * 100.0)
+                    .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
+            ),
+            Control::ArrowShaftWidth => update(
+                &mut shape.arrow_shaft_width_percent,
+                &mut self.controls.arrow_shaft_width_percent,
+                ((local.y - center.y).abs() / (size.y * 0.5).max(1.0) * 100.0)
+                    .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
+            ),
+            Control::ArrowHeadLength => update(
+                &mut shape.arrow_head_length_percent,
+                &mut self.controls.arrow_head_length_percent,
+                ((1.0 - (local.x - origin.x) / size.x.max(1.0)) * 100.0)
+                    .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
+            ),
+            Control::CrossArmThickness => update(
+                &mut shape.cross_arm_thickness_percent,
+                &mut self.controls.cross_arm_thickness_percent,
+                ((local.x - center.x).abs() / (size.x * 0.5).max(1.0) * 100.0)
+                    .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
+            ),
+            Control::EllipseInnerRadius => {
+                let Some(ellipse) = ellipse else {
+                    return false;
+                };
+                let normalized = (local - ellipse.center) / ellipse.radius.max(Vec2::ONE);
+                update(
+                    &mut shape.ellipse_inner_radius_percent,
+                    &mut self.controls.ellipse_inner_radius_percent,
+                    (normalized.length() * 100.0).clamp(0.0, MAXIMUM_PERCENT),
+                )
+            }
+            Control::CornerRadius => update(
+                &mut shape.corner_radius,
+                &mut self.controls.corner_radius,
+                (local.x - origin.x).clamp(0.0, size.min_element() * 0.5),
+            ),
+            Control::Shadow => apply_shadow_drag(
+                local - center,
+                self.geometry.transform.rotation_degrees,
+                self.controls.shadow_distance_editable,
+                self.controls.shadow_direction_editable,
+                &mut shape.shadow_distance,
+                &mut shape.shadow_direction_degrees,
+                &mut self.controls.shadow_distance,
+                &mut self.controls.shadow_direction_degrees,
+                time,
+                true,
+            ),
+        };
+        if changed {
+            self.drag.as_mut().expect("shape drag disappeared").changed = true;
+        }
+        changed
+    }
+
+    fn end(&mut self, _point: Vec2, _context: &dyn PreviewContext) -> PreviewResponse {
+        let Some(drag) = self.drag.take() else {
+            return PreviewResponse::IGNORED;
+        };
+        PreviewResponse {
+            handled: true,
+            redraw: drag.changed,
+            cursor: CursorUpdate::Clear,
+            edit: edit_outcome(drag.changed, true),
+        }
+    }
+
+    fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse {
+        let Some(drag) = self.drag.take() else {
+            return PreviewResponse::IGNORED;
+        };
+        if drag.changed {
+            *target_mut::<ShapeItem>(edits, self.target) = drag.snapshot;
+            self.controls = drag.controls;
+        }
+        PreviewResponse {
+            handled: true,
+            redraw: drag.changed,
+            cursor: CursorUpdate::Clear,
+            edit: edit_outcome(drag.changed, false),
+        }
+    }
+}
+
+impl PreviewProvider for ShapeHandler {
+    fn on_draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
         if self.target.facet() == CONTENT_FACET {
             self.draw_content(painter, context);
         } else {
@@ -619,96 +566,7 @@ impl PreviewProvider for ShapeHandler {
         context: &dyn PreviewContext,
         edits: &mut dyn PreviewEditSink,
     ) -> PreviewResponse {
-        match event {
-            shrimply_preview_provider_nori::PointerEvent::Hover(input) => {
-                let hit = self.hit(input.sample.position, context);
-                PreviewResponse {
-                    handled: hit.is_some(),
-                    redraw: false,
-                    cursor: hit.map_or(CursorUpdate::Clear, |_| CursorUpdate::Set(Cursor::Grab)),
-                    edit: PreviewEditOutcome::UNCHANGED,
-                }
-            }
-            shrimply_preview_provider_nori::PointerEvent::Leave => PreviewResponse {
-                cursor: CursorUpdate::Clear,
-                ..PreviewResponse::IGNORED
-            },
-            shrimply_preview_provider_nori::PointerEvent::Begin(input) => {
-                let Some(control) = self.hit(input.sample.position, context) else {
-                    return PreviewResponse::IGNORED;
-                };
-                let snapshot = edits
-                    .target_mut(self.target)
-                    .downcast_ref::<ShapeItem>()
-                    .expect("shape preview target has the wrong type")
-                    .clone();
-                self.drag = Some(DragState {
-                    control,
-                    changed: false,
-                    snapshot,
-                    controls: self.controls,
-                });
-                PreviewResponse {
-                    handled: true,
-                    redraw: false,
-                    cursor: CursorUpdate::Set(Cursor::Grabbing),
-                    edit: PreviewEditOutcome::UNCHANGED,
-                }
-            }
-            shrimply_preview_provider_nori::PointerEvent::Samples { input, samples } => {
-                let point = samples
-                    .last()
-                    .map_or(input.sample.position, |sample| sample.position);
-                let changed = self.apply_drag(point, context, edits);
-                PreviewResponse::edited(if changed {
-                    PreviewEditOutcome::live(PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR)
-                } else {
-                    PreviewEditOutcome::UNCHANGED
-                })
-            }
-            shrimply_preview_provider_nori::PointerEvent::End(_) => {
-                let Some(drag) = self.drag.take() else {
-                    return PreviewResponse::IGNORED;
-                };
-                PreviewResponse {
-                    handled: true,
-                    redraw: drag.changed,
-                    cursor: CursorUpdate::Clear,
-                    edit: if drag.changed {
-                        PreviewEditOutcome::committed(
-                            PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR,
-                        )
-                    } else {
-                        PreviewEditOutcome::UNCHANGED
-                    },
-                }
-            }
-            shrimply_preview_provider_nori::PointerEvent::Cancel => {
-                let Some(drag) = self.drag.take() else {
-                    return PreviewResponse::IGNORED;
-                };
-                if drag.changed {
-                    *edits
-                        .target_mut(self.target)
-                        .downcast_mut::<ShapeItem>()
-                        .expect("shape preview target has the wrong type") = drag.snapshot;
-                    self.controls = drag.controls;
-                }
-                PreviewResponse {
-                    handled: true,
-                    redraw: drag.changed,
-                    cursor: CursorUpdate::Clear,
-                    edit: if drag.changed {
-                        PreviewEditOutcome::live(
-                            PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR,
-                        )
-                    } else {
-                        PreviewEditOutcome::UNCHANGED
-                    },
-                }
-            }
-            _ => PreviewResponse::IGNORED,
-        }
+        dispatch_pointer(self, event, context, edits)
     }
 }
 

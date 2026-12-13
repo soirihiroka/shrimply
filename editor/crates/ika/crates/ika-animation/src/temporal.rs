@@ -22,18 +22,21 @@ pub fn alignment(
     if count == 0 || justify == Justify::Start {
         return Ok((zero, zero));
     }
-    let free = math::arithmetic("-", available, occupied)?.max(zero);
-    let divide = |n: usize| math::arithmetic("/", free, Fraction::from(n as u64));
+    let free = math::sub(available, occupied)?.max(zero);
+    let divide = |n: usize| math::div(free, Fraction::from(n as u64));
     Ok(match justify {
         Justify::Start => (zero, zero),
         Justify::End => (free, zero),
         Justify::Center => (divide(2)?, zero),
         Justify::SpaceBetween if count > 1 => (zero, divide(count - 1)?),
-        Justify::SpaceAround => (
-            math::arithmetic("/", divide(count)?, 2.into())?,
-            divide(count)?,
-        ),
-        Justify::SpaceEvenly => (divide(count + 1)?, divide(count + 1)?),
+        Justify::SpaceAround => {
+            let slot = divide(count)?;
+            (math::div(slot, 2.into())?, slot)
+        }
+        Justify::SpaceEvenly => {
+            let slot = divide(count + 1)?;
+            (slot, slot)
+        }
         _ => (zero, zero),
     })
 }
@@ -60,7 +63,13 @@ pub fn nonnegative(name: &str, value: Fraction) -> Result<Fraction, String> {
 pub fn end(start: Fraction, span: Fraction) -> Result<Fraction, String> {
     viewport(start)?;
     viewport(span)?;
-    math::arithmetic("+", start, span)
+    math::add(start, span)
+}
+
+pub(crate) fn sum_ends(values: &[Fraction]) -> Result<Fraction, String> {
+    values
+        .iter()
+        .try_fold(Fraction::from(0), |acc, &v| end(acc, v))
 }
 pub fn writer_end(start: Fraction, duration: Fraction) -> Result<Fraction, String> {
     nonnegative("writer duration", duration)?;

@@ -7,9 +7,8 @@ use uuid::Uuid;
 use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span};
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
-    Cursor, CursorUpdate, Modifiers, PointerEvent, PreviewBuilder, PreviewContext,
-    PreviewEditOutcome, PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse,
-    PreviewTarget,
+    Cursor, Modifiers, PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext,
+    PreviewEditSink, PreviewProvider, PreviewResponse, PreviewTarget, Rect,
 };
 use shrimply_property_model::timeline_value::*;
 
@@ -151,8 +150,6 @@ enum TransformDragKind {
 #[cfg(feature = "preview")]
 struct TransformDrag {
     kind: TransformDragKind,
-    canvas_to_screen: panko::Mat3,
-    size: panko::Vec2,
     start: ResolvedTransform2D,
     start_pointer_parent: panko::Vec2,
 }
@@ -196,8 +193,8 @@ impl TransformModifier {
 
 #[cfg(feature = "preview")]
 impl TransformPreview {
-    fn bounds(&self) -> shrimply_preview_provider_nori::Rect {
-        shrimply_preview_provider_nori::Rect::from_min_size(panko::Vec2::ZERO, self.size)
+    fn bounds(&self) -> Rect {
+        Rect::from_min_size(panko::Vec2::ZERO, self.size)
     }
 
     fn anchor_screen(&self) -> panko::Vec2 {
@@ -205,18 +202,11 @@ impl TransformPreview {
             .transform_point2(self.resolved.position)
     }
 
-    fn rotation_points(
-        &self,
-        visible_rect: shrimply_preview_provider_nori::Rect,
-    ) -> (panko::Vec2, panko::Vec2) {
+    fn rotation_points(&self, visible_rect: Rect) -> (panko::Vec2, panko::Vec2) {
         preview::rotation_handle_segment(self.screen_map, self.bounds(), visible_rect)
     }
 
-    fn hit(
-        &self,
-        point: panko::Vec2,
-        visible_rect: shrimply_preview_provider_nori::Rect,
-    ) -> Option<TransformDragKind> {
+    fn hit(&self, point: panko::Vec2, visible_rect: Rect) -> Option<TransformDragKind> {
         let bounds = self.bounds();
         if self.editable[0] && self.editable[1] && preview::hit(point, self.anchor_screen()) {
             return Some(TransformDragKind::Anchor);
@@ -237,11 +227,7 @@ impl TransformPreview {
 
 #[cfg(feature = "preview")]
 impl PreviewProvider for TransformPreview {
-    fn on_draw(
-        &mut self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
-        context: &dyn PreviewContext,
-    ) {
+    fn on_draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
         let color = preview::selection_color();
         let bounds = self.bounds();
         let (stem, rotation) = self.rotation_points(context.viewport().surface_rect);
@@ -261,17 +247,11 @@ impl PreviewProvider for TransformPreview {
         let time = edits.keyframe_time();
         let visible_rect = context.viewport().surface_rect;
         match event {
-            PointerEvent::Hover(input) => {
-                let Some(kind) = self.hit(input.sample.position, visible_rect) else {
-                    return PreviewResponse::IGNORED;
-                };
-                PreviewResponse {
-                    handled: true,
-                    redraw: false,
-                    cursor: CursorUpdate::Set(transform_cursor(kind)),
-                    edit: PreviewEditOutcome::UNCHANGED,
-                }
-            }
+            PointerEvent::Hover(input) => self
+                .hit(input.sample.position, visible_rect)
+                .map_or(PreviewResponse::IGNORED, |kind| {
+                    preview::hover_cursor(transform_cursor(kind))
+                }),
             PointerEvent::Begin(input) => {
                 let Some(kind) = self.hit(input.sample.position, visible_rect) else {
                     return PreviewResponse::IGNORED;
@@ -283,8 +263,6 @@ impl PreviewProvider for TransformPreview {
                 };
                 self.active = Some(TransformDrag {
                     kind,
-                    canvas_to_screen: self.canvas_to_screen,
-                    size: self.size,
                     start: self.resolved,
                     start_pointer_parent,
                 });
@@ -294,13 +272,16 @@ impl PreviewProvider for TransformPreview {
                 let Some(drag) = self.active else {
                     return PreviewResponse::IGNORED;
                 };
+                let Some(parent) =
+                    preview::inverse_point(self.canvas_to_screen, input.sample.position)
+                else {
+                    return PreviewResponse::IGNORED;
+                };
                 let Some((changed, resolved)) = update_transform(
-                    edits
-                        .target_mut(self.target)
-                        .downcast_mut::<TransformModifier>()
-                        .expect("transform preview target has wrong type"),
+                    preview::target_mut(edits, self.target),
                     &drag,
-                    input.sample.position,
+                    self.size,
+                    parent,
                     input.modifiers,
                     time,
                 ) else {
@@ -310,21 +291,14 @@ impl PreviewProvider for TransformPreview {
                     self.resolved = resolved;
                 }
                 self.changed |= changed;
-                transform_edit(changed, false)
+                preview::edit_response(changed, false)
             }
-            PointerEvent::End(_) if self.active.is_some() => {
-                self.active = None;
-                transform_edit(std::mem::take(&mut self.changed), true)
+            PointerEvent::End(_) if self.active.take().is_some() => {
+                preview::edit_response(std::mem::take(&mut self.changed), true)
             }
             PointerEvent::Cancel => {
-                if self.changed {
-                    *edits
-                        .target_mut(self.target)
-                        .downcast_mut::<TransformModifier>()
-                        .expect("transform preview target has wrong type") = self.snapshot.clone();
-                }
                 self.active = None;
-                transform_edit(std::mem::take(&mut self.changed), false)
+                preview::cancel(edits, self.target, &self.snapshot, &mut self.changed)
             }
             _ => PreviewResponse::IGNORED,
         }
@@ -341,27 +315,14 @@ fn transform_cursor(kind: TransformDragKind) -> Cursor {
 }
 
 #[cfg(feature = "preview")]
-fn transform_edit(changed: bool, commit: bool) -> PreviewResponse {
-    if !changed {
-        return PreviewResponse::handled();
-    }
-    let refresh = PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR;
-    PreviewResponse::edited(if commit {
-        PreviewEditOutcome::committed(refresh)
-    } else {
-        PreviewEditOutcome::live(refresh)
-    })
-}
-
-#[cfg(feature = "preview")]
 fn update_transform(
     modifier: &mut TransformModifier,
     drag: &TransformDrag,
-    point: panko::Vec2,
+    size: panko::Vec2,
+    parent: panko::Vec2,
     modifiers: Modifiers,
     time: shrimply_property_model::Time,
 ) -> Option<(bool, ResolvedTransform2D)> {
-    let parent = preview::inverse_point(drag.canvas_to_screen, point)?;
     let start = drag.start;
     let mut resolved = start;
     let changed = match drag.kind {
@@ -398,8 +359,7 @@ fn update_transform(
             )
         }
         TransformDragKind::Resize(handle) => {
-            let bounds =
-                shrimply_preview_provider_nori::Rect::from_min_size(panko::Vec2::ZERO, drag.size);
+            let bounds = Rect::from_min_size(panko::Vec2::ZERO, size);
             let handle_local = preview::handle_point(handle, bounds);
             let fixed_local = preview::handle_point(handle.opposite(), bounds);
             let centered = modifiers.contains(Modifiers::ALT);

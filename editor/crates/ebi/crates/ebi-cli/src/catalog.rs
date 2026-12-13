@@ -6,51 +6,22 @@ pub struct Command {
     pub summary: &'static str,
 }
 
+const fn cmd(name: &'static str, summary: &'static str) -> Command {
+    Command { name, summary }
+}
+
 pub const COMMANDS: &[Command] = &[
-    Command {
-        name: "run",
-        summary: "Evaluate an Ebi script and print its final expression or return value",
-    },
-    Command {
-        name: "repl",
-        summary: "Start an interactive Ebi session with Tab completion and input history",
-    },
-    Command {
-        name: "fmt",
-        summary: "Format Ebi source with the canonical parser; check or atomically write on request",
-    },
-    Command {
-        name: "lint",
-        summary: "Lint Ebi source and imports for type errors and performance warnings without evaluating data",
-    },
-    Command {
-        name: "check",
-        summary: "Fully evaluate and validate Ebi, including deferred values and visual assertions",
-    },
-    Command {
-        name: "inspect",
-        summary: "Inspect the fully evaluated typed animation, bindings, reflected inputs, and diagnostics",
-    },
-    Command {
-        name: "duration",
-        summary: "Resolve exact bounded timeline duration without unnecessary scene work",
-    },
-    Command {
-        name: "profile",
-        summary: "Profile editor performance, preparation, and cold/warm frame caches without rasterization",
-    },
-    Command {
-        name: "render",
-        summary: "Render a requested Ebi frame to PNG with WebGPU",
-    },
-    Command {
-        name: "video",
-        summary: "Render a bounded Ebi timeline to H.264 MP4 through FFmpeg",
-    },
-    Command {
-        name: "watch",
-        summary: "Watch Ebi source and data changes using native events and render updated PNGs",
-    },
+    cmd("run", "Evaluate an Ebi script and print its final expression or return value"),
+    cmd("repl", "Start an interactive Ebi session with Tab completion and input history"),
+    cmd("fmt", "Format Ebi source with the canonical parser; check or atomically write on request"),
+    cmd("lint", "Lint Ebi source and imports for type errors and performance warnings without evaluating data"),
+    cmd("check", "Fully evaluate and validate Ebi, including deferred values and visual assertions"),
+    cmd("inspect", "Inspect the fully evaluated typed animation, bindings, reflected inputs, and diagnostics"),
+    cmd("duration", "Resolve exact bounded timeline duration without unnecessary scene work"),
+    cmd("profile", "Profile editor performance, preparation, and cold/warm frame caches without rasterization"),
+    cmd("render", "Render a requested Ebi frame to PNG with WebGPU"),
+    cmd("video", "Render a bounded Ebi timeline to H.264 MP4 through FFmpeg"),
+    cmd("watch", "Watch Ebi source and data changes using native events and render updated PNGs"),
 ];
 
 pub struct OptionDefinition {
@@ -59,127 +30,35 @@ pub struct OptionDefinition {
     pub summary: &'static str,
 }
 
+const fn opt(name: &'static str, kind: &'static str, summary: &'static str) -> OptionDefinition {
+    OptionDefinition { name, kind, summary }
+}
+
 pub const OPTIONS: &[OptionDefinition] = &[
-    OptionDefinition {
-        name: "check",
-        kind: "boolean",
-        summary: "fmt: fail if source needs formatting; never write",
-    },
-    OptionDefinition {
-        name: "write",
-        kind: "boolean",
-        summary: "fmt: atomically replace the .ebi source after successful formatting",
-    },
-    OptionDefinition {
-        name: "check-format",
-        kind: "boolean",
-        summary: "lint/check: include canonical source formatting as a warning",
-    },
-    OptionDefinition {
-        name: "indent-width",
-        kind: "integer",
-        summary: "Formatter indentation width, 1..=16 (default 4)",
-    },
-    OptionDefinition {
-        name: "line-width",
-        kind: "integer",
-        summary: "Formatter preferred line width, 20..=1000 (default 100)",
-    },
-    OptionDefinition {
-        name: "tabs",
-        kind: "boolean",
-        summary: "Use tabs for source formatting indentation",
-    },
-    OptionDefinition {
-        name: "json",
-        kind: "boolean",
-        summary: "Emit structured results and source diagnostics",
-    },
-    OptionDefinition {
-        name: "progress",
-        kind: "boolean",
-        summary: "Emit observed preparation events on stderr",
-    },
-    OptionDefinition {
-        name: "deny-warnings",
-        kind: "boolean",
-        summary: "Return a failing status when lint or performance warnings are present",
-    },
-    OptionDefinition {
-        name: "set",
-        kind: "string",
-        summary: "Reflected override name=JSON (repeatable)",
-    },
-    OptionDefinition {
-        name: "output",
-        kind: "string",
-        summary: "PNG or MP4 destination (required for render/video/watch)",
-    },
-    OptionDefinition {
-        name: "duration",
-        kind: "string",
-        summary: "External time viewport, e.g. 10s (required for indefinite video)",
-    },
-    OptionDefinition {
-        name: "ffmpeg",
-        kind: "string",
-        summary: "Override the standalone ebi FFmpeg executable for video",
-    },
-    OptionDefinition {
-        name: "frame",
-        kind: "integer",
-        summary: "Exact zero-based frame index (default 0)",
-    },
-    OptionDefinition {
-        name: "time",
-        kind: "string",
-        summary: "Exact presentation duration, e.g. 125ms or 4m1s",
-    },
-    OptionDefinition {
-        name: "width",
-        kind: "integer",
-        summary: "Output width in pixels (default 1920)",
-    },
-    OptionDefinition {
-        name: "height",
-        kind: "integer",
-        summary: "Output height in pixels (default 1080)",
-    },
-    OptionDefinition {
-        name: "fps",
-        kind: "string",
-        summary: "Exact frame rate (default 30; accepts 30000/1001)",
-    },
-    OptionDefinition {
-        name: "dpi",
-        kind: "integer",
-        summary: "Output DPI (default 96, CSS points)",
-    },
-    OptionDefinition {
-        name: "cycles",
-        kind: "integer",
-        summary: "Stop watching after N completed revisions",
-    },
-    OptionDefinition {
-        name: "samples",
-        kind: "integer",
-        summary: "Profile sample count",
-    },
-    OptionDefinition {
-        name: "max-native-work",
-        kind: "integer",
-        summary: "Bound cumulative native algorithm work independently of interpreted DSL operations",
-    },
-    OptionDefinition {
-        name: "warn-operations",
-        kind: "integer",
-        summary: "Warn when one statement reaches this preparation operation count",
-    },
-    OptionDefinition {
-        name: "warn-prepare-ms",
-        kind: "integer",
-        summary: "Warn when total preparation takes this many milliseconds",
-    },
+    opt("check", "boolean", "fmt: fail if source needs formatting; never write"),
+    opt("write", "boolean", "fmt: atomically replace the .ebi source after successful formatting"),
+    opt("check-format", "boolean", "lint/check: include canonical source formatting as a warning"),
+    opt("indent-width", "integer", "Formatter indentation width, 1..=16 (default 4)"),
+    opt("line-width", "integer", "Formatter preferred line width, 20..=1000 (default 100)"),
+    opt("tabs", "boolean", "Use tabs for source formatting indentation"),
+    opt("json", "boolean", "Emit structured results and source diagnostics"),
+    opt("progress", "boolean", "Emit observed preparation events on stderr"),
+    opt("deny-warnings", "boolean", "Return a failing status when lint or performance warnings are present"),
+    opt("set", "string", "Reflected override name=JSON (repeatable)"),
+    opt("output", "string", "PNG or MP4 destination (required for render/video/watch)"),
+    opt("duration", "string", "External time viewport, e.g. 10s (required for indefinite video)"),
+    opt("ffmpeg", "string", "Override the standalone ebi FFmpeg executable for video"),
+    opt("frame", "integer", "Exact zero-based frame index (default 0)"),
+    opt("time", "string", "Exact presentation duration, e.g. 125ms or 4m1s"),
+    opt("width", "integer", "Output width in pixels (default 1920)"),
+    opt("height", "integer", "Output height in pixels (default 1080)"),
+    opt("fps", "string", "Exact frame rate (default 30; accepts 30000/1001)"),
+    opt("dpi", "integer", "Output DPI (default 96, CSS points)"),
+    opt("cycles", "integer", "Stop watching after N completed revisions"),
+    opt("samples", "integer", "Profile sample count"),
+    opt("max-native-work", "integer", "Bound cumulative native algorithm work independently of interpreted DSL operations"),
+    opt("warn-operations", "integer", "Warn when one statement reaches this preparation operation count"),
+    opt("warn-prepare-ms", "integer", "Warn when total preparation takes this many milliseconds"),
 ];
 
 pub(crate) fn options_for(command: &str) -> impl Iterator<Item = &'static OptionDefinition> {
@@ -187,15 +66,7 @@ pub(crate) fn options_for(command: &str) -> impl Iterator<Item = &'static Option
         _ if command == "repl" => false,
         _ if command == "run" => matches!(
             option.name,
-            "json"
-                | "progress"
-                | "set"
-                | "duration"
-                | "width"
-                | "height"
-                | "fps"
-                | "dpi"
-                | "max-native-work"
+            "json" | "progress" | "set" | "duration" | "width" | "height" | "fps" | "dpi" | "max-native-work"
         ),
         "check" | "write" => command == "fmt",
         "check-format" => matches!(command, "lint" | "check"),
@@ -213,33 +84,38 @@ pub(crate) fn options_for(command: &str) -> impl Iterator<Item = &'static Option
 }
 
 pub fn schema(command: &str) -> Result<Value, String> {
-    let definition = COMMANDS
+    let def = COMMANDS
         .iter()
-        .find(|definition| definition.name == command)
+        .find(|d| d.name == command)
         .ok_or_else(|| format!("unknown Ebi command '{command}'"))?;
-    let properties = options_for(command).map(|option| (option.name.replace('-', "_"), json!({
-        "type":option.kind,"description":option.summary,"flag":format!("--{}",option.name),
-        "repeatable":option.name == "set"
-    }))).collect::<serde_json::Map<_,_>>();
+    let properties = options_for(command)
+        .map(|o| {
+            (o.name.replace('-', "_"), json!({
+                "type": o.kind, "description": o.summary, "flag": format!("--{}", o.name),
+                "repeatable": o.name == "set"
+            }))
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let positional = if command == "repl" {
+        json!({})
+    } else {
+        json!({"file": {"type": "string", "required": true, "description": if command == "run" {
+            "Ebi entry file or - for stdin; resources resolve relative to the file or current directory"
+        } else {
+            "Ebi entry file; resources resolve relative to its directory"
+        }}})
+    };
     Ok(json!({
-        "command":format!("shrimply ebi {}",definition.name),
-        "summary":definition.summary,"project_required":false,"read_only":!matches!(command,"render"|"video"|"watch"|"fmt"),
-        "request":{"type":"object","properties":properties},
-        "positional":if command == "repl" { json!({}) } else { json!({
-            "file":{"type":"string","required":true,"description":if command == "run" {
-                "Ebi entry file or - for stdin; resources resolve relative to the file or current directory"
-            } else {
-                "Ebi entry file; resources resolve relative to its directory"
-            }}
-        }) },
-        "output_required":matches!(command,"render"|"video"|"watch"),
-        "diagnostics":"code, severity, source, span, message; exit 1 on errors or denied warnings, exit 2 on invalid arguments",
-        "evaluation":match command {
-            "run" => "result",
-            "repl" => "interactive",
-            "check" | "inspect" => "full",
-            "lint" | "fmt" => "static",
-            _ => "demand",
+        "command": format!("shrimply ebi {}", def.name),
+        "summary": def.summary, "project_required": false,
+        "read_only": !matches!(command, "render" | "video" | "watch" | "fmt"),
+        "request": {"type": "object", "properties": properties},
+        "positional": positional,
+        "output_required": matches!(command, "render" | "video" | "watch"),
+        "diagnostics": "code, severity, source, span, message; exit 1 on errors or denied warnings, exit 2 on invalid arguments",
+        "evaluation": match command {
+            "run" => "result", "repl" => "interactive",
+            "check" | "inspect" => "full", "lint" | "fmt" => "static", _ => "demand",
         }
     }))
 }
@@ -248,21 +124,13 @@ pub(crate) fn help() -> String {
     let mut text = String::from(
         "Ebi development tools (also available as shrimply ebi)\n\nUsage: ebi <command> <file.ebi> [options]\n       ebi repl\n\nCommands:\n",
     );
-    for command in COMMANDS {
-        text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));
+    for c in COMMANDS {
+        text.push_str(&format!("  {:<10} {}\n", c.name, c.summary));
     }
     text.push_str("\nOptions:\n");
-    for option in OPTIONS {
-        let flag = format!(
-            "--{}{}",
-            option.name,
-            if option.kind == "boolean" {
-                ""
-            } else {
-                " VALUE"
-            }
-        );
-        text.push_str(&format!("  {flag:<27} {}\n", option.summary));
+    for o in OPTIONS {
+        let suffix = if o.kind == "boolean" { "" } else { " VALUE" };
+        text.push_str(&format!("  {:<27} {}\n", format!("--{}{suffix}", o.name), o.summary));
     }
     text
 }

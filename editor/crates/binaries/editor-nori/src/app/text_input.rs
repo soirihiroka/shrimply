@@ -42,7 +42,7 @@ impl App {
             && let Some(draft) = self.focused_code()
         {
             self.window_host().ime_cursor(
-                draft.caret.min + Vec2::splat(self.window_host().inset()),
+                draft.caret.min + self.window_host().content_origin(),
                 draft.caret.size().max(Vec2::ONE),
             );
         } else if enabled
@@ -50,7 +50,7 @@ impl App {
             && let Some(caret) = self.text_field().and_then(TextField::caret_bounds)
         {
             let origin = geometry.transform.transform_point2(caret.min)
-                + Vec2::splat(self.window_host().inset());
+                + self.window_host().content_origin();
             let size = geometry
                 .transform
                 .transform_vector2(caret.size())

@@ -80,12 +80,9 @@ pub fn activate_attached_project(
 ) {
     set_active_project_path(path);
     let project = Arc::new(project.clone());
-    let project_key = shrimply_resource_pipeline::fingerprint::digest(
-        normalized_project_path(path).as_os_str().as_encoded_bytes(),
-    );
     let recovery = shrimply_path_core::config_directory()
         .join("attached-recovery")
-        .join(project_key)
+        .join(project_config_key(path))
         .join(format!("{}.shrimp", Uuid::new_v4()));
     let attachment = Attachment {
         published: project.clone(),
@@ -119,17 +116,6 @@ pub fn checkpoint_fingerprint(path: &Path) -> Result<String, String> {
     std::io::copy(&mut file, &mut hash)
         .map_err(|error| format!("could not read project: {error}"))?;
     Ok(hash.finish())
-}
-
-impl PreparedProject {
-    pub fn trust_review(&self) -> Result<shrimply_trust_core::Review, String> {
-        shrimply_trust_core::Review::new(
-            self.project
-                .as_ref()
-                .expect("prepared project exists")
-                .executable_sources(),
-        )
-    }
 }
 
 impl Drop for PreparedProject {
@@ -268,23 +254,28 @@ pub fn commit_edit_saved(project: &Project, message: &str) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn save_candidate(project: Arc<Project>, message: &str) -> Result<(), String> {
+fn send_worker_request(
+    build: impl FnOnce(Sender<Result<(), String>>) -> HistoryJob,
+    dropped_label: &str,
+) -> Result<(), String> {
     let sender = ACTIVE_SESSION
         .with(|slot| slot.borrow().as_ref().map(|worker| worker.sender.clone()))
-        .ok_or("project history is unavailable")?;
+        .ok_or_else(|| "project history is unavailable".to_string())?;
     let (response_tx, response_rx) = mpsc::channel();
+    sender
+        .send(build(response_tx))
+        .map_err(|_| "project history worker stopped unexpectedly".to_string())?;
+    response_rx
+        .recv()
+        .map_err(|_| format!("project history worker dropped the {dropped_label} response"))?
+}
+
+pub(super) fn save_candidate(project: Arc<Project>, message: &str) -> Result<(), String> {
     begin_commit_status(message);
-    let result = sender
-        .send(HistoryJob::CommitSaved {
-            project,
-            response_tx,
-        })
-        .map_err(|_| "project history worker stopped unexpectedly".to_string())
-        .and_then(|()| {
-            response_rx
-                .recv()
-                .map_err(|_| "project history worker dropped the commit response".to_string())?
-        });
+    let result = send_worker_request(
+        |response_tx| HistoryJob::CommitSaved { project, response_tx },
+        "commit",
+    );
     finish_commit_status();
     if result.is_err() && requires_publication() {
         REJECTED_REMOTE_EDIT.set(true);
@@ -342,22 +333,16 @@ fn adopt_snapshot(
     read_started: Option<Instant>,
 ) -> Result<(), String> {
     project.validate()?;
-    let sender = ACTIVE_SESSION
-        .with(|slot| slot.borrow().as_ref().map(|worker| worker.sender.clone()))
-        .ok_or("project history is unavailable")?;
-    let (response_tx, response_rx) = mpsc::channel();
     let project = Arc::new(project.clone());
-    sender
-        .send(HistoryJob::Adopt {
+    send_worker_request(
+        |response_tx| HistoryJob::Adopt {
             project: project.clone(),
             fingerprint: fingerprint.to_owned(),
             read_started,
             response_tx,
-        })
-        .map_err(|_| "project history worker stopped unexpectedly")?;
-    response_rx
-        .recv()
-        .map_err(|_| "project history worker dropped the adopt response")??;
+        },
+        "adopt",
+    )?;
     if session_is_attached() {
         adopt_peer(project);
     } else {
@@ -410,35 +395,21 @@ pub fn flush_history() -> Result<(), String> {
 }
 
 fn save_history(only_pending: bool) -> Result<(), String> {
-    let sender = ACTIVE_SESSION
-        .with(|slot| slot.borrow().as_ref().map(|worker| worker.sender.clone()))
-        .ok_or_else(|| "project history is unavailable".to_string())?;
-    let (response_tx, response_rx) = mpsc::channel();
-    sender
-        .send(HistoryJob::Save {
+    send_worker_request(
+        |response_tx| HistoryJob::Save {
             response_tx,
             only_pending,
-        })
-        .map_err(|_| "project history worker stopped unexpectedly".to_string())?;
-    response_rx
-        .recv()
-        .map_err(|_| "project history worker dropped the save response".to_string())?
+        },
+        "save",
+    )
 }
 
 pub fn shutdown_history() -> Result<(), String> {
-    let Some(sender) =
-        ACTIVE_SESSION.with(|slot| slot.borrow().as_ref().map(|worker| worker.sender.clone()))
-    else {
+    if ACTIVE_SESSION.with(|slot| slot.borrow().is_none()) {
         advance_history_revision();
         return Ok(());
-    };
-    let (response_tx, response_rx) = mpsc::channel();
-    sender
-        .send(HistoryJob::Shutdown { response_tx })
-        .map_err(|_| "project history worker stopped unexpectedly".to_string())?;
-    response_rx
-        .recv()
-        .map_err(|_| "project history worker dropped the shutdown response".to_string())??;
+    }
+    send_worker_request(|response_tx| HistoryJob::Shutdown { response_tx }, "shutdown")?;
     ACTIVE_SESSION.with(|slot| slot.borrow_mut().take());
     advance_history_revision();
     Ok(())
@@ -453,22 +424,13 @@ pub fn save_as(path: &Path) -> Result<(), String> {
     if path_changed {
         acquire_project_lock(path).map_err(project_lock_message)?;
     }
-
-    let result = (|| {
-        let sender = ACTIVE_SESSION
-            .with(|slot| slot.borrow().as_ref().map(|worker| worker.sender.clone()))
-            .ok_or_else(|| "project history is unavailable".to_string())?;
-        let (response_tx, response_rx) = mpsc::channel();
-        sender
-            .send(HistoryJob::SaveAs {
-                path: path.to_path_buf(),
-                response_tx,
-            })
-            .map_err(|_| "project history worker stopped unexpectedly".to_string())?;
-        response_rx
-            .recv()
-            .map_err(|_| "project history worker dropped the save response".to_string())?
-    })();
+    let result = send_worker_request(
+        |response_tx| HistoryJob::SaveAs {
+            path: path.to_path_buf(),
+            response_tx,
+        },
+        "save",
+    );
 
     if result.is_ok() && path_changed {
         ACTIVE_SESSION.with(|slot| {
@@ -575,12 +537,12 @@ pub(super) enum HistoryStorage {
 }
 
 pub(super) fn start_history_worker(
-    mut project: Arc<Project>,
-    mut path: PathBuf,
+    project: Arc<Project>,
+    path: PathBuf,
     storage: HistoryStorage,
 ) -> HistorySender {
     let in_memory = matches!(&storage, HistoryStorage::Remote);
-    let (initial_fingerprint, recovered, mut attachment) = match storage {
+    let (initial_fingerprint, recovered, attachment) = match storage {
         HistoryStorage::Local {
             fingerprint,
             recovered,
@@ -611,343 +573,23 @@ pub(super) fn start_history_worker(
     } else {
         ProjectSession::new(project.clone())
     };
-    thread::spawn(move || {
-        let finish_publish = || {
-            let pending = updates.lock().expect("project updates lock poisoned");
-            if pending
-                .as_ref()
-                .is_none_or(|pending| pending.content.is_none())
-            {
-                awaiting_publish.store(false, Ordering::Release);
-            }
-        };
-        let mut recovery_path = recovery::path(&path);
-        let mut pending_save = recovered;
-        let mut pending_content = recovered;
-        let mut last_update = Instant::now();
-        let mut last_snapshot = Instant::now();
-        let mut recovery_due: Option<Instant> = None;
-        let mut save_failed = false;
-        loop {
-            let now = Instant::now();
-            if recovery_due.is_some_and(|due| due <= now) {
-                recovery_due = None;
-                let receipt = observed_fingerprint
-                    .lock()
-                    .expect("project receipt lock poisoned");
-                if let Some(checkpoint) = receipt.as_deref()
-                    && let Err(error) = storage::encode_project(&path, &project)
-                        .and_then(|bytes| recovery::write(&recovery_path, checkpoint, &bytes))
-                {
-                    request_save_status_update(SaveStatus::Failed(error));
-                }
-            }
-            let job = if pending_save {
-                let debounce = if attachment.is_some() && pending_content {
-                    if save_failed {
-                        ATTACHED_SAVE_RETRY
-                    } else {
-                        ATTACHED_SAVE_DEBOUNCE
-                    }
-                } else {
-                    HISTORY_SAVE_DEBOUNCE
-                };
-                let idle_wait = debounce.saturating_sub(now.duration_since(last_update));
-                let periodic_wait =
-                    HISTORY_SAVE_INTERVAL.saturating_sub(now.duration_since(last_snapshot));
-                let wait = if pending_content && attachment.is_none() {
-                    idle_wait.min(periodic_wait)
-                } else {
-                    idle_wait
-                };
-                let wait = recovery_due.map_or(wait, |due| wait.min(due.duration_since(now)));
-                match receiver.recv_timeout(wait) {
-                    Ok(job) => job,
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                        if recovery_due.is_some_and(|due| due <= Instant::now()) =>
-                    {
-                        continue;
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let saving_content = pending_content;
-                        let result = if saving_content {
-                            save_project(
-                                &path,
-                                &project,
-                                &observed_fingerprint,
-                                attachment.as_mut(),
-                                in_memory,
-                                SaveMode::Queued,
-                            )
-                        } else {
-                            save_view_state_project(
-                                &path,
-                                &project,
-                                &observed_fingerprint,
-                                attachment.is_some() || in_memory,
-                            )
-                        };
-                        pending_save = result.is_err();
-                        save_failed = pending_save;
-                        if result.is_ok() {
-                            finish_publish();
-                            pending_content = false;
-                            recovery_due = None;
-                        }
-                        if pending_save {
-                            last_update = Instant::now();
-                        }
-                        if saving_content
-                            && attachment.is_none()
-                            && !in_memory
-                            && last_snapshot.elapsed() >= HISTORY_SAVE_INTERVAL
-                        {
-                            save_snapshot(&path, &project);
-                            last_snapshot = Instant::now();
-                        }
-                        continue;
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        if pending_content {
-                            let _ = save_project(
-                                &path,
-                                &project,
-                                &observed_fingerprint,
-                                attachment.as_mut(),
-                                in_memory,
-                                SaveMode::Queued,
-                            );
-                        } else {
-                            let _ = save_view_state_project(
-                                &path,
-                                &project,
-                                &observed_fingerprint,
-                                attachment.is_some() || in_memory,
-                            );
-                        }
-                        break;
-                    }
-                }
-            } else {
-                match receiver.recv() {
-                    Ok(job) => job,
-                    Err(_) => break,
-                }
-            };
-
-            match job {
-                HistoryJob::Adopt {
-                    project: updated,
-                    fingerprint: loaded_fingerprint,
-                    read_started,
-                    response_tx,
-                } => {
-                    if let Some(attachment) = &attachment
-                        && read_started.is_some_and(|started| started < attachment.published_at)
-                    {
-                        let _ = response_tx.send(Err("a newer local edit was published".into()));
-                        continue;
-                    }
-                    if pending_content {
-                        let _ = response_tx.send(Err(
-                            "project changed outside Shrimply while it had unsaved edits".into(),
-                        ));
-                        continue;
-                    }
-                    project = updated;
-                    if let Some(attachment) = &mut attachment {
-                        attachment.published = project.clone();
-                    }
-                    if read_started.is_none() {
-                        *observed_fingerprint
-                            .lock()
-                            .expect("project receipt lock poisoned") = Some(loaded_fingerprint);
-                    }
-                    recovery::discard(&recovery_path);
-                    pending_save &= attachment.is_some();
-                    pending_content = false;
-                    let had_conflict = attachment.as_ref().is_some_and(|attachment| {
-                        let mut conflict = attachment
-                            .conflict
-                            .lock()
-                            .expect("publication conflict lock poisoned");
-                        if attachment.publish_before_commit {
-                            conflict.take().is_some()
-                        } else {
-                            conflict.is_some()
-                        }
-                    });
-                    if !had_conflict {
-                        request_save_status_update(SaveStatus::Saved);
-                    }
-                    let _ = response_tx.send(Ok(()));
-                }
-                HistoryJob::CommitSaved {
-                    project: updated,
-                    response_tx,
-                } => {
-                    if pending_content {
-                        if let Err(error) = save_project(
-                            &path,
-                            &project,
-                            &observed_fingerprint,
-                            attachment.as_mut(),
-                            in_memory,
-                            SaveMode::Queued,
-                        ) {
-                            let _ = response_tx.send(Err(error));
-                            continue;
-                        }
-                        finish_publish();
-                        pending_content = false;
-                        pending_save = false;
-                        recovery_due = None;
-                    }
-                    let result = save_project(
-                        &path,
-                        &updated,
-                        &observed_fingerprint,
-                        attachment.as_mut(),
-                        in_memory,
-                        SaveMode::Immediate,
-                    );
-                    if result.is_ok() {
-                        finish_publish();
-                        project = updated;
-                        pending_save = false;
-                        pending_content = false;
-                    }
-                    let _ = response_tx.send(result);
-                }
-                HistoryJob::Update => {
-                    let pending = updates
-                        .lock()
-                        .expect("project updates lock poisoned")
-                        .take()
-                        .expect("an update signal has pending edits or view state");
-                    if let Some((step, updated)) = pending.content {
-                        project = updated;
-                        pending_content = true;
-                        save_failed = false;
-                        if attachment.is_none() {
-                            recovery_due.get_or_insert(Instant::now() + RECOVERY_FLUSH_INTERVAL);
-                        }
-                        request_save_status_update(SaveStatus::Pending);
-                        tracing::debug!(step, "Updated pending project snapshot");
-                        for _ in 0..pending.count {
-                            request_finish_commit_status();
-                        }
-                    }
-                    if let Some(view) = pending.view {
-                        view.apply(Arc::make_mut(&mut project));
-                    }
-                    pending_save = true;
-                    last_update = Instant::now();
-                }
-                HistoryJob::Save {
-                    response_tx,
-                    only_pending,
-                } => {
-                    let result = if only_pending && !pending_save {
-                        Ok(())
-                    } else if only_pending && !pending_content {
-                        save_view_state_project(
-                            &path,
-                            &project,
-                            &observed_fingerprint,
-                            attachment.is_some() || in_memory,
-                        )
-                    } else {
-                        save_project(
-                            &path,
-                            &project,
-                            &observed_fingerprint,
-                            attachment.as_mut(),
-                            in_memory,
-                            SaveMode::Queued,
-                        )
-                    };
-                    pending_save = result.is_err();
-                    save_failed = pending_save;
-                    if result.is_ok() {
-                        finish_publish();
-                        pending_content = false;
-                        recovery_due = None;
-                    }
-                    if pending_save {
-                        last_update = Instant::now();
-                    }
-                    let _ = response_tx.send(result);
-                }
-                HistoryJob::SaveAs {
-                    path: new_path,
-                    response_tx,
-                } => {
-                    if attachment.is_some() {
-                        let result = save_project(
-                            &path,
-                            &project,
-                            &observed_fingerprint,
-                            attachment.as_mut(),
-                            in_memory,
-                            SaveMode::Queued,
-                        );
-                        if result.is_err() || new_path == path {
-                            let _ = response_tx.send(result);
-                            continue;
-                        }
-                    }
-                    let previous_path = std::mem::replace(&mut path, new_path);
-                    let result = write_project(
-                        &path,
-                        &project,
-                        &observed_fingerprint,
-                        path == previous_path,
-                    );
-                    if result.is_err() {
-                        path = previous_path;
-                    } else {
-                        recovery::discard(&recovery_path);
-                        recovery_path = recovery::path(&path);
-                        attachment = None;
-                        recovery_due = None;
-                        pending_save = false;
-                        pending_content = false;
-                    }
-                    let _ = response_tx.send(result);
-                }
-                HistoryJob::Shutdown { response_tx } => {
-                    let result = if !pending_save {
-                        Ok(())
-                    } else if pending_content {
-                        save_project(
-                            &path,
-                            &project,
-                            &observed_fingerprint,
-                            attachment.as_mut(),
-                            in_memory,
-                            SaveMode::Queued,
-                        )
-                    } else {
-                        save_view_state_project(
-                            &path,
-                            &project,
-                            &observed_fingerprint,
-                            attachment.is_some() || in_memory,
-                        )
-                    };
-                    let saved = result.is_ok();
-                    let _ = response_tx.send(result);
-                    if saved {
-                        break;
-                    }
-                    // Failed shutdown retains its owner, pending document and
-                    // undo history so the host can repair storage and retry.
-                    last_update = Instant::now();
-                }
-            }
-        }
-    });
+    let mut worker = HistoryWorker {
+        project,
+        recovery_path: recovery::path(&path),
+        path,
+        observed_fingerprint,
+        attachment,
+        in_memory,
+        updates,
+        awaiting_publish,
+        pending_save: recovered,
+        pending_content: recovered,
+        last_update: Instant::now(),
+        last_snapshot: Instant::now(),
+        recovery_due: None,
+        save_failed: false,
+    };
+    thread::spawn(move || worker.run(receiver));
     ACTIVE_SESSION.with(|slot| {
         *slot.borrow_mut() = Some(ActiveSession {
             attached,
@@ -965,6 +607,287 @@ pub(super) fn start_history_worker(
 enum SaveMode {
     Queued,
     Immediate,
+}
+
+struct HistoryWorker {
+    project: Arc<Project>,
+    path: PathBuf,
+    recovery_path: PathBuf,
+    observed_fingerprint: Arc<Mutex<Option<String>>>,
+    attachment: Option<Attachment>,
+    in_memory: bool,
+    updates: Arc<Mutex<Option<PendingUpdates>>>,
+    awaiting_publish: Arc<AtomicBool>,
+    pending_save: bool,
+    pending_content: bool,
+    last_update: Instant,
+    last_snapshot: Instant,
+    recovery_due: Option<Instant>,
+    save_failed: bool,
+}
+
+impl HistoryWorker {
+    fn finish_publish(&self) {
+        let pending = self.updates.lock().expect("project updates lock poisoned");
+        if pending.as_ref().is_none_or(|p| p.content.is_none()) {
+            self.awaiting_publish.store(false, Ordering::Release);
+        }
+    }
+
+    fn save_current(&mut self, mode: SaveMode) -> Result<(), String> {
+        let project = self.project.clone();
+        self.save_doc(&project, mode)
+    }
+
+    fn save_doc(&mut self, project: &Arc<Project>, mode: SaveMode) -> Result<(), String> {
+        save_project(
+            &self.path,
+            project,
+            &self.observed_fingerprint,
+            self.attachment.as_mut(),
+            self.in_memory,
+            mode,
+        )
+    }
+
+    fn flush_pending(&mut self, only_pending: bool) -> Result<(), String> {
+        if only_pending && !self.pending_save {
+            return Ok(());
+        }
+        if only_pending && !self.pending_content {
+            save_view_state_project(
+                &self.path,
+                &self.project,
+                &self.observed_fingerprint,
+                self.attachment.is_some() || self.in_memory,
+            )
+        } else {
+            self.save_current(SaveMode::Queued)
+        }
+    }
+
+    fn apply_save_result(&mut self, result: &Result<(), String>) {
+        self.pending_save = result.is_err();
+        self.save_failed = self.pending_save;
+        if result.is_ok() {
+            self.finish_publish();
+            self.pending_content = false;
+            self.recovery_due = None;
+        }
+        if self.pending_save {
+            self.last_update = Instant::now();
+        }
+    }
+
+    fn run(&mut self, receiver: mpsc::Receiver<HistoryJob>) {
+        loop {
+            let now = Instant::now();
+            if self.recovery_due.is_some_and(|due| due <= now) {
+                self.recovery_due = None;
+                let receipt = self
+                    .observed_fingerprint
+                    .lock()
+                    .expect("project receipt lock poisoned");
+                if let Some(checkpoint) = receipt.as_deref()
+                    && let Err(error) = storage::encode_project(&self.path, &self.project)
+                        .and_then(|bytes| recovery::write(&self.recovery_path, checkpoint, &bytes))
+                {
+                    request_save_status_update(SaveStatus::Failed(error));
+                }
+            }
+            let job = if self.pending_save {
+                let debounce = if self.attachment.is_some() && self.pending_content {
+                    if self.save_failed {
+                        ATTACHED_SAVE_RETRY
+                    } else {
+                        ATTACHED_SAVE_DEBOUNCE
+                    }
+                } else {
+                    HISTORY_SAVE_DEBOUNCE
+                };
+                let idle_wait = debounce.saturating_sub(now.duration_since(self.last_update));
+                let periodic_wait =
+                    HISTORY_SAVE_INTERVAL.saturating_sub(now.duration_since(self.last_snapshot));
+                let wait = if self.pending_content && self.attachment.is_none() {
+                    idle_wait.min(periodic_wait)
+                } else {
+                    idle_wait
+                };
+                let wait = self.recovery_due.map_or(wait, |due| wait.min(due.duration_since(now)));
+                match receiver.recv_timeout(wait) {
+                    Ok(job) => job,
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                        if self.recovery_due.is_some_and(|due| due <= Instant::now()) =>
+                    {
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let saving_content = self.pending_content;
+                        let result = self.flush_pending(true);
+                        self.apply_save_result(&result);
+                        if saving_content
+                            && self.attachment.is_none()
+                            && !self.in_memory
+                            && self.last_snapshot.elapsed() >= HISTORY_SAVE_INTERVAL
+                        {
+                            save_snapshot(&self.path, &self.project);
+                            self.last_snapshot = Instant::now();
+                        }
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        let _ = self.flush_pending(true);
+                        break;
+                    }
+                }
+            } else {
+                match receiver.recv() {
+                    Ok(job) => job,
+                    Err(_) => break,
+                }
+            };
+
+            match job {
+                HistoryJob::Adopt {
+                    project: updated,
+                    fingerprint: loaded_fingerprint,
+                    read_started,
+                    response_tx,
+                } => {
+                    if let Some(attachment) = &self.attachment
+                        && read_started.is_some_and(|started| started < attachment.published_at)
+                    {
+                        let _ = response_tx.send(Err("a newer local edit was published".into()));
+                        continue;
+                    }
+                    if self.pending_content {
+                        let _ = response_tx.send(Err(
+                            "project changed outside Shrimply while it had unsaved edits".into(),
+                        ));
+                        continue;
+                    }
+                    self.project = updated;
+                    if let Some(attachment) = &mut self.attachment {
+                        attachment.published = self.project.clone();
+                    }
+                    if read_started.is_none() {
+                        *self
+                            .observed_fingerprint
+                            .lock()
+                            .expect("project receipt lock poisoned") = Some(loaded_fingerprint);
+                    }
+                    recovery::discard(&self.recovery_path);
+                    self.pending_save &= self.attachment.is_some();
+                    self.pending_content = false;
+                    let had_conflict = self.attachment.as_ref().is_some_and(|attachment| {
+                        let mut conflict = attachment
+                            .conflict
+                            .lock()
+                            .expect("publication conflict lock poisoned");
+                        if attachment.publish_before_commit {
+                            conflict.take().is_some()
+                        } else {
+                            conflict.is_some()
+                        }
+                    });
+                    if !had_conflict {
+                        request_save_status_update(SaveStatus::Saved);
+                    }
+                    let _ = response_tx.send(Ok(()));
+                }
+                HistoryJob::CommitSaved { project: updated, response_tx } => {
+                    if self.pending_content {
+                        if let Err(error) = self.save_current(SaveMode::Queued) {
+                            let _ = response_tx.send(Err(error));
+                            continue;
+                        }
+                        self.finish_publish();
+                        self.pending_content = false;
+                        self.pending_save = false;
+                        self.recovery_due = None;
+                    }
+                    let result = self.save_doc(&updated, SaveMode::Immediate);
+                    if result.is_ok() {
+                        self.finish_publish();
+                        self.project = updated;
+                        self.pending_save = false;
+                        self.pending_content = false;
+                    }
+                    let _ = response_tx.send(result);
+                }
+                HistoryJob::Update => {
+                    let pending = self
+                        .updates
+                        .lock()
+                        .expect("project updates lock poisoned")
+                        .take()
+                        .expect("an update signal has pending edits or view state");
+                    if let Some((step, updated)) = pending.content {
+                        self.project = updated;
+                        self.pending_content = true;
+                        self.save_failed = false;
+                        if self.attachment.is_none() {
+                            self.recovery_due
+                                .get_or_insert(Instant::now() + RECOVERY_FLUSH_INTERVAL);
+                        }
+                        request_save_status_update(SaveStatus::Pending);
+                        tracing::debug!(step, "Updated pending project snapshot");
+                        for _ in 0..pending.count {
+                            request_finish_commit_status();
+                        }
+                    }
+                    if let Some(view) = pending.view {
+                        view.apply(Arc::make_mut(&mut self.project));
+                    }
+                    self.pending_save = true;
+                    self.last_update = Instant::now();
+                }
+                HistoryJob::Save { response_tx, only_pending } => {
+                    let result = self.flush_pending(only_pending);
+                    self.apply_save_result(&result);
+                    let _ = response_tx.send(result);
+                }
+                HistoryJob::SaveAs { path: new_path, response_tx } => {
+                    if self.attachment.is_some() {
+                        let result = self.save_current(SaveMode::Queued);
+                        if result.is_err() || new_path == self.path {
+                            let _ = response_tx.send(result);
+                            continue;
+                        }
+                    }
+                    let previous_path = std::mem::replace(&mut self.path, new_path);
+                    let result = write_project(
+                        &self.path,
+                        &self.project,
+                        &self.observed_fingerprint,
+                        self.path == previous_path,
+                    );
+                    if result.is_err() {
+                        self.path = previous_path;
+                    } else {
+                        recovery::discard(&self.recovery_path);
+                        self.recovery_path = recovery::path(&self.path);
+                        self.attachment = None;
+                        self.recovery_due = None;
+                        self.pending_save = false;
+                        self.pending_content = false;
+                    }
+                    let _ = response_tx.send(result);
+                }
+                HistoryJob::Shutdown { response_tx } => {
+                    let result = self.flush_pending(true);
+                    let saved = result.is_ok();
+                    let _ = response_tx.send(result);
+                    if saved {
+                        break;
+                    }
+                    // Failed shutdown retains its owner, pending document and
+                    // undo history so the host can repair storage and retry.
+                    self.last_update = Instant::now();
+                }
+            }
+        }
+    }
 }
 
 fn save_project(

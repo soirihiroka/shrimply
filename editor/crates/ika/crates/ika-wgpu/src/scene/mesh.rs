@@ -1,5 +1,7 @@
 use super::*;
+use crate::gpu;
 use shrimply_resource_pipeline::fingerprint::digest_bytes;
+use wgpu::{BufferBindingType, BufferUsages, ShaderStages};
 
 const ADAPTER: &str = include_str!(concat!(env!("OUT_DIR"), "/mesh_adapter.wgsl"));
 const SAMPLER_BINDINGS: [u32; 2] = [2, 3];
@@ -54,8 +56,8 @@ impl Prepared {
 pub(super) struct Renderer {
     layout: Option<Layout>,
     fallback: wgpu::TextureView,
-    pipelines: Cache<([String; 2], bool), Pipelines>,
-    generators: Cache<String, wgpu::ComputePipeline>,
+    pipelines: Cache<([[u8; 32]; 2], bool), Pipelines>,
+    generators: Cache<[u8; 32], wgpu::ComputePipeline>,
     generated: Cache<u32, Generated>,
     generation_layout: Option<wgpu::PipelineLayout>,
 }
@@ -90,64 +92,36 @@ impl Renderer {
         if images.len() > TEXTURE_BINDINGS.len() {
             return Err("too many mesh fragment textures".into());
         }
-        let sources = std::array::from_fn(|index| {
-            stages[index]
-                .as_ref()
-                .map_or("", |shader| shader.source)
-                .to_owned()
+        let hashes = std::array::from_fn(|i| {
+            digest_bytes(stages[i].as_ref().map_or(b"".as_slice(), |s| s.source.as_bytes()))
         });
-        let key = (sources, opaque);
+        let key = (hashes, opaque);
         let layout = self.layout.get_or_insert_with(|| {
-            let mut entries = Vec::new();
-            entries.extend([0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: if binding == 0 {
-                    wgpu::ShaderStages::VERTEX_FRAGMENT
-                } else {
-                    wgpu::ShaderStages::FRAGMENT
-                },
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }));
-            entries.extend(SAMPLER_BINDINGS.map(|binding| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            }));
-            entries.extend(TEXTURE_BINDINGS.map(|binding| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }));
-            let inputs = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Ika mesh arguments"),
-                entries: &entries,
+            let entries = [
+                gpu::bgl_buffer(0, ShaderStages::VERTEX_FRAGMENT, BufferBindingType::Storage { read_only: true }, false, None),
+                gpu::bgl_buffer(1, ShaderStages::FRAGMENT, BufferBindingType::Storage { read_only: true }, false, None),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[0], ShaderStages::FRAGMENT),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[1], ShaderStages::FRAGMENT),
+                gpu::bgl_texture(TEXTURE_BINDINGS[0], ShaderStages::FRAGMENT, true, false),
+                gpu::bgl_texture(TEXTURE_BINDINGS[1], ShaderStages::FRAGMENT, true, false),
+                gpu::bgl_texture(TEXTURE_BINDINGS[2], ShaderStages::FRAGMENT, true, false),
+                gpu::bgl_texture(TEXTURE_BINDINGS[3], ShaderStages::FRAGMENT, true, false),
+            ];
+            let inputs = gpu::bind_group_layout(device, "Ika mesh arguments", &entries);
+            let pipeline = gpu::pipeline_layout(
+                device,
+                "Ika mesh pipeline layout",
+                &[Some(scene_layout), Some(&inputs)],
+            );
+            let samplers = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|u| {
+                gpu::sampler(
+                    device,
+                    "Ika mesh texture sampler",
+                    true,
+                    false,
+                    [u, wgpu::AddressMode::ClampToEdge],
+                )
             });
-            let pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Ika mesh pipeline layout"),
-                bind_group_layouts: &[Some(scene_layout), Some(&inputs)],
-                immediate_size: 0,
-            });
-            let samplers =
-                [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|address_mode_u| {
-                    device.create_sampler(&wgpu::SamplerDescriptor {
-                        label: Some("Ika mesh texture sampler"),
-                        address_mode_u,
-                        mag_filter: wgpu::FilterMode::Linear,
-                        min_filter: wgpu::FilterMode::Linear,
-                        ..Default::default()
-                    })
-                });
             Layout {
                 inputs,
                 pipeline,
@@ -157,27 +131,20 @@ impl Renderer {
         let pipelines = if let Some(pipelines) = self.pipelines.get(&key) {
             pipelines
         } else {
-            let vertex = stages[0]
-                .as_ref()
-                .map_or(DEFAULT_VERTEX, |shader| shader.source);
-            let fragment = stages[1]
-                .as_ref()
-                .map_or(DEFAULT_FRAGMENT, |shader| shader.source);
+            let vertex = stages[0].as_ref().map_or(DEFAULT_VERTEX, |s| s.source);
+            let fragment = stages[1].as_ref().map_or(DEFAULT_FRAGMENT, |s| s.source);
             let source = format!("{ADAPTER}\n{WORDS}\n{vertex}\n{fragment}");
             let bytes = source.len();
             validate(&source)?;
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Ika programmable mesh"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-            let create = |name, opaque, targets: &[Option<wgpu::ColorTargetState>]| {
+            let shader = gpu::wgsl_module(device, "Ika programmable mesh", source);
+            let create = |name, write_depth, targets: &[Option<wgpu::ColorTargetState>]| {
                 geometry_pipeline(
                     device,
                     &layout.pipeline,
                     &shader,
                     ("mesh_vertex", name),
                     Vertex::LAYOUT,
-                    Some(depth_state(opaque)),
+                    Some(depth_state(write_depth)),
                     targets,
                 )
             };
@@ -190,53 +157,32 @@ impl Renderer {
             pipelines
         };
         let buffers = stages.map(|shader| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Ika mesh arguments"),
-                contents: bytemuck::cast_slice(shader.as_ref().map_or(&[0], |stage| stage.words)),
-                usage: wgpu::BufferUsages::STORAGE,
-            })
+            gpu::buffer_init(
+                device,
+                "Ika mesh arguments",
+                shader.as_ref().map_or(&[0u32][..], |stage| stage.words),
+                BufferUsages::STORAGE,
+            )
         });
-        let mut entries = vec![
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffers[0].as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: buffers[1].as_entire_binding(),
-            },
+        let tex = |i: usize| images.get(i).map_or(&self.fallback, |img| &img.view);
+        let entries = [
+            wgpu::BindGroupEntry { binding: 0, resource: buffers[0].as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: buffers[1].as_entire_binding() },
+            wgpu::BindGroupEntry { binding: SAMPLER_BINDINGS[0], resource: wgpu::BindingResource::Sampler(&layout.samplers[0]) },
+            wgpu::BindGroupEntry { binding: SAMPLER_BINDINGS[1], resource: wgpu::BindingResource::Sampler(&layout.samplers[1]) },
+            wgpu::BindGroupEntry { binding: TEXTURE_BINDINGS[0], resource: wgpu::BindingResource::TextureView(tex(0)) },
+            wgpu::BindGroupEntry { binding: TEXTURE_BINDINGS[1], resource: wgpu::BindingResource::TextureView(tex(1)) },
+            wgpu::BindGroupEntry { binding: TEXTURE_BINDINGS[2], resource: wgpu::BindingResource::TextureView(tex(2)) },
+            wgpu::BindGroupEntry { binding: TEXTURE_BINDINGS[3], resource: wgpu::BindingResource::TextureView(tex(3)) },
         ];
-        entries.extend(SAMPLER_BINDINGS.into_iter().zip(&layout.samplers).map(
-            |(binding, sampler)| wgpu::BindGroupEntry {
-                binding,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ));
-        entries.extend(
-            TEXTURE_BINDINGS
-                .into_iter()
-                .enumerate()
-                .map(|(index, binding)| {
-                    let view = images
-                        .get(index)
-                        .map_or(&self.fallback, |image| &image.view);
-                    wgpu::BindGroupEntry {
-                        binding,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    }
-                }),
-        );
-        let inputs = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Ika mesh arguments"),
-            layout: &layout.inputs,
-            entries: &entries,
-        });
+        let inputs = gpu::bind_group(device, "Ika mesh arguments", &layout.inputs, &entries);
         Ok(Prepared {
             pipelines,
             inputs,
             generated: None,
         })
     }
+
     pub(super) fn generate(
         &mut self,
         device: &wgpu::Device,
@@ -263,68 +209,62 @@ impl Renderer {
         let index_count = triangles
             .checked_mul(3)
             .ok_or("too many generated mesh triangles")?;
-        let output = |label, size, usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: usage | wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            })
-        };
         let generated = Generated {
             key,
-            vertices: output(
+            vertices: gpu::buffer(
+                device,
                 "Ika generated mesh vertices",
                 u64::from(vertices) * Vertex::LAYOUT.array_stride,
-                wgpu::BufferUsages::VERTEX,
+                BufferUsages::VERTEX | BufferUsages::STORAGE,
             ),
-            indices: output(
+            indices: gpu::buffer(
+                device,
                 "Ika generated mesh indices",
                 u64::from(index_count) * 4,
-                wgpu::BufferUsages::INDEX,
+                BufferUsages::INDEX | BufferUsages::STORAGE,
             ),
-            indirect: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Ika generated mesh draw"),
-                contents: bytemuck::cast_slice(&[index_count, 1, 0, 0, 0]),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
-            }),
+            indirect: gpu::buffer_init(
+                device,
+                "Ika generated mesh draw",
+                &[index_count, 1u32, 0, 0, 0],
+                BufferUsages::STORAGE | BufferUsages::INDIRECT,
+            ),
         };
         for (shader, count, output) in [
             (generator.vertices, vertices, &generated.vertices),
             (generator.triangles, triangles, &generated.indices),
         ] {
             let pipeline = self.generator_pipeline(device, shader.source)?;
-            let parameters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Ika mesh generation counts"),
-                contents: bytemuck::cast_slice(&[count, vertices, triangles, draw]),
-                usage: wgpu::BufferUsages::UNIFORM,
+            let parameters = gpu::buffer_init(
+                device,
+                "Ika mesh generation counts",
+                &[count, vertices, triangles, draw],
+                BufferUsages::UNIFORM,
+            );
+            let words = gpu::buffer_init(
+                device,
+                "Ika mesh generation arguments",
+                shader.words,
+                BufferUsages::STORAGE,
+            );
+            let bufs = [&words, output, &parameters, &generated.indirect];
+            let entries = std::array::from_fn::<_, 4, _>(|i| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: bufs[i].as_entire_binding(),
             });
-            let words = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Ika mesh generation arguments"),
-                contents: bytemuck::cast_slice(shader.words),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-            let entries = [&words, output, &parameters, &generated.indirect]
-                .map(wgpu::Buffer::as_entire_binding)
-                .into_iter()
-                .enumerate()
-                .map(|(binding, resource)| wgpu::BindGroupEntry {
-                    binding: binding as u32,
-                    resource,
-                })
-                .collect::<Vec<_>>();
-            let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Ika mesh generation buffers"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &entries,
-            });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Ika mesh generation"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bindings, &[]);
-            pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+            let bindings = gpu::bind_group(
+                device,
+                "Ika mesh generation buffers",
+                &pipeline.get_bind_group_layout(0),
+                &entries,
+            );
+            gpu::dispatch_compute(
+                encoder,
+                Some("Ika mesh generation"),
+                &pipeline,
+                &bindings,
+                [count.div_ceil(64), 1, 1],
+            );
         }
         let bytes =
             generated.vertices.size() + generated.indices.size() + generated.indirect.size();
@@ -346,7 +286,7 @@ impl Renderer {
         device: &wgpu::Device,
         source: &str,
     ) -> Result<Arc<wgpu::ComputePipeline>, String> {
-        let key = source.to_owned();
+        let key = digest_bytes(source.as_bytes());
         if let Some(pipeline) = self.generators.get(&key) {
             return Ok(pipeline);
         }
@@ -358,46 +298,32 @@ impl Renderer {
             "const mesh_stride = {stride}u; const mesh_position = {position}u;
 const mesh_draw = {draw}u; const mesh_normal = {normal}u;\n{source}"
         );
-        validate_module(&source)?;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Ika mesh generator"),
-            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
-        });
+        gpu::validate_wgsl(&source, "mesh")?;
+        let module = gpu::wgsl_module(device, "Ika mesh generator", source.as_str());
         let layout = self.generation_layout.get_or_insert_with(|| {
-            let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Ika mesh generator buffers"),
-                entries: &[0, 1, 2, 3].map(|binding| wgpu::BindGroupLayoutEntry {
-                    binding,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: match binding {
-                            2 => wgpu::BufferBindingType::Uniform,
-                            _ => wgpu::BufferBindingType::Storage {
-                                read_only: binding == 0,
-                            },
-                        },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+            let entries = [0, 1, 2, 3].map(|binding| {
+                let ty = match binding {
+                    2 => BufferBindingType::Uniform,
+                    _ => BufferBindingType::Storage {
+                        read_only: binding == 0,
                     },
-                    count: None,
-                }),
+                };
+                gpu::bgl_buffer(binding, ShaderStages::COMPUTE, ty, false, None)
             });
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Ika mesh generation pipeline layout"),
-                bind_group_layouts: &[Some(&bindings)],
-                immediate_size: 0,
-            })
+            let bindings = gpu::bind_group_layout(device, "Ika mesh generator buffers", &entries);
+            gpu::pipeline_layout(
+                device,
+                "Ika mesh generation pipeline layout",
+                &[Some(&bindings)],
+            )
         });
-        let pipeline = Arc::new(
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Ika mesh generator"),
-                layout: Some(layout),
-                module: &module,
-                entry_point: Some("generate"),
-                compilation_options: Default::default(),
-                cache: None,
-            }),
-        );
+        let pipeline = Arc::new(gpu::compute_pipeline(
+            device,
+            "Ika mesh generator",
+            Some(layout),
+            &module,
+            "generate",
+        ));
         self.generators.insert(key, pipeline.clone(), source.len());
         Ok(pipeline)
     }
@@ -416,20 +342,8 @@ pub(super) struct Generated {
     pub indirect: wgpu::Buffer,
 }
 
-fn validate_module(source: &str) -> Result<naga::Module, String> {
-    let module = naga::front::wgsl::parse_str(source)
-        .map_err(|error| format!("invalid mesh shader: {}", error.emit_to_string(source)))?;
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::LINEAR_INTERPOLATION,
-    )
-    .validate(&module)
-    .map_err(|error| format!("invalid mesh shader: {}", error.emit_to_string(source)))?;
-    Ok(module)
-}
-
 fn validate(source: &str) -> Result<(), String> {
-    let module = validate_module(source)?;
+    let module = gpu::validate_wgsl(source, "mesh")?;
     if module.entry_points.len() != 3
         || module.global_variables.iter().any(|(_, var)| {
             var.binding.as_ref().is_some_and(|binding| {

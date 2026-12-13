@@ -1,7 +1,8 @@
 //! Optional WebGPU baking; the host supplies the existing renderer, not a second painter.
 use super::*;
+use crate::cache::SharedCache;
 use crate::{Element, Font, Geometry};
-use std::sync::{Mutex, OnceLock, Weak};
+use std::sync::{OnceLock, Weak};
 const PATH_EXPANSION: usize = 4;
 const BOX_PATH_POINTS: usize = 64;
 const CODE_PATH_POINTS_PER_BYTE: usize = 20;
@@ -211,14 +212,9 @@ struct Proof {
     summary: Summary,
 }
 fn proof(element: &Arc<Element>) -> Result<Arc<Proof>, String> {
-    static PROOFS: OnceLock<Mutex<crate::cache::Cache<usize, Proof>>> = OnceLock::new();
-    let proofs = PROOFS
-        .get_or_init(|| Mutex::new(crate::cache::Cache::new(MAX_PROOF_BYTES, MAX_PROOF_ENTRIES)));
+    static PROOFS: SharedCache<usize, Proof> = SharedCache::new(MAX_PROOF_BYTES, MAX_PROOF_ENTRIES);
     let id = Arc::as_ptr(element) as usize;
-    if let Some(proof) = proofs
-        .lock()
-        .expect("texture drawing proof cache poisoned")
-        .get(&id)
+    if let Some(proof) = PROOFS.get(&id)
         && proof
             .element
             .upgrade()
@@ -252,10 +248,7 @@ fn proof(element: &Arc<Element>) -> Result<Arc<Proof>, String> {
         key,
         summary,
     });
-    proofs
-        .lock()
-        .expect("texture drawing proof cache poisoned")
-        .insert(id, proof.clone(), size);
+    PROOFS.lock().insert(id, proof.clone(), size);
     Ok(proof)
 }
 pub(super) fn key(args: &Arguments) -> Result<Option<String>, String> {

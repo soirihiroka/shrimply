@@ -1,18 +1,17 @@
 use std::{
-    collections::{HashMap, hash_map::DefaultHasher},
-    fs,
-    hash::{Hash, Hasher},
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
-    time::Duration,
 };
 
-use cached::{Cached, stores::LruCache};
-use rusqlite::{Connection, OptionalExtension, params};
+use cached::Cached;
+use rusqlite::{OptionalExtension, params};
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect, sam2::Sam2Modifier};
 use uuid::Uuid;
+
+use crate::modifier_input::{MaskStore, render_input_hash, render_input_project};
 
 pub mod analysis;
 
@@ -87,11 +86,7 @@ pub fn invalidate_item_analysis(
     item: &VideoItem,
     modifier_id: Uuid,
 ) -> bool {
-    let Some(modifier) = item
-        .modifiers
-        .iter()
-        .find(|modifier| modifier.id == modifier_id)
-    else {
+    let Some(modifier) = item.modifiers.iter().find(|m| m.id == modifier_id) else {
         return false;
     };
     let ModifierEffect::Raster(effect) = &modifier.effect else {
@@ -110,57 +105,42 @@ pub fn invalidate_item_analysis(
     )
 }
 
-struct MaskCacheStore {
-    memory: LruCache<(String, i64), Arc<[i8]>>,
-    connection: Connection,
-}
-
 #[derive(Clone)]
 pub struct Sam2MaskCache {
-    store: Arc<Mutex<MaskCacheStore>>,
+    store: Arc<Mutex<MaskStore<i8>>>,
 }
 
 impl Sam2MaskCache {
     pub fn shared() -> Self {
         static CACHES: LazyLock<Mutex<HashMap<PathBuf, Sam2MaskCache>>> =
             LazyLock::new(|| Mutex::new(HashMap::new()));
-        let directory = project_cache_directory();
-        let path = directory.join("sam2-masks.sqlite");
-        let mut caches = CACHES.lock().expect("SAM2 cache registry lock is poisoned");
-        caches
+        let path = project_cache_directory().join("sam2-masks.sqlite");
+        CACHES
+            .lock()
+            .expect("SAM2 cache registry lock is poisoned")
             .entry(path.clone())
             .or_insert_with(|| {
-                fs::create_dir_all(&directory).expect("create SAM2 cache directory");
-                let connection = Connection::open(&path).expect("open SAM2 mask cache");
-                connection
-                    .busy_timeout(Duration::from_secs(5))
-                    .expect("configure SAM2 mask cache timeout");
-                connection
+                let store =
+                    MaskStore::open(&path, MASK_MEMORY_FRAMES, "SAM2").expect("open SAM2 cache");
+                store
+                    .connection
                     .execute_batch(
-                        "PRAGMA journal_mode = WAL;
-                     PRAGMA synchronous = NORMAL;
-                     CREATE TABLE IF NOT EXISTS masks (
-                         cache_key TEXT NOT NULL,
-                         frame INTEGER NOT NULL,
-                         mask BLOB NOT NULL,
-                         cache_version INTEGER NOT NULL,
-                         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                         PRIMARY KEY (cache_key, frame)
-                     ) WITHOUT ROWID;
-                     CREATE TABLE IF NOT EXISTS analyses (
-                         cache_key TEXT PRIMARY KEY,
-                         completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                     ) WITHOUT ROWID;",
+                        "CREATE TABLE IF NOT EXISTS masks (
+                             cache_key TEXT NOT NULL,
+                             frame INTEGER NOT NULL,
+                             mask BLOB NOT NULL,
+                             cache_version INTEGER NOT NULL,
+                             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                             PRIMARY KEY (cache_key, frame)
+                         ) WITHOUT ROWID;
+                         CREATE TABLE IF NOT EXISTS analyses (
+                             cache_key TEXT PRIMARY KEY,
+                             completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                         ) WITHOUT ROWID;",
                     )
                     .expect("initialize SAM2 mask cache");
-                Sam2MaskCache {
-                    store: Arc::new(Mutex::new(MaskCacheStore {
-                        memory: LruCache::builder()
-                            .max_size(MASK_MEMORY_FRAMES)
-                            .build()
-                            .expect("valid SAM2 memory cache size"),
-                        connection,
-                    })),
+                Self {
+                    store: Arc::new(Mutex::new(store)),
                 }
             })
             .clone()
@@ -185,32 +165,17 @@ impl Sam2MaskCache {
         if bytes.len() != MASK_PIXELS {
             return None;
         }
-        let mask = Arc::<[i8]>::from(
-            bytes
-                .into_iter()
-                .map(|value| value as i8)
-                .collect::<Vec<_>>(),
-        );
-        store
-            .memory
-            .cache_set((key.to_string(), frame), mask.clone());
+        let mask: Arc<[i8]> = bytes.into_iter().map(|v| v as i8).collect::<Vec<_>>().into();
+        store.memory.cache_set((key.to_string(), frame), mask.clone());
         Some(mask)
     }
 
     pub fn begin_analysis(&self, key: &str) {
-        let mut store = self.store.lock().expect("SAM2 mask cache lock is poisoned");
-        store.memory.retain(|(stored, _), _| stored != key);
-        let transaction = store
-            .connection
-            .transaction()
-            .expect("begin SAM2 cache reset");
-        transaction
-            .execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
+        self.store
+            .lock()
+            .expect("SAM2 mask cache lock is poisoned")
+            .clear_key(key, "SAM2")
             .expect("reset SAM2 analysis cache");
-        transaction
-            .execute("DELETE FROM masks WHERE cache_key = ?1", params![key])
-            .expect("reset SAM2 masks");
-        transaction.commit().expect("commit SAM2 cache reset");
     }
 
     pub fn insert_staged(&self, key: &str, frame: i64, mask: &[u8]) -> Result<(), String> {
@@ -251,21 +216,7 @@ impl Sam2MaskCache {
     }
 
     pub fn abort_analysis(&self, key: &str) {
-        let mut store = self.store.lock().expect("SAM2 mask cache lock is poisoned");
-        store.memory.retain(|(stored, _), _| stored != key);
-        let transaction = store
-            .connection
-            .transaction()
-            .expect("begin discarding incomplete SAM2 analysis");
-        transaction
-            .execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
-            .expect("discard incomplete SAM2 analysis");
-        transaction
-            .execute("DELETE FROM masks WHERE cache_key = ?1", params![key])
-            .expect("discard incomplete SAM2 masks");
-        transaction
-            .commit()
-            .expect("commit discarding incomplete SAM2 analysis");
+        self.begin_analysis(key);
     }
 
     pub fn analysis_complete(&self, key: &str, frame_count: usize) -> bool {
@@ -300,27 +251,11 @@ pub fn cache_key(
     modifier_index: usize,
     modifier: &Sam2Modifier,
 ) -> Result<String, String> {
-    let mut hasher = DefaultHasher::new();
-    let render_project =
-        crate::modifier_input::render_input_project(project, address, modifier_index)?;
-    serde_json::to_vec(&render_project)
-        .expect("serialize SAM2 render input project")
-        .hash(&mut hasher);
-    let mut assets = render_project
-        .assets()
-        .into_iter()
-        .map(|asset| (asset.path().to_path_buf(), asset.snapshot().ok()))
-        .collect::<Vec<_>>();
-    assets.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    assets.hash(&mut hasher);
-    address.hash(&mut hasher);
-    modifier.prompt_signature().hash(&mut hasher);
+    let render_project = render_input_project(project, address, modifier_index)?;
+    let hash = render_input_hash(&render_project, address, modifier.prompt_signature());
     Ok(format!(
-        "{MASK_CACHE_VERSION}:{modifier_id}:{}:{:016x}:{}:{}",
-        modifier.analysis_generation,
-        hasher.finish(),
-        project.canvas_size.width,
-        project.canvas_size.height,
+        "{MASK_CACHE_VERSION}:{modifier_id}:{}:{hash:016x}:{}:{}",
+        modifier.analysis_generation, project.canvas_size.width, project.canvas_size.height,
     ))
 }
 
@@ -331,16 +266,13 @@ pub fn validate_cache(project: &Project) -> Result<(), String> {
             .video_item(&address)
             .ok_or_else(|| format!("SAM2 item {} no longer exists", address.item_id()))?;
         for (modifier_index, modifier) in item.modifiers.iter().enumerate() {
-            if !modifier.enabled {
-                continue;
-            }
-            let shrimply_visual_modifiers::ModifierEffect::Raster(effect) = &modifier.effect else {
+            let ModifierEffect::Raster(effect) = &modifier.effect else {
                 continue;
             };
-            let shrimply_visual_modifiers::RasterModifierEffect::Sam2(sam2) = &**effect else {
+            let RasterModifierEffect::Sam2(sam2) = &**effect else {
                 continue;
             };
-            if sam2.points.is_empty() && sam2.box_prompt.is_none() {
+            if !modifier.enabled || (sam2.points.is_empty() && sam2.box_prompt.is_none()) {
                 continue;
             }
             let key = cache_key(project, &address, modifier.id, modifier_index, sam2)?;

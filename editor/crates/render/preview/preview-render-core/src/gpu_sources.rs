@@ -42,16 +42,14 @@ impl Sources {
     }
 
     pub(super) fn retain_used(&mut self) {
-        self.images.retain(|key, _| self.used_images.contains(key));
-        self.videos.retain(|key, frame| {
-            // Decoding the next frame can outrun conversion of the previous
-            // surface. Dropping an in-flight import would wait on the GPU here.
-            self.used_videos.contains(key) || !frame.completed().expect("poll imported video frame")
+        self.images.retain(|k, _| self.used_images.contains(k));
+        self.videos.retain(|k, frame| {
+            // Dropping an in-flight import would wait on the GPU.
+            self.used_videos.contains(k) || !frame.completed().expect("poll imported video frame")
         });
-        self.live_rgba
-            .retain(|key, _| self.used_live_rgba.contains(key));
+        self.live_rgba.retain(|k, _| self.used_live_rgba.contains(k));
         self.luts
-            .retain(|key, (lut, _)| self.used_luts.contains(key) && lut.strong_count() > 0);
+            .retain(|k, (lut, _)| self.used_luts.contains(k) && lut.strong_count() > 0);
     }
 
     pub(super) fn lut(
@@ -62,9 +60,7 @@ impl Sources {
         let key = Arc::as_ptr(lut) as usize;
         self.used_luts.insert(key);
         if let Some((cached, buffer)) = self.luts.get(&key)
-            && cached
-                .upgrade()
-                .is_some_and(|existing| Arc::ptr_eq(&existing, lut))
+            && cached.upgrade().is_some_and(|existing| Arc::ptr_eq(&existing, lut))
         {
             return Ok(buffer.clone());
         }
@@ -99,8 +95,7 @@ impl Sources {
         Ok(buffer)
     }
 
-    /// Rasterize stable stills into their clipped canvas region once per
-    /// transform. Only the interactive preview uses the intermediate RGBA8.
+    /// Rasterize stable stills into their clipped canvas region once per transform.
     pub(super) fn reuse_still_samples(
         &mut self,
         renderer: &mut Renderer,
@@ -110,9 +105,7 @@ impl Sources {
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
         if source.len() != layers.len()
-            || !layers
-                .iter()
-                .all(|(parameters, _)| normal_rgba_layer(parameters))
+            || !layers.iter().all(|(p, _)| normal_rgba_layer(p))
         {
             return Ok(());
         }
@@ -138,25 +131,23 @@ impl Sources {
             };
             self.frame_samples.insert(key);
             let cached = self.sampled_images.get(Some(&key));
-            let region = if let Some((_, region)) = &cached {
-                *region
-            } else {
-                if !self.previous_samples.contains(&key) {
-                    continue;
+            let region = match &cached {
+                Some((_, region)) => *region,
+                None if !self.previous_samples.contains(&key) => continue,
+                None => {
+                    let Some(region) =
+                        Region::from_inverse_affine(parameters.inverse, source_size, target)
+                    else {
+                        continue;
+                    };
+                    region
                 }
-                let Some(region) =
-                    Region::from_inverse_affine(parameters.inverse, source_size, target)
-                else {
-                    continue;
-                };
-                region
             };
             let [width, height] = region.size;
             let pitch = width as usize * size_of::<u32>();
             let Some(bytes) = pitch.checked_mul(height as usize) else {
                 continue;
             };
-            // A crowded scene must not evict its own active stills on every tick.
             if !RetainedLayers::<SampledImage, Buffer>::can_retain(
                 retained_bytes.saturating_add(bytes),
                 retained_layers + 1,
@@ -165,21 +156,22 @@ impl Sources {
             }
             retained_bytes += bytes;
             retained_layers += 1;
-            let samples = if let Some((samples, _)) = cached {
-                samples
-            } else {
-                let mut input = *parameters;
-                input.opacity = 1.;
-                input.blend_mode = LayerBlendMode::Normal;
-                let (samples, submission) = renderer
-                    .composite_region(&[(input, buffer.clone())], region, 0)?
-                    .into_parts();
-                submissions.push(submission);
-                self.sampled_images
-                    .insert(Some(key), &(samples.clone(), region), bytes);
-                #[cfg(not(target_os = "macos"))]
-                shrimply_profiling::increment("Preview / Filtered images cached");
-                samples
+            let samples = match cached {
+                Some((samples, _)) => samples,
+                None => {
+                    let mut input = *parameters;
+                    input.opacity = 1.;
+                    input.blend_mode = LayerBlendMode::Normal;
+                    let (samples, submission) = renderer
+                        .composite_region(&[(input, buffer.clone())], region, 0)?
+                        .into_parts();
+                    submissions.push(submission);
+                    self.sampled_images
+                        .insert(Some(key), &(samples.clone(), region), bytes);
+                    #[cfg(not(target_os = "macos"))]
+                    shrimply_profiling::increment("Preview / Filtered images cached");
+                    samples
+                }
             };
             parameters.kind = LayerKind::Rgba;
             parameters.inverse = Mat3::IDENTITY;

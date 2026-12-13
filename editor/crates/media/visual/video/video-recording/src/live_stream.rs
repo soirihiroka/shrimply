@@ -67,77 +67,20 @@ mod codec_impl {
             .expect("Android encoder inventory poisoned") = encoders;
     }
 
-    struct EncoderCandidate {
-        name: &'static str,
-        codec: LiveVideoCodec,
-        pixel: Pixel,
-    }
-
     /// Prefer hardware HEVC, then hardware AVC, then software.
-    const ENCODER_CANDIDATES: &[EncoderCandidate] = &[
-        // 1. Hardware H.265 (HEVC)
-        EncoderCandidate {
-            name: "hevc_nvenc",
-            codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::YUV420P,
-        },
-        EncoderCandidate {
-            name: "hevc_videotoolbox",
-            codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::NV12,
-        },
-        EncoderCandidate {
-            name: "hevc_amf",
-            codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::NV12,
-        },
-        EncoderCandidate {
-            name: "hevc_qsv",
-            codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::NV12,
-        },
-        EncoderCandidate {
-            name: "hevc_mediacodec",
-            codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::MEDIACODEC,
-        },
-        // 2. Hardware H.264
-        EncoderCandidate {
-            name: "h264_nvenc",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::YUV420P,
-        },
-        EncoderCandidate {
-            name: "h264_videotoolbox",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::NV12,
-        },
-        EncoderCandidate {
-            name: "h264_amf",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::NV12,
-        },
-        EncoderCandidate {
-            name: "h264_qsv",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::NV12,
-        },
-        EncoderCandidate {
-            name: "h264_mediacodec",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::MEDIACODEC,
-        },
-        // 3. VP9 fallback
-        EncoderCandidate {
-            name: "libvpx-vp9",
-            codec: LiveVideoCodec::Vp9,
-            pixel: Pixel::YUV420P,
-        },
-        EncoderCandidate {
-            name: "libx264",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::YUV420P,
-        },
+    const ENCODER_CANDIDATES: &[(&str, LiveVideoCodec, Pixel)] = &[
+        ("hevc_nvenc", LiveVideoCodec::Hevc, Pixel::YUV420P),
+        ("hevc_videotoolbox", LiveVideoCodec::Hevc, Pixel::NV12),
+        ("hevc_amf", LiveVideoCodec::Hevc, Pixel::NV12),
+        ("hevc_qsv", LiveVideoCodec::Hevc, Pixel::NV12),
+        ("hevc_mediacodec", LiveVideoCodec::Hevc, Pixel::MEDIACODEC),
+        ("h264_nvenc", LiveVideoCodec::H264, Pixel::YUV420P),
+        ("h264_videotoolbox", LiveVideoCodec::H264, Pixel::NV12),
+        ("h264_amf", LiveVideoCodec::H264, Pixel::NV12),
+        ("h264_qsv", LiveVideoCodec::H264, Pixel::NV12),
+        ("h264_mediacodec", LiveVideoCodec::H264, Pixel::MEDIACODEC),
+        ("libvpx-vp9", LiveVideoCodec::Vp9, Pixel::YUV420P),
+        ("libx264", LiveVideoCodec::H264, Pixel::YUV420P),
     ];
 
     pub struct LiveVideoEncoder {
@@ -477,9 +420,9 @@ mod codec_impl {
             .lock()
             .expect("Android encoder inventory poisoned")
             .clone();
-        let candidates = ENCODER_CANDIDATES.iter().flat_map(|candidate| {
+        let candidates = ENCODER_CANDIDATES.iter().flat_map(|&(name, codec, pixel)| {
             #[cfg(target_os = "android")]
-            if candidate.name.ends_with("_mediacodec") {
+            if name.ends_with("_mediacodec") {
                 let (max_width, max_height) = if width >= height {
                     (STREAM_MAX_LONG_EDGE, STREAM_MAX_SHORT_EDGE)
                 } else {
@@ -487,29 +430,31 @@ mod codec_impl {
                 };
                 return hardware
                     .iter()
-                    .filter(|(codec, _, _, _)| *codec == candidate.codec)
-                    .filter_map(|(_, name, width_alignment, height_alignment)| {
-                        let width = aligned_stream_edge(width, *width_alignment, max_width)?;
-                        let height = aligned_stream_edge(height, *height_alignment, max_height)?;
-                        Some((candidate, Some(name.as_str()), width, height))
+                    .filter(|(c, _, _, _)| *c == codec)
+                    .filter_map(|(_, dev, wa, ha)| {
+                        Some((
+                            (name, codec, pixel),
+                            Some(dev.as_str()),
+                            aligned_stream_edge(width, *wa, max_width)?,
+                            aligned_stream_edge(height, *ha, max_height)?,
+                        ))
                     })
                     .collect();
             }
-            vec![(candidate, None::<&str>, width, height)]
+            vec![((name, codec, pixel), None::<&str>, width, height)]
         });
-        for (candidate, device_name, width, height) in candidates {
-            let hardware = !candidate.name.starts_with("lib");
+        for ((cand_name, cand_codec, pixel), device_name, width, height) in candidates {
+            let hardware = !cand_name.starts_with("lib");
             if hardware && !allow_hardware {
                 continue;
             }
-            let Some(codec) = codec::encoder::find_by_name(candidate.name) else {
+            let Some(codec) = codec::encoder::find_by_name(cand_name) else {
                 continue;
             };
-            let pixel = candidate.pixel;
             let mut encoder = match codec::Context::new_with_codec(codec).encoder().video() {
                 Ok(enc) => enc,
                 Err(error) => {
-                    errors.push(format!("{}: {error}", candidate.name));
+                    errors.push(format!("{cand_name}: {error}"));
                     continue;
                 }
             };
@@ -528,11 +473,7 @@ mod codec_impl {
             encoder.set_bit_rate(bitrate);
             encoder.set_max_bit_rate(bitrate);
             encoder.set_max_b_frames(0);
-            encoder.set_gop(
-                (fps as u32)
-                    .saturating_mul(KEYFRAME_INTERVAL_SECONDS)
-                    .max(1),
-            );
+            encoder.set_gop((fps as u32).saturating_mul(KEYFRAME_INTERVAL_SECONDS).max(1));
 
             let mut options = ffmpeg::Dictionary::new();
             options.set("minrate", &bitrate.to_string());
@@ -540,54 +481,38 @@ mod codec_impl {
             if let Some(device_name) = device_name {
                 options.set("codec_name", device_name);
             }
-            match candidate.name {
-                "hevc_nvenc" | "h264_nvenc" => {
-                    options.set("preset", "p1");
-                    options.set("tune", "ull");
-                    options.set("rc", "cbr");
-                    options.set("zerolatency", "1");
-                    options.set("delay", "0");
-                    options.set("bf", "0");
-                    options.set("forced-idr", "1");
-                }
-                "hevc_videotoolbox" | "h264_videotoolbox" => {
-                    options.set("realtime", "1");
-                    options.set("allow_sw", "0");
-                    options.set("prio_speed", "1");
-                    options.set("constant_bit_rate", "1");
-                }
-                "hevc_amf" | "h264_amf" => {
-                    options.set("usage", "ultralowlatency");
-                    options.set("quality", "speed");
-                    options.set("rc", "cbr");
-                    options.set("async_depth", "1");
-                    options.set("header_insertion_mode", "idr");
-                }
-                "hevc_qsv" | "h264_qsv" => {
-                    options.set("preset", "veryfast");
-                    options.set("async_depth", "1");
-                    options.set("low_delay_brc", "1");
-                }
-                "hevc_mediacodec" | "h264_mediacodec" => {
-                    options.set("bitrate_mode", "cbr");
-                    options.set("ndk_codec", "1");
-                    options.set("repeat_headers", "1");
-                    options.set("operating_rate", &fps.to_string());
-                }
-                "libvpx-vp9" => {
-                    options.set("deadline", "realtime");
-                    options.set("cpu-used", "8");
-                    options.set("lag-in-frames", "0");
-                    options.set("error-resilient", "1");
-                    options.set("row-mt", "1");
-                }
-                "libx264" => {
-                    options.set("preset", "ultrafast");
-                    options.set("tune", "zerolatency");
-                    options.set("nal-hrd", "cbr");
-                    options.set("forced-idr", "1");
-                }
-                _ => {}
+            let extra: &[(&str, &str)] = match cand_name {
+                "hevc_nvenc" | "h264_nvenc" => &[
+                    ("preset", "p1"), ("tune", "ull"), ("rc", "cbr"),
+                    ("zerolatency", "1"), ("delay", "0"), ("bf", "0"), ("forced-idr", "1"),
+                ],
+                "hevc_videotoolbox" | "h264_videotoolbox" => &[
+                    ("realtime", "1"), ("allow_sw", "0"), ("prio_speed", "1"), ("constant_bit_rate", "1"),
+                ],
+                "hevc_amf" | "h264_amf" => &[
+                    ("usage", "ultralowlatency"), ("quality", "speed"), ("rc", "cbr"),
+                    ("async_depth", "1"), ("header_insertion_mode", "idr"),
+                ],
+                "hevc_qsv" | "h264_qsv" => &[
+                    ("preset", "veryfast"), ("async_depth", "1"), ("low_delay_brc", "1"),
+                ],
+                "hevc_mediacodec" | "h264_mediacodec" => &[
+                    ("bitrate_mode", "cbr"), ("ndk_codec", "1"), ("repeat_headers", "1"),
+                ],
+                "libvpx-vp9" => &[
+                    ("deadline", "realtime"), ("cpu-used", "8"), ("lag-in-frames", "0"),
+                    ("error-resilient", "1"), ("row-mt", "1"),
+                ],
+                "libx264" => &[
+                    ("preset", "ultrafast"), ("tune", "zerolatency"), ("nal-hrd", "cbr"), ("forced-idr", "1"),
+                ],
+                _ => &[],
+            };
+            for &(k, v) in extra {
+                options.set(k, v);
+            }
+            if cand_name.ends_with("_mediacodec") {
+                options.set("operating_rate", &fps.to_string());
             }
             let opened = (|| {
                 #[cfg(target_os = "android")]
@@ -604,7 +529,7 @@ mod codec_impl {
                     })
                     .transpose()?;
                 Ok::<_, String>(OpenEncoder {
-                    codec: candidate.codec,
+                    codec: cand_codec,
                     hardware,
                     encoder,
                     pixel,
@@ -615,9 +540,9 @@ mod codec_impl {
             match opened {
                 Ok(opened) => {
                     tracing::info!(
-                        encoder = candidate.name,
+                        encoder = cand_name,
                         ?device_name,
-                        codec = ?candidate.codec,
+                        codec = ?cand_codec,
                         width,
                         height,
                         fps,
@@ -626,9 +551,7 @@ mod codec_impl {
                     );
                     return Ok(opened);
                 }
-                Err(error) => {
-                    errors.push(format!("{}: {error}", candidate.name));
-                }
+                Err(error) => errors.push(format!("{cand_name}: {error}")),
             }
         }
         Err(format!(

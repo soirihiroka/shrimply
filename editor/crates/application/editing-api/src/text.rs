@@ -25,34 +25,28 @@ pub fn apply(
     }
     let (regex, replacement, global, sed) = replacement(request)?;
     let snapshot = preview::saved_snapshot(project.clone(), String::new());
-    let scope = request.scope.clone().unwrap_or_default();
-    let clips = query::all_clips(&snapshot)?.clips;
     let addresses = if let Some(addresses) = &request.addresses {
         for address in addresses {
             query::get_clip(&snapshot, Some(address), None)?;
         }
         addresses.clone()
     } else {
-        clips
-            .into_iter()
-            .filter(|clip| {
-                (if request.recursive {
-                    clip.address
-                        .sequence_path()
-                        .starts_with(&scope.sequence_path)
-                } else {
-                    clip.address.sequence_path() == scope.sequence_path
-                }) && request
-                    .track_id
-                    .as_ref()
-                    .is_none_or(|id| clip.address.track_id() == *id)
-                    && request.range.as_ref().is_none_or(|range| {
-                        clip.projected.start.frame < range.end_frame
-                            && clip.projected.end.frame > range.start_frame
-                    })
-            })
-            .map(|clip| clip.address)
-            .collect()
+        query::query_clips(
+            &snapshot,
+            &QueryClipsRequest {
+                all: true,
+                scope: Some(request.scope.clone().unwrap_or_default()),
+                recursive: request.recursive,
+                track_id: request.track_id,
+                range: request.range.clone(),
+                range_match: RangeMatch::Overlaps,
+                ..Default::default()
+            },
+        )?
+        .clips
+        .into_iter()
+        .map(|clip| clip.address)
+        .collect()
     };
     let mut seen = HashSet::new();
     let mut changed_item_ids = Vec::new();

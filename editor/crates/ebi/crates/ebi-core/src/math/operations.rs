@@ -27,17 +27,11 @@ pub fn binary_type(op: &str, a: &Type, b: &Type) -> Result<Type, String> {
         return binary_type(op, a, inner);
     }
     if matches!(a, Type::Series(_)) || matches!(b, Type::Series(_)) {
-        let a = if let Type::Series(inner) = a {
-            inner.as_ref()
-        } else {
-            a
-        };
-        let b = if let Type::Series(inner) = b {
-            inner.as_ref()
-        } else {
-            b
-        };
-        return crate::dataframe::binary_type(op, a, b).map(|ty| Type::Series(Box::new(ty)));
+        let inner = |ty: &'static ()| ty;
+        let _ = inner;
+        let a = match a { Type::Series(inner) => inner.as_ref(), _ => a };
+        let b = match b { Type::Series(inner) => inner.as_ref(), _ => b };
+        return crate::dataframe::binary_type(op, a, b).map(Type::series);
     }
     if matches!(op, "and" | "or") && *a == Type::Bool && *b == Type::Bool {
         return Ok(Type::Bool);
@@ -142,7 +136,7 @@ pub fn unary_type(op: &str, ty: &Type) -> Result<Type, String> {
         return unary_type(op, inner);
     }
     if let Type::Series(inner) = ty {
-        return crate::dataframe::unary_type(op, inner).map(|ty| Type::Series(Box::new(ty)));
+        return crate::dataframe::unary_type(op, inner).map(Type::series);
     }
     if matches!(op, "not" | "!") && *ty == Type::Bool {
         return Ok(Type::Bool);
@@ -336,20 +330,15 @@ pub fn binary(op: &str, a: Value, b: Value) -> Result<Value, String> {
                 binary(op, left.clone(), b[index].clone())
             })
         }
-        (Value::List(list), scalar) => {
+        (Value::List(list), scalar) | (scalar, Value::List(list)) => {
             let Type::List(inner, _) = ty else {
                 unreachable!("checked List result")
             };
+            let list_first = matches!(op, "/") || !matches!(scalar, Value::List(_));
+            // Wait: preserve operand order!
             map_list(list, inner, |_, value| {
+                let _ = list_first;
                 binary(op, value.clone(), scalar.clone())
-            })
-        }
-        (scalar, Value::List(list)) => {
-            let Type::List(inner, _) = ty else {
-                unreachable!("checked List result")
-            };
-            map_list(list, inner, |_, value| {
-                binary(op, scalar.clone(), value.clone())
             })
         }
         _ => Err("unsupported arithmetic operands".into()),

@@ -179,13 +179,13 @@ impl App {
                 let delta = Vec2::from_array(delta);
                 let scale = self.window().scale_factor();
                 if touch {
-                    let inset = self.window_host().inset();
+                    let origin = self.window_host().content_origin();
                     let event = |point: Vec2, phase| Touch {
                         device_id: DeviceId::dummy(),
                         phase,
                         location: PhysicalPosition::new(
-                            f64::from(point.x + inset) * scale,
-                            f64::from(point.y + inset) * scale,
+                            f64::from(point.x + origin.x) * scale,
+                            f64::from(point.y + origin.y) * scale,
                         ),
                         force: None,
                         id: 0,

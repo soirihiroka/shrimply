@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-binary=$1
-MACOS_APP="dist/$2.app"
-MACOS_ARCHIVE="dist/${binary}-macos-arm64.zip"
+source_binary="${1:-shrimply-nori}"
+binary=shrimply
+MACOS_APP="dist/Shrimply.app"
+MACOS_ARCHIVE="dist/shrimply-macos-arm64.zip"
 contents="${MACOS_APP}/Contents"
 mkdir -p "${contents}/Frameworks" "${contents}/MacOS" "${contents}/Resources/licenses"
-install -m 755 "target/release/${binary}" "${contents}/MacOS/${binary}"
+install -m 755 "target/release/${source_binary}" "${contents}/MacOS/${binary}"
 install -m 755 target/nonfree-codec/shrimply-red-worker "${contents}/MacOS/shrimply-red-worker"
 install -m 755 target/nonfree-codec/shrimply-braw-worker "${contents}/MacOS/shrimply-braw-worker"
 install -m 755 target/macos-ffmpeg/install/bin/ffmpeg "${contents}/MacOS/shrimply-ffmpeg"
 uv run --no-project --python 3.13 python packaging/macos/info-plist.py \
-  "${contents}/Info.plist" --executable "${binary}" --build-number "${GITHUB_RUN_NUMBER}"
+  "${contents}/Info.plist" --build-number "${GITHUB_RUN_NUMBER}"
 license() {
   install -m 644 "$1" "${contents}/Resources/licenses/$2"
   cmp "$1" "${contents}/Resources/licenses/$2"
@@ -68,8 +69,8 @@ xattr -cr "${MACOS_APP}"
 codesign --force --deep --sign - "${MACOS_APP}"
 
 plutil -lint "${contents}/Info.plist"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "${contents}/Info.plist")" = "$2"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${contents}/Info.plist")" = "$3"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "${contents}/Info.plist")" = "Shrimply"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${contents}/Info.plist")" = "dev.shrimply.Shrimply"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "${contents}/Info.plist")" = "Shrimply"
 test -s "${contents}/Resources/Assets.car"
 test -s "${contents}/Resources/Shrimply.icns"
@@ -121,5 +122,5 @@ ditto -c -k --sequesterRsrc --keepParent "${MACOS_APP}" "${MACOS_ARCHIVE}"
 unpacked="${RUNNER_TEMP}/${binary}-macos-verify"
 mkdir -p "${unpacked}"
 ditto -x -k "${MACOS_ARCHIVE}" "${unpacked}"
-codesign --verify --deep --strict --verbose=2 "${unpacked}/$2.app"
+codesign --verify --deep --strict --verbose=2 "${unpacked}/Shrimply.app"
 test -s "${MACOS_ARCHIVE}.sha256"

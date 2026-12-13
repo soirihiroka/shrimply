@@ -1,21 +1,21 @@
-use panko::{Mat3, Vec2, Vec3};
+use panko::{Mat3, Vec2};
 use panko_geometry::snap::{
     rect_axis_feature, resolve_axis_snap, solve_parameter_correction, transformed_rect,
 };
 use shrimply_preview_provider_nori::{
-    AxisFeatures, AxisGap, AxisSnapKind, BoundsHandle, Color, Cursor, CursorUpdate, PointerEvent,
-    PreviewBuilder, PreviewContext, PreviewEditOutcome, PreviewEditSink, PreviewItemGeometry,
-    PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget, PreviewViewport, Rect,
+    AxisFeatures, AxisGap, AxisSnapKind, BoundsHandle, Color, Cursor, Modifiers, PointerButton,
+    PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditSink,
+    PreviewItemGeometry, PreviewProvider, PreviewResponse, PreviewTarget, PreviewViewport, Rect,
     SnapAxis, SnapResult, SnapScene, bounds_handle_position, draw_anchor, draw_bounds_handles,
     draw_control_line, draw_control_rect, draw_rotation_handle, hit_bounds_handle, hit_keypoint,
     rotation_handle_segment, selection_color,
 };
-use shrimply_property_model::timeline_value::{
-    TimelineBase, TimelineCurveKeyframe, TimelineValue, TimelineValueType,
-};
-use uuid::Uuid;
 
-use super::super::{ResolvedTransform, Time, VisualItem, VisualSource};
+use super::super::{ResolvedTransform, VisualItem, VisualSource};
+use super::{
+    DragPreview, dispatch_pointer, edit_outcome, editable, invert_mat3, screen_map, set_scalar,
+    set_vec2, shadow_offset, target_mut,
+};
 
 pub const FACET: shrimply_preview_provider_nori::PreviewFacetKey =
     shrimply_preview_provider_nori::PreviewFacetKey::new("visual-item.transform");
@@ -42,15 +42,16 @@ pub fn geometry(item: &VisualItem, builder: &impl PreviewBuilder) -> Option<Prev
             super::text::bounds(text, source_size, rotation_degrees, builder)
         }
         VisualSource::Shape(shape) => {
-            let angle =
-                (builder.resolve(&shape.shadow_direction_degrees) - rotation_degrees).to_radians();
-            let shadow_offset = Vec2::new(angle.cos(), angle.sin())
-                * builder.resolve(&shape.shadow_distance).max(0.0);
+            let offset = shadow_offset(
+                builder.resolve(&shape.shadow_direction_degrees),
+                rotation_degrees,
+                builder.resolve(&shape.shadow_distance),
+            );
             let content = Rect::from_min_size(Vec2::ZERO, source_size);
             let bounds = super::math::decorated_bounds(
                 content,
                 builder.resolve(&shape.outline_width),
-                shadow_offset,
+                offset,
                 builder.resolve(&shape.shadow_width),
                 builder.resolve(&shape.shadow_blur),
                 Vec2::ZERO,
@@ -151,20 +152,12 @@ struct TransformHandler {
 }
 
 impl TransformHandler {
-    fn screen_map(&self, context: &dyn PreviewContext) -> Mat3 {
-        context.viewport().canvas_to_screen * self.geometry.local_to_canvas
-    }
-
     fn rotation_segment(&self, context: &dyn PreviewContext) -> (Vec2, Vec2) {
         rotation_handle_segment(
-            self.screen_map(context),
+            screen_map(self.geometry, context),
             self.geometry.bounds,
             context.viewport().surface_rect,
         )
-    }
-
-    fn rotation_handle(&self, context: &dyn PreviewContext) -> Vec2 {
-        self.rotation_segment(context).1
     }
 
     fn anchor(&self, context: &dyn PreviewContext) -> Vec2 {
@@ -190,18 +183,17 @@ impl TransformHandler {
     fn hit(
         &self,
         point: Vec2,
-        modifiers: shrimply_preview_provider_nori::Modifiers,
+        modifiers: Modifiers,
         context: &dyn PreviewContext,
     ) -> Option<(DragKind, Cursor)> {
-        let map = self.screen_map(context);
+        let map = screen_map(self.geometry, context);
         if self.anchor_editable && hit_keypoint(point, self.anchor(context)) {
             return Some((DragKind::Anchor, Cursor::Grab));
         }
-        if self.rotation_editable && hit_keypoint(point, self.rotation_handle(context)) {
+        if self.rotation_editable && hit_keypoint(point, self.rotation_segment(context).1) {
             return Some((DragKind::Rotate, Cursor::Grab));
         }
-        if self
-            .resize_editable(modifiers.contains(shrimply_preview_provider_nori::Modifiers::CONTROL))
+        if self.resize_editable(modifiers.contains(Modifiers::CONTROL))
             && let Some(handle) = hit_bounds_handle(point, map, self.geometry.bounds)
         {
             return Some((
@@ -209,14 +201,9 @@ impl TransformHandler {
                 transformed_resize_cursor(handle, map),
             ));
         }
-        let determinant = map.determinant();
         if self.position_editable
-            && determinant.is_finite()
-            && determinant.abs() > f32::EPSILON
-            && self
-                .geometry
-                .bounds
-                .contains(map.inverse().transform_point2(point))
+            && invert_mat3(map)
+                .is_some_and(|inv| self.geometry.bounds.contains(inv.transform_point2(point)))
         {
             Some((DragKind::Move, Cursor::Move))
         } else {
@@ -414,10 +401,7 @@ impl TransformHandler {
             let mut previous_sample = None;
             for snap_pass in 0..DIRECT_RESIZE_SNAP_PASSES {
                 let time = edits.keyframe_time();
-                let item = edits
-                    .target_mut(self.target)
-                    .downcast_mut::<VisualItem>()
-                    .expect("visual preview target has the wrong type");
+                let item = target_mut::<VisualItem>(edits, self.target);
                 changed |= match (self.resize, &mut item.content) {
                     (ResizeTarget::Text { font_size, .. }, VisualSource::Text(text)) => {
                         set_scalar(&mut text.font_size, time, (font_size * factor).max(1.0))
@@ -509,10 +493,7 @@ impl TransformHandler {
             }
         }
         let time = edits.keyframe_time();
-        let item = edits
-            .target_mut(self.target)
-            .downcast_mut::<VisualItem>()
-            .expect("visual preview target has the wrong type");
+        let item = target_mut::<VisualItem>(edits, self.target);
         changed |= set_vec2(&mut item.transform.position, time, next.position)
             | set_vec2(&mut item.transform.anchor, time, next.anchor)
             | set_vec2(&mut item.transform.scale, time, next.scale)
@@ -535,12 +516,76 @@ impl TransformHandler {
     }
 }
 
-impl PreviewProvider for TransformHandler {
-    fn on_draw(
+impl DragPreview for TransformHandler {
+    fn hover(
         &mut self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
+        point: Vec2,
+        modifiers: Modifiers,
         context: &dyn PreviewContext,
-    ) {
+    ) -> (Option<Cursor>, bool) {
+        (self.hit(point, modifiers, context).map(|(_, c)| c), false)
+    }
+
+    fn begin(
+        &mut self,
+        point: Vec2,
+        _button: PointerButton,
+        modifiers: Modifiers,
+        context: &dyn PreviewContext,
+        edits: &mut dyn PreviewEditSink,
+    ) -> Option<(Cursor, bool)> {
+        let (kind, cursor) = self.hit(point, modifiers, context)?;
+        self.snapshot = Some(target_mut::<VisualItem>(edits, self.target).clone());
+        self.drag = Some(DragState {
+            kind,
+            free_resize: modifiers.contains(Modifiers::CONTROL),
+            centered_resize: modifiers.contains(Modifiers::ALT),
+            start_pointer: point,
+            start: self.geometry.transform,
+            bounds: self.geometry.bounds,
+            source_size: self.geometry.source_size,
+            anchor_offset: self.geometry.anchor_offset,
+            changed: false,
+        });
+        self.snap_scene = context.snapping().cloned();
+        Some((cursor, false))
+    }
+
+    fn drag(
+        &mut self,
+        point: Vec2,
+        modifiers: Modifiers,
+        context: &dyn PreviewContext,
+        edits: &mut dyn PreviewEditSink,
+    ) -> bool {
+        self.apply_drag(point, modifiers, context, edits)
+    }
+
+    fn end(&mut self, _point: Vec2, _context: &dyn PreviewContext) -> PreviewResponse {
+        let changed = self.drag.take().is_some_and(|drag| drag.changed);
+        self.snapshot = None;
+        self.snap_scene = None;
+        self.snap_feedback = SnapResult::default();
+        PreviewResponse::edited(edit_outcome(changed, true))
+    }
+
+    fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse {
+        let changed = self.drag.take().is_some_and(|drag| drag.changed);
+        self.snap_scene = None;
+        self.snap_feedback = SnapResult::default();
+        if changed {
+            *target_mut::<VisualItem>(edits, self.target) = self
+                .snapshot
+                .take()
+                .expect("changed visual drag has a snapshot");
+        }
+        self.snapshot = None;
+        PreviewResponse::edited(edit_outcome(changed, false))
+    }
+}
+
+impl PreviewProvider for TransformHandler {
+    fn on_draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
         let color = selection_color();
         let viewport = context.viewport();
         for (axis, snap) in [
@@ -552,46 +597,18 @@ impl PreviewProvider for TransformHandler {
                 AxisSnapKind::Align => {
                     draw_snap_axis_line(painter, viewport, axis, snap.target, color);
                 }
-                AxisSnapKind::EqualGap {
-                    first,
-                    second,
-                    cross,
-                } => {
+                AxisSnapKind::EqualGap { first, second, cross } => {
                     draw_snap_gap(painter, viewport, axis, first, cross, color);
                     draw_snap_gap(painter, viewport, axis, second, cross, color);
                 }
-                AxisSnapKind::Mirror {
-                    center,
-                    peer,
-                    cross,
-                } => {
+                AxisSnapKind::Mirror { center, peer, cross } => {
                     draw_snap_axis_line(painter, viewport, axis, center, color);
-                    draw_snap_gap(
-                        painter,
-                        viewport,
-                        axis,
-                        AxisGap {
-                            start: peer,
-                            end: center,
-                        },
-                        cross,
-                        color,
-                    );
-                    draw_snap_gap(
-                        painter,
-                        viewport,
-                        axis,
-                        AxisGap {
-                            start: center,
-                            end: snap.target,
-                        },
-                        cross,
-                        color,
-                    );
+                    draw_snap_gap(painter, viewport, axis, AxisGap { start: peer, end: center }, cross, color);
+                    draw_snap_gap(painter, viewport, axis, AxisGap { start: center, end: snap.target }, cross, color);
                 }
             }
         }
-        let map = self.screen_map(context);
+        let map = screen_map(self.geometry, context);
         let rotation = self
             .rotation_editable
             .then(|| self.rotation_segment(context));
@@ -621,103 +638,7 @@ impl PreviewProvider for TransformHandler {
         context: &dyn PreviewContext,
         edits: &mut dyn PreviewEditSink,
     ) -> PreviewResponse {
-        match event {
-            shrimply_preview_provider_nori::PointerEvent::Hover(input) => PreviewResponse {
-                handled: self
-                    .hit(input.sample.position, input.modifiers, context)
-                    .is_some(),
-                redraw: false,
-                cursor: self
-                    .hit(input.sample.position, input.modifiers, context)
-                    .map_or(CursorUpdate::Clear, |(_, cursor)| CursorUpdate::Set(cursor)),
-                edit: PreviewEditOutcome::UNCHANGED,
-            },
-            shrimply_preview_provider_nori::PointerEvent::Leave => PreviewResponse {
-                cursor: CursorUpdate::Clear,
-                ..PreviewResponse::IGNORED
-            },
-            shrimply_preview_provider_nori::PointerEvent::Begin(input) => {
-                let Some((kind, cursor)) =
-                    self.hit(input.sample.position, input.modifiers, context)
-                else {
-                    return PreviewResponse::IGNORED;
-                };
-                self.snapshot = Some(
-                    edits
-                        .target_mut(self.target)
-                        .downcast_mut::<VisualItem>()
-                        .expect("visual preview target has the wrong type")
-                        .clone(),
-                );
-                self.drag = Some(DragState {
-                    kind,
-                    free_resize: input
-                        .modifiers
-                        .contains(shrimply_preview_provider_nori::Modifiers::CONTROL),
-                    centered_resize: input
-                        .modifiers
-                        .contains(shrimply_preview_provider_nori::Modifiers::ALT),
-                    start_pointer: input.sample.position,
-                    start: self.geometry.transform,
-                    bounds: self.geometry.bounds,
-                    source_size: self.geometry.source_size,
-                    anchor_offset: self.geometry.anchor_offset,
-                    changed: false,
-                });
-                self.snap_scene = context.snapping().cloned();
-                PreviewResponse {
-                    handled: true,
-                    redraw: false,
-                    cursor: CursorUpdate::Set(cursor),
-                    edit: PreviewEditOutcome::UNCHANGED,
-                }
-            }
-            shrimply_preview_provider_nori::PointerEvent::Samples { input, samples } => {
-                let point = samples
-                    .last()
-                    .map_or(input.sample.position, |sample| sample.position);
-                let changed = self.apply_drag(point, input.modifiers, context, edits);
-                PreviewResponse::edited(if changed {
-                    PreviewEditOutcome::live(PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR)
-                } else {
-                    PreviewEditOutcome::UNCHANGED
-                })
-            }
-            shrimply_preview_provider_nori::PointerEvent::End(_) => {
-                let changed = self.drag.take().is_some_and(|drag| drag.changed);
-                self.snapshot = None;
-                self.snap_scene = None;
-                self.snap_feedback = SnapResult::default();
-                PreviewResponse::edited(if changed {
-                    PreviewEditOutcome::committed(
-                        PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR,
-                    )
-                } else {
-                    PreviewEditOutcome::UNCHANGED
-                })
-            }
-            shrimply_preview_provider_nori::PointerEvent::Cancel => {
-                let changed = self.drag.take().is_some_and(|drag| drag.changed);
-                self.snap_scene = None;
-                self.snap_feedback = SnapResult::default();
-                if changed {
-                    *edits
-                        .target_mut(self.target)
-                        .downcast_mut::<VisualItem>()
-                        .expect("visual preview target has the wrong type") = self
-                        .snapshot
-                        .take()
-                        .expect("changed visual drag has a snapshot");
-                }
-                self.snapshot = None;
-                PreviewResponse::edited(if changed {
-                    PreviewEditOutcome::live(PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR)
-                } else {
-                    PreviewEditOutcome::UNCHANGED
-                })
-            }
-            _ => PreviewResponse::IGNORED,
-        }
+        dispatch_pointer(self, event, context, edits)
     }
 }
 
@@ -1088,73 +1009,4 @@ fn draw_snap_gap(
     draw_control_line(painter, start, end, color);
     draw_control_line(painter, start - cap, start + cap, color);
     draw_control_line(painter, end - cap, end + cap, color);
-}
-
-pub(super) fn set_scalar(value: &mut TimelineValue<f32>, time: Time, next: f32) -> bool {
-    editable(value)
-        && next.is_finite()
-        && set_curve(value, time, next, |left, right| {
-            (left - right).abs() <= f32::EPSILON
-        })
-}
-
-pub(super) fn set_vec2(value: &mut TimelineValue<Vec2>, time: Time, next: Vec2) -> bool {
-    editable(value)
-        && next.is_finite()
-        && set_curve(value, time, next, |left, right| {
-            left.distance_squared(*right) <= f32::EPSILON
-        })
-}
-
-pub(super) fn set_vec3(value: &mut TimelineValue<Vec3>, time: Time, next: Vec3) -> bool {
-    editable(value)
-        && next.is_finite()
-        && set_curve(value, time, next, |left, right| {
-            left.distance_squared(*right) <= f32::EPSILON
-        })
-}
-
-pub(super) fn editable<T: TimelineValueType>(value: &TimelineValue<T>) -> bool {
-    !value
-        .expression
-        .as_ref()
-        .is_some_and(|expression| expression.enabled)
-}
-
-fn set_curve<T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>>(
-    value: &mut TimelineValue<T>,
-    time: Time,
-    next: T,
-    equal: impl Fn(&T, &T) -> bool,
-) -> bool {
-    match &mut value.base {
-        TimelineBase::Const(current) => {
-            if equal(current, &next) {
-                return false;
-            }
-            *current = next;
-        }
-        TimelineBase::Keyframes(keyframes) => {
-            if let Some(keyframe) = keyframes
-                .iter_mut()
-                .find(|keyframe| keyframe.time.approx_eq(time))
-            {
-                if keyframe.time == time && equal(&keyframe.value, &next) {
-                    return false;
-                }
-                keyframe.time = time;
-                keyframe.value = next;
-                keyframes.sort_by_key(|keyframe| keyframe.time);
-            } else {
-                keyframes.push(TimelineCurveKeyframe {
-                    id: Uuid::new_v4(),
-                    time,
-                    value: next,
-                    interpolation_to_next: Default::default(),
-                });
-                keyframes.sort_by_key(|keyframe| keyframe.time);
-            }
-        }
-    }
-    true
 }

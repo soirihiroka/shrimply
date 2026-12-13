@@ -123,7 +123,6 @@ impl crate::InspectorController {
             changed |= crate::video::blender::poll_metadata();
             changed |= crate::manim_parameters::poll_scenes();
             changed |= self.poll_metadata();
-            changed |= self.preview.borrow_mut().poll(&self.target());
             changed |= self.visual_sources.borrow_mut().poll();
             changed |= self.voice_models.borrow_mut().poll();
             changed |= self.camera_models.borrow_mut().poll();
@@ -475,13 +474,11 @@ impl crate::InspectorController {
             {
                 return Err("invalid background integer".into());
             }
-            return self.set_background_integer_value(
+            return self.set_u32_value(
                 target,
                 control.timeline_path.as_deref().unwrap_or(&control.path),
-                control
-                    .timeline_id
-                    .ok_or("background timeline ID is unavailable")?,
                 value as u32,
+                control_commit(control),
             );
         }
         match control.action {
@@ -572,7 +569,6 @@ impl crate::InspectorController {
             ControlKind::LayeredText => self.set_text_value(
                 target,
                 &control.path,
-                control.timeline_id.ok_or("text timeline is unavailable")?,
                 value.to_string(),
                 control_commit(control),
             ),
@@ -662,7 +658,6 @@ impl crate::InspectorController {
             return self.set_color_value(
                 target,
                 &control.path,
-                control.timeline_id.ok_or("color timeline is unavailable")?,
                 shrimply_property_model::Color::new(
                     values[0] as u8,
                     values[1] as u8,
@@ -739,15 +734,6 @@ impl crate::InspectorController {
         }
         if let Some(result) = self.commit_caption_control(target, control) {
             return result;
-        }
-        if control.background_integer() {
-            return self.commit_background_integer_value(
-                target,
-                control.timeline_path.as_deref().unwrap_or(&control.path),
-                control
-                    .timeline_id
-                    .ok_or("background timeline ID is unavailable")?,
-            );
         }
         if control_commit(control) == InspectorCommit::Deferred {
             let project = self.project.borrow();

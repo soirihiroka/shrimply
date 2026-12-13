@@ -1,4 +1,4 @@
-use crate::Limits;
+use crate::{Limits, consume};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
@@ -9,16 +9,26 @@ struct Seed<'a> {
     depth: usize,
     max_depth: usize,
 }
+impl Seed<'_> {
+    fn child(&mut self) -> Seed<'_> {
+        Seed {
+            remaining: self.remaining,
+            bytes: self.bytes,
+            depth: self.depth + 1,
+            max_depth: self.max_depth,
+        }
+    }
+    fn charge_bytes<E: de::Error>(&mut self, len: usize) -> Result<(), E> {
+        consume(self.bytes, len, "YAML expanded byte budget exceeded").map_err(E::custom)
+    }
+}
 impl<'de> DeserializeSeed<'de> for Seed<'_> {
     type Value = Value;
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
         if self.depth > self.max_depth {
             return Err(de::Error::custom("YAML nesting limit exceeded"));
         }
-        *self.remaining = self
-            .remaining
-            .checked_sub(1)
-            .ok_or_else(|| de::Error::custom("YAML value limit exceeded"))?;
+        consume(self.remaining, 1, "YAML value limit exceeded").map_err(de::Error::custom)?;
         deserializer.deserialize_any(self)
     }
 }
@@ -47,48 +57,29 @@ impl<'de> Visitor<'de> for Seed<'_> {
             .map(Value::Number)
             .ok_or_else(|| E::custom("YAML numbers must be finite"))
     }
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<Value, E> {
-        *self.bytes = self
-            .bytes
-            .checked_sub(v.len())
-            .ok_or_else(|| E::custom("YAML expanded byte budget exceeded"))?;
+    fn visit_str<E: de::Error>(mut self, v: &str) -> Result<Value, E> {
+        self.charge_bytes(v.len())?;
         Ok(Value::String(v.into()))
     }
-    fn visit_string<E: de::Error>(self, v: String) -> Result<Value, E> {
-        *self.bytes = self
-            .bytes
-            .checked_sub(v.len())
-            .ok_or_else(|| E::custom("YAML expanded byte budget exceeded"))?;
+    fn visit_string<E: de::Error>(mut self, v: String) -> Result<Value, E> {
+        self.charge_bytes(v.len())?;
         Ok(Value::String(v))
     }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Value, A::Error> {
         let mut items = vec![];
-        while let Some(value) = seq.next_element_seed(Seed {
-            remaining: self.remaining,
-            bytes: self.bytes,
-            depth: self.depth + 1,
-            max_depth: self.max_depth,
-        })? {
+        while let Some(value) = seq.next_element_seed(self.child())? {
             items.push(value);
         }
         Ok(Value::Array(items))
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Value, A::Error> {
         let mut fields = serde_json::Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            *self.bytes = self
-                .bytes
-                .checked_sub(key.len())
-                .ok_or_else(|| de::Error::custom("YAML expanded byte budget exceeded"))?;
+            self.charge_bytes::<A::Error>(key.len())?;
             if fields.contains_key(&key) {
                 return Err(de::Error::custom(format!("duplicate YAML key '{key}'")));
             }
-            let value = map.next_value_seed(Seed {
-                remaining: self.remaining,
-                bytes: self.bytes,
-                depth: self.depth + 1,
-                max_depth: self.max_depth,
-            })?;
+            let value = map.next_value_seed(self.child())?;
             fields.insert(key, value);
         }
         Ok(Value::Object(fields))

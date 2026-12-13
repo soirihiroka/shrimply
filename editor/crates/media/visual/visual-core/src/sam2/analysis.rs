@@ -5,6 +5,8 @@ use std::thread;
 
 use hashbrown::{HashMap, HashSet};
 use shrimply_project_document::project::{ItemAddress, Project, Time};
+use shrimply_resource_pipeline::analysis::{AnalysisRegistry, Transition};
+pub use shrimply_resource_pipeline::analysis::RunId;
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect, sam2::Sam2Modifier};
 use uuid::Uuid;
 
@@ -33,21 +35,15 @@ pub enum Status {
     Failed(String),
 }
 
-struct AnalysisState {
-    run_id: RunId,
+struct JobMeta {
     generation: u64,
     prompt_signature: u64,
-    status: Status,
+    cancellation: Option<shrimply_compute_client::CancellationToken>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct RunId(Uuid);
+static JOBS: LazyLock<AnalysisRegistry<AnalysisTarget, Status, JobMeta>> =
+    LazyLock::new(AnalysisRegistry::new);
 
-static STATUSES: LazyLock<Mutex<HashMap<AnalysisTarget, AnalysisState>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static CANCELLATIONS: LazyLock<
-    Mutex<HashMap<AnalysisTarget, (RunId, shrimply_compute_client::CancellationToken)>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
 #[derive(Default)]
 struct Claims {
     owners: HashMap<AnalysisTarget, RunId>,
@@ -123,12 +119,7 @@ impl Drop for Claim {
 }
 
 pub fn try_claim(target: &AnalysisTarget, run_id: RunId, waiter: &ClaimWaiter) -> Option<Claim> {
-    let statuses = STATUSES
-        .lock()
-        .expect("SAM2 analysis status lock is poisoned");
-    if !statuses.get(target).is_some_and(|state| {
-        state.run_id == run_id && matches!(&state.status, Status::Running { .. })
-    }) {
+    if !is_current(target, run_id) {
         return None;
     }
     let mut claims = CLAIMS.lock().expect("SAM2 analysis claim lock is poisoned");
@@ -155,105 +146,76 @@ pub fn start(target: AnalysisTarget, generation: u64, status: Status) {
             panic!("a SAM2 analysis must start with its prompt signature")
         }
     };
-    let run_id = RunId(Uuid::new_v4());
-    let cancellation = {
-        let mut statuses = STATUSES
-            .lock()
-            .expect("SAM2 analysis status lock is poisoned");
-        let replaced = statuses.insert(
-            target.clone(),
-            AnalysisState {
-                run_id,
-                generation,
-                prompt_signature,
-                status,
-            },
-        );
-        let Some(replaced) = replaced else {
-            return;
-        };
-        take_cancellation(&target, replaced.run_id)
+    let meta = JobMeta {
+        generation,
+        prompt_signature,
+        cancellation: None,
     };
-    if let Some((_, cancellation)) = cancellation {
+    let replaced = if matches!(&status, Status::Running { .. }) {
+        JOBS.start(target, status, meta).2
+    } else {
+        JOBS.insert_terminal(target, status, meta)
+    };
+    if let Some(cancellation) = replaced.and_then(|job| job.meta.cancellation) {
         cancellation.cancel();
     }
 }
 
 pub fn update(target: &AnalysisTarget, run_id: RunId, status: Status) -> bool {
-    let mut statuses = STATUSES
-        .lock()
-        .expect("SAM2 analysis status lock is poisoned");
-    let Some(state) = statuses.get_mut(target) else {
-        return false;
-    };
-    if state.run_id != run_id || matches!(&state.status, Status::Cancelling | Status::Cancelled) {
-        return false;
-    }
-    if let Status::Running {
-        prompt_signature, ..
-    }
-    | Status::Complete { prompt_signature } = &status
-        && *prompt_signature != state.prompt_signature
-    {
-        return false;
-    }
-    state.status = status;
-    true
+    JOBS.transition_active(target, |job| {
+        if job.run_id != run_id || matches!(&job.status, Status::Cancelling | Status::Cancelled) {
+            return None;
+        }
+        if let Status::Running {
+            prompt_signature, ..
+        }
+        | Status::Complete { prompt_signature } = &status
+            && *prompt_signature != job.meta.prompt_signature
+        {
+            return None;
+        }
+        let transition = if matches!(&status, Status::Running { .. }) {
+            Transition::Keep(status)
+        } else {
+            job.meta.cancellation = None;
+            Transition::Finish(status)
+        };
+        Some((transition, ()))
+    })
+    .is_some()
 }
 
 pub fn is_current(target: &AnalysisTarget, run_id: RunId) -> bool {
-    STATUSES
-        .lock()
-        .expect("SAM2 analysis status lock is poisoned")
-        .get(target)
-        .is_some_and(|state| {
-            state.run_id == run_id && matches!(&state.status, Status::Running { .. })
-        })
+    JOBS.active_run(target, |job| {
+        (job.run_id == run_id && matches!(&job.status, Status::Running { .. })).then_some(())
+    })
+    .is_some()
 }
 
 pub fn cancel(target: &AnalysisTarget, run_id: RunId) -> bool {
-    let mut statuses = STATUSES
-        .lock()
-        .expect("SAM2 analysis status lock is poisoned");
-    let Some(state) = statuses.get_mut(target) else {
+    let Some(cancellation) = JOBS.transition_active(target, |job| {
+        if job.run_id != run_id || !matches!(&job.status, Status::Running { .. }) {
+            return None;
+        }
+        job.cancel.cancel();
+        let cancellation = job.meta.cancellation.take();
+        let transition = if cancellation.is_some() {
+            Transition::Keep(Status::Cancelling)
+        } else {
+            Transition::Finish(Status::Cancelled)
+        };
+        Some((transition, cancellation))
+    }) else {
         return false;
     };
-    if state.run_id != run_id || !matches!(&state.status, Status::Running { .. }) {
-        return false;
-    }
-    let cancellation = take_cancellation(target, run_id);
-    state.status = if cancellation.is_some() {
-        Status::Cancelling
-    } else {
-        Status::Cancelled
-    };
-    if let Some((_, cancellation)) = cancellation {
+    if let Some(cancellation) = cancellation {
         cancellation.cancel();
     }
     true
 }
 
 pub fn clear() {
-    let cancellations = {
-        let mut statuses = STATUSES
-            .lock()
-            .expect("SAM2 analysis status lock is poisoned");
-        if statuses.is_empty() {
-            return;
-        }
-        let stale = statuses
-            .drain()
-            .map(|(modifier_id, state)| (modifier_id, state.run_id))
-            .collect::<Vec<_>>();
-        let mut cancellations = Vec::with_capacity(stale.len());
-        for (target, run_id) in stale {
-            if let Some((_, cancellation)) = take_cancellation(&target, run_id) {
-                cancellations.push(cancellation);
-            }
-        }
-        cancellations
-    };
-    for cancellation in cancellations {
+    for cancellation in JOBS.clear(|meta| meta.cancellation) {
         cancellation.cancel();
     }
 }
@@ -263,45 +225,35 @@ pub fn set_cancellation(
     run_id: RunId,
     cancellation: shrimply_compute_client::CancellationToken,
 ) -> bool {
-    let statuses = STATUSES
-        .lock()
-        .expect("SAM2 analysis status lock is poisoned");
-    let current = statuses.get(target).is_some_and(|state| {
-        state.run_id == run_id && matches!(&state.status, Status::Running { .. })
-    });
-    if !current {
-        drop(statuses);
+    let mut token = Some(cancellation);
+    let stored = JOBS
+        .update_active(target, run_id, |job| {
+            if !matches!(&job.status, Status::Running { .. }) {
+                return false;
+            }
+            job.meta.cancellation = token.take();
+            true
+        })
+        .unwrap_or(false);
+    if !stored && let Some(cancellation) = token {
         cancellation.cancel();
-        return false;
     }
-    CANCELLATIONS
-        .lock()
-        .expect("SAM2 cancellation lock is poisoned")
-        .insert(target.clone(), (run_id, cancellation));
-    true
+    stored
 }
 
 pub fn clear_cancellation(target: &AnalysisTarget, run_id: RunId) {
-    let mut cancellations = CANCELLATIONS
-        .lock()
-        .expect("SAM2 cancellation lock is poisoned");
-    if cancellations
-        .get(target)
-        .is_some_and(|(stored_run_id, _)| *stored_run_id == run_id)
-    {
-        cancellations.remove(target);
-    }
-    drop(cancellations);
-    let mut statuses = STATUSES
-        .lock()
-        .expect("SAM2 analysis status lock is poisoned");
-    if let Some(state) = statuses
-        .get_mut(target)
-        .filter(|state| state.run_id == run_id)
-        && matches!(&state.status, Status::Cancelling)
-    {
-        state.status = Status::Cancelled;
-    }
+    JOBS.transition_active(target, |job| {
+        if job.run_id != run_id {
+            return None;
+        }
+        job.meta.cancellation = None;
+        let transition = if matches!(&job.status, Status::Cancelling) {
+            Transition::Finish(Status::Cancelled)
+        } else {
+            Transition::Unchanged
+        };
+        Some((transition, ()))
+    });
 }
 
 pub fn get_for_prompt(
@@ -309,14 +261,9 @@ pub fn get_for_prompt(
     generation: u64,
     prompt_signature: u64,
 ) -> Option<Status> {
-    STATUSES
-        .lock()
-        .expect("SAM2 analysis status lock is poisoned")
-        .get(target)
-        .filter(|state| {
-            state.generation == generation && state.prompt_signature == prompt_signature
-        })
-        .map(|state| state.status.clone())
+    JOBS.status_where(target, |meta| {
+        meta.generation == generation && meta.prompt_signature == prompt_signature
+    })
 }
 
 pub fn invalidate_if_stale(
@@ -324,42 +271,17 @@ pub fn invalidate_if_stale(
     generation: u64,
     prompt_signature: u64,
 ) -> bool {
-    let cancellation = {
-        let mut statuses = STATUSES
-            .lock()
-            .expect("SAM2 analysis status lock is poisoned");
-        let Some(run_id) = statuses.get(target).and_then(|state| {
-            (state.generation != generation || state.prompt_signature != prompt_signature)
-                .then_some(state.run_id)
-        }) else {
-            return false;
-        };
-        statuses
-            .remove(target)
-            .expect("checked SAM2 analysis state must still exist");
-        take_cancellation(target, run_id)
+    let Some(cancellation) = JOBS.remove_if(
+        target,
+        |meta| meta.generation != generation || meta.prompt_signature != prompt_signature,
+        |meta| meta.cancellation,
+    ) else {
+        return false;
     };
-    if let Some((_, cancellation)) = cancellation {
+    if let Some(cancellation) = cancellation {
         cancellation.cancel();
     }
     true
-}
-
-fn take_cancellation(
-    target: &AnalysisTarget,
-    run_id: RunId,
-) -> Option<(RunId, shrimply_compute_client::CancellationToken)> {
-    let mut cancellations = CANCELLATIONS
-        .lock()
-        .expect("SAM2 cancellation lock is poisoned");
-    cancellations
-        .get(target)
-        .is_some_and(|(stored_run_id, _)| *stored_run_id == run_id)
-        .then(|| {
-            cancellations
-                .remove(target)
-                .expect("checked SAM2 cancellation must still exist")
-        })
 }
 
 pub fn active_run(
@@ -367,17 +289,15 @@ pub fn active_run(
     generation: u64,
     prompt_signature: u64,
 ) -> Option<(RunId, String)> {
-    let statuses = STATUSES
-        .lock()
-        .expect("SAM2 analysis status lock is poisoned");
-    let state = statuses.get(target)?;
-    if state.generation != generation || state.prompt_signature != prompt_signature {
-        return None;
-    }
-    match &state.status {
-        Status::Running { server_url, .. } => Some((state.run_id, server_url.clone())),
-        _ => None,
-    }
+    JOBS.active_run(target, |job| {
+        if job.meta.generation != generation || job.meta.prompt_signature != prompt_signature {
+            return None;
+        }
+        match &job.status {
+            Status::Running { server_url, .. } => Some((job.run_id, server_url.clone())),
+            _ => None,
+        }
+    })
 }
 
 const PROXY_JPEG_QUALITY: u8 = 95;

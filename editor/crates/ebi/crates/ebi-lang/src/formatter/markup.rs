@@ -122,12 +122,20 @@ impl<'a> Tag<'a> {
     }
 }
 
+pub(crate) const HTML_ENTITIES: &[(&str, &str)] = &[
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&quot;", "\""),
+    ("&apos;", "'"),
+    ("&amp;", "&"),
+];
+
 pub(crate) fn simple_text(body: &str) -> bool {
     !body.is_empty()
         && !body.contains(['\n', '\r', '{', '}', '<'])
-        && !["&lt;", "&gt;", "&quot;", "&apos;", "&amp;"]
+        && !HTML_ENTITIES
             .iter()
-            .any(|entity| body.contains(entity))
+            .any(|(entity, _)| body.contains(entity))
 }
 
 enum Ending<'a> {

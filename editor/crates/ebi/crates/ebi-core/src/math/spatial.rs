@@ -1,6 +1,7 @@
 //! World-space meshes, solid geometry and transformations shared by 3D scenes.
+use crate::args::Args;
 use crate::{
-    Number, Type, Unit, Value,
+    Type, Unit, Value,
     code::values::NativeCost,
     math::projection::{
         Series, list_type, mesh_triangles, native::series_value, points_type, read_vector,
@@ -60,24 +61,36 @@ impl Stroke {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Op {
-    Mesh,
-    Transform,
-    Cube,
-    Prism,
-    Sphere,
-    Torus,
-    Cylinder,
-    Cone,
-    Line,
-    Dot,
+macro_rules! spatial_ops {
+    ($( $variant:ident => ($name:literal, $doc:literal) ),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum Op { $( $variant ),+ }
+        impl Op {
+            pub const ALL: [Self; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];
+            pub fn declaration(self) -> (&'static str, &'static str) {
+                match self { $( Self::$variant => ($name, $doc) ),+ }
+            }
+        }
+    };
+}
+
+spatial_ops! {
+    Mesh => ("Mesh3D", "Make an indexed triangle mesh from world-space vertices."),
+    Transform => ("Transform3D", "Scale, rotate, and translate a 3D object around the world origin."),
+    Cube => ("Cube", "Make a cube at the world origin."),
+    Prism => ("Prism", "Make a rectangular prism from three lengths."),
+    Sphere => ("Sphere", "Make a sphere at the world origin."),
+    Torus => ("Torus", "Make a torus around the world z-axis."),
+    Cylinder => ("Cylinder", "Make a capped cylinder along the world z-axis."),
+    Cone => ("Cone", "Make a cone along the world z-axis."),
+    Line => ("Line3D", "Make a solid cylindrical segment between two world points."),
+    Dot => ("Dot3D", "Make a small sphere centered at a world point."),
 }
 
 const LEN: Type = Type::Numeric(Unit::Length);
 const NUM: Type = Type::Numeric(Unit::Number);
 const MAX_RESOLUTION: usize = 96;
-type Args = OrdMap<String, Value>;
+type ArgMap = OrdMap<String, Value>;
 
 /// Compress displayed vectors smoothly while keeping their world direction.
 pub fn limit_vector(start: [f64; 3], end: [f64; 3], limit: f64) -> [f64; 3] {
@@ -154,43 +167,6 @@ pub fn smooth_path(anchors: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, String> {
 }
 
 impl Op {
-    pub const ALL: [Self; 10] = [
-        Self::Mesh,
-        Self::Transform,
-        Self::Cube,
-        Self::Prism,
-        Self::Sphere,
-        Self::Torus,
-        Self::Cylinder,
-        Self::Cone,
-        Self::Line,
-        Self::Dot,
-    ];
-
-    pub fn declaration(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Mesh => (
-                "Mesh3D",
-                "Make an indexed triangle mesh from world-space vertices.",
-            ),
-            Self::Transform => (
-                "Transform3D",
-                "Scale, rotate, and translate a 3D object around the world origin.",
-            ),
-            Self::Cube => ("Cube", "Make a cube at the world origin."),
-            Self::Prism => ("Prism", "Make a rectangular prism from three lengths."),
-            Self::Sphere => ("Sphere", "Make a sphere at the world origin."),
-            Self::Torus => ("Torus", "Make a torus around the world z-axis."),
-            Self::Cylinder => ("Cylinder", "Make a capped cylinder along the world z-axis."),
-            Self::Cone => ("Cone", "Make a cone along the world z-axis."),
-            Self::Line => (
-                "Line3D",
-                "Make a solid cylindrical segment between two world points.",
-            ),
-            Self::Dot => ("Dot3D", "Make a small sphere centered at a world point."),
-        }
-    }
-
     pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
         let point = || vector_type(LEN, 3);
         let mut parameters = match self {
@@ -204,11 +180,7 @@ impl Op {
             Self::Transform => vec![
                 ("object", Series::input_type(), true),
                 ("translation", point(), false),
-                (
-                    "rotation",
-                    vector_type(Type::Numeric(Unit::Angle), 3),
-                    false,
-                ),
+                ("rotation", vector_type(Type::angle(), 3), false),
                 ("scale", NUM, false),
             ],
             Self::Cube => vec![("size", LEN, false)],
@@ -265,9 +237,10 @@ impl Op {
 
     pub fn evaluate(
         self,
-        args: &Args,
+        args: &ArgMap,
         mut reserve: impl FnMut(NativeCost) -> Result<(), String>,
     ) -> Result<Value, String> {
+        let a = Args::new(args);
         let required = |key| args.get(key).ok_or_else(|| format!("missing {key}"));
         if self == Self::Mesh {
             use super::mesh_shader::{Generator, Stage};
@@ -278,7 +251,7 @@ impl Op {
                     Stage::GenerateTriangles.parameter(),
                 ])
                 .filter_map(|key| args.get(key).map(|value| (key.to_owned(), value.clone())))
-                .collect::<imbl::OrdMap<_, _>>();
+                .collect::<OrdMap<_, _>>();
             if !fields.is_empty() {
                 if ["points", "triangles", "normals"]
                     .iter()
@@ -339,7 +312,7 @@ impl Op {
             let translation = DVec3::from_array(vector("translation", Unit::Length)?);
             let [x, y, z] = vector("rotation", Unit::Angle)?.map(f64::to_radians);
             let rotation = DQuat::from_euler(EulerRot::XYZ, x, y, z);
-            let scale = positive(args, "scale", 1.)?;
+            let scale = a.positive_f64("scale", 1.)?;
             if ["vertex_shader", "fragment_shader", "generator"]
                 .iter()
                 .any(|key| matches!(fields.get(*key), Some(Value::Some(_))))
@@ -380,7 +353,7 @@ impl Op {
 
         if matches!(self, Self::Cube | Self::Prism) {
             let size = if self == Self::Cube {
-                [positive(args, "size", 120.)?; 3]
+                [a.positive_f64("size", 120.)?; 3]
             } else {
                 let size = read_vector(required("size")?, Unit::Length)?;
                 if size.iter().any(|&side| side <= 0.) {
@@ -413,9 +386,8 @@ impl Op {
             return object(&points, &triangles, args);
         }
 
-        let segments = resolution(args, "samples", if self == Self::Dot { 12 } else { 24 })?;
-        let radius = positive(
-            args,
+        let segments = a.usize_in("samples", 3, MAX_RESOLUTION, if self == Self::Dot { 12 } else { 24 })?;
+        let radius = a.positive_f64(
             "radius",
             match self {
                 Self::Dot => 6.,
@@ -425,17 +397,9 @@ impl Op {
         )?;
         if matches!(self, Self::Sphere | Self::Dot | Self::Torus) {
             let torus = self == Self::Torus;
-            let smooth = args
-                .get("smooth")
-                .map(Value::boolean)
-                .transpose()?
-                .unwrap_or(false);
-            let rows = resolution(args, "v_samples", (segments / 2).max(3))?;
-            let tube = if torus {
-                positive(args, "tube_radius", 20.)?
-            } else {
-                0.
-            };
+            let smooth = a.bool_or("smooth", false)?;
+            let rows = a.usize_in("v_samples", 3, MAX_RESOLUTION, (segments / 2).max(3))?;
+            let tube = if torus { a.positive_f64("tube_radius", 20.)? } else { 0. };
             reserve(cost(segments * (rows + 1) * if smooth { 4 } else { 3 }))?;
             let offset = if self == Self::Dot {
                 DVec3::from_array(read_vector(required("point")?, Unit::Length)?)
@@ -480,22 +444,18 @@ impl Op {
         }
 
         let (center, height, rotation) = if self == Self::Line {
-            let a = DVec3::from_array(read_vector(required("start")?, Unit::Length)?);
-            let b = DVec3::from_array(read_vector(required("end")?, Unit::Length)?);
-            let direction = (b - a)
+            let start = DVec3::from_array(read_vector(required("start")?, Unit::Length)?);
+            let end = DVec3::from_array(read_vector(required("end")?, Unit::Length)?);
+            let direction = (end - start)
                 .try_normalize()
                 .ok_or("Line3D requires distinct endpoints")?;
             (
-                (a + b) / 2.,
-                a.distance(b),
+                (start + end) / 2.,
+                start.distance(end),
                 DQuat::from_rotation_arc(DVec3::Z, direction),
             )
         } else {
-            (
-                DVec3::ZERO,
-                positive(args, "height", 130.)?,
-                DQuat::IDENTITY,
-            )
+            (DVec3::ZERO, a.positive_f64("height", 130.)?, DQuat::IDENTITY)
         };
         reserve(cost(segments * 6 + 2))?;
         let mut points = Vec::new();
@@ -536,40 +496,13 @@ fn cost(count: usize) -> NativeCost {
     }
 }
 
-fn positive(args: &Args, key: &str, default: f64) -> Result<f64, String> {
-    let value = args
-        .get(key)
-        .map(|value| super::to_f64(value.number()?.value))
-        .transpose()?
-        .unwrap_or(default);
-    if value <= 0. {
-        Err(format!("{key} must be positive"))
-    } else {
-        Ok(value)
-    }
-}
-
-fn resolution(args: &Args, key: &str, default: usize) -> Result<usize, String> {
-    let count = args
-        .get(key)
-        .map(|value| value.number().and_then(Number::usize))
-        .transpose()?
-        .unwrap_or(default);
-    if !(3..=MAX_RESOLUTION).contains(&count) {
-        return Err(format!(
-            "{key} must be an integer from 3 to {MAX_RESOLUTION}"
-        ));
-    }
-    Ok(count)
-}
-
-fn object(points: &[[f64; 3]], triangles: &[[usize; 3]], args: &Args) -> Result<Value, String> {
+fn object(points: &[[f64; 3]], triangles: &[[usize; 3]], args: &ArgMap) -> Result<Value, String> {
     let mut args = args.clone();
     args.insert("triangles".to_owned(), triangle_list(triangles));
     mesh_value(vector_list(points, Unit::Length)?, args)
 }
 
-fn mesh_value(points: Value, mut args: Args) -> Result<Value, String> {
+fn mesh_value(points: Value, mut args: ArgMap) -> Result<Value, String> {
     args.entry("lit".to_owned()).or_insert(Value::Bool(true));
     series_value("mesh", points, 0, &args)
 }

@@ -37,9 +37,24 @@ impl Size {
     }
 }
 struct Compound<'a>(&'a mut Size);
-macro_rules! scalars {
-    ($($name:ident($ty:ty)),* $(,)?) => {$ (
-        fn $name(self, _: $ty) -> Result<(), Self::Error> { self.value(0) }
+macro_rules! unit_ops {
+    ($($name:ident($($ty:ty),*)),* $(,)?) => {$(
+        fn $name(self $(, _: $ty)*) -> Result<(), Self::Error> { self.value(0) }
+    )*};
+}
+macro_rules! newtype_ops {
+    ($($name:ident($($ty:ty),*)),* $(,)?) => {$(
+        fn $name<T: ?Sized + Serialize>(self $(, _: $ty)*, value: &T) -> Result<(), Self::Error> {
+            self.value(0)?;
+            value.serialize(self)
+        }
+    )*};
+}
+macro_rules! seq_ops {
+    ($($name:ident($($ty:ty),*)),* $(,)?) => {$(
+        fn $name(self $(, _: $ty)*) -> Result<Self::SerializeSeq, Self::Error> {
+            self.serialize_seq(None)
+        }
     )*};
 }
 impl<'a> Serializer for &'a mut Size {
@@ -52,7 +67,7 @@ impl<'a> Serializer for &'a mut Size {
     type SerializeMap = Compound<'a>;
     type SerializeStruct = Compound<'a>;
     type SerializeStructVariant = Compound<'a>;
-    scalars!(
+    unit_ops!(
         serialize_bool(bool),
         serialize_i8(i8),
         serialize_i16(i16),
@@ -66,7 +81,16 @@ impl<'a> Serializer for &'a mut Size {
         serialize_u128(u128),
         serialize_f32(f32),
         serialize_f64(f64),
-        serialize_char(char)
+        serialize_char(char),
+        serialize_none(),
+        serialize_unit(),
+        serialize_unit_struct(&'static str),
+        serialize_unit_variant(&'static str, u32, &'static str),
+    );
+    newtype_ops!(
+        serialize_some(),
+        serialize_newtype_struct(&'static str),
+        serialize_newtype_variant(&'static str, u32, &'static str),
     );
     fn serialize_str(self, value: &str) -> Result<(), Self::Error> {
         self.value(value.len())
@@ -74,124 +98,40 @@ impl<'a> Serializer for &'a mut Size {
     fn serialize_bytes(self, value: &[u8]) -> Result<(), Self::Error> {
         self.value(value.len())
     }
-    fn serialize_none(self) -> Result<(), Self::Error> {
-        self.value(0)
-    }
-    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), Self::Error> {
-        self.value(0)?;
-        value.serialize(self)
-    }
-    fn serialize_unit(self) -> Result<(), Self::Error> {
-        self.value(0)
-    }
-    fn serialize_unit_struct(self, _: &'static str) -> Result<(), Self::Error> {
-        self.value(0)
-    }
-    fn serialize_unit_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-    ) -> Result<(), Self::Error> {
-        self.value(0)
-    }
-    fn serialize_newtype_struct<T: ?Sized + Serialize>(
-        self,
-        _: &'static str,
-        value: &T,
-    ) -> Result<(), Self::Error> {
-        self.value(0)?;
-        value.serialize(self)
-    }
-    fn serialize_newtype_variant<T: ?Sized + Serialize>(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-        value: &T,
-    ) -> Result<(), Self::Error> {
-        self.value(0)?;
-        value.serialize(self)
-    }
     fn serialize_seq(self, _: Option<usize>) -> Result<Compound<'a>, Self::Error> {
         self.value(0)?;
         Ok(Compound(self))
     }
-    fn serialize_tuple(self, _: usize) -> Result<Compound<'a>, Self::Error> {
-        self.serialize_seq(None)
-    }
-    fn serialize_tuple_struct(
-        self,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Compound<'a>, Self::Error> {
-        self.serialize_seq(None)
-    }
-    fn serialize_tuple_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Compound<'a>, Self::Error> {
-        self.serialize_seq(None)
-    }
-    fn serialize_map(self, _: Option<usize>) -> Result<Compound<'a>, Self::Error> {
-        self.serialize_seq(None)
-    }
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Compound<'a>, Self::Error> {
-        self.serialize_seq(None)
-    }
-    fn serialize_struct_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Compound<'a>, Self::Error> {
-        self.serialize_seq(None)
-    }
+    seq_ops!(
+        serialize_tuple(usize),
+        serialize_tuple_struct(&'static str, usize),
+        serialize_tuple_variant(&'static str, u32, &'static str, usize),
+        serialize_map(Option<usize>),
+        serialize_struct(&'static str, usize),
+        serialize_struct_variant(&'static str, u32, &'static str, usize),
+    );
 }
-macro_rules! sequences {
-    ($($trait:ident::$method:ident),* $(,)?) => {$ (
+macro_rules! forward_compound {
+    ($($trait:ident { $(fn $method:ident($($arg:ident: $ty:ty),*);)* })*) => {$(
         impl ser::$trait for Compound<'_> {
             type Ok = ();
             type Error = serde_json::Error;
-            fn $method<T:?Sized+Serialize>(&mut self,value:&T)->Result<(),Self::Error>{value.serialize(&mut *self.0)}
-            fn end(self)->Result<(),Self::Error>{Ok(())}
+            $(fn $method<T: ?Sized + Serialize>(&mut self $(, $arg: $ty)*, value: &T) -> Result<(), Self::Error> {
+                value.serialize(&mut *self.0)
+            })*
+            fn end(self) -> Result<(), Self::Error> { Ok(()) }
         }
     )*};
 }
-sequences!(
-    SerializeSeq::serialize_element,
-    SerializeTuple::serialize_element,
-    SerializeTupleStruct::serialize_field,
-    SerializeTupleVariant::serialize_field
-);
-impl ser::SerializeMap for Compound<'_> {
-    type Ok = ();
-    type Error = serde_json::Error;
-    fn serialize_key<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        value.serialize(&mut *self.0)
-    }
-    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        value.serialize(&mut *self.0)
-    }
-    fn end(self) -> Result<(), Self::Error> {
-        Ok(())
-    }
+forward_compound! {
+    SerializeSeq { fn serialize_element(); }
+    SerializeTuple { fn serialize_element(); }
+    SerializeTupleStruct { fn serialize_field(); }
+    SerializeTupleVariant { fn serialize_field(); }
+    SerializeMap { fn serialize_key(); fn serialize_value(); }
+    SerializeStruct { fn serialize_field(_k: &'static str); }
+    SerializeStructVariant { fn serialize_field(_k: &'static str); }
 }
-macro_rules! structs {
-    ($($trait:ident),* $(,)?) => {$ (
-        impl ser::$trait for Compound<'_> {
-            type Ok = ();
-            type Error = serde_json::Error;
-            fn serialize_field<T:?Sized+Serialize>(&mut self,_:&'static str,value:&T)->Result<(),Self::Error>{value.serialize(&mut *self.0)}
-            fn end(self)->Result<(),Self::Error>{Ok(())}
-        }
-    )*};
-}
-structs!(SerializeStruct, SerializeStructVariant);
 
 #[cfg(test)]
 mod tests {

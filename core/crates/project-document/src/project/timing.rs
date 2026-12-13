@@ -39,10 +39,6 @@ pub fn unscaled_time_delta(delta: Time, playback_speed: Fraction) -> Time {
     }
 }
 
-pub fn video_source_time(item: &VideoItem, position: Time) -> Time {
-    video_source_time_at(item, position).unwrap_or(item.time_offset)
-}
-
 impl VideoItem {
     pub fn frame_rate_limit(&self) -> Fraction {
         if let Some(limit) = self.frame_rate_limit {
@@ -271,10 +267,6 @@ pub fn generated_source_time_with_extent(
     }
 }
 
-pub fn audio_source_time(item: &AudioItem, position: Time) -> Time {
-    audio_source_time_at(item, position).unwrap_or(item.time_offset)
-}
-
 pub fn audio_source_time_at(item: &AudioItem, position: Time) -> Option<Time> {
     if playback_speed_is_zero(item.playback_speed) {
         return None;
@@ -324,58 +316,37 @@ pub fn generated_item_animation_time(item: &VideoItem, position: Time) -> Time {
         .saturating_add(item.animation_time_offset)
 }
 
+macro_rules! tv_keyframe_span {
+    ($($value:expr),+ $(,)?) => {
+        keyframe_span_from_iter([$(timeline_value_keyframe_span(&$value)),+].into_iter())
+    };
+}
+
 pub fn generated_item_keyframe_span(item: &VideoItem) -> Option<(Time, Time)> {
     let content_span = match &item.content {
-        VideoItemContent::Text(text) => keyframe_span_from_iter(
-            [
-                timeline_value_keyframe_span(&text.text),
-                timeline_value_keyframe_span(&text.font_style),
-                timeline_value_keyframe_span(&text.h_align),
-                timeline_value_keyframe_span(&text.v_align),
-                timeline_value_keyframe_span(&text.direction),
-                timeline_value_keyframe_span(&text.font_size),
-                timeline_value_keyframe_span(&text.font_weight),
-                timeline_value_keyframe_span(&text.tracking),
-                timeline_value_keyframe_span(&text.line_height),
-                timeline_value_keyframe_span(&text.color),
-                timeline_value_keyframe_span(&text.background_color),
-                timeline_value_keyframe_span(&text.background_roundness),
-                timeline_value_keyframe_span(&text.background_padding),
-                timeline_value_keyframe_span(&text.outline_width),
-                timeline_value_keyframe_span(&text.outline_color),
-                timeline_value_keyframe_span(&text.shadow_color),
-                timeline_value_keyframe_span(&text.shadow_distance),
-                timeline_value_keyframe_span(&text.shadow_direction_degrees),
-                timeline_value_keyframe_span(&text.shadow_width),
-                timeline_value_keyframe_span(&text.shadow_blur),
-            ]
-            .into_iter(),
+        VideoItemContent::Text(t) => tv_keyframe_span!(
+            t.text, t.font_style, t.h_align, t.v_align, t.direction, t.font_size, t.font_weight,
+            t.tracking, t.line_height, t.color, t.background_color, t.background_roundness,
+            t.background_padding, t.outline_width, t.outline_color, t.shadow_color,
+            t.shadow_distance, t.shadow_direction_degrees, t.shadow_width, t.shadow_blur,
         ),
-        VideoItemContent::Shape(shape) => keyframe_span_from_iter(
-            [
-                timeline_value_keyframe_span(&shape.shape),
-                timeline_value_keyframe_span(&shape.rounding_strategy),
-                timeline_value_keyframe_span(&shape.size),
-                timeline_value_keyframe_span(&shape.star_points),
-                timeline_value_keyframe_span(&shape.star_inner_radius_percent),
-                timeline_value_keyframe_span(&shape.arrow_shaft_width_percent),
-                timeline_value_keyframe_span(&shape.arrow_head_length_percent),
-                timeline_value_keyframe_span(&shape.cross_arm_thickness_percent),
-                timeline_value_keyframe_span(&shape.fill),
-                timeline_value_keyframe_span(&shape.outline_color),
-                timeline_value_keyframe_span(&shape.outline_width),
-                timeline_value_keyframe_span(&shape.corner_radius),
-                timeline_value_keyframe_span(&shape.shadow_color),
-                timeline_value_keyframe_span(&shape.shadow_distance),
-                timeline_value_keyframe_span(&shape.shadow_direction_degrees),
-                timeline_value_keyframe_span(&shape.shadow_width),
-                timeline_value_keyframe_span(&shape.shadow_blur),
-            ]
-            .into_iter(),
+        VideoItemContent::Shape(s) => tv_keyframe_span!(
+            s.shape, s.rounding_strategy, s.size, s.star_points, s.star_inner_radius_percent,
+            s.arrow_shaft_width_percent, s.arrow_head_length_percent,
+            s.cross_arm_thickness_percent, s.fill, s.outline_color, s.outline_width,
+            s.corner_radius, s.shadow_color, s.shadow_distance, s.shadow_direction_degrees,
+            s.shadow_width, s.shadow_blur,
         ),
         VideoItemContent::Paint(paint) => paint::keyframe_span(paint),
         VideoItemContent::Obj(scene) => obj_scene_keyframe_span(scene),
         VideoItemContent::Gaussian(scene) => gaussian_scene_keyframe_span(scene),
+        VideoItemContent::Background(background) => background.generator.keyframe_span(),
+        VideoItemContent::LayeredImage(image) => keyframe_span_from_iter(
+            image
+                .layers
+                .iter()
+                .map(|layer| layer.visibility.as_ref().and_then(timeline_value_keyframe_span)),
+        ),
         VideoItemContent::Media
         | VideoItemContent::Image
         | VideoItemContent::Gif
@@ -387,33 +358,21 @@ pub fn generated_item_keyframe_span(item: &VideoItem) -> Option<(Time, Time)> {
         | VideoItemContent::Blender(_)
         | VideoItemContent::FoldedSequence(_)
         | VideoItemContent::Live(_) => None,
-        VideoItemContent::Background(background) => background.generator.keyframe_span(),
-        VideoItemContent::LayeredImage(image) => {
-            keyframe_span_from_iter(image.layers.iter().map(|layer| {
-                layer
-                    .visibility
-                    .as_ref()
-                    .and_then(timeline_value_keyframe_span)
-            }))
-        }
     };
-    let transform_span = if matches!(
+    let transform_span = (!matches!(
         item.content,
         VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
-    ) {
-        None
-    } else {
-        keyframe_span_from_iter(
-            [
-                timeline_value_keyframe_span(&item.transform.position),
-                timeline_value_keyframe_span(&item.transform.anchor),
-                timeline_value_keyframe_span(&item.transform.scale),
-                timeline_value_keyframe_span(&item.transform.shear),
-                timeline_value_keyframe_span(&item.transform.rotation_degrees),
-            ]
-            .into_iter(),
+    ))
+    .then(|| {
+        tv_keyframe_span!(
+            item.transform.position,
+            item.transform.anchor,
+            item.transform.scale,
+            item.transform.shear,
+            item.transform.rotation_degrees,
         )
-    };
+    })
+    .flatten();
     keyframe_span_from_iter(
         [
             transform_span,
@@ -426,123 +385,66 @@ pub fn generated_item_keyframe_span(item: &VideoItem) -> Option<(Time, Time)> {
                 .and_then(alpha_mask_keyframe_span),
             timeline_value_keyframe_span(&item.visibility),
             content_span,
-            keyframe_span_from_iter(
-                item.modifiers
-                    .iter()
-                    .filter(|modifier| modifier.enabled)
-                    .map(|modifier| {
-                        keyframe_span_from_iter(
-                            [
-                                modifier.effect.keyframe_span(),
-                                modifier
-                                    .alpha_mask
-                                    .as_ref()
-                                    .filter(|mask| mask.enabled)
-                                    .and_then(alpha_mask_keyframe_span),
-                            ]
-                            .into_iter(),
-                        )
-                    }),
-            ),
+            keyframe_span_from_iter(item.modifiers.iter().filter(|m| m.enabled).map(|modifier| {
+                keyframe_span_from_iter(
+                    [
+                        modifier.effect.keyframe_span(),
+                        modifier
+                            .alpha_mask
+                            .as_ref()
+                            .filter(|mask| mask.enabled)
+                            .and_then(alpha_mask_keyframe_span),
+                    ]
+                    .into_iter(),
+                )
+            })),
         ]
         .into_iter(),
     )
 }
 
 fn alpha_mask_keyframe_span(mask: &VisualAlphaMask) -> Option<(Time, Time)> {
-    keyframe_span_from_iter(
-        [
-            timeline_value_keyframe_span(&mask.center),
-            timeline_value_keyframe_span(&mask.size),
-            timeline_value_keyframe_span(&mask.rotation_degrees),
-            timeline_value_keyframe_span(&mask.feather),
-            timeline_value_keyframe_span(&mask.rounding),
-        ]
-        .into_iter(),
+    tv_keyframe_span!(
+        mask.center,
+        mask.size,
+        mask.rotation_degrees,
+        mask.feather,
+        mask.rounding,
     )
 }
 
-fn animated_vec3_keyframe_span(value: &AnimatedVec3) -> Option<(Time, Time)> {
-    timeline_value_keyframe_span(value)
-}
-
 fn obj_scene_keyframe_span(scene: &ObjScene) -> Option<(Time, Time)> {
-    keyframe_span_from_iter(
-        [
-            animated_vec3_keyframe_span(&scene.model.position),
-            animated_vec3_keyframe_span(&scene.model.anchor),
-            animated_vec3_keyframe_span(&scene.model.rotation_degrees),
-            timeline_value_keyframe_span(&scene.model.rotation_order),
-            animated_vec3_keyframe_span(&scene.model.scale),
-            animated_vec3_keyframe_span(&scene.camera.position),
-            animated_vec3_keyframe_span(&scene.camera.rotation_degrees),
-            timeline_value_keyframe_span(&scene.camera.vertical_fov_degrees),
-            timeline_value_keyframe_span(&scene.camera.orthographic_height),
-            timeline_value_keyframe_span(&scene.camera.focus_distance),
-            timeline_value_keyframe_span(&scene.camera.background_distance),
-            timeline_value_keyframe_span(&scene.camera.f_stop),
-            timeline_value_keyframe_span(&scene.camera.exposure_ev),
-            timeline_value_keyframe_span(&scene.material.base_color),
-            timeline_value_keyframe_span(&scene.material.metallic),
-            timeline_value_keyframe_span(&scene.material.roughness),
-            timeline_value_keyframe_span(&scene.material.subsurface),
-            timeline_value_keyframe_span(&scene.material.clearcoat),
-            timeline_value_keyframe_span(&scene.material.sheen),
-            timeline_value_keyframe_span(&scene.material.transmission),
-            timeline_value_keyframe_span(&scene.material.ior),
-            timeline_value_keyframe_span(&scene.material.toon.bands),
-            timeline_value_keyframe_span(&scene.material.toon.color_levels),
-            timeline_value_keyframe_span(&scene.material.toon.shadow_color),
-            timeline_value_keyframe_span(&scene.material.toon.shadow_strength),
-            timeline_value_keyframe_span(&scene.material.toon.rim_color),
-            timeline_value_keyframe_span(&scene.material.toon.rim_strength),
-            timeline_value_keyframe_span(&scene.material.toon.rim_power),
-            timeline_value_keyframe_span(&scene.material.toon.specular_size),
-            timeline_value_keyframe_span(&scene.material.toon.specular_strength),
-            timeline_value_keyframe_span(&scene.material.toon.outline.color),
-            timeline_value_keyframe_span(&scene.material.toon.outline.width),
-            timeline_value_keyframe_span(&scene.material.toon.outline.opacity),
-            timeline_value_keyframe_span(&scene.material.toon.outline.depth_threshold),
-            timeline_value_keyframe_span(&scene.material.toon.outline.normal_angle_degrees),
-            timeline_value_keyframe_span(&scene.material.toon.outline.dog_inner_radius),
-            timeline_value_keyframe_span(&scene.material.toon.outline.dog_radius_ratio),
-            timeline_value_keyframe_span(&scene.material.toon.outline.dog_threshold),
-            timeline_value_keyframe_span(&scene.material.toon.outline.dog_sharpness),
-            timeline_value_keyframe_span(&scene.material.toon.outline.offset_variation),
-            timeline_value_keyframe_span(&scene.material.toon.outline.width_variation),
-            timeline_value_keyframe_span(&scene.material.toon.outline.offset_frequency),
-            timeline_value_keyframe_span(&scene.material.toon.outline.width_frequency),
-            timeline_value_keyframe_span(&scene.material.toon.outline.aggressiveness),
-            timeline_value_keyframe_span(&scene.material.toon.outline.noise_seed),
-            timeline_value_keyframe_span(&scene.material.toon.outline.noise_evolution),
-            timeline_value_keyframe_span(&scene.shadow_receiver.enabled),
-            animated_vec3_keyframe_span(&scene.shadow_receiver.position),
-            animated_vec3_keyframe_span(&scene.shadow_receiver.rotation_degrees),
-            timeline_value_keyframe_span(&scene.shadow_receiver.opacity),
-            animated_vec3_keyframe_span(&scene.environment.rotation_degrees),
-            timeline_value_keyframe_span(&scene.environment.intensity),
-        ]
-        .into_iter(),
+    let (m, c, mat, sr, env) = (
+        &scene.model,
+        &scene.camera,
+        &scene.material,
+        &scene.shadow_receiver,
+        &scene.environment,
+    );
+    let (toon, out) = (&mat.toon, &mat.toon.outline);
+    tv_keyframe_span!(
+        m.position, m.anchor, m.rotation_degrees, m.rotation_order, m.scale,
+        c.position, c.rotation_degrees, c.vertical_fov_degrees, c.orthographic_height,
+        c.focus_distance, c.background_distance, c.f_stop, c.exposure_ev,
+        mat.base_color, mat.metallic, mat.roughness, mat.subsurface, mat.clearcoat,
+        mat.sheen, mat.transmission, mat.ior,
+        toon.bands, toon.color_levels, toon.shadow_color, toon.shadow_strength,
+        toon.rim_color, toon.rim_strength, toon.rim_power, toon.specular_size, toon.specular_strength,
+        out.color, out.width, out.opacity, out.depth_threshold, out.normal_angle_degrees,
+        out.dog_inner_radius, out.dog_radius_ratio, out.dog_threshold, out.dog_sharpness,
+        out.offset_variation, out.width_variation, out.offset_frequency, out.width_frequency,
+        out.aggressiveness, out.noise_seed, out.noise_evolution,
+        sr.enabled, sr.position, sr.rotation_degrees, sr.opacity,
+        env.rotation_degrees, env.intensity,
     )
 }
 
 fn gaussian_scene_keyframe_span(scene: &shrimply_3dgs_core::GaussianScene) -> Option<(Time, Time)> {
-    keyframe_span_from_iter(
-        [
-            animated_vec3_keyframe_span(&scene.model.position),
-            animated_vec3_keyframe_span(&scene.model.anchor),
-            animated_vec3_keyframe_span(&scene.model.rotation_degrees),
-            timeline_value_keyframe_span(&scene.model.rotation_order),
-            animated_vec3_keyframe_span(&scene.model.scale),
-            animated_vec3_keyframe_span(&scene.camera.position),
-            animated_vec3_keyframe_span(&scene.camera.rotation_degrees),
-            timeline_value_keyframe_span(&scene.camera.vertical_fov_degrees),
-            timeline_value_keyframe_span(&scene.camera.orthographic_height),
-            timeline_value_keyframe_span(&scene.camera.focus_distance),
-            timeline_value_keyframe_span(&scene.camera.f_stop),
-            timeline_value_keyframe_span(&scene.camera.exposure_ev),
-        ]
-        .into_iter(),
+    let (m, c) = (&scene.model, &scene.camera);
+    tv_keyframe_span!(
+        m.position, m.anchor, m.rotation_degrees, m.rotation_order, m.scale,
+        c.position, c.rotation_degrees, c.vertical_fov_degrees, c.orthographic_height,
+        c.focus_distance, c.f_stop, c.exposure_ev,
     )
 }
 
@@ -782,16 +684,4 @@ fn keyframe_times(times: impl Iterator<Item = Time>) -> Option<(Time, Time)> {
     let start = start?;
     let end = end?;
     (end > start).then_some((start, end))
-}
-
-pub fn retimed_end_preserving_source_out(
-    start: Time,
-    end: Time,
-    old_speed: Fraction,
-    new_speed: Fraction,
-) -> Time {
-    start.saturating_add(unscaled_time_delta(
-        scaled_time_delta(end.saturating_sub(start), old_speed),
-        new_speed,
-    ))
 }

@@ -6,13 +6,11 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_resource_pipeline::fingerprint;
 use uuid::Uuid;
 
 use super::{Project, Time};
 #[cfg(not(target_arch = "wasm32"))]
-use super::{atomic_file, normalized_project_path};
+use super::atomic_file;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct View {
@@ -65,12 +63,7 @@ impl View {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn path_for(project: &Path) -> PathBuf {
-    let key = fingerprint::digest(
-        normalized_project_path(project)
-            .as_os_str()
-            .as_encoded_bytes(),
-    );
     shrimply_path_core::config_directory()
         .join("editor-views")
-        .join(format!("{key}.json"))
+        .join(format!("{}.json", super::project_config_key(project)))
 }

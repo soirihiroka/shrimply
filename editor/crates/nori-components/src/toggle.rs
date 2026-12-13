@@ -196,12 +196,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
         }
         if state.focused {
             // A two-pixel ring separated from the track by one logical pixel.
-            frame.painter.rect_stroke(
-                track.outset(Vec2::splat(2.0)),
-                radius + 2.0,
-                Stroke::new(2.0, style.focus),
-                StrokeKind::Inside,
-            );
+            frame
+                .painter
+                .focus_ring(track.outset(Vec2::splat(2.0)), radius + 2.0, style.focus);
         }
         if state.disabled && style.icon.is_none() {
             canvas.restore();

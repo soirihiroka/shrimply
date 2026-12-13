@@ -1,9 +1,10 @@
 use super::*;
-use shrimply_resource_pipeline::fingerprint::digest;
+use crate::gpu;
+use shrimply_resource_pipeline::fingerprint::digest_bytes;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct TargetKey {
-    program: String,
+    program: [u8; 32],
     size: [u32; 2],
     groups: [u32; 2],
     input_bytes: usize,
@@ -21,28 +22,19 @@ pub(super) struct Target {
 }
 
 impl GpuRenderer {
-    fn shader_pipeline(&mut self, key: &String, wgsl: &str) -> Arc<wgpu::ComputePipeline> {
-        if let Some(pipeline) = self.shaders.get(key) {
+    fn shader_pipeline(&mut self, key: [u8; 32], wgsl: &str) -> Arc<wgpu::ComputePipeline> {
+        if let Some(pipeline) = self.shaders.get(&key) {
             return pipeline;
         }
-        let module = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Ika pixel shader"),
-                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-            });
-        let pipeline = Arc::new(self.device.create_compute_pipeline(
-            &wgpu::ComputePipelineDescriptor {
-                label: Some("Ika shader texture"),
-                layout: None,
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            },
+        let module = gpu::wgsl_module(&self.device, "Ika pixel shader", wgsl);
+        let pipeline = Arc::new(gpu::compute_pipeline(
+            &self.device,
+            "Ika shader texture",
+            None,
+            &module,
+            "main",
         ));
-        self.shaders
-            .insert(key.clone(), pipeline.clone(), wgsl.len());
+        self.shaders.insert(key, pipeline.clone(), wgsl.len());
         pipeline
     }
 
@@ -78,40 +70,45 @@ impl GpuRenderer {
         );
         let view = texture.create_view(&Default::default());
         let inputs = (!inputs.is_empty()).then(|| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Ika shader inputs"),
-                size: std::mem::size_of_val(inputs) as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
+            gpu::buffer(
+                &self.device,
+                "Ika shader inputs",
+                std::mem::size_of_val(inputs) as u64,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            )
         });
-        let mut entries = vec![wgpu::BindGroupEntry {
+        let view_entry = wgpu::BindGroupEntry {
             binding: 0,
             resource: wgpu::BindingResource::TextureView(&view),
-        }];
-        if let Some(buffer) = &inputs {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1,
-                resource: buffer.as_entire_binding(),
-            });
-        }
-        let compute = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Ika shader bindings"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
-        let image = Arc::new(bind_image(
-            &self.device,
-            &self.image_layout,
-            &self.sampler,
-            &view,
-        ));
+        };
+        let compute = if let Some(buffer) = &inputs {
+            let entries = [
+                view_entry,
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: buffer.as_entire_binding(),
+                },
+            ];
+            gpu::bind_group(
+                &self.device,
+                "Ika shader bindings",
+                &pipeline.get_bind_group_layout(0),
+                &entries,
+            )
+        } else {
+            gpu::bind_group(
+                &self.device,
+                "Ika shader bindings",
+                &pipeline.get_bind_group_layout(0),
+                &[view_entry],
+            )
+        };
         Ok(Target {
             pipeline,
             groups,
             texture,
             compute,
-            image,
+            image: Arc::new(self.bind_image(&self.sampler, &view)),
             inputs,
             computed_inputs: std::sync::Mutex::new(None),
         })
@@ -122,11 +119,14 @@ impl GpuRenderer {
             self.queue
                 .write_buffer(buffer, 0, bytemuck::cast_slice(inputs));
         }
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&target.pipeline);
-        pass.set_bind_group(0, &target.compute, &[]);
         let [columns, rows] = target.groups;
-        pass.dispatch_workgroups(columns, rows, 1);
+        gpu::dispatch_compute(
+            encoder,
+            None,
+            &target.pipeline,
+            &target.compute,
+            [columns, rows, 1],
+        );
     }
 
     pub(super) fn render_shader(
@@ -135,8 +135,9 @@ impl GpuRenderer {
         shader: Shader<'_>,
         slot: usize,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
+        let program = digest_bytes(shader.wgsl.as_bytes());
         let key = TargetKey {
-            program: digest(shader.wgsl.as_bytes()),
+            program,
             size: shader.size,
             groups: shader.groups,
             input_bytes: std::mem::size_of_val(shader.inputs),
@@ -147,7 +148,7 @@ impl GpuRenderer {
         let target = if let Some(target) = self.shader_targets.get(&key) {
             target
         } else {
-            let pipeline = self.shader_pipeline(&key.program, shader.wgsl);
+            let pipeline = self.shader_pipeline(program, shader.wgsl);
             let target = Arc::new(self.shader_target(pipeline, shader)?);
             let bytes = (size[0] as usize)
                 .checked_mul(size[1] as usize)
@@ -172,10 +173,10 @@ impl GpuRenderer {
     }
 
     pub async fn shader_rgba(&mut self, shader: Shader<'_>) -> Result<Vec<u8>, String> {
-        let key = digest(shader.wgsl.as_bytes());
+        let key = digest_bytes(shader.wgsl.as_bytes());
         let Shader { wgsl, inputs, .. } = shader;
         let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pipeline = self.shader_pipeline(&key, wgsl);
+        let pipeline = self.shader_pipeline(key, wgsl);
         let target = self.shader_target(pipeline, shader)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.encode_shader(&mut encoder, &target, inputs);

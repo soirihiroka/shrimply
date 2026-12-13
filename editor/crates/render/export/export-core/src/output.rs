@@ -47,10 +47,16 @@ pub(crate) fn needs_global_header(container: &str) -> Result<bool, String> {
 }
 
 pub fn default_filename(project: &Project, extension: &str) -> String {
-    let mut base = strip_human_timestamp_suffix(project.name.trim());
-    if base.is_empty() {
-        base = fallback_project_name();
-    }
+    let base = strip_human_timestamp_suffix(project.name.trim());
+    let base = if base.is_empty() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_secs())
+            .unwrap_or(0);
+        format!("project_{ts}")
+    } else {
+        base
+    };
     format!("{base}.{extension}")
 }
 
@@ -65,89 +71,41 @@ pub fn ensure_extension(mut path: PathBuf, extension: &str) -> PathBuf {
     path
 }
 
-fn fallback_project_name() -> String {
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_secs())
-        .unwrap_or(0);
-    format!("project_{timestamp}")
+fn digits_pattern(parts: &[&str], lens: &[usize]) -> bool {
+    parts.len() == lens.len()
+        && parts
+            .iter()
+            .zip(lens)
+            .all(|(p, &len)| p.len() == len && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn strip_human_timestamp_suffix(name: &str) -> String {
     let mut candidate = name.trim().to_string();
     loop {
-        if let Some((prefix, suffix)) = candidate.rsplit_once('_')
-            && (is_time_hyphen(suffix)
-                || is_date_hyphen(suffix)
-                || is_compact_time(suffix)
-                || is_compact_date(suffix))
-        {
-            candidate = prefix.to_string();
-            continue;
+        if let Some((prefix, suffix)) = candidate.rsplit_once('_') {
+            let segs: Vec<_> = suffix.split('-').collect();
+            if digits_pattern(&segs, &[2, 2, 2])
+                || digits_pattern(&segs, &[4, 2, 2])
+                || digits_pattern(&[suffix], &[6])
+                || digits_pattern(&[suffix], &[8])
+            {
+                candidate = prefix.to_string();
+                continue;
+            }
         }
-
-        let dashed = strip_dashed_timestamp_suffix(&candidate);
-        if dashed != candidate && !dashed.is_empty() {
-            candidate = dashed;
+        let parts: Vec<_> = candidate.split('-').collect();
+        let drop = if parts.len() >= 6 && digits_pattern(&parts[parts.len() - 6..], &[4, 2, 2, 2, 2, 2]) {
+            6
+        } else if parts.len() >= 3 && digits_pattern(&parts[parts.len() - 3..], &[4, 2, 2]) {
+            3
+        } else {
+            0
+        };
+        if drop > 0 && parts.len() > drop {
+            candidate = parts[..parts.len() - drop].join("-");
             continue;
         }
         break;
     }
-
-    if candidate.is_empty() {
-        "project".to_string()
-    } else {
-        candidate
-    }
-}
-
-fn strip_dashed_timestamp_suffix(name: &str) -> String {
-    let parts: Vec<&str> = name.split('-').collect();
-    if parts.len() >= 6 && is_datetime_hyphen_parts(&parts[parts.len() - 6..]) {
-        return parts[..parts.len() - 6].join("-");
-    }
-    if parts.len() >= 3 && is_date_hyphen_parts(&parts[parts.len() - 3..]) {
-        return parts[..parts.len() - 3].join("-");
-    }
-    name.to_string()
-}
-
-fn is_time_hyphen(part: &str) -> bool {
-    let segments: Vec<_> = part.split('-').collect();
-    segments.len() == 3 && is_part_lengths(&segments, [2, 2, 2]) && is_all_digits(&segments)
-}
-
-fn is_date_hyphen(part: &str) -> bool {
-    let segments: Vec<_> = part.split('-').collect();
-    segments.len() == 3 && is_part_lengths(&segments, [4, 2, 2]) && is_all_digits(&segments)
-}
-
-fn is_datetime_hyphen_parts(parts: &[&str]) -> bool {
-    parts.len() == 6
-        && is_part_lengths(&parts[0..3], [4, 2, 2])
-        && is_part_lengths(&parts[3..6], [2, 2, 2])
-        && is_all_digits(&parts[0..3])
-        && is_all_digits(&parts[3..6])
-}
-
-fn is_date_hyphen_parts(parts: &[&str]) -> bool {
-    is_part_lengths(parts, [4, 2, 2]) && is_all_digits(parts)
-}
-
-fn is_compact_time(part: &str) -> bool {
-    part.len() == 6 && part.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn is_compact_date(part: &str) -> bool {
-    part.len() == 8 && part.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn is_part_lengths(parts: &[&str], lens: [usize; 3]) -> bool {
-    parts.len() == lens.len() && parts.iter().zip(lens).all(|(part, len)| part.len() == len)
-}
-
-fn is_all_digits(segments: &[&str]) -> bool {
-    segments
-        .iter()
-        .all(|segment| !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit()))
+    if candidate.is_empty() { "project".into() } else { candidate }
 }

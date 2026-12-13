@@ -1,11 +1,13 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from multiprocessing import cpu_count
+from typing import Literal
 
 import torch
 
 from api.pneuma.inference.device import get_device, use_half_precision
+from api.pneuma.inference.utils.types.version import ModelVersion
 
 logger = logging.getLogger("shrimply.pneuma")
 
@@ -67,3 +69,86 @@ def get_config() -> ConfigData:
         x_center=x_center,
         x_max=x_max,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class DataConfig:
+    sampling_rate: int = 48_000
+    filter_length: int = 2_048
+
+
+@dataclass(frozen=True, slots=True)
+class ModelConfig:
+    inter_channels: int
+    hidden_channels: int
+    filter_channels: int
+    n_heads: int
+    gin_channels: int | None
+    spk_embed_dim: int
+    n_layers: int = 6
+    kernel_size: int = 3
+    p_dropout: float = 0.0
+    resblock: Literal["1", "2"] = "1"
+    resblock_kernel_sizes: tuple[int, ...] = (3, 7, 11)
+    resblock_dilation_sizes: tuple[tuple[int, ...], ...] = (
+        (1, 3, 5),
+        (1, 3, 5),
+        (1, 3, 5),
+    )
+    upsample_rates: tuple[int, ...] = (12, 10, 2, 2)
+    upsample_initial_channel: int = 512
+    upsample_kernel_sizes: tuple[int, ...] = (24, 20, 4, 4)
+
+
+@dataclass(frozen=True, slots=True)
+class VersionConfig:
+    model: ModelConfig
+    data: DataConfig = field(default_factory=DataConfig)
+
+
+VERSION_CONFIGS: dict[ModelVersion, VersionConfig] = {
+    "v2": VersionConfig(
+        model=ModelConfig(
+            inter_channels=192,
+            hidden_channels=192,
+            filter_channels=768,
+            n_heads=2,
+            gin_channels=256,
+            spk_embed_dim=109,
+        )
+    ),
+    "v3": VersionConfig(
+        model=ModelConfig(
+            inter_channels=256,
+            hidden_channels=256,
+            filter_channels=1_024,
+            n_heads=2,
+            gin_channels=256,
+            spk_embed_dim=109,
+        )
+    ),
+    "v3.2": VersionConfig(
+        model=ModelConfig(
+            inter_channels=192,
+            hidden_channels=192,
+            filter_channels=512,
+            n_heads=4,
+            gin_channels=None,
+            spk_embed_dim=0,
+        )
+    ),
+    "v3.3": VersionConfig(
+        model=ModelConfig(
+            inter_channels=256,
+            hidden_channels=256,
+            filter_channels=1_024,
+            n_heads=4,
+            gin_channels=None,
+            spk_embed_dim=0,
+        )
+    ),
+}
+
+
+def get_version_config(version: ModelVersion) -> VersionConfig:
+    return VERSION_CONFIGS[version]

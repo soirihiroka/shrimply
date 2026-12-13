@@ -1,5 +1,6 @@
 //! GPU short-time FFT and oscilloscope plots for interleaved stereo samples.
 
+use crate::gpu;
 use wgpu::{BufferUsages, TextureUsages};
 
 mod bindings {
@@ -40,36 +41,38 @@ struct Input {
 
 impl AudioScope {
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = crate::scene::slang_shader(
+        let shader = gpu::wgsl_module(
             device,
             "Ika audio FFT and plots",
             include_str!(concat!(env!("OUT_DIR"), "/audio_scope.wgsl")),
         );
-        let pipeline = |entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                module: &shader,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
         Self {
-            analyze: pipeline(bindings::ANALYZE_AUDIO_ENTRY),
-            draw: pipeline(bindings::DRAW_AUDIO_ENTRY),
-            params: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Audio plot settings"),
-                size: (4 * std::mem::size_of::<u32>()) as u64,
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            powers: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Audio FFT power"),
-                size: u64::from(COLUMNS * BANDS) * std::mem::size_of::<f32>() as u64,
-                usage: BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            }),
+            analyze: gpu::compute_pipeline(
+                device,
+                bindings::ANALYZE_AUDIO_ENTRY,
+                None,
+                &shader,
+                bindings::ANALYZE_AUDIO_ENTRY,
+            ),
+            draw: gpu::compute_pipeline(
+                device,
+                bindings::DRAW_AUDIO_ENTRY,
+                None,
+                &shader,
+                bindings::DRAW_AUDIO_ENTRY,
+            ),
+            params: gpu::buffer(
+                device,
+                "Audio plot settings",
+                (4 * std::mem::size_of::<u32>()) as u64,
+                BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            ),
+            powers: gpu::buffer(
+                device,
+                "Audio FFT power",
+                u64::from(COLUMNS * BANDS) * std::mem::size_of::<f32>() as u64,
+                BufferUsages::STORAGE,
+            ),
             output: crate::texture_2d(
                 device,
                 "Audio plot",
@@ -107,12 +110,12 @@ impl AudioScope {
                 .map(|old| old.samples)
                 .filter(|buffer| buffer.size() >= data.len() as u64)
                 .unwrap_or_else(|| {
-                    device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Stereo scope samples"),
-                        size: data.len().next_power_of_two() as u64,
-                        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    })
+                    gpu::buffer(
+                        device,
+                        "Stereo scope samples",
+                        data.len().next_power_of_two() as u64,
+                        BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    )
                 });
             queue.write_buffer(&buffer, 0, data);
             self.input = Some(Input {
@@ -153,15 +156,13 @@ impl AudioScope {
         ];
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut dispatch = |pipeline: &wgpu::ComputePipeline, entries| {
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Audio plot inputs"),
-                layout: &pipeline.get_bind_group_layout(0),
+            let group = gpu::bind_group(
+                device,
+                "Audio plot inputs",
+                &pipeline.get_bind_group_layout(0),
                 entries,
-            });
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(COLUMNS, 1, 1);
+            );
+            gpu::dispatch_compute(&mut encoder, None, pipeline, &group, [COLUMNS, 1, 1]);
         };
         let analyze = plot != Plot::Waveform && !self.spectrum_ready;
         if analyze {

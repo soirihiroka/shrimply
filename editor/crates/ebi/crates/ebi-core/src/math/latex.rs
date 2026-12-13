@@ -294,10 +294,7 @@ fn shape_key(item: &DisplayItem) -> Result<String, String> {
         DisplayItem::Rect { width, height, .. } => {
             Ok(format!("rect-{:x}-{:x}", width.to_bits(), height.to_bits()))
         }
-        DisplayItem::Path { commands, fill, .. } => {
-            let bytes = serde_json::to_vec(&(commands, fill)).map_err(|error| error.to_string())?;
-            Ok(crate::digest(&bytes))
-        }
+        DisplayItem::Path { commands, fill, .. } => crate::digest_json(&(commands, fill)),
     }
 }
 
@@ -541,23 +538,16 @@ fn shape(key: String, color: Color, path: &Path) -> Shape {
         key,
         color,
         // Remove the SVG viewport padding. Ebi Box padding is applied separately.
-        position: length([
+        position: Vec2::length(
             f64::from(bounds.left()) - SVG_PADDING,
             f64::from(bounds.top()) - SVG_PADDING,
-        ]),
+        ),
         geometry: Geometry::Outline {
             outline: Arc::new(outline),
             bounds: Bounds {
                 min: Vec2::zero(Unit::Length),
-                max: length([f64::from(bounds.width()), f64::from(bounds.height())]),
+                max: Vec2::length(f64::from(bounds.width()), f64::from(bounds.height())),
             },
         },
-    }
-}
-
-fn length(values: [f64; 2]) -> Vec2 {
-    Vec2 {
-        values,
-        unit: Unit::Length,
     }
 }

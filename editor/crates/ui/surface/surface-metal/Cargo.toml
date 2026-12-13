@@ -4,9 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-ika = { workspace = true, features = ["scene"] }
-panko.workspace = true
+ika.workspace = true
 pollster = "1"
 objc2.workspace = true
 objc2-metal.workspace = true
-objc2-quartz-core.workspace = true

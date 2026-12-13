@@ -9,16 +9,13 @@ import statistics
 import subprocess
 import sys
 from time import perf_counter_ns
-from typing import Callable, Literal, TYPE_CHECKING, cast
+from typing import Literal, TYPE_CHECKING, cast
 
 SERVER_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SERVER_ROOT / "src"))
 
 if TYPE_CHECKING:
-    from api.tts.index_tts_2_0.inference import SynthesisOutput as IndexOutput
-    from api.tts.index_tts_2_5.inference import SynthesisOutput as Index25Output
-
-type BenchmarkOutput = IndexOutput | Index25Output
+    from api.tts.index_tts_2_0.inference import SynthesisOutput as BenchmarkOutput
 
 
 type ModelVersion = Literal["2", "2.5"]
@@ -125,21 +122,15 @@ def _benchmark(config: dict[str, object]) -> dict[str, object]:
     device = torch.device("cuda")
     dtype = gpu.inference_dtype(device, "auto" if precision == "reduced" else precision)
 
-    if model == "2":
-        from api.tts.index_tts_2_0.inference import synthesize
-        from api.tts.index_tts_2_0.model_loader import (
-            download_model_paths,
-            load_models,
-        )
-    else:
-        from api.tts.index_tts_2_5.inference import synthesize
-        from api.tts.index_tts_2_5.model_loader import (
-            download_model_paths,
-            load_models,
-        )
-    synthesize_model = cast(Callable[..., BenchmarkOutput], synthesize)
+    from api.tts.index_tts_2_0.inference import synthesize as synthesize_model
+    from api.tts.index_tts_2_0.model_loader import (
+        download_model_paths,
+        load_models,
+    )
 
-    paths = download_model_paths(Path(HF_HUB_CACHE))
+    paths = download_model_paths(
+        Path(HF_HUB_CACHE), "2.0" if model == "2" else "2.5"
+    )
     torch.cuda.synchronize(device)
     load_started = perf_counter_ns()
     models = load_models(paths, device, dtype)

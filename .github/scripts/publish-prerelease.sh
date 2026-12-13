@@ -15,9 +15,9 @@ Automated build of commit [\`${short_sha}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOS
 Platform assets are added as their builds finish. GitHub displays the SHA-256 checksum beside each download.
 
 - **Windows x86-64:** [Install with WinGet](https://github.com/soirihiroka/shrimply-winget#install) for rolling Dev updates. To run this build, extract \`shrimply-windows-x86_64.zip\` and run \`shrimply.exe\`.
-- **macOS Apple Silicon:** Unzip \`shrimply-nori-macos-arm64.zip\` for Nori or \`shrimply-macos-arm64.zip\` for AppKit. Move the app to Applications. Both are ad-hoc signed.
-- **Android ARM64:** Unzip \`shrimply-nori-android-arm64.zip\` for Nori or \`shrimply-android-arm64.zip\` for Compose. Install the enclosed APK or [use Obtainium](https://shrimply.pages.dev/docs/editor/android).
-- **Linux Flatpak:** [Install Nori or GTK with updates](https://soirihiroka.github.io/shrimply/) or download the corresponding bundle and run \`flatpak install --user ./shrimply-nori-x86_64.flatpak\` for Nori or \`flatpak install --user ./shrimply-gtk-x86_64.flatpak\` for GTK.
+- **macOS Apple Silicon:** Unzip \`shrimply-macos-arm64.zip\` and move \`Shrimply.app\` to Applications. It is ad-hoc signed.
+- **Android ARM64:** Unzip \`shrimply-android-arm64.zip\` and install the enclosed APK or [use Obtainium](https://shrimply.pages.dev/docs/editor/android).
+- **Linux Flatpak:** [Install Nori with updates](https://soirihiroka.github.io/shrimply/) or download the bundle and run \`flatpak install --user ./shrimply-nori-x86_64.flatpak\`.
 EOF
 
 release_api="repos/${GITHUB_REPOSITORY}/releases/tags/${tag}"

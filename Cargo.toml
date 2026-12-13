@@ -29,23 +29,16 @@ members = [
     "editor/crates/gpu/denoise/denoise-metal",
     "editor/crates/gpu/metal/gpu-metal",
     "editor/crates/media/visual/3d/3dgs/3dgs-vulkan",
-    "editor/crates/binaries/editor-appkit",
-    "editor/crates/binaries/editor-gtk",
     "editor/crates/binaries/editor-nori",
-    "editor/crates/binaries/launcher-gtk",
-    "editor/crates/binaries/launcher-appkit",
     "editor/crates/media/audio/audio-engine",
     "editor/crates/media/audio/lip-sync",
     "editor/crates/media/audio/transcription",
-    "editor/crates/ui/tts/tts-gtk",
     "editor/crates/diagnostics/profiling",
     "editor/crates/media/visual/blender/blender-core",
     "editor/crates/project-evaluation",
     "editor/crates/render/export/export-core",
     "editor/crates/render/export/caption-export-core",
     "editor/crates/render/export/export-metal",
-    "editor/crates/ui/export/export-appkit",
-    "editor/crates/ui/export/export-gtk",
     "editor/crates/media/visual/manim/manim-bridge",
     "editor/crates/media/visual/manim/manim-ir",
     "editor/crates/media/visual/manim/manim-state",
@@ -60,7 +53,6 @@ members = [
     "editor/crates/media/visual/paint/paint-topology",
     "editor/crates/media/visual/paint/perfect-freehand",
     "editor/crates/application/preferences-core",
-    "editor/crates/ui/preferences/preferences-gtk",
     "editor/crates/ui/preferences/settings-ffi",
     "editor/crates/media/visual/pdf",
     "editor/crates/fcpxml-parser",
@@ -74,9 +66,7 @@ members = [
     "editor/crates/render/preview/preview-render-core",
     "editor/crates/render/preview/preview-render-metal",
     "editor/crates/render/preview/preview-render-vulkan",
-    "editor/crates/render/preview/preview-runtime",
     "editor/crates/application/playback-performance",
-    "editor/crates/ui/preview/preview-gtk",
     "editor/crates/media/visual/layered-image/layered-image-loader",
     "editor/crates/media/visual/layered-image/parser/kra-parser",
     "editor/crates/media/visual/layered-image/parser/psd-parser",
@@ -92,31 +82,18 @@ members = [
     "editor/crates/timeline-edit",
     "editor/crates/ui/timeline/timeline-nori",
     "editor/crates/binaries/editor-android",
-    "editor/crates/ui/timeline/timeline-gtk",
     "editor/crates/timeline-snap",
     "editor/crates/ui/keyframe-graph/keyframe-graph-nori",
     "editor/crates/ui/keyframe-graph/discrete-keyframe-graph-nori",
     "editor/crates/ui/inspector/inspector-core",
     "editor/crates/ui/inspector/inspector-ffi",
-    "editor/crates/ui/inspector/inspector-appkit",
-    "editor/crates/ui/inspector/inspector-gtk",
     "editor/crates/ui/components/components-core",
     "editor/crates/ui/components/code-editor-ffi",
-    "editor/crates/ui/components/font-picker-ffi",
     "editor/crates/ui/framegraph/framegraph-nori",
-    "editor/crates/ui/framegraph/framegraph-appkit",
-    "editor/crates/ui/components/components-demo-core",
-    "editor/crates/ui/components/components-appkit",
-    "editor/crates/ui/components/components-demo-appkit",
     "editor/crates/ui/application/cross-ui-core",
-    "editor/crates/ui/application/launcher-ffi",
     "editor/crates/ui/theme/cross-ui-theme",
     "editor/crates/ui/components/components-nori",
     "editor/crates/ui/surface/surface-metal",
-    "editor/crates/ui/surface/surface-gl",
-    "editor/crates/ui/components/components-gtk",
-    "editor/crates/ui/components/components-demo-gtk",
-    "editor/crates/ui/pointer-lock/pointer-lock-wayland",
     "editor/crates/media/visual/visual-core",
     "editor/crates/media/visual/video/video-recording",
     "editor/crates/media/visual/video/video-decoder",
@@ -136,7 +113,7 @@ members = [
     "editor/crates/media/visual/3d/render-3d-core",
     "editor/crates/media/visual/3d/render-3d-metal",
 ]
-default-members = ["editor/crates/binaries/editor-gtk", "editor/crates/binaries/launcher-gtk"]
+default-members = ["editor/crates/binaries/editor-nori"]
 exclude = ["external/winit", "target/winit", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
@@ -200,10 +177,7 @@ shrimply-audio-modifiers = { path = "core/crates/media/audio/audio-modifiers" }
 shrimply-background = { path = "core/crates/media/visual/background" }
 shrimply-blender-core = { path = "editor/crates/media/visual/blender/blender-core" }
 shrimply-code-editor-ffi = { path = "editor/crates/ui/components/code-editor-ffi" }
-shrimply-components-appkit = { path = "editor/crates/ui/components/components-appkit" }
 shrimply-components-core = { path = "editor/crates/ui/components/components-core" }
-shrimply-components-demo-core = { path = "editor/crates/ui/components/components-demo-core" }
-shrimply-components-gtk = { path = "editor/crates/ui/components/components-gtk" }
 shrimply-components-nori = { path = "editor/crates/ui/components/components-nori" }
 shrimply-compute-client = { path = "core/crates/integrations/compute-client" }
 shrimply-cross-ui-core = { path = "editor/crates/ui/application/cross-ui-core" }
@@ -212,22 +186,15 @@ shrimply-denoise-oidn = { path = "editor/crates/gpu/denoise/denoise-oidn" }
 shrimply-discrete-keyframe-graph-nori = { path = "editor/crates/ui/keyframe-graph/discrete-keyframe-graph-nori" }
 shrimply-editor-state = { path = "editor/crates/application/editor-state" }
 shrimply-player-core = { path = "editor/crates/application/player-core" }
-shrimply-export-appkit = { path = "editor/crates/ui/export/export-appkit" }
 shrimply-export-core = { path = "editor/crates/render/export/export-core", default-features = false }
-shrimply-export-gtk = { path = "editor/crates/ui/export/export-gtk" }
 shrimply-export-metal = { path = "editor/crates/render/export/export-metal" }
-shrimply-framegraph-appkit = { path = "editor/crates/ui/framegraph/framegraph-appkit" }
 shrimply-framegraph-nori = { path = "editor/crates/ui/framegraph/framegraph-nori" }
-shrimply-font-picker-ffi = { path = "editor/crates/ui/components/font-picker-ffi" }
 shrimply-i18n = { path = "core/crates/i18n" }
-shrimply-inspector-appkit = { path = "editor/crates/ui/inspector/inspector-appkit" }
 shrimply-inspector-core = { path = "editor/crates/ui/inspector/inspector-core", default-features = false }
 shrimply-inspector-ffi = { path = "editor/crates/ui/inspector/inspector-ffi" }
-shrimply-inspector-gtk = { path = "editor/crates/ui/inspector/inspector-gtk" }
 shrimply-fcpxml-parser = { path = "editor/crates/fcpxml-parser" }
 shrimply-kdenlive-parser = { path = "editor/crates/kdenlive-parser" }
 shrimply-keyframe-graph-nori = { path = "editor/crates/ui/keyframe-graph/keyframe-graph-nori" }
-shrimply-launcher-ffi = { path = "editor/crates/ui/application/launcher-ffi" }
 shrimply-layered-image-loader = { path = "editor/crates/media/visual/layered-image/layered-image-loader" }
 shrimply-local-ipc = { path = "editor/crates/application/local-ipc" }
 shrimply-lip-sync = { path = "editor/crates/media/audio/lip-sync" }
@@ -256,17 +223,13 @@ shrimply-path-core = { path = "core/crates/path-core" }
 shrimply-pdf = { path = "editor/crates/media/visual/pdf" }
 shrimply-perfect-freehand = { path = "editor/crates/media/visual/paint/perfect-freehand" }
 shrimply-playback-performance = { path = "editor/crates/application/playback-performance" }
-shrimply-pointer-lock-wayland = { path = "editor/crates/ui/pointer-lock/pointer-lock-wayland" }
 shrimply-preferences-core = { path = "editor/crates/application/preferences-core" }
 shrimply-settings-ffi = { path = "editor/crates/ui/preferences/settings-ffi" }
-shrimply-preferences-gtk = { path = "editor/crates/ui/preferences/preferences-gtk" }
-shrimply-preview-gtk = { path = "editor/crates/ui/preview/preview-gtk" }
 shrimply-preview-interaction-nori = { path = "editor/crates/ui/preview/preview-interaction-nori" }
 shrimply-preview-provider-nori = { path = "editor/crates/ui/preview/preview-provider-nori" }
 shrimply-preview-render-core = { path = "editor/crates/render/preview/preview-render-core" }
 shrimply-preview-render-metal = { path = "editor/crates/render/preview/preview-render-metal" }
 shrimply-preview-render-vulkan = { path = "editor/crates/render/preview/preview-render-vulkan" }
-shrimply-preview-runtime = { path = "editor/crates/render/preview/preview-runtime" }
 shrimply-process-reporting = { path = "editor/crates/diagnostics/process-reporting" }
 shrimply-recent-projects = { path = "editor/crates/recent-projects" }
 shrimply-profiling = { path = "editor/crates/diagnostics/profiling" }
@@ -287,25 +250,21 @@ shrimply-resource-pipeline = { path = "core/crates/resource-pipeline" }
 shrimply-scene-3d = { path = "core/crates/media/visual/3d/scene-3d" }
 shrimply-shape-3d = { path = "core/crates/media/visual/3d/shape-3d" }
 shrimply-slang-build = { path = "editor/crates/gpu/slang/slang-build" }
-shrimply-surface-gl = { path = "editor/crates/ui/surface/surface-gl" }
 shrimply-surface-metal = { path = "editor/crates/ui/surface/surface-metal" }
 shrimply-text-3d = { path = "core/crates/media/visual/3d/text-3d", default-features = false }
 shrimply-timeline-edit = { path = "editor/crates/timeline-edit" }
-shrimply-timeline-gtk = { path = "editor/crates/ui/timeline/timeline-gtk" }
 shrimply-timeline-nori = { path = "editor/crates/ui/timeline/timeline-nori" }
 shrimply-timeline-snap = { path = "editor/crates/timeline-snap" }
 shrimply-timeline-value = { path = "core/crates/timeline-value" }
 shrimply-transcription = { path = "editor/crates/media/audio/transcription" }
 shrimply-transform-3d = { path = "core/crates/media/visual/3d/transform-3d" }
 shrimply-tts = { path = "core/crates/media/audio/tts" }
-shrimply-tts-gtk = { path = "editor/crates/ui/tts/tts-gtk" }
 shrimply-video-decoder = { path = "editor/crates/media/visual/video/video-decoder" }
 shrimply-video-generation = { path = "core/crates/media/visual/video/video-generation" }
 shrimply-video-recording = { path = "editor/crates/media/visual/video/video-recording", default-features = false }
 shrimply-visual-core = { path = "editor/crates/media/visual/visual-core" }
 shrimply-visual-frame = { path = "editor/crates/media/visual/visual-frame" }
 shrimply-visual-modifiers = { path = "core/crates/media/visual/visual-modifiers", default-features = false }
-adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
 anyhow = "1"
 base64 = "0.23"
 ash = "0.38"
@@ -326,9 +285,7 @@ imbl = "7"
 good_lp = { version = "1", default-features = false, features = ["highs"] }
 glib = "0.22"
 gio = "0.22"
-gdk-pixbuf = "0.22"
 glow = "0.18"
-gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
 half = "2"
 hashbrown = { version = "0.17", features = ["serde"] }
 itertools = "0.15"
@@ -341,7 +298,6 @@ lzf = "1"
 moxcms = "0.9"
 ndarray = "0.17"
 nnnoiseless = "0.5"
-notify = "9"
 num-complex = "0.4"
 num-traits = "0.2"
 objc2 = "0.6"
@@ -350,7 +306,6 @@ objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 objc2-metal = "0.3"
 objc2-metal-performance-shaders = { version = "0.3", default-features = false, features = ["std", "MPSRayIntersector", "MPSSVGF"] }
-objc2-quartz-core = "0.3"
 objc2-core-video = "0.3"
 objc2-core-ml = "0.3"
 objc2-core-graphics = "0.3"
@@ -386,7 +341,6 @@ serde_json = "1"
 serde-value = "0.7"
 schemars = "1"
 sha2 = "0.11"
-sourceview5 = "0.11"
 tar = "0.4"
 tempfile = "3"
 tracing = "0.1"
@@ -396,9 +350,6 @@ tokio = { version = "1", features = ["io-std", "macros", "rt-multi-thread"] }
 tract-core = "0.23"
 tract-onnx = "0.23"
 tract-pulse = "0.23"
-typos = "0.10"
-typos-dict = "0.14"
-unicase = "2"
 unicode-segmentation = "1"
 url = "2"
 uuid = "1"
@@ -439,12 +390,6 @@ opt-level = 3
 
 [profile.dev.package.realfft]
 opt-level = 3
-
-[profile.dev.package.shrimply-editor-gtk]
-opt-level = 0
-
-[profile.dev.package.shrimply-launcher-gtk]
-opt-level = 0
 
 [patch.crates-io]
 winit = { path = "target/winit" }

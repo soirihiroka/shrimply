@@ -5,9 +5,10 @@ use super::chart::{
     plot::MAX_POINTS,
 };
 use super::mesh_shader::{self, Generator, Model, Program, Stage};
+use crate::args::Args;
 use crate::{
-    Element, Fraction, Geometry, HorizontalTransform, Layout, ListLength, Number, Paint, Reveal,
-    Type, Unit, Value, Vec2,
+    Element, Fraction, Geometry, HorizontalTransform, Layout, Number, Paint, Reveal, Type, Unit,
+    Value, Vec2,
 };
 use imbl::{OrdMap, Vector};
 use panko::{DVec2, DVec3};
@@ -19,15 +20,16 @@ const LEN: Type = Type::Numeric(Unit::Length);
 const ANG: Type = Type::Numeric(Unit::Angle);
 
 pub fn vector_type(component: Type, dimensions: usize) -> Type {
-    Type::List(Box::new(component), ListLength::Exact(dimensions))
+    Type::vec(component, dimensions)
 }
-
 pub fn list_type(item: Type) -> Type {
-    Type::List(Box::new(item), ListLength::Unknown)
+    Type::list(item)
 }
-
 pub fn points_type(dimensions: usize, unit: Unit) -> Type {
-    list_type(vector_type(Type::Numeric(unit), dimensions))
+    Type::list(Type::vec(Type::num(unit), dimensions))
+}
+fn approx(value: f64, unit: Unit) -> Result<Value, String> {
+    Ok(Value::num(crate::math::functions::approximate(value)?, unit))
 }
 
 pub fn read_points<const N: usize>(value: &Value, unit: Unit) -> Result<Vec<[f64; N]>, String> {
@@ -132,10 +134,7 @@ fn check_elements(count: usize, limit: usize) -> Result<(), String> {
 }
 
 fn point(values: [f64; 2]) -> Vec2 {
-    Vec2 {
-        values,
-        unit: Unit::Length,
-    }
+    Vec2::length(values[0], values[1])
 }
 
 fn marker_geometry(root: &Element, radius: Fraction) -> Arc<Geometry> {
@@ -192,39 +191,25 @@ impl Camera {
     }
 
     pub fn ty() -> Type {
-        Type::Record(
-            Self::parameters()
-                .into_iter()
-                .map(|(key, ty, _)| (key.to_owned(), ty))
-                .collect(),
-        )
+        Type::record(Self::parameters().into_iter().map(|(k, ty, _)| (k, ty)))
     }
 
     pub fn read(args: &OrdMap<String, Value>) -> Result<Self, String> {
-        let num = |key, default| {
-            args.get(key)
-                .map(|value| crate::math::to_f64(value.number()?.value))
-                .transpose()
-                .map(|value| value.unwrap_or(default))
-        };
+        let a = Args::new(args);
         let camera = Self {
             angles: [
-                num("azimuth", -55.)?,
-                num("elevation", 28.)?,
-                num("roll", 0.)?,
+                a.f64_or("azimuth", -55.)?,
+                a.f64_or("elevation", 28.)?,
+                a.f64_or("roll", 0.)?,
             ],
-            target: args
+            target: a
                 .get("target")
                 .map(|value| read_vector(value, Unit::Length))
                 .transpose()?
                 .unwrap_or([0.; 3]),
-            zoom: num("zoom", 1.)?,
-            focal_distance: num("focal_distance", 650.)?,
-            perspective: args
-                .get("perspective")
-                .map(Value::boolean)
-                .transpose()?
-                .unwrap_or(false),
+            zoom: a.f64_or("zoom", 1.)?,
+            focal_distance: a.f64_or("focal_distance", 650.)?,
+            perspective: a.bool_or("perspective", false)?,
         };
         if camera.zoom <= 0. || camera.focal_distance <= 0. {
             return Err("Camera3D zoom and focal_distance must be positive".into());
@@ -234,30 +219,15 @@ impl Camera {
 
     pub fn value(self) -> Result<Value, String> {
         let [azimuth, elevation, roll] = self.angles;
-        let mut fields: OrdMap<String, Value> = [
-            ("azimuth", azimuth, Unit::Angle),
-            ("elevation", elevation, Unit::Angle),
-            ("roll", roll, Unit::Angle),
-            ("zoom", self.zoom, Unit::Number),
-            ("focal_distance", self.focal_distance, Unit::Length),
-        ]
-        .into_iter()
-        .map(|(key, value, unit)| {
-            Ok((
-                key.to_owned(),
-                Value::Number(Number {
-                    value: crate::math::functions::approximate(value)?,
-                    unit,
-                }),
-            ))
-        })
-        .collect::<Result<_, String>>()?;
-        fields.insert("perspective".into(), Value::Bool(self.perspective));
-        fields.insert(
-            "target".into(),
-            output_vector(self.target.into(), Unit::Length)?,
-        );
-        Ok(Value::Record(fields))
+        Ok(Value::record([
+            ("azimuth", approx(azimuth, Unit::Angle)?),
+            ("elevation", approx(elevation, Unit::Angle)?),
+            ("roll", approx(roll, Unit::Angle)?),
+            ("zoom", approx(self.zoom, Unit::Number)?),
+            ("focal_distance", approx(self.focal_distance, Unit::Length)?),
+            ("perspective", Value::Bool(self.perspective)),
+            ("target", output_vector(self.target.into(), Unit::Length)?),
+        ]))
     }
 
     fn view(self) -> View {
@@ -446,42 +416,34 @@ pub struct Series {
 
 impl Series {
     pub fn ty() -> Type {
-        Type::Record(
-            [
-                (
-                    "kind",
-                    Type::string_choices([
-                        "path",
-                        "points",
-                        "surface",
-                        "vectors",
-                        "mesh",
-                        "arrows",
-                        "streamline",
-                    ]),
-                ),
-                ("points", points_type(3, Unit::Length)),
-                ("columns", NUM),
-                ("triangles", list_type(vector_type(NUM, 3))),
-                ("normals", points_type(3, Unit::Number)),
-                ("lit", Type::Bool),
-                ("opaque", Type::Bool),
-                ("width", LEN),
-                ("radius", LEN),
-                ("fill", Paint::ty()),
-                ("alternate_fill", Type::Option(Box::new(Paint::ty()))),
-                ("vertex_shader", Type::Option(Box::new(Stage::Vertex.ty()))),
-                (
-                    "fragment_shader",
-                    Type::Option(Box::new(Stage::Fragment.ty())),
-                ),
-                ("generator", Type::Option(Box::new(Generator::ty()))),
-                ("model", vector_type(vector_type(NUM, 3), 4)),
-            ]
-            .into_iter()
-            .map(|(key, ty)| (key.to_owned(), ty))
-            .collect(),
-        )
+        Type::record([
+            (
+                "kind",
+                Type::string_choices([
+                    "path",
+                    "points",
+                    "surface",
+                    "vectors",
+                    "mesh",
+                    "arrows",
+                    "streamline",
+                ]),
+            ),
+            ("points", points_type(3, Unit::Length)),
+            ("columns", NUM),
+            ("triangles", list_type(vector_type(NUM, 3))),
+            ("normals", points_type(3, Unit::Number)),
+            ("lit", Type::Bool),
+            ("opaque", Type::Bool),
+            ("width", LEN),
+            ("radius", LEN),
+            ("fill", Paint::ty()),
+            ("alternate_fill", Type::opt(Paint::ty())),
+            ("vertex_shader", Type::opt(Stage::Vertex.ty())),
+            ("fragment_shader", Type::opt(Stage::Fragment.ty())),
+            ("generator", Type::opt(Generator::ty())),
+            ("model", vector_type(vector_type(NUM, 3), 4)),
+        ])
     }
 
     fn record_types() -> (Type, BTreeMap<String, Type>) {
@@ -590,22 +552,15 @@ impl Series {
         if kind != "mesh" && (vertex_shader.is_some() || fragment_shader.is_some()) {
             return Err("programmable shaders require an indexed mesh".into());
         }
+        let a = Args::new(fields);
         Ok(Self {
             kind: kind.to_owned(),
             points: Arc::new(points),
             columns,
             triangles,
             normals,
-            lit: fields
-                .get("lit")
-                .map(Value::boolean)
-                .transpose()?
-                .unwrap_or(false),
-            opaque: fields
-                .get("opaque")
-                .map(Value::boolean)
-                .transpose()?
-                .unwrap_or(false),
+            lit: a.bool_or("lit", false)?,
+            opaque: a.bool_or("opaque", false)?,
             width,
             radius,
             paint: Paint::from_value(get("fill")?)?,
@@ -1282,10 +1237,7 @@ impl Plot {
         let plot = root.layout.plot.as_deref();
         match (plot, property) {
             (Some(Self::Scene(scene)), PlotCamera) => scene.camera.value(),
-            (Some(Self::Scene(scene)), PlotDepth) => Ok(Value::Number(Number {
-                value: crate::math::functions::approximate(scene.depth)?,
-                unit: Unit::Number,
-            })),
+            (Some(Self::Scene(scene)), PlotDepth) => approx(scene.depth, Unit::Number),
             (Some(Self::Scene(scene)), PlotSeries) => Ok(Value::List(
                 scene
                     .series
@@ -1296,14 +1248,13 @@ impl Plot {
             )),
             (Some(Self::Plane(plane)), PlotPoints) => vector_list(&plane.points, Unit::Number),
             (Some(Self::Plane(plane)), PlotPaint) => Ok(plane.paint.value()),
-            (Some(Self::Plane(plane)), PlotRadius | PlotStrokeWidth) => Ok(Value::Number(Number {
-                value: if property == PlotRadius {
+            (Some(Self::Plane(plane)), PlotRadius | PlotStrokeWidth) => Ok(Value::length(
+                if property == PlotRadius {
                     plane.radius
                 } else {
                     plane.width
                 },
-                unit: Unit::Length,
-            })),
+            )),
             _ => Err(format!("{} does not have property {property:?}", root.id)),
         }
     }
@@ -1390,49 +1341,23 @@ impl Plot {
 
 impl Series {
     pub fn value(&self) -> Result<Value, String> {
-        let number = |value, unit| Value::Number(Number { value, unit });
-        Ok(Value::Record(OrdMap::from_iter([
-            ("kind".to_owned(), Value::String(self.kind.as_str().into())),
-            (
-                "points".to_owned(),
-                vector_list(&self.points, Unit::Length)?,
-            ),
-            (
-                "columns".to_owned(),
-                number(Fraction::from(self.columns as u64), Unit::Number),
-            ),
-            ("triangles".to_owned(), triangle_list(&self.triangles)),
-            (
-                "normals".to_owned(),
-                vector_list(&self.normals, Unit::Number)?,
-            ),
-            (
-                "vertex_shader".to_owned(),
-                Stage::Vertex.value(self.vertex_shader.as_deref()),
-            ),
-            (
-                "fragment_shader".to_owned(),
-                Stage::Fragment.value(self.fragment_shader.as_deref()),
-            ),
-            (
-                "generator".to_owned(),
-                self.generator.as_ref().map_or(Value::None, |generator| {
-                    Value::Some(Arc::new(generator.value()))
-                }),
-            ),
-            ("model".to_owned(), vector_list(&self.model, Unit::Number)?),
-            ("lit".to_owned(), Value::Bool(self.lit)),
-            ("opaque".to_owned(), Value::Bool(self.opaque)),
-            ("width".to_owned(), number(self.width, Unit::Length)),
-            ("radius".to_owned(), number(self.radius, Unit::Length)),
-            ("fill".to_owned(), self.paint.value()),
-            (
-                "alternate_fill".to_owned(),
-                self.back
-                    .as_ref()
-                    .map_or(Value::None, |paint| Value::Some(Arc::new(paint.value()))),
-            ),
-        ])))
+        Ok(Value::record([
+            ("kind", Value::String(self.kind.as_str().into())),
+            ("points", vector_list(&self.points, Unit::Length)?),
+            ("columns", Value::scalar(self.columns as u64)),
+            ("triangles", triangle_list(&self.triangles)),
+            ("normals", vector_list(&self.normals, Unit::Number)?),
+            ("vertex_shader", Stage::Vertex.value(self.vertex_shader.as_deref())),
+            ("fragment_shader", Stage::Fragment.value(self.fragment_shader.as_deref())),
+            ("generator", Value::opt(self.generator.as_deref().map(Generator::value))),
+            ("model", vector_list(&self.model, Unit::Number)?),
+            ("lit", Value::Bool(self.lit)),
+            ("opaque", Value::Bool(self.opaque)),
+            ("width", Value::length(self.width)),
+            ("radius", Value::length(self.radius)),
+            ("fill", self.paint.value()),
+            ("alternate_fill", Value::opt(self.back.as_ref().map(Paint::value))),
+        ]))
     }
 }
 
@@ -1447,16 +1372,13 @@ pub fn vector_list<const N: usize>(points: &[[f64; N]], unit: Unit) -> Result<Va
 }
 
 pub(super) fn output_vector(values: Vec<f64>, unit: Unit) -> Result<Value, String> {
-    let values = values
-        .into_iter()
-        .map(|value| {
-            Ok(Value::Number(Number {
-                value: crate::math::functions::approximate(value)?,
-                unit,
-            }))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(Value::List(values.into()))
+    Ok(Value::List(
+        values
+            .into_iter()
+            .map(|value| approx(value, unit))
+            .collect::<Result<Vec<_>, String>>()?
+            .into(),
+    ))
 }
 
 pub(crate) fn mesh_triangles(value: &Value, vertices: usize) -> Result<Vec<[usize; 3]>, String> {
@@ -1492,12 +1414,7 @@ pub(crate) fn triangle_list(triangles: &[[usize; 3]]) -> Value {
                 Value::List(
                     triangle
                         .iter()
-                        .map(|&index| {
-                            Value::Number(Number {
-                                value: Fraction::from(index as u64),
-                                unit: Unit::Number,
-                            })
-                        })
+                        .map(|&index| Value::scalar(index as u64))
                         .collect::<Vec<_>>()
                         .into(),
                 )

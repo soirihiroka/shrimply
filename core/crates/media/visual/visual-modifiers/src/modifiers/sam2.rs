@@ -12,9 +12,8 @@ use uuid::Uuid;
 use super::{KeyframeSpan, ModifierModel, ensure_unique_id};
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
-    Cursor, CursorUpdate, Modifiers, PointerButton, PointerEvent, PreviewBuilder, PreviewContext,
-    PreviewEditOutcome, PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse,
-    PreviewTarget, Rect,
+    Color, Cursor, Modifiers, PointerButton, PointerEvent, PreviewBuilder, PreviewCanvas,
+    PreviewContext, PreviewEditSink, PreviewProvider, PreviewResponse, PreviewTarget, Rect,
 };
 
 #[cfg(feature = "preview")]
@@ -292,17 +291,8 @@ struct Sam2Pending {
 #[derive(Clone, Copy)]
 #[cfg(feature = "preview")]
 enum Sam2Drag {
-    Point {
-        map: panko::Mat3,
-        size: Vec2,
-        id: Uuid,
-    },
-    BoxCorner {
-        map: panko::Mat3,
-        size: Vec2,
-        corner: usize,
-        box_prompt: Sam2Box,
-    },
+    Point(Uuid),
+    BoxCorner { corner: usize, box_prompt: Sam2Box },
 }
 
 impl Sam2Modifier {
@@ -356,26 +346,45 @@ impl Sam2Preview {
     }
 
     fn prompt_point(&self, point: Vec2) -> Option<Vec2> {
-        let local = preview::inverse_point(self.item_map, point)?;
-        if !local.cmpge(Vec2::ZERO).all() || !local.cmple(self.item_size).all() {
-            return None;
-        }
-        self.clamped_prompt_point(point)
+        preview::item_contains(self.item_map, self.item_size, point)
+            .then(|| self.clamped_prompt_point(point))
+            .flatten()
     }
 
     fn clamped_prompt_point(&self, point: Vec2) -> Option<Vec2> {
-        preview::inverse_point(self.prompt_map, point)
-            .map(|point| (point / self.prompt_size.max(Vec2::ONE)).clamp(Vec2::ZERO, Vec2::ONE))
+        preview::normalized_point(self.prompt_map, self.prompt_size, point)
+    }
+
+    fn hit(&self, point: Vec2) -> Option<Sam2Drag> {
+        for (id, position, _, editable) in &self.points {
+            if *editable
+                && preview::hit(
+                    point,
+                    self.prompt_map
+                        .transform_point2(*position * self.prompt_size),
+                )
+            {
+                return Some(Sam2Drag::Point(*id));
+            }
+        }
+        if let Some(box_prompt) = self.box_prompt {
+            for (corner, position) in Self::box_corners(box_prompt).into_iter().enumerate() {
+                if preview::hit(
+                    point,
+                    self.prompt_map
+                        .transform_point2(position * self.prompt_size),
+                ) {
+                    return Some(Sam2Drag::BoxCorner { corner, box_prompt });
+                }
+            }
+        }
+        None
     }
 }
 
 #[cfg(feature = "preview")]
 impl PreviewProvider for Sam2Preview {
-    fn on_draw(
-        &mut self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
-        _context: &dyn PreviewContext,
-    ) {
+    fn on_draw(&mut self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
         preview::draw_rect(
             painter,
             self.item_map,
@@ -398,9 +407,9 @@ impl PreviewProvider for Sam2Preview {
         }
         for (_, point, label, _) in &self.points {
             let color = if *label == Sam2PointLabel::Foreground {
-                shrimply_preview_provider_nori::Color::new(0.21, 0.83, 0.34, 1.0)
+                Color::new(0.21, 0.83, 0.34, 1.0)
             } else {
-                shrimply_preview_provider_nori::Color::new(0.94, 0.27, 0.27, 1.0)
+                Color::new(0.94, 0.27, 0.27, 1.0)
             };
             preview::draw_handle(
                 painter,
@@ -417,57 +426,15 @@ impl PreviewProvider for Sam2Preview {
         edits: &mut dyn PreviewEditSink,
     ) -> PreviewResponse {
         let time = edits.keyframe_time();
-        let hit = |point| {
-            for (id, position, _, editable) in &self.points {
-                if *editable
-                    && preview::hit(
-                        point,
-                        self.prompt_map
-                            .transform_point2(*position * self.prompt_size),
-                    )
-                {
-                    return Some(Sam2Drag::Point {
-                        map: self.prompt_map,
-                        size: self.prompt_size,
-                        id: *id,
-                    });
-                }
-            }
-            if let Some(box_prompt) = self.box_prompt {
-                for (corner, position) in Self::box_corners(box_prompt).into_iter().enumerate() {
-                    if preview::hit(
-                        point,
-                        self.prompt_map
-                            .transform_point2(position * self.prompt_size),
-                    ) {
-                        return Some(Sam2Drag::BoxCorner {
-                            map: self.prompt_map,
-                            size: self.prompt_size,
-                            corner,
-                            box_prompt,
-                        });
-                    }
-                }
-            }
-            None
-        };
         match event {
-            PointerEvent::Hover(input) if hit(input.sample.position).is_some() => PreviewResponse {
-                handled: true,
-                redraw: false,
-                cursor: CursorUpdate::Set(Cursor::Move),
-                edit: PreviewEditOutcome::UNCHANGED,
-            },
+            PointerEvent::Hover(input) if self.hit(input.sample.position).is_some() => {
+                preview::hover_cursor(Cursor::Move)
+            }
             PointerEvent::Hover(input) if self.prompt_point(input.sample.position).is_some() => {
-                PreviewResponse {
-                    handled: true,
-                    redraw: false,
-                    cursor: CursorUpdate::Set(Cursor::Crosshair),
-                    edit: PreviewEditOutcome::UNCHANGED,
-                }
+                preview::hover_cursor(Cursor::Crosshair)
             }
             PointerEvent::Begin(input) => {
-                self.active = hit(input.sample.position);
+                self.active = self.hit(input.sample.position);
                 if self.active.is_some() {
                     return PreviewResponse::handled();
                 }
@@ -509,23 +476,18 @@ impl PreviewProvider for Sam2Preview {
                         min: pending.position,
                         max: pending.position,
                     };
-                    let modifier = edits
-                        .target_mut(self.target)
-                        .downcast_mut::<Sam2Modifier>()
-                        .expect("SAM2 preview target has wrong type");
+                    let modifier = preview::target_mut::<Sam2Modifier>(edits, self.target);
                     modifier.box_prompt = Some(box_prompt);
                     modifier
                         .seed_position
                         .get_or_insert(context.timeline_position());
                     self.box_prompt = Some(box_prompt);
                     self.active = Some(Sam2Drag::BoxCorner {
-                        map: self.prompt_map,
-                        size: self.prompt_size,
                         corner: 2,
                         box_prompt: drag_box,
                     });
                     self.changed = true;
-                    return sam2_edit(true, false);
+                    return preview::edit_response(true, false);
                 }
                 if self.pending.is_some() {
                     return PreviewResponse::handled();
@@ -533,14 +495,14 @@ impl PreviewProvider for Sam2Preview {
                 let Some(drag) = self.active else {
                     return PreviewResponse::IGNORED;
                 };
-                let modifier = edits
-                    .target_mut(self.target)
-                    .downcast_mut::<Sam2Modifier>()
-                    .expect("SAM2 preview target has wrong type");
-                let changed = update_sam2(modifier, &drag, input.sample.position, time);
+                let Some(position) = self.clamped_prompt_point(input.sample.position) else {
+                    return PreviewResponse::IGNORED;
+                };
+                let modifier = preview::target_mut::<Sam2Modifier>(edits, self.target);
+                let changed = update_sam2(modifier, drag, position, time);
                 if changed {
                     match drag {
-                        Sam2Drag::Point { id, .. } => {
+                        Sam2Drag::Point(id) => {
                             let position = modifier
                                 .points
                                 .iter()
@@ -558,7 +520,7 @@ impl PreviewProvider for Sam2Preview {
                     }
                 }
                 self.changed |= changed;
-                sam2_edit(changed, false)
+                preview::edit_response(changed, false)
             }
             PointerEvent::End(input) if self.pending.is_some() => {
                 let pending = self.pending.take().expect("checked pending SAM2 prompt");
@@ -569,10 +531,7 @@ impl PreviewProvider for Sam2Preview {
                         return PreviewResponse::IGNORED;
                     };
                     let box_prompt = Sam2Box::new(pending.position, position);
-                    let modifier = edits
-                        .target_mut(self.target)
-                        .downcast_mut::<Sam2Modifier>()
-                        .expect("SAM2 preview target has wrong type");
+                    let modifier = preview::target_mut::<Sam2Modifier>(edits, self.target);
                     modifier.box_prompt = Some(box_prompt);
                     modifier
                         .seed_position
@@ -581,10 +540,7 @@ impl PreviewProvider for Sam2Preview {
                 } else {
                     let point = Sam2Point::new(pending.position, pending.label);
                     let id = point.id;
-                    let modifier = edits
-                        .target_mut(self.target)
-                        .downcast_mut::<Sam2Modifier>()
-                        .expect("SAM2 preview target has wrong type");
+                    let modifier = preview::target_mut::<Sam2Modifier>(edits, self.target);
                     modifier.points.push(point);
                     modifier
                         .seed_position
@@ -592,19 +548,13 @@ impl PreviewProvider for Sam2Preview {
                     self.points
                         .push((id, pending.position, pending.label, true));
                 }
-                sam2_edit(true, true)
+                preview::edit_response(true, true)
             }
-            PointerEvent::End(_) if self.active.is_some() => {
-                self.active = None;
-                sam2_edit(std::mem::take(&mut self.changed), true)
+            PointerEvent::End(_) if self.active.take().is_some() => {
+                preview::edit_response(std::mem::take(&mut self.changed), true)
             }
             PointerEvent::Cancel => {
                 if self.changed {
-                    let modifier = edits
-                        .target_mut(self.target)
-                        .downcast_mut::<Sam2Modifier>()
-                        .expect("SAM2 preview target has wrong type");
-                    *modifier = self.snapshot.clone();
                     self.points.retain(|(id, ..)| {
                         self.snapshot.points.iter().any(|point| point.id == *id)
                     });
@@ -624,7 +574,7 @@ impl PreviewProvider for Sam2Preview {
                 }
                 self.pending = None;
                 self.active = None;
-                sam2_edit(std::mem::take(&mut self.changed), false)
+                preview::cancel(edits, self.target, &self.snapshot, &mut self.changed)
             }
             _ => PreviewResponse::IGNORED,
         }
@@ -632,36 +582,14 @@ impl PreviewProvider for Sam2Preview {
 }
 
 #[cfg(feature = "preview")]
-fn sam2_edit(changed: bool, commit: bool) -> PreviewResponse {
-    if !changed {
-        return PreviewResponse::handled();
-    }
-    let refresh = PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR;
-    PreviewResponse::edited(if commit {
-        PreviewEditOutcome::committed(refresh)
-    } else {
-        PreviewEditOutcome::live(refresh)
-    })
-}
-
-#[cfg(feature = "preview")]
-fn update_sam2(modifier: &mut Sam2Modifier, drag: &Sam2Drag, point: Vec2, time: Time) -> bool {
-    let (map, size) = match *drag {
-        Sam2Drag::Point { map, size, .. } | Sam2Drag::BoxCorner { map, size, .. } => (map, size),
-    };
-    let Some(local) = preview::inverse_point(map, point) else {
-        return false;
-    };
-    let position = (local / size.max(Vec2::ONE)).clamp(Vec2::ZERO, Vec2::ONE);
-    match *drag {
-        Sam2Drag::Point { id, .. } => modifier
+fn update_sam2(modifier: &mut Sam2Modifier, drag: Sam2Drag, position: Vec2, time: Time) -> bool {
+    match drag {
+        Sam2Drag::Point(id) => modifier
             .points
             .iter_mut()
             .find(|point| point.id == id)
             .is_some_and(|point| preview::set_vec2(&mut point.position, time, position)),
-        Sam2Drag::BoxCorner {
-            corner, box_prompt, ..
-        } => {
+        Sam2Drag::BoxCorner { corner, box_prompt } => {
             let opposite = match corner {
                 0 => box_prompt.max,
                 1 => Vec2::new(box_prompt.min.x, box_prompt.max.y),

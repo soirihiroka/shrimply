@@ -28,15 +28,9 @@ pub fn outline(segments: &[ika_fonts::TextSegment]) -> Path {
     let position = |[x, y]: [f64; 2]| point(x as f32, y as f32);
     for segment in segments {
         match *segment {
-            Move(p) => {
-                path.move_to(position(p));
-            }
-            Line(p) => {
-                path.line_to(position(p));
-            }
-            Curve(a, b, c) => {
-                path.cubic_bezier_to(position(a), position(b), position(c));
-            }
+            Move(p) => _ = path.move_to(position(p)),
+            Line(p) => _ = path.line_to(position(p)),
+            Curve(a, b, c) => _ = path.cubic_bezier_to(position(a), position(b), position(c)),
             Close => path.close(),
         }
     }
@@ -142,14 +136,10 @@ fn tessellate_vertices<T>(
 ) -> Result<VertexBuffers<T, u32>, String> {
     let mut mesh = VertexBuffers::new();
     // Refuse unbounded subdivision before admitting a tessellated path to the frame.
-    let mut path_cost = 0;
-    for _ in path.iter().flattened(tolerance) {
-        path_cost += 1;
-        if path_cost > *work {
-            return Err("path rendering exceeds render work budget".into());
-        }
-    }
-    *work -= path_cost;
+    let path_cost = path.iter().flattened(tolerance).take(*work + 1).count();
+    *work = work
+        .checked_sub(path_cost)
+        .ok_or("path rendering exceeds render work budget")?;
     if let Some(stroke) = stroke {
         StrokeTessellator::new().tessellate_path(
             path,

@@ -1,8 +1,6 @@
 //! Immutable Code snapshots, reactive inputs and bounded presentation events.
 use super::Document;
-use crate::{
-    Color, Element, Font, Fraction, Geometry, Number, Property, Type, Unit, Value, Vec2, math,
-};
+use crate::{Color, Element, Font, Fraction, Geometry, Property, Type, Unit, Value, Vec2, math};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -18,27 +16,13 @@ pub struct Style {
 }
 impl Style {
     pub fn overlay(&mut self, other: &Self) {
-        if other.fill.is_some() {
-            self.fill = other.fill.clone();
-        }
-        if other.background.is_some() {
-            self.background = other.background.clone();
-        }
-        if other.bold.is_some() {
-            self.bold = other.bold;
-        }
-        if other.italic.is_some() {
-            self.italic = other.italic;
-        }
-        if other.underline.is_some() {
-            self.underline = other.underline;
-        }
-        if other.strike.is_some() {
-            self.strike = other.strike;
-        }
-        if other.opacity.is_some() {
-            self.opacity = other.opacity;
-        }
+        if let Some(v) = &other.fill { self.fill = Some(v.clone()); }
+        if let Some(v) = &other.background { self.background = Some(v.clone()); }
+        if let Some(v) = other.bold { self.bold = Some(v); }
+        if let Some(v) = other.italic { self.italic = Some(v); }
+        if let Some(v) = other.underline { self.underline = Some(v); }
+        if let Some(v) = other.strike { self.strike = Some(v); }
+        if let Some(v) = other.opacity { self.opacity = Some(v); }
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,11 +69,9 @@ impl Range {
 /// A content revision ignores paths and parser artifacts: only source language
 /// and authored text determine whether an existing selection still names it.
 pub fn source_revision(document: &Document) -> Arc<str> {
-    let text = crate::digest(document.text.as_bytes());
-    crate::digest(
-        &serde_json::to_vec(&(document.language, text)).expect("code source identity serializes"),
-    )
-    .into()
+    crate::digest_json(&(document.language, crate::digest(document.text.as_bytes())))
+        .expect("code source identity serializes")
+        .into()
 }
 
 /// Canonical Unicode source coordinates for Code queries, edits and styles.
@@ -690,200 +672,172 @@ pub fn input_type(property: Property) -> Option<Type> {
         Property::Code => Type::String,
         Property::CodeLanguage => super::Language::ty(),
         Property::CodeTheme => super::values::theme_type(),
-        Property::CodeSpans => Type::List(
-            Box::new(super::values::span_type()),
-            crate::ListLength::Unknown,
-        ),
+        Property::CodeSpans => Type::list(super::values::span_type()),
         Property::Font => Type::Font,
-        Property::FontSize | Property::CodeLineHeight => Type::Numeric(Unit::Length),
-        Property::CodeTabSize => Type::Numeric(Unit::Number),
+        Property::FontSize | Property::CodeLineHeight => Type::length(),
+        Property::CodeTabSize => Type::number(),
         Property::CodeLineNumbers | Property::CodeScopeIndicators => Type::Bool,
         _ => return None,
     })
 }
 pub fn property(geometry: &Geometry, property: Property) -> Result<Value, String> {
-    let Geometry::Code {
-        document, options, ..
-    } = geometry
-    else {
+    let Geometry::Code { document, options, .. } = geometry else {
         return Err("code property requires Code".into());
     };
     Ok(match property {
         Property::Code => Value::String(document.text.clone()),
-        Property::CodeLanguage => {
-            Value::String(document.language.name().to_ascii_lowercase().into())
-        }
+        Property::CodeLanguage => Value::String(document.language.name().to_ascii_lowercase().into()),
         Property::CodeTheme => super::values::theme_value(&options.theme),
         Property::CodeSpans => super::values::spans_value(&options.spans),
         Property::Font => Value::Font(options.font.clone()),
-        Property::FontSize => Value::Number(Number {
-            value: options.font_size,
-            unit: Unit::Length,
-        }),
-        Property::CodeLineHeight => Value::Number(Number {
-            value: options.line_height,
-            unit: Unit::Length,
-        }),
-        Property::CodeTabSize => Value::Number(Number::scalar(options.tab_size as i64)),
+        Property::FontSize => Value::length(options.font_size),
+        Property::CodeLineHeight => Value::length(options.line_height),
+        Property::CodeTabSize => Value::scalar(options.tab_size as i64),
         Property::CodeLineNumbers => Value::Bool(options.line_numbers),
         Property::CodeScopeIndicators => Value::Bool(options.scope_indicators),
         _ => return Err("unknown Code input property".into()),
     })
 }
-enum Input {
-    Text(Arc<str>),
-    Language(super::Language),
-    Font(Font),
-    Size(Fraction),
-    LineHeight(Fraction),
-    TabSize(usize),
-    LineNumbers(bool),
-    ScopeIndicators(bool),
-    Theme(Arc<Theme>),
-    Spans(Vec<Override>),
-}
-impl Input {
-    fn read(property: Property, value: Value) -> Result<Self, String> {
-        Ok(match property {
-            Property::Code => {
-                let Value::String(text) = value else {
-                    return Err("Code code requires String".into());
-                };
-                Self::Text(text)
-            }
-            Property::CodeLanguage => Self::Language(super::Language::parse(value.string()?)?),
-            Property::Font => {
-                let Value::Font(font) = value else {
-                    return Err("Code font requires Font".into());
-                };
-                font.validate()?;
-                Self::Font(font)
-            }
-            Property::FontSize | Property::CodeLineHeight => {
-                let value = value.number()?;
-                if value.unit != Unit::Length
-                    || !math::finite(&value.value)
-                    || value.value <= 0.into()
-                {
-                    return Err("Code font_size/line_height requires finite positive Length".into());
-                }
-                if property == Property::FontSize {
-                    Self::Size(value.value)
-                } else {
-                    Self::LineHeight(value.value)
-                }
-            }
-            Property::CodeTabSize => {
-                let value = value.number()?.usize()?;
-                if !(1..=32).contains(&value) {
-                    return Err("Code tab_size must be an integer from 1 to 32".into());
-                }
-                Self::TabSize(value)
-            }
-            Property::CodeLineNumbers => Self::LineNumbers(value.boolean()?),
-            Property::CodeScopeIndicators => Self::ScopeIndicators(value.boolean()?),
-            Property::CodeTheme => Self::Theme(Arc::new(super::values::theme(&value)?)),
-            Property::CodeSpans => Self::Spans(super::values::spans(&value)?),
-            _ => return Err("unknown Code input property".into()),
-        })
-    }
-    fn apply(
-        &self,
-        document: &mut Arc<Document>,
-        options: &mut Arc<Options>,
-    ) -> Result<bool, String> {
-        let changed = match self {
-            Self::Text(value) => document.text != *value,
-            Self::Language(value) => {
-                document.language
-                    != if *value == super::Language::Auto {
-                        super::Language::detect(&document.path)
-                    } else {
-                        *value
-                    }
-            }
-            Self::Font(value) => &options.font != value,
-            Self::Size(value) => options.font_size != *value,
-            Self::LineHeight(value) => options.line_height != *value,
-            Self::TabSize(value) => options.tab_size != *value,
-            Self::LineNumbers(value) => options.line_numbers != *value,
-            Self::ScopeIndicators(value) => options.scope_indicators != *value,
-            Self::Theme(value) => options.theme != *value,
-            Self::Spans(value) => options.spans != *value,
-        };
-        if !changed {
-            return Ok(false);
-        }
-        match self {
-            Self::Text(value) => {
-                *document = Arc::new(Document::source_shared(
-                    &document.path,
-                    value.clone(),
-                    document.language,
-                )?)
-            }
-            Self::Language(value) => {
-                let doc = Arc::make_mut(document);
-                doc.language = if *value == super::Language::Auto {
-                    super::Language::detect(&doc.path)
-                } else {
-                    *value
-                };
-                doc.syntax_parsed = false;
-                doc.syntax = super::SyntaxArtifact::default();
-                doc.scopes = Arc::from([]);
-                doc.highlights = Arc::from([]);
-                doc.diagnostics = Arc::from([]);
-            }
-            Self::Font(value) => Arc::make_mut(options).font = value.clone(),
-            Self::Size(value) => {
-                let options = Arc::make_mut(options);
-                options.font_size = *value;
-                if options.auto_line_height {
-                    options.line_height = *value * Fraction::new(3u64, 2u64);
-                }
-            }
-            Self::LineHeight(value) => {
-                let options = Arc::make_mut(options);
-                options.line_height = *value;
-                options.auto_line_height = false;
-            }
-            Self::TabSize(value) => Arc::make_mut(options).tab_size = *value,
-            Self::LineNumbers(value) => Arc::make_mut(options).line_numbers = *value,
-            Self::ScopeIndicators(value) => Arc::make_mut(options).scope_indicators = *value,
-            Self::Theme(value) => Arc::make_mut(options).theme = value.clone(),
-            Self::Spans(value) => Arc::make_mut(options).spans = value.clone(),
-        };
-        Ok(true)
-    }
-}
-pub fn set(geometry: &mut Geometry, property: Property, value: Value) -> Result<(), String> {
-    let input = Input::read(property, value)?;
-    let Geometry::Code {
-        document,
-        options,
-        pending,
-        source_changed,
-        presentation,
-        ..
-    } = geometry
+fn apply_to_code(
+    geometry: &mut Geometry,
+    is_source: bool,
+    apply: impl Fn(&mut Arc<Document>, &mut Arc<Options>) -> Result<bool, String>,
+) -> Result<(), String> {
+    let Geometry::Code { document, options, pending, source_changed, presentation, .. } = geometry
     else {
         return Err("code input requires Code".into());
     };
-    let changed = input.apply(document, options)?;
+    let changed = apply(document, options)?;
     *pending |= changed || presentation.is_some();
-    if matches!(input, Input::Text(_) | Input::Language(_)) {
+    if is_source {
         *source_changed |= changed;
     }
     if let Some(presentation) = presentation {
         for endpoint in [&mut presentation.from, &mut presentation.to] {
             let endpoint = Arc::make_mut(endpoint);
-            if input.apply(&mut endpoint.document, &mut endpoint.options)?
-                && matches!(input, Input::Text(_) | Input::Language(_))
-            {
+            if apply(&mut endpoint.document, &mut endpoint.options)? && is_source {
                 endpoint.selection = Arc::from([]);
             }
         }
     }
     Ok(())
+}
+fn set_opt<T: PartialEq + Clone>(
+    options: &mut Arc<Options>,
+    get: impl Fn(&Options) -> &T,
+    set: impl Fn(&mut Options, T),
+    value: &T,
+) -> Result<bool, String> {
+    if get(options) == value {
+        return Ok(false);
+    }
+    set(Arc::make_mut(options), value.clone());
+    Ok(true)
+}
+pub fn set(geometry: &mut Geometry, property: Property, value: Value) -> Result<(), String> {
+    let positive_length = |value: &Value| {
+        let n = value.number()?;
+        if n.unit != Unit::Length || !math::finite(&n.value) || n.value <= 0.into() {
+            return Err("Code font_size/line_height requires finite positive Length".into());
+        }
+        Ok(n.value)
+    };
+    match property {
+        Property::Code => {
+            let Value::String(text) = value else {
+                return Err("Code code requires String".into());
+            };
+            apply_to_code(geometry, true, |doc, _| {
+                if doc.text == text {
+                    return Ok(false);
+                }
+                *doc = Arc::new(Document::source_shared(&doc.path, text.clone(), doc.language)?);
+                Ok(true)
+            })
+        }
+        Property::CodeLanguage => {
+            let lang = super::Language::parse(value.string()?)?;
+            apply_to_code(geometry, true, |doc, _| {
+                let target = if lang == super::Language::Auto {
+                    super::Language::detect(&doc.path)
+                } else {
+                    lang
+                };
+                if doc.language == target {
+                    return Ok(false);
+                }
+                let d = Arc::make_mut(doc);
+                d.language = target;
+                d.syntax_parsed = false;
+                d.syntax = super::SyntaxArtifact::default();
+                d.scopes = Arc::from([]);
+                d.highlights = Arc::from([]);
+                d.diagnostics = Arc::from([]);
+                Ok(true)
+            })
+        }
+        Property::Font => {
+            let Value::Font(font) = value else {
+                return Err("Code font requires Font".into());
+            };
+            font.validate()?;
+            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.font, |o, v| o.font = v, &font))
+        }
+        Property::FontSize => {
+            let size = positive_length(&value)?;
+            apply_to_code(geometry, false, |_, o| {
+                set_opt(
+                    o,
+                    |o| &o.font_size,
+                    |o, v| {
+                        o.font_size = v;
+                        if o.auto_line_height {
+                            o.line_height = v * Fraction::new(3u64, 2u64);
+                        }
+                    },
+                    &size,
+                )
+            })
+        }
+        Property::CodeLineHeight => {
+            let lh = positive_length(&value)?;
+            apply_to_code(geometry, false, |_, o| {
+                set_opt(
+                    o,
+                    |o| &o.line_height,
+                    |o, v| {
+                        o.line_height = v;
+                        o.auto_line_height = false;
+                    },
+                    &lh,
+                )
+            })
+        }
+        Property::CodeTabSize => {
+            let tab = value.number()?.usize()?;
+            if !(1..=32).contains(&tab) {
+                return Err("Code tab_size must be an integer from 1 to 32".into());
+            }
+            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.tab_size, |o, v| o.tab_size = v, &tab))
+        }
+        Property::CodeLineNumbers => {
+            let on = value.boolean()?;
+            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.line_numbers, |o, v| o.line_numbers = v, &on))
+        }
+        Property::CodeScopeIndicators => {
+            let on = value.boolean()?;
+            apply_to_code(geometry, false, |_, o| {
+                set_opt(o, |o| &o.scope_indicators, |o, v| o.scope_indicators = v, &on)
+            })
+        }
+        Property::CodeTheme => {
+            let theme = Arc::new(super::values::theme(&value)?);
+            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.theme, |o, v| o.theme = v, &theme))
+        }
+        Property::CodeSpans => {
+            let spans = super::values::spans(&value)?;
+            apply_to_code(geometry, false, |_, o| set_opt(o, |o| &o.spans, |o, v| o.spans = v, &spans))
+        }
+        _ => Err("unknown Code input property".into()),
+    }
 }

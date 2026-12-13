@@ -1,17 +1,10 @@
 use crate::Limits;
 use ebi_core::{
+    args::Args,
     verify::{Predicate, Relation},
     *,
 };
 use std::sync::Arc;
-
-pub(crate) fn required<'a>(
-    args: &'a imbl::OrdMap<String, Value>,
-    name: &str,
-) -> Result<&'a Value, String> {
-    args.get(name)
-        .ok_or_else(|| format!("missing native argument '{name}'"))
-}
 
 pub(crate) struct Context<'a> {
     pub module: &'a str,
@@ -49,6 +42,38 @@ impl Context<'_> {
         }
         Ok(())
     }
+
+    pub(crate) fn window(&self) -> math::temporal::Window {
+        math::temporal::Window {
+            cycle: self.cycle,
+            clip: self.clip,
+        }
+    }
+
+    pub(crate) fn schedule(&mut self, motions: &[Motion]) -> Result<(), String> {
+        let (start, duration, easing, window) =
+            (*self.cursor, self.duration, self.easing, self.window());
+        self.animation
+            .schedule_in_window(motions, start, duration, easing, window)
+    }
+
+    pub(crate) fn schedule_property(
+        &mut self,
+        element: Element,
+        property: Property,
+        from: Option<Value>,
+        to: Value,
+    ) -> Result<(), String> {
+        self.schedule(&[Motion {
+            element,
+            property,
+            from,
+            to,
+            reveal: None,
+            horizontal: None,
+            easing: None,
+        }])
+    }
 }
 
 pub(crate) fn configuration_builtin(
@@ -56,7 +81,7 @@ pub(crate) fn configuration_builtin(
 ) -> crate::prelude::Builtin {
     use crate::prelude::{Builtin, parameter};
     let (parameters, result) = operation.signature();
-    let mut builtin = Builtin::pure(
+    Builtin::pure(
         operation.name(),
         operation.documentation(),
         parameters
@@ -65,8 +90,8 @@ pub(crate) fn configuration_builtin(
             .collect(),
         result,
         configuration,
-    );
-    builtin.check = |builtin, actuals| {
+    )
+    .with_check(|builtin, actuals| {
         let actuals = builtin
             .parameters
             .iter()
@@ -77,8 +102,7 @@ pub(crate) fn configuration_builtin(
         ebi_core::code::values::Native::from_name(builtin.name)
             .expect("registered native configuration operation")
             .check(&actuals)
-    };
-    builtin
+    })
 }
 
 pub(crate) fn configuration(
@@ -129,14 +153,11 @@ pub(crate) fn list_math(
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let function = math::linear::list_function(name).expect("registered numeric List function");
+    let a = Args::new(args);
     let values = ["a", "b"]
         .into_iter()
         .take(function.arity())
-        .map(|name| {
-            args.get(name)
-                .cloned()
-                .ok_or_else(|| format!("missing List argument '{name}'"))
-        })
+        .map(|name| a.req(name).cloned())
         .collect::<Result<Vec<_>, String>>()?;
     let work = if matches!(function, math::linear::ListFunction::Concat) {
         let count = values[0]
@@ -152,13 +173,10 @@ pub(crate) fn list_math(
         function,
         math::linear::ListFunction::Transpose | math::linear::ListFunction::Inverse
     ) {
-        math::linear::matrix::work(
-            function,
-            match &values[0] {
-                Value::List(list) => list,
-                _ => return Err("matrix requires nested Lists".into()),
-            },
-        )?
+        let Value::List(list) = &values[0] else {
+            return Err("matrix requires nested Lists".into());
+        };
+        math::linear::matrix::work(function, list)?
     } else {
         values[0]
             .list()?
@@ -169,51 +187,26 @@ pub(crate) fn list_math(
     context.charge_work(work)?;
     function.evaluate(&values)
 }
+
 pub(crate) fn range(
     _name: &str,
     args: &imbl::OrdMap<String, Value>,
     context: Context<'_>,
 ) -> Result<Value, String> {
-    let Context { limits, .. } = context;
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    let end = required("end")?.number()?.usize()?;
-    let start = args
-        .get("start")
-        .map(Value::number)
-        .transpose()?
-        .map(Number::usize)
-        .transpose()?
-        .unwrap_or(0);
-    let step = args
-        .get("step")
-        .map(Value::number)
-        .transpose()?
-        .map(Number::usize)
-        .transpose()?
-        .unwrap_or(1);
-    let count = ebi_core::math::range_count(start, end, step)?;
-    if count > limits.max_iterations {
+    let a = Args::new(args);
+    let (end, start, step) = (a.usize("end")?, a.usize_or("start", 0)?, a.usize_or("step", 1)?);
+    let count = math::range_count(start, end, step)?;
+    if count > context.limits.max_iterations {
         return Err(format!(
             "range would create {count} items; iteration limit is {}",
-            limits.max_iterations
+            context.limits.max_iterations
         ));
     }
     let values = (start..end)
         .step_by(step)
-        .map(|v| {
-            Value::Number(Number {
-                value: Fraction::from(v as u64),
-                unit: Unit::Number,
-            })
-        })
+        .map(|v| Value::scalar(v as u64))
         .collect();
-    Ok(Value::List(List::typed(
-        Type::Numeric(Unit::Number),
-        values,
-    )))
+    Ok(Value::List(List::typed(Type::number(), values)))
 }
 
 pub(crate) fn get(
@@ -221,11 +214,8 @@ pub(crate) fn get(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    required("items")?.lookup(required("index")?)
+    let a = Args::new(args);
+    a.req("items")?.lookup(a.req("index")?)
 }
 
 pub(crate) fn data(
@@ -233,9 +223,9 @@ pub(crate) fn data(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
-    Ok(Value::Data(ebi_data::to_shared_json(required(
-        args, "value",
-    )?)?))
+    Ok(Value::Data(ebi_data::to_shared_json(
+        Args::new(args).req("value")?,
+    )?))
 }
 
 pub(crate) fn keys(
@@ -243,25 +233,16 @@ pub(crate) fn keys(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    let keys = match required("value")? {
-        Value::Dict(values) => values.keys().cloned().collect::<Vec<_>>(),
-        Value::Data(values) if values.is_object() => values
-            .as_object()
-            .expect("object")
-            .keys()
-            .cloned()
-            .collect(),
+    let keys: Vec<String> = match Args::new(args).req("value")? {
+        Value::Dict(values) => values.keys().cloned().collect(),
+        Value::Data(values) if values.is_object() => {
+            values.as_object().expect("object").keys().cloned().collect()
+        }
         _ => return Err("keys requires Dict or object Data".into()),
     };
     Ok(Value::List(List::typed(
         Type::String,
-        keys.into_iter()
-            .map(|key| Value::String(key.into()))
-            .collect(),
+        keys.into_iter().map(|k| Value::String(k.into())).collect(),
     )))
 }
 
@@ -270,11 +251,7 @@ pub(crate) fn some(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    Ok(Value::Some(std::sync::Arc::new(required("value")?.clone())))
+    Ok(Value::some(Args::new(args).req("value")?.clone()))
 }
 
 pub(crate) fn unwrap(
@@ -282,13 +259,10 @@ pub(crate) fn unwrap(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    match required("option")? {
+    let a = Args::new(args);
+    match a.req("option")? {
         Value::Some(value) => Ok(value.as_ref().clone()),
-        Value::None => Ok(required("default")?.clone()),
+        Value::None => Ok(a.req("default")?.clone()),
         _ => Err("expected Option".into()),
     }
 }
@@ -298,18 +272,13 @@ pub(crate) fn str(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    let format = args
-        .get("format")
-        .map(Value::string)
-        .transpose()?
-        .unwrap_or("");
-    let conversion = args.get("conversion").map(Value::string).transpose()?;
-    math::format::value(required("value")?, format, conversion)
-        .map(|text| Value::String(text.into()))
+    let a = Args::new(args);
+    math::format::value(
+        a.req("value")?,
+        a.str_or("format", "")?,
+        a.opt_str("conversion")?,
+    )
+    .map(|text| Value::String(text.into()))
 }
 
 pub(crate) fn cast(
@@ -318,7 +287,7 @@ pub(crate) fn cast(
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let (cast, fallible) = math::cast::Cast::function(name).expect("registered cast");
-    let value = required(args, "value")?;
+    let value = Args::new(args).req("value")?;
     if let Value::String(text) = value {
         context.charge_work(text.len())?;
     }
@@ -331,10 +300,7 @@ pub(crate) fn bg(
     args: &imbl::OrdMap<String, Value>,
     context: Context<'_>,
 ) -> Result<Value, String> {
-    let Some(Value::Color(color)) = args.get("color") else {
-        return Err("bg requires a Color".into());
-    };
-    context.animation.background = color.clone();
+    context.animation.background = Args::new(args).color("color")?;
     Ok(Value::Unit)
 }
 
@@ -343,14 +309,10 @@ pub(crate) fn always(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    let Value::Predicate(mut predicate) = required("condition")?.clone() else {
+    let Value::Predicate(mut predicate) = Args::new(args).req("condition")?.clone() else {
         return Err("always requires a visual relationship".into());
     };
-    std::sync::Arc::make_mut(&mut predicate).continuous = true;
+    Arc::make_mut(&mut predicate).continuous = true;
     Ok(Value::Predicate(predicate))
 }
 
@@ -383,26 +345,12 @@ pub(crate) fn relationship(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
-    let left = if name == "inside_canvas" {
-        required("element")?
-    } else {
-        required("a")?
-    };
-    let Value::Element(left) = left else {
-        return Err("relationship requires Element".into());
-    };
-    let right = if name == "inside_canvas" {
-        None
-    } else {
-        let Value::Element(right) = required("b")? else {
-            return Err("relationship requires Element".into());
-        };
-        Some(right.as_ref().clone())
-    };
+    let a = Args::new(args);
+    let inside = name == "inside_canvas";
+    let left = a.element(if inside { "element" } else { "a" })?;
+    let right = (!inside)
+        .then(|| a.element("b").map(|e| e.as_ref().clone()))
+        .transpose()?;
     let relation = match name {
         "above" => Relation::Above,
         "below" => Relation::Below,
@@ -414,11 +362,11 @@ pub(crate) fn relationship(
         "touches" => Relation::Touches,
         _ => Relation::InsideCanvas,
     };
-    let gap = number(args, "gap", Fraction::from(0))?;
-    if gap < Fraction::from(0) {
+    let gap = number(args, "gap", 0.into())?;
+    if gap < 0.into() {
         return Err("relationship gap must be nonnegative".into());
     }
-    Ok(Value::Predicate(std::sync::Arc::new(Predicate {
+    Ok(Value::Predicate(Arc::new(Predicate {
         left: left.as_ref().clone(),
         right,
         relation,
@@ -442,23 +390,16 @@ pub(crate) fn make_element(
     identity: &[String],
     span: Span,
 ) -> Result<Value, String> {
-    let font_weight = args
+    let a = Args::new(args);
+    let font_weight = a
         .get("font_weight")
-        .map(ebi_core::text::parse_font_weight)
+        .map(text::parse_font_weight)
         .transpose()?;
-    let required = |name: &str| {
-        args.get(name)
-            .ok_or_else(|| format!("missing argument '{name}'"))
-    };
     let geometry = match name {
         "Path" => {
-            let start = required("start")?.vec2()?;
-            let segments = math::path::parse(required("segments")?)?;
-            let closed = args
-                .get("closed")
-                .map(Value::boolean)
-                .transpose()?
-                .unwrap_or(false);
+            let start = a.vec2("start")?;
+            let segments = math::path::parse(a.req("segments")?)?;
+            let closed = a.bool_or("closed", false)?;
             let bounds = math::path::bounds(&math::path::build(start, &segments, closed)?);
             Geometry::Path {
                 start,
@@ -468,23 +409,18 @@ pub(crate) fn make_element(
                 width: if closed && !args.contains_key("width") {
                     None
                 } else {
-                    Some(positive(args, "width", Fraction::from(1))?)
+                    Some(positive(args, "width", 1.into())?)
                 },
             }
         }
         "Box" => Geometry::Box {
-            children: args
+            children: a
                 .get("children")
                 .map(|value| {
                     value
                         .list()?
                         .iter()
-                        .map(|value| {
-                            let Value::Element(child) = value else {
-                                return Err("Box children must be Elements".to_string());
-                            };
-                            Ok(child.as_ref().clone())
-                        })
+                        .map(|v| v.element().map(|c| c.as_ref().clone()))
                         .collect::<Result<imbl::Vector<_>, String>>()
                 })
                 .transpose()?
@@ -492,16 +428,16 @@ pub(crate) fn make_element(
             radius: CornerRadius::default(),
         },
         "Text" => {
-            let Value::Font(font) = required("font")? else {
+            let Value::Font(font) = a.req("font")? else {
                 return Err(
                     "Text requires Font(\"file.ttf\") or Font([\"Family\", \"sans-serif\"])".into(),
                 );
             };
-            let Value::String(text) = required("text")? else {
+            let Value::String(text) = a.req("text")? else {
                 return Err("expected a string".into());
             };
-            let size = positive(args, "font_size", Fraction::from(24))?;
-            let weight = font_weight.unwrap_or_else(|| ebi_core::text::NORMAL_FONT_WEIGHT.into());
+            let size = positive(args, "font_size", 24.into())?;
+            let weight = font_weight.unwrap_or_else(|| text::NORMAL_FONT_WEIGHT.into());
             ebi_data::font::geometry(font, text.clone(), size, weight, false)?.0
         }
         _ => return Err(format!("native '{name}' has no implementation")),
@@ -524,170 +460,84 @@ pub(crate) fn make_element_with_geometry(
     identity: &[String],
     span: Span,
 ) -> Result<Value, String> {
-    let id = args
-        .get("id")
-        .map(Value::string)
-        .transpose()?
+    let a = Args::new(args);
+    let id = a
+        .opt_str("id")?
         .map(str::to_string)
         .unwrap_or_else(|| format!("{module}:{}:{}", span.start, identity.join("/")));
     if id.is_empty() {
         return Err("element id must be nonempty".into());
     }
     let group = matches!(geometry, Geometry::Box { .. });
-    let position = args
-        .get("position")
-        .map(Value::vec2)
-        .transpose()?
-        .unwrap_or(Vec2::zero(Unit::Length));
+    let position = a.opt_vec2("position")?.unwrap_or(Vec2::zero(Unit::Length));
     if !matches!(position.unit, Unit::Length | Unit::Percent) {
         return Err(
             "position requires a two-element numeric List with matching pt or % units".into(),
         );
     }
-    let fill = match args.get("fill") {
-        Some(value) => ebi_core::Paint::from_value(value)?,
-        None => Color::parse(if name == "Box" {
-            "transparent"
-        } else {
-            "light1"
-        })?
-        .into(),
+    let fill = match a.get("fill") {
+        Some(value) => Paint::from_value(value)?,
+        None => Color::parse(if name == "Box" { "transparent" } else { "light1" })?.into(),
     };
-    let opacity = number(args, "opacity", Fraction::from(1))?;
+    let opacity = number(args, "opacity", 1.into())?;
     if !(Fraction::from(0)..=Fraction::from(1)).contains(&opacity) {
         return Err("opacity must be in [0, 1]".into());
     }
-    let alignment = |name: &str| -> Result<Align, String> {
-        let Some(value) = args.get(name) else {
-            return Ok(if group { Align::Start } else { Align::Center });
-        };
-        let Value::Variant { tag, .. } = value else {
-            return Err("alignment requires Align.Start, Align.Center or Align.End".into());
-        };
-        Align::from_name(tag)
+    let align_arg = |key, default| match a.get(key) {
+        Some(Value::Variant { tag, .. }) => Align::from_name(tag),
+        None => Ok(default),
+        _ => Err(format!("{key} requires an Align enum case")),
     };
-    let justify = match args.get("justify") {
+    let justify = match a.get("justify") {
         Some(Value::Variant { tag, .. }) => Justify::from_name(tag)?,
         None => Justify::Start,
         _ => return Err("justify requires a Justify enum case".into()),
     };
-    let align = match args.get("align") {
-        Some(Value::Variant { tag, .. }) => Align::from_name(tag)?,
-        None => Align::Start,
-        _ => return Err("align requires an Align enum case".into()),
-    };
+    let default_align = if group { Align::Start } else { Align::Center };
     let mut layout = Layout {
-        plot: None,
-        spatial_depth: None,
-        projected_anchor: false,
-        spatial_normal: None,
-        spatial_face: None,
-        spatial_path: None,
-        spatial_stroke: None,
-        latex: None,
-        text: ebi_core::text::Layout {
-            cursors: args
-                .get("cursors")
-                .map(ebi_core::text::Cursor::list)
-                .transpose()?
-                .unwrap_or_default(),
-            white_space: args
-                .get("white_space")
-                .map(Value::string)
-                .transpose()?
-                .map(ebi_core::text::WhiteSpace::parse)
-                .transpose()?,
-            overflow_wrap: args
-                .get("overflow_wrap")
-                .map(Value::string)
-                .transpose()?
-                .map(ebi_core::text::OverflowWrap::parse)
-                .transpose()?,
+        text: text::Layout {
+            cursors: a.get("cursors").map(text::Cursor::list).transpose()?.unwrap_or_default(),
+            white_space: a.opt_str("white_space")?.map(text::WhiteSpace::parse).transpose()?,
+            overflow_wrap: a.opt_str("overflow_wrap")?.map(text::OverflowWrap::parse).transpose()?,
             ..Default::default()
         },
-        x_align: alignment("x_align")?,
-        y_align: alignment("y_align")?,
-        position_mode: args
-            .get("position_mode")
-            .map(Value::string)
-            .transpose()?
-            .map(PositionMode::parse)
-            .transpose()?
-            .unwrap_or_default(),
-        position_offset: [0.; 2],
-        direction: match args.get("flex_direction").map(Value::string).transpose()? {
+        x_align: align_arg("x_align", default_align)?,
+        y_align: align_arg("y_align", default_align)?,
+        position_mode: a.parsed("position_mode", PositionMode::default(), PositionMode::parse)?,
+        direction: match a.opt_str("flex_direction")? {
             Some("row") => Some(Direction::Row),
             Some("column") => Some(Direction::Column),
-            Some(other) => {
-                return Err(format!(
-                    "unknown flex_direction {other:?}; use row or column"
-                ));
-            }
+            Some(other) => return Err(format!("unknown flex_direction {other:?}; use row or column")),
             None => (name == "Box").then_some(Direction::Column),
         },
         flex: args.contains_key("flex_direction"),
-        flex_grow: number(args, "flex_grow", Fraction::from(0))?,
-        flex_shrink: number(args, "flex_shrink", Fraction::from(1))?,
-        flex_basis: args.get("flex_basis").map(Value::number).transpose()?,
-        gap: number(args, "gap", Fraction::from(0))?,
-        padding: number(args, "padding", Fraction::from(0))?,
-        corner_radius: CornerRadius::default(),
-        corner_style: args
-            .get("corner_style")
-            .map(Value::string)
-            .transpose()?
-            .map(CornerStyle::parse)
-            .transpose()?
-            .unwrap_or_default(),
-        material: args
-            .get("material")
-            .map(Material::from_value)
-            .transpose()?
-            .map(Arc::new),
-        ripple: None,
-        effects: args
-            .get("effects")
-            .map(ebi_core::effect::list)
-            .transpose()?
-            .flatten(),
+        flex_grow: number(args, "flex_grow", 0.into())?,
+        flex_shrink: number(args, "flex_shrink", 1.into())?,
+        flex_basis: a.opt_number("flex_basis")?,
+        gap: number(args, "gap", 0.into())?,
+        padding: number(args, "padding", 0.into())?,
+        corner_style: a.parsed("corner_style", CornerStyle::default(), CornerStyle::parse)?,
+        material: a.get("material").map(Material::from_value).transpose()?.map(Arc::new),
+        effects: a.get("effects").map(effect::list).transpose()?.flatten(),
         justify,
-        align,
-        wrap: args
-            .get("wrap")
-            .map(Value::boolean)
-            .transpose()?
-            .unwrap_or(false),
-        stroke_style: ebi_core::paint::StrokeStyle::from_values(args.get("cap"), args.get("join"))?,
-        width: if name == "Path" {
-            None
-        } else {
-            args.get("width").map(Value::number).transpose()?
-        },
-        height: args.get("height").map(Value::number).transpose()?,
-        overflow_x: Overflow::Visible,
-        overflow_y: Overflow::Visible,
-        scroll: None,
-        scroll_range: [0.; 2],
+        align: align_arg("align", Align::Start)?,
+        wrap: a.bool_or("wrap", false)?,
+        stroke_style: paint::StrokeStyle::from_values(a.get("cap"), a.get("join"))?,
+        width: if name == "Path" { None } else { a.opt_number("width")? },
+        height: a.opt_number("height")?,
+        ..Default::default()
     };
-    let overflow = |name| {
-        args.get(name)
-            .map(Value::string)
-            .transpose()?
-            .map(Overflow::parse)
-            .transpose()
-    };
-    let default_overflow = overflow("overflow")?.unwrap_or_default();
-    let overflow_x = overflow("overflow_x")?.unwrap_or(default_overflow);
-    let overflow_y = overflow("overflow_y")?.unwrap_or(default_overflow);
+    let default_overflow = a.parsed("overflow", Overflow::default(), Overflow::parse)?;
+    let overflow_x = a.parsed("overflow_x", default_overflow, Overflow::parse)?;
+    let overflow_y = a.parsed("overflow_y", default_overflow, Overflow::parse)?;
     if (overflow_x.clips() || overflow_y.clips()) && geometry.children().is_none() {
         return Err(format!(
             "{name} has no scrollable children; put it inside a container with overflow"
         ));
     }
-    let scroll = args.get("scroll").map(Value::vec2).transpose()?;
-    layout.configure_overflow(overflow_x, overflow_y, scroll)?;
-    if layout.flex_grow < Fraction::from(0)
-        || layout.flex_shrink < Fraction::from(0)
+    layout.configure_overflow(overflow_x, overflow_y, a.opt_vec2("scroll")?)?;
+    if layout.flex_grow < 0.into()
+        || layout.flex_shrink < 0.into()
         || !math::finite(&layout.flex_grow)
         || !math::finite(&layout.flex_shrink)
     {
@@ -696,34 +546,26 @@ pub(crate) fn make_element_with_geometry(
     if layout.width.into_iter().chain(layout.height).any(|v| {
         !matches!(v.unit, Unit::Length | Unit::Percent)
             || !math::finite(&v.value)
-            || v.value < Fraction::from(0)
-            || v.value == Fraction::from(0) && name != "Box"
+            || v.value < 0.into()
+            || v.value == 0.into() && name != "Box"
     }) {
         return Err("layout width and height must be positive".into());
     }
-    if layout.gap < Fraction::from(0) || layout.padding < Fraction::from(0) {
+    if layout.gap < 0.into() || layout.padding < 0.into() {
         return Err("layout gap and padding must be nonnegative".into());
     }
     let border_width = number(
         args,
         "border_width",
-        if args.contains_key("border_color") {
-            Fraction::from(1)
-        } else {
-            Fraction::from(0)
-        },
+        if args.contains_key("border_color") { 1.into() } else { 0.into() },
     )?;
-    if !math::finite(&border_width) || border_width < Fraction::from(0) {
+    if !math::finite(&border_width) || border_width < 0.into() {
         return Err("border_width must be finite and nonnegative".into());
     }
-    let stroke = (border_width > Fraction::from(0))
-        .then(|| -> Result<ebi_core::paint::Stroke, String> {
-            Ok(ebi_core::paint::Stroke {
-                paint: match args.get("border_color") {
-                    Some(Value::Color(color)) => color.clone().into(),
-                    None => Color::parse("light5")?.into(),
-                    _ => return Err("border_color requires Color".into()),
-                },
+    let stroke = (border_width > 0.into())
+        .then(|| {
+            Ok::<_, String>(paint::Stroke {
+                paint: a.color_or("border_color", "light5")?.into(),
                 width: border_width,
             })
         })
@@ -732,8 +574,8 @@ pub(crate) fn make_element_with_geometry(
         id,
         geometry: geometry.into(),
         position,
-        rotation: number(args, "rotation", Fraction::from(0))?,
-        scale: positive(args, "scale", Fraction::from(1))?,
+        rotation: number(args, "rotation", 0.into())?,
+        scale: positive(args, "scale", 1.into())?,
         opacity,
         fill,
         stroke,
@@ -744,7 +586,7 @@ pub(crate) fn make_element_with_geometry(
     if matches!(
         element.geometry.as_ref(),
         Geometry::Box { .. } | Geometry::Media { .. }
-    ) && let Some(radius) = args.get("radius")
+    ) && let Some(radius) = a.get("radius")
     {
         element.set_corner_radius(CornerRadius::from_value(radius)?);
     }
@@ -781,18 +623,13 @@ pub(crate) fn projected_element(
     let common = crate::prelude::element_parameters();
     let mut layout: imbl::OrdMap<String, Value> = args
         .iter()
-        .filter(|(key, _)| {
-            common
-                .iter()
-                .any(|parameter| parameter.name == key.as_str())
-        })
+        .filter(|(key, _)| common.iter().any(|p| p.name == key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     for (key, size) in ["width", "height"].into_iter().zip(size) {
-        layout.entry(key.into()).or_insert(Value::Number(Number {
-            value: math::from_visual_f64(size)?,
-            unit: Unit::Length,
-        }));
+        layout
+            .entry(key.into())
+            .or_insert(Value::length(math::from_visual_f64(size)?));
     }
     if matches!(projection, math::projection::Plot::Plane(_)) {
         layout.remove("fill");
@@ -817,12 +654,11 @@ pub(crate) fn composition(
         unreachable!()
     };
     if !children.is_empty() {
-        let mut low = [f64::INFINITY; 2];
-        let mut high = [f64::NEG_INFINITY; 2];
+        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         let mut bounds = Vec::with_capacity(children.len());
         for child in children.iter_mut() {
-            ebi_core::layout::resolve(child, 0., 0.)?;
-            let b = ebi_core::verify::bounds(child)?;
+            layout::resolve(child, 0., 0.)?;
+            let b = verify::bounds(child)?;
             for axis in 0..2 {
                 low[axis] = low[axis].min(b.min.values[axis]);
                 high[axis] = high[axis].max(b.max.values[axis]);
@@ -830,10 +666,8 @@ pub(crate) fn composition(
             bounds.push(b);
         }
         for (child, bounds) in children.iter_mut().zip(bounds) {
-            child.position = Vec2 {
-                values: [bounds.min.values[0] - low[0], bounds.min.values[1] - low[1]],
-                unit: Unit::Length,
-            };
+            child.position =
+                Vec2::length(bounds.min.values[0] - low[0], bounds.min.values[1] - low[1]);
             child.layout.x_align = Align::Start;
             child.layout.y_align = Align::Start;
         }
@@ -882,13 +716,14 @@ pub(crate) fn number(
         .transpose()
         .map(|n| n.map_or(default, |v| v.value))
 }
+
 fn positive(
     args: &imbl::OrdMap<String, Value>,
     name: &str,
     default: Fraction,
 ) -> Result<Fraction, String> {
     let value = number(args, name, default)?;
-    if value <= Fraction::from(0) {
+    if value <= 0.into() {
         Err(format!("{name} must be positive"))
     } else {
         Ok(value)
@@ -903,29 +738,26 @@ pub(crate) fn timecode(
     _context: Context<'_>,
 ) -> Result<Value, String> {
     use math::temporal;
-    let rate = args["fps"].number()?.value;
+    let a = Args::new(args);
+    let rate = a.number("fps")?.value;
     if name == "frame_index" {
-        let frame = temporal::frame_index(args["time"].number()?.value, rate)?;
-        return Ok(Value::Number(Number::scalar(frame)));
+        return Ok(Value::scalar(temporal::frame_index(
+            a.number("time")?.value,
+            rate,
+        )?));
     }
-    let frame = args["frame"].number()?.value;
-    let frame = math::integer_i64(frame).ok_or("timecode frame is out of range")?;
-    let drop_frame = args
-        .get("drop_frame")
-        .map(Value::boolean)
-        .transpose()?
-        .unwrap_or(false);
-    let value = temporal::smpte_timecode(frame, rate, drop_frame)
+    let frame = math::integer_i64(a.number("frame")?.value)
+        .ok_or("timecode frame is out of range")?;
+    let value = temporal::smpte_timecode(frame, rate, a.bool_or("drop_frame", false)?)
         .ok_or("timecode requires a nonnegative frame and positive rate in range")?;
     if name == "timecode" {
         return Ok(Value::String(temporal::format_smpte_timecode(value).into()));
     }
-    Ok(Value::Record(
+    Ok(Value::record(
         TIMECODE_FIELDS
             .into_iter()
             .zip([value.hours, value.minutes, value.seconds, value.frames])
-            .map(|(name, value)| (name.to_owned(), Value::Number(Number::scalar(value))))
-            .collect(),
+            .map(|(name, v)| (name, Value::scalar(v))),
     ))
 }
 
@@ -935,12 +767,13 @@ pub(crate) fn lerp(
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     use math::operations::{binary, binary_work};
+    let a = Args::new(args);
     let mut combine = |operator, left, right| {
         context.charge_work(binary_work(operator, &left, &right))?;
         binary(operator, left, right)
     };
-    let a = args["a"].clone();
-    let delta = combine("-", args["b"].clone(), a.clone())?;
-    let delta = combine("*", delta, args["progress"].clone())?;
-    combine("+", a, delta)
+    let start = a.req("a")?.clone();
+    let delta = combine("-", a.req("b")?.clone(), start.clone())?;
+    let delta = combine("*", delta, a.req("progress")?.clone())?;
+    combine("+", start, delta)
 }

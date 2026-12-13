@@ -1,6 +1,6 @@
 use super::{Execution, Limits, Request, Type, Value, quote, sql_type, validate_row_type};
-use crate::validate;
-use ebi_core::{Fraction, Number, math};
+use crate::{consume, validate};
+use ebi_core::{Fraction, math};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
@@ -157,7 +157,7 @@ fn output(value: &Sql, ty: &Type, limits: Limits) -> Result<Value, String> {
         return if matches!(value, Sql::Null) {
             Ok(Value::None)
         } else {
-            output(value, inner, limits).map(|v| Value::Some(std::sync::Arc::new(v)))
+            output(value, inner, limits).map(Value::some)
         };
     }
     match (ty, value) {
@@ -172,14 +172,12 @@ fn output(value: &Sql, ty: &Type, limits: Limits) -> Result<Value, String> {
             ebi_core::validate_value(ty, &value)?;
             Ok(value)
         }
-        (Type::Numeric(unit), Sql::Numeric(Numeric::Integer(v))) => Ok(Value::Number(Number {
-            value: Fraction::from(*v),
-            unit: *unit,
-        })),
-        (Type::Numeric(unit), Sql::Numeric(Numeric::Float(v))) => Ok(Value::Number(Number {
-            value: math::from_f64(f64::from(*v))?,
-            unit: *unit,
-        })),
+        (Type::Numeric(unit), Sql::Numeric(Numeric::Integer(v))) => {
+            Ok(Value::num(Fraction::from(*v), *unit))
+        }
+        (Type::Numeric(unit), Sql::Numeric(Numeric::Float(v))) => {
+            Ok(Value::num(math::from_f64(f64::from(*v))?, *unit))
+        }
         (Type::Fraction, Sql::Text(v)) => {
             validate(&serde_json::Value::String(v.as_str().into()), ty, limits)
         }
@@ -276,6 +274,19 @@ fn read_only(sql: &str, limits: Limits) -> Result<Cmd, String> {
     }
 }
 
+fn check_columns(count: usize, limits: Limits, message: impl FnOnce() -> String) -> Result<(), String> {
+    (count <= limits.max_values.min(2000)).then_some(()).ok_or_else(message)
+}
+
+fn bind_map(parameters: Option<&Value>) -> Result<BTreeMap<String, Sql>, String> {
+    match parameters {
+        Some(Value::Record(fields)) => fields.iter().map(|(k, v)| Ok((k.clone(), input(v)?))).collect(),
+        Some(Value::Dict(fields)) => fields.iter().map(|(k, v)| Ok((k.clone(), json_input(v)?))).collect(),
+        None => Ok(BTreeMap::new()),
+        _ => Err("SQL params require Dict or a named record".into()),
+    }
+}
+
 fn budget_error(error: String, limits: Limits, instructions_exceeded: bool) -> String {
     if instructions_exceeded || error.contains("interrupted") {
         format!(
@@ -347,9 +358,9 @@ impl Database {
                 ));
             };
             let columns = columns(name, items)?;
-            if columns.len() > limits.max_values.min(2000) {
-                return Err(format!("SQL input '{name}' exceeds column budget"));
-            }
+            check_columns(columns.len(), limits, || {
+                format!("SQL input '{name}' exceeds column budget")
+            })?;
             let definitions = columns
                 .iter()
                 .map(|(name, storage, nullable)| {
@@ -372,9 +383,7 @@ impl Database {
             );
             let mut statement = db.prepare(&insert).map_err(|error| error.to_string())?;
             for (index, row) in items.iter().enumerate() {
-                cells = cells
-                    .checked_sub(columns.len() + 1)
-                    .ok_or("SQL input value budget exceeded")?;
+                consume(&mut cells, columns.len() + 1, "SQL input value budget exceeded")?;
                 let values = row_values(name, index, row, &items.element_type, &columns)?;
                 for (index, value) in (1..).zip(values) {
                     statement
@@ -446,9 +455,9 @@ impl Database {
                     .map_err(|error| error.to_string())
             });
             let mut statement = query.map_err(|error|if template_parameters{format!("SQL: {error}. Interpolation holes bind scalar values; use SqlIdent(name) for table/column names, and place value holes outside SQL quotes and comments")}else{format!("SQL: {error}")})?;
-            if statement.num_columns() > limits.max_values.min(2000) {
-                return Err("SQL result column budget exceeded".into());
-            }
+            check_columns(statement.num_columns(), limits, || {
+                "SQL result column budget exceeded".into()
+            })?;
             let columns = (0..statement.num_columns())
                 .map(|index| statement.get_column_name(index).into_owned())
                 .collect::<Vec<_>>();
@@ -473,18 +482,7 @@ impl Database {
                     columns.len()
                 ));
             }
-            let parameters = match parameters {
-                Some(Value::Record(fields)) => fields
-                    .iter()
-                    .map(|(k, v)| Ok((k.clone(), input(v)?)))
-                    .collect::<Result<BTreeMap<_, _>, String>>()?,
-                Some(Value::Dict(fields)) => fields
-                    .iter()
-                    .map(|(k, v)| Ok((k.clone(), json_input(v)?)))
-                    .collect::<Result<_, String>>()?,
-                None => BTreeMap::new(),
-                _ => return Err("SQL params require Dict or a named record".into()),
-            };
+            let parameters = bind_map(parameters)?;
             let mut bound = BTreeSet::new();
             for index in 1..=statement.parameters_count() {
                 let index = NonZeroUsize::new(index).unwrap();
@@ -505,14 +503,12 @@ impl Database {
                 );
             }
             let mut rows = vec![];
-            let mut bytes = 0usize;
+            let mut remaining_bytes = limits.max_bytes;
             while let Some(row) = statement
                 .run_one_step_blocking(|| Ok(()), || Ok(()))
                 .map_err(|e| format!("SQL execution: {e}"))?
             {
-                cells = cells
-                    .checked_sub(columns.len() + 1)
-                    .ok_or("SQL result value budget exceeded")?;
+                consume(&mut cells, columns.len() + 1, "SQL result value budget exceeded")?;
                 let mut fields = BTreeMap::new();
                 let mut unstructured = ebi_core::Dict::new();
                 for (i, name) in columns.iter().enumerate() {
@@ -522,10 +518,11 @@ impl Database {
                         Sql::Blob(v) => v.len(),
                         _ => std::mem::size_of::<f64>(),
                     };
-                    bytes = bytes
-                        .checked_add(length + name.len())
-                        .filter(|n| *n <= limits.max_bytes)
-                        .ok_or("SQL result byte budget exceeded")?;
+                    consume(
+                        &mut remaining_bytes,
+                        length.saturating_add(name.len()),
+                        "SQL result byte budget exceeded",
+                    )?;
                     if *row_type.as_ref() == Type::Dict {
                         unstructured.insert(name.clone(), dynamic(value)?.into());
                     } else {
@@ -544,7 +541,7 @@ impl Database {
                 rows.push(if *row_type.as_ref() == Type::Dict {
                     Value::Dict(unstructured)
                 } else if matches!(row_type.as_ref(), Type::Record(_)) {
-                    Value::Record(fields.into())
+                    Value::record(fields)
                 } else {
                     fields
                         .pop_first()

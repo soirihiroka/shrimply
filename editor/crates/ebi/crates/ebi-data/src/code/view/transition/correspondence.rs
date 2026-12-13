@@ -1,5 +1,7 @@
 //! Ordered edit identity, with exact source coordinates for fold-only changes.
-use super::super::resolver::{FontKey, font_identity};
+use super::super::token_tag;
+use super::same_revision;
+use crate::font::portable::FontKey;
 use ebi_core::code::view::Token;
 use imbl::Vector;
 use std::collections::BTreeMap;
@@ -11,12 +13,12 @@ const MAX_MATCH_WORK: usize = 1_000_000;
 
 // Styling is presentation, not source identity. A selection/theme change must
 // recolor a stable glyph instead of deleting it and inserting a translucent copy.
-fn identity(token: &Token, typing: bool) -> (&str, &str, Option<FontKey<'_>>) {
+fn identity(token: &Token, typing: bool) -> (&str, &str, Option<FontKey>) {
     let (text, font) = super::native_text(&token.element)
         .map_or((token.key.as_ref(), None), |(text, font)| {
-            (text, (!typing).then(|| font_identity(font)))
+            (text, (!typing).then(|| FontKey::of(font)))
         });
-    (token.key.split(':').next().unwrap_or("token"), text, font)
+    (token_tag(token), text, font)
 }
 
 pub(super) fn matches(
@@ -25,11 +27,7 @@ pub(super) fn matches(
     typing: bool,
 ) -> Vec<Option<usize>> {
     let mut output = vec![None; to.len()];
-    if from
-        .front()
-        .zip(to.front())
-        .is_some_and(|(a, b)| a.revision == b.revision)
-    {
+    if same_revision(from, to) {
         let old: BTreeMap<_, _> = from
             .iter()
             .enumerate()

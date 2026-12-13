@@ -78,3 +78,20 @@ pub(crate) fn dismiss_sheet(fraction: f64, speed: f32) -> bool {
         speed > 0.
     }
 }
+
+/// Sample an entrance/exit transition pair, freezing entrance progress when exit begins.
+pub(crate) fn open_exit_progress(
+    motion: nori_theme::Timing,
+    exit: nori_theme::Timing,
+    elapsed: Option<std::time::Duration>,
+    exit_elapsed: Option<std::time::Duration>,
+    pull: f64,
+) -> (f64, f64, bool) {
+    let (opened, opening) = elapsed.map_or((1., false), |elapsed| {
+        motion.sample(0., 1., elapsed.saturating_sub(exit_elapsed.unwrap_or_default()))
+    });
+    let opened = opened * (1. - pull);
+    let (progress, animating) =
+        exit_elapsed.map_or((opened, opening), |exit_elapsed| exit.sample(opened, 0., exit_elapsed));
+    (opened, progress, animating)
+}

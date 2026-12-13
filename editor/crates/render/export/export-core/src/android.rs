@@ -49,11 +49,7 @@ pub fn set_encoder_names(names: EncoderNames) {
 fn encoder_name(encoder: VideoEncoder) -> Option<&'static str> {
     let names = ENCODER_NAMES.get()?;
     let format = encoder.format();
-    let names = if format.hardware {
-        &names.hardware
-    } else {
-        &names.software
-    };
+    let names = if format.hardware { &names.hardware } else { &names.software };
     match format.codec {
         ExportVideoCodec::H264 => names[0].as_deref(),
         ExportVideoCodec::H265 => names[1].as_deref(),
@@ -70,19 +66,15 @@ fn media_inputs(encoder: VideoEncoder) -> impl Iterator<Item = Pixel> {
 }
 
 pub fn settings_backend() -> &'static core::settings::Encoders {
-    use core::settings::Encoders;
-    static ENCODERS: OnceLock<Encoders> = OnceLock::new();
+    static ENCODERS: OnceLock<core::settings::Encoders> = OnceLock::new();
     ENCODERS.get_or_init(|| {
-        Encoders::probe(|encoder| {
-            let Some(name) = encoder_name(encoder) else {
-                return false;
-            };
-            let wrapper = encoder.format().ffmpeg;
+        core::settings::Encoders::probe(|encoder| {
+            let Some(name) = encoder_name(encoder) else { return false };
             // Some devices reject the Vulkan swapchain on hardware input windows.
             // Test buffered input as well before declaring the encoder unavailable.
             media_inputs(encoder).any(|pixel| {
-                let attempt = open_encoder(wrapper, |encoder, options| {
-                    core::configure_probe_encoder(encoder, pixel);
+                let attempt = open_encoder(encoder.format().ffmpeg, |enc, options| {
+                    core::configure_probe_encoder(enc, pixel);
                     set_input_options(options, name);
                     options.set("bitrate_mode", "vbr");
                     Ok(())
@@ -104,10 +96,7 @@ fn set_input_options(options: &mut ffmpeg::Dictionary<'static>, name: &str) {
 
 fn open_encoder(
     name: &str,
-    configure: impl FnOnce(
-        &mut ffmpeg::codec::encoder::video::Video,
-        &mut ffmpeg::Dictionary<'static>,
-    ) -> Result<(), String>,
+    configure: impl FnOnce(&mut ffmpeg::codec::encoder::video::Video, &mut ffmpeg::Dictionary<'static>) -> Result<(), String>,
 ) -> Result<(core::OpenVideoEncoder, Option<Renderer>), String> {
     let mut window = None;
     let encoder = core::open_video_encoder(name, |encoder, options| {
@@ -136,8 +125,7 @@ fn open_project_encoder(
     settings: &ExportSettings,
     pixel: Pixel,
 ) -> Result<(core::OpenVideoEncoder, Option<Renderer>), String> {
-    let wrapper = settings.video_encoder.format().ffmpeg;
-    open_encoder(wrapper, |encoder, options| {
+    open_encoder(settings.video_encoder.format().ffmpeg, |encoder, options| {
         // FFmpeg probes global headers with dummy input followed by a flush.
         // MediaCodec encoders can stall after that flush. Mux the real first packet.
         core::configure_video_encoder(encoder, project, settings, pixel, false)?;
@@ -151,16 +139,11 @@ fn open_project_encoder(
                 (*encoder.as_mut_ptr()).strict_std_compliance = sys::FF_COMPLIANCE_EXPERIMENTAL;
             }
         }
-        let name =
-            encoder_name(settings.video_encoder).ok_or("No MediaCodec encoder for this format")?;
+        let name = encoder_name(settings.video_encoder).ok_or("No MediaCodec encoder for this format")?;
         set_input_options(options, name);
         options.set(
             "bitrate_mode",
-            if settings.rate_control == core::ExportRateControl::ConstantBitrate {
-                "cbr"
-            } else {
-                "vbr"
-            },
+            if settings.rate_control == core::ExportRateControl::ConstantBitrate { "cbr" } else { "vbr" },
         );
         if settings.rate_control == core::ExportRateControl::ConstantQp {
             unsafe {
@@ -231,9 +214,7 @@ impl VideoBackend for Backend {
     ) -> Result<core::OpenVideoEncoder, String> {
         let mut attempt = settings.clone();
         let mut first_error = None;
-        for b_frames in
-            std::iter::once(settings.b_frames).chain((settings.b_frames != 0).then_some(0))
-        {
+        for b_frames in std::iter::once(settings.b_frames).chain((settings.b_frames != 0).then_some(0)) {
             attempt.b_frames = b_frames;
             for pixel in media_inputs(settings.video_encoder) {
                 match open_project_encoder(project, &attempt, pixel) {
@@ -241,10 +222,7 @@ impl VideoBackend for Backend {
                         self.surface = surface;
                         self.buffer_format = (pixel != Pixel::MEDIACODEC).then_some(pixel);
                         if b_frames != settings.b_frames {
-                            tracing::warn!(
-                                requested = settings.b_frames,
-                                "MediaCodec opened without B-frames"
-                            );
+                            tracing::warn!(requested = settings.b_frames, "MediaCodec opened without B-frames");
                         }
                         return Ok(encoder);
                     }
@@ -267,12 +245,7 @@ impl VideoBackend for Backend {
     ) -> Result<RenderedFrame, String> {
         if let Some(pixel) = self.buffer_format {
             let mut rendered = self.render_rgba_frame(project, settings, position, cancelled)?;
-            rendered.frame = core::rgba_to_yuv(
-                &mut self.scaler,
-                &rendered.frame,
-                pixel,
-                ffmpeg::color::Space::BT709,
-            )?;
+            rendered.frame = core::rgba_to_yuv(&mut self.scaler, &rendered.frame, pixel, ffmpeg::color::Space::BT709)?;
             return Ok(rendered);
         }
         let rendered = self.render(project, settings, position, cancelled)?;
@@ -288,17 +261,13 @@ impl VideoBackend for Backend {
         let timestamp = panko_core::time_ticks(position, 1_000_000_000)
             .ok_or("export timestamp exceeds the native range")?
             .max(1);
-        let surface = self
-            .surface
-            .as_mut()
-            .ok_or("MediaCodec input surface was not prepared")?;
+        let surface = self.surface.as_mut().ok_or("MediaCodec input surface was not prepared")?;
         let size = (rendered.width, rendered.height);
         if surface.size() != size {
             return Err("MediaCodec input surface dimensions changed".into());
         }
         let layer = ika_video_render::surface::Layer::full(&texture, size);
-        let valid = surface.present(panko::Color::TRANSPARENT, &[layer], Some(timestamp))?;
-        if !valid {
+        if !surface.present(panko::Color::TRANSPARENT, &[layer], Some(timestamp))? {
             return Err("MediaCodec input surface changed during export".into());
         }
         // Pixels have already been queued directly on the encoder's GPU input
@@ -326,9 +295,8 @@ impl VideoBackend for Backend {
             .expect("prepared export compositor")
             .renderer
             .readback(&rendered.buffer)?;
-        let frame = core::rgba_frame(rendered.width, rendered.height, &bytes)?;
         Ok(RenderedFrame {
-            frame,
+            frame: core::rgba_frame(rendered.width, rendered.height, &bytes)?,
             timing: FrameTiming::default(),
         })
     }
@@ -339,21 +307,15 @@ impl VideoBackend for Backend {
     }
 }
 
-pub fn export_project<F>(
+pub fn export_project<F: FnMut(core::ExportProgress) + Send>(
     project: Project,
     settings: ExportSettings,
     maximum_temporal_decoders: usize,
     open: &mut dyn FnMut() -> Result<File, String>,
     cancelled: Arc<AtomicBool>,
     progress: F,
-) -> Result<(), String>
-where
-    F: FnMut(core::ExportProgress) + Send,
-{
-    let seek_required = matches!(
-        settings.container,
-        core::ExportContainer::Avi | core::ExportContainer::Apng
-    );
+) -> Result<(), String> {
+    let seek_required = matches!(settings.container, core::ExportContainer::Avi | core::ExportContainer::Apng);
     let cache_path = settings.path.clone();
     let stream_cancelled = cancelled.clone();
     let mut staged = None;
@@ -365,12 +327,8 @@ where
             let (writer, seekable) = document_writer(open()?, stream_cancelled.clone())
                 .map_err(|error| format!("Open export stream: {error}"))?;
             if !seekable && seek_required {
-                let file = tempfile::tempfile_in(
-                    cache_path
-                        .parent()
-                        .ok_or("Missing export cache directory")?,
-                )
-                .map_err(|error| format!("Prepare seekable export: {error}"))?;
+                let file = tempfile::tempfile_in(cache_path.parent().ok_or("Missing export cache directory")?)
+                    .map_err(|error| format!("Prepare seekable export: {error}"))?;
                 staged = Some((file.try_clone().map_err(|error| error.to_string())?, writer));
                 StreamIo::from_write_seek(file)
             } else if seekable {
@@ -406,17 +364,13 @@ pub fn write_document(file: File, bytes: &[u8], cancelled: Arc<AtomicBool>) -> i
     document_writer(file, cancelled)?.0.write_all(bytes)
 }
 
-fn document_writer(
-    mut file: File,
-    cancelled: Arc<AtomicBool>,
-) -> io::Result<(DocumentWriter, bool)> {
+fn document_writer(mut file: File, cancelled: Arc<AtomicBool>) -> io::Result<(DocumentWriter, bool)> {
     let seekable = match file.stream_position() {
         Ok(_) => true,
         Err(error) if error.raw_os_error() == Some(libc::ESPIPE) => {
             let fd = file.as_raw_fd();
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-            {
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
                 return Err(io::Error::last_os_error());
             }
             false
@@ -440,12 +394,12 @@ impl Write for DocumentWriter {
             }
             match self.file.write(data) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    let mut descriptor = libc::pollfd {
+                    let mut pfd = libc::pollfd {
                         fd: self.file.as_raw_fd(),
                         events: libc::POLLOUT,
                         revents: 0,
                     };
-                    if unsafe { libc::poll(&mut descriptor, 1, PROVIDER_POLL_MS) } < 0 {
+                    if unsafe { libc::poll(&mut pfd, 1, PROVIDER_POLL_MS) } < 0 {
                         return Err(io::Error::last_os_error());
                     }
                 }

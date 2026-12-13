@@ -115,23 +115,22 @@ fn draw_meter(painter: &TimelinePainter, width: f32, height: f32, channels: [Cha
     ];
 
     for (bar, channel) in bars.into_iter().zip(channels) {
-        draw_level_band(
-            painter,
-            bar,
-            channel.level_db,
-            MIN_DB,
-            YELLOW_DB,
-            Color::GREEN3,
-        );
-        draw_level_band(
-            painter,
-            bar,
-            channel.level_db,
-            YELLOW_DB,
-            RED_DB,
-            Color::YELLOW3,
-        );
-        draw_level_band(painter, bar, channel.level_db, RED_DB, 0.0, Color::RED3);
+        for (low, high, color) in [
+            (MIN_DB, YELLOW_DB, Color::GREEN3),
+            (YELLOW_DB, RED_DB, Color::YELLOW3),
+            (RED_DB, 0.0, Color::RED3),
+        ] {
+            let active_high = channel.level_db.min(high);
+            if active_high > low {
+                let top = db_y(active_high, bar.top(), bar.bottom());
+                let bottom = db_y(low, bar.top(), bar.bottom());
+                painter.rect_filled(
+                    Rect::from_min_size(vec2(bar.left(), top), vec2(bar.width(), bottom - top)),
+                    0,
+                    color,
+                );
+            }
+        }
         if channel.peak_db > MIN_DB {
             let peak_y = db_y(channel.peak_db, bar.top(), bar.bottom());
             let peak_color = if channel.peak_db >= RED_DB {
@@ -148,27 +147,6 @@ fn draw_meter(painter: &TimelinePainter, width: f32, height: f32, channels: [Cha
     }
 
     draw_ruler(painter, bars_right, width, meter.top(), meter.bottom());
-}
-
-fn draw_level_band(
-    painter: &TimelinePainter,
-    bar: Rect,
-    level_db: f32,
-    low_db: f32,
-    high_db: f32,
-    color: Color,
-) {
-    let active_high = level_db.min(high_db);
-    if active_high <= low_db {
-        return;
-    }
-    let top = db_y(active_high, bar.top(), bar.bottom());
-    let bottom = db_y(low_db, bar.top(), bar.bottom());
-    painter.rect_filled(
-        Rect::from_min_size(vec2(bar.left(), top), vec2(bar.width(), bottom - top)),
-        0,
-        color,
-    );
 }
 
 fn draw_ruler(painter: &TimelinePainter, bars_right: f32, width: f32, top: f32, bottom: f32) {

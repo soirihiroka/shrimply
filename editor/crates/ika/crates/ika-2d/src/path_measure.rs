@@ -54,6 +54,20 @@ fn measure(path: &Path, tolerance: f32, close_open: bool) -> Result<(Vec<Edge>, 
     Ok((edges, length))
 }
 
+fn to_vec2(point: Point) -> panko::Vec2 {
+    panko::Vec2::from_array(point.to_array())
+}
+
+fn measured_edges(
+    path: &Path,
+    tolerance: f32,
+    close_open: bool,
+) -> Result<(Vec<Edge>, f32), String> {
+    let (mut edges, length) = measure(path, tolerance, close_open)?;
+    edges.retain(|edge| edge.end > edge.start);
+    Ok((edges, length))
+}
+
 /// A measured open or closed vector path, with constant-time length and indexed distance lookup.
 pub struct PathMeasure {
     edges: Vec<Edge>,
@@ -62,8 +76,7 @@ pub struct PathMeasure {
 
 impl PathMeasure {
     pub fn new(path: &Path, tolerance: f32) -> Result<Self, String> {
-        let (mut edges, length) = measure(path, tolerance, false)?;
-        edges.retain(|edge| edge.end > edge.start);
+        let (edges, length) = measured_edges(path, tolerance, false)?;
         Ok(Self { edges, length })
     }
 
@@ -79,9 +92,8 @@ impl PathMeasure {
         let edge = self
             .edges
             .get(self.edges.partition_point(|edge| edge.end < distance))?;
-        let point = panko::Vec2::from_array(edge.point(distance).to_array());
         let tangent = panko::Vec2::from_array((edge.to - edge.from).to_array()).normalize();
-        Some((point, tangent))
+        Some((to_vec2(edge.point(distance)), tangent))
     }
 }
 
@@ -211,15 +223,9 @@ pub fn sample_closed(
     samples: usize,
     tolerance: f32,
 ) -> Result<Vec<panko::Vec2>, String> {
-    let (mut edges, length) = measure(path, tolerance, true)?;
-    edges.retain(|edge| edge.end > edge.start);
+    let (edges, length) = measured_edges(path, tolerance, true)?;
     if edges.is_empty() {
-        return Ok(vec![
-            panko::Vec2::from_array(
-                bounds(path).center().to_array()
-            );
-            samples
-        ]);
+        return Ok(vec![to_vec2(bounds(path).center()); samples]);
     }
     let mut segment = 0;
     Ok((0..samples)
@@ -228,7 +234,7 @@ pub fn sample_closed(
             while edges[segment].end < distance && segment + 1 < edges.len() {
                 segment += 1;
             }
-            panko::Vec2::from_array(edges[segment].point(distance).to_array())
+            to_vec2(edges[segment].point(distance))
         })
         .collect())
 }

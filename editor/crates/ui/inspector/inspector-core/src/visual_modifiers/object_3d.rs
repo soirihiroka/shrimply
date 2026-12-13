@@ -168,18 +168,6 @@ pub(super) fn presentation(
     section
 }
 
-pub(super) fn color<'a>(
-    value: &'a Object3dModifier,
-    field: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<shrimply_property_model::Color<u8>>,
-> {
-    (field == "effect/effect/config/material/base_color"
-        && value.material.base_color.id == timeline_id)
-        .then_some(&value.material.base_color)
-}
-
 impl InspectorController {
     pub fn set_object_3d_model(
         &self,

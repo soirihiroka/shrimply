@@ -1,6 +1,6 @@
 //! Builtin type rules registered alongside their signatures and execution handlers.
 use crate::prelude::Builtin;
-use ebi_core::{Type, Unit};
+use ebi_core::Type;
 pub(crate) fn fixed(builtin: &Builtin, _actuals: &[Type]) -> Result<Type, String> {
     Ok(builtin.result.clone())
 }
@@ -37,10 +37,10 @@ pub(crate) fn get(_builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> 
         Type::List(t, _) | Type::Array(t) => *t.clone(),
         _ => return Err("get requires Dict, Data, List or Array".into()),
     };
-    Ok(Type::Option(Box::new(inner)))
+    Ok(Type::opt(inner))
 }
 pub(crate) fn some(_builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
-    Ok(Type::Option(Box::new(actuals[0].clone())))
+    Ok(Type::opt(actuals[0].clone()))
 }
 pub(crate) fn keys(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
     if !matches!(actuals[0], Type::Dict | Type::Data) {
@@ -81,7 +81,7 @@ pub(crate) fn math(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> 
         if matches!(&actuals[0], Type::Union(types) if types.contains(&Type::Fraction)) {
             return Type::union([result, Type::Fraction]);
         }
-        if result == Type::Numeric(Unit::Number)
+        if result == Type::number()
             && function.name != "hypot"
             && actuals
                 .iter()

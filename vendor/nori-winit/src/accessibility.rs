@@ -4,7 +4,7 @@ pub use accesskit::{
 };
 use accesskit::{TreeId, TreeInfo, TreeUpdate};
 pub use accesskit_winit::{Adapter, Event, WindowEvent};
-use panko_geometry::Rect;
+use panko_geometry::{Rect, Vec2};
 use std::{collections::HashMap, hash::Hash};
 
 const ROOT: NodeId = NodeId(0);
@@ -36,13 +36,13 @@ impl<K: Copy + Eq + Hash> Tree<K> {
         &mut self,
         mut root: Node,
         scale: f32,
-        inset: f32,
+        origin: Vec2,
         build: impl FnOnce(&mut Update<'_, K>),
     ) -> TreeUpdate {
         let mut update = Update {
             tree: self,
             scale,
-            inset,
+            origin,
             nodes: HashMap::new(),
             children: Vec::new(),
             focus: ROOT,
@@ -75,7 +75,7 @@ impl<K: Copy + Eq + Hash> Tree<K> {
 pub struct Update<'a, K> {
     tree: &'a mut Tree<K>,
     scale: f32,
-    inset: f32,
+    origin: Vec2,
     nodes: HashMap<NodeId, Node>,
     children: Vec<NodeId>,
     focus: NodeId,
@@ -96,12 +96,13 @@ impl<K: Copy + Eq + Hash> Update<'_, K> {
             self.focus = id;
         }
         self.children.push(id);
-        let px = |v: f32| f64::from((v + self.inset) * self.scale);
+        let min = (bounds.min + self.origin) * self.scale;
+        let max = (bounds.max + self.origin) * self.scale;
         node.set_bounds(accesskit::Rect {
-            x0: px(bounds.left()),
-            y0: px(bounds.top()),
-            x1: px(bounds.right()),
-            y1: px(bounds.bottom()),
+            x0: f64::from(min.x),
+            y0: f64::from(min.y),
+            x1: f64::from(max.x),
+            y1: f64::from(max.y),
         });
         assert!(
             self.nodes.insert(id, node).is_none(),

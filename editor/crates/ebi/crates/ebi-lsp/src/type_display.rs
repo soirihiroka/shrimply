@@ -6,12 +6,7 @@ use ebi_lang::editing::type_display::{compact, expanded, native_name};
 /// Source annotations have stricter syntax than display labels (no ellipses or unit hints).
 /// Offer annotations only when the surface grammar can preserve their static capabilities.
 pub(crate) fn annotation(module: &AnalyzedModule, ty: &Type) -> Option<String> {
-    if let Some((name, _)) = module
-        .checked
-        .schemas
-        .iter()
-        .find(|(_, schema)| *schema == ty)
-    {
+    if let Some((name, _)) = module.checked.schemas.iter().find(|(_, schema)| *schema == ty) {
         return Some(name.clone());
     }
     if let Some(name) = native_name(ty) {
@@ -21,70 +16,35 @@ pub(crate) fn annotation(module: &AnalyzedModule, ty: &Type) -> Option<String> {
     let container = |name: &str, ty: &Type| Some(format!("{name}<{}>", inner(ty)?));
     match ty {
         Type::Unknown | Type::Overloaded(_) | Type::Code(_) => None,
-        Type::Function(signature)
-            if signature.generics.is_empty() && signature.default_count == 0 =>
-        {
-            let parameters = signature
+        Type::Function(sig) if sig.generics.is_empty() && sig.default_count == 0 => {
+            let params = sig
                 .parameters
                 .iter()
-                .map(|parameter| {
-                    Some(format!(
-                        "{}{}: {}",
-                        match parameter.kind {
-                            ebi_lang::ast::BindingKind::Let => "",
-                            ebi_lang::ast::BindingKind::Mut => "mut ",
-                            ebi_lang::ast::BindingKind::Sig => "sig ",
-                        },
-                        parameter.name,
-                        inner(&parameter.ty)?
-                    ))
-                })
+                .map(|p| Some(format!("{}{}: {}", crate::features::binding_prefix(p.kind), p.name, inner(&p.ty)?)))
                 .collect::<Option<Vec<_>>>()?;
-            Some(format!(
-                "fn({}): {}",
-                parameters.join(", "),
-                inner(&signature.result)?
-            ))
+            Some(format!("fn({}): {}", params.join(", "), inner(&sig.result)?))
         }
-        Type::Function(_) => None,
-        Type::Numeric(_) | Type::RefinedNumeric(_) => {
-            prelude::types().iter().find_map(|(name, definition)| {
-                matches!(&definition.definition, prelude::TypeDefinition::Plain(schema) if schema == ty)
-                    .then(|| (*name).into())
-            })
-        }
-        Type::List(ty, length) => Some(match length {
-            ebi_lang::core::ListLength::Unknown => format!("List<{}>", inner(ty)?),
-            ebi_lang::core::ListLength::Exact(length) => format!("List<{},{length}>", inner(ty)?),
+        Type::Function(_) | Type::DataFrame { .. } if !matches!(ty, Type::DataFrame { groups, .. } if groups.is_empty()) => None,
+        Type::Numeric(_) | Type::RefinedNumeric(_) => prelude::types().iter().find_map(|(name, def)| {
+            matches!(&def.definition, prelude::TypeDefinition::Plain(s) if s == ty).then(|| (*name).into())
         }),
+        Type::List(ty, ebi_lang::core::ListLength::Unknown) => container("List", ty),
+        Type::List(ty, ebi_lang::core::ListLength::Exact(len)) => Some(format!("List<{},{len}>", inner(ty)?)),
         Type::Option(ty) => container("Option", ty),
         Type::Array(ty) => container("Array", ty),
         Type::Series(ty) => container("Series", ty),
-        Type::DataFrame { row, groups } if groups.is_empty() => container("DataFrame", row),
-        // Group keys carry capabilities that an ordinary DataFrame<T> annotation loses.
-        Type::DataFrame { .. } => None,
+        Type::DataFrame { row, .. } => container("DataFrame", row),
         Type::Signal(ty) => Some(format!("sig ({})", inner(ty)?)),
-        Type::Union(types) => Some(
-            types
-                .iter()
-                .map(inner)
-                .collect::<Option<Vec<_>>>()?
-                .join(" | "),
-        ),
+        Type::Union(types) => Some(types.iter().map(inner).collect::<Option<Vec<_>>>()?.join(" | ")),
         Type::Record(fields) => Some(format!(
             "{{ {} }}",
             fields
                 .iter()
                 .map(|(name, ty)| {
                     let mut chars = name.chars();
-                    if !chars
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    {
-                        return None;
-                    }
-                    Some(format!("{name}: {}", inner(ty)?))
+                    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+                    valid.then(|| inner(ty).map(|t| format!("{name}: {t}"))).flatten()
                 })
                 .collect::<Option<Vec<_>>>()?
                 .join(", ")
@@ -95,13 +55,8 @@ pub(crate) fn annotation(module: &AnalyzedModule, ty: &Type) -> Option<String> {
 }
 
 pub(crate) fn tooltip(module: &AnalyzedModule, ty: &Type) -> String {
-    let label = compact(&module.checked, ty);
-    let full = expanded(ty);
-    if label == full {
-        format!("```ebi\n{full}\n```")
-    } else {
-        format!("**{label}**\n\n```ebi\n{full}\n```")
-    }
+    let (label, full) = (compact(&module.checked, ty), expanded(ty));
+    if label == full { format!("```ebi\n{full}\n```") } else { format!("**{label}**\n\n```ebi\n{full}\n```") }
 }
 
 #[cfg(test)]

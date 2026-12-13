@@ -68,104 +68,11 @@ pub struct SheetStyle {
 
 impl Style {
     pub fn header_style(self) -> HeaderStyle {
-        let (caption, button_size, gap, inset) = match self {
-            Self::Adwaita => (
-                CaptionStyle::Symbolic(Radius::Full),
-                Vec2::splat(24.),
-                3.,
-                10.,
-            ),
-            Self::MaterialExpressive => (
-                CaptionStyle::Symbolic(Radius::Full),
-                Vec2::splat(30.),
-                6.,
-                10.,
-            ),
-            Self::LiquidGlass => (CaptionStyle::TrafficLights, Vec2::splat(24.), 0., 12.),
-        };
-        HeaderStyle {
-            height: 48.,
-            caption,
-            glass_actions: self == Self::LiquidGlass,
-            button_size,
-            gap,
-            inset,
-        }
+        self.spec().header
     }
 
     pub fn sheet_style(self) -> SheetStyle {
-        let control_height = 34.;
-        let expressive = self == Self::MaterialExpressive;
-        let close = SheetButton {
-            size: self.header_style().button_size.x,
-            radius: Radius::Full,
-            style: if expressive {
-                ButtonStyle::NAVIGATION
-            } else {
-                ButtonStyle::SURFACE
-            },
-        };
-        SheetStyle {
-            navigation: match self {
-                Style::Adwaita => crate::math::NAVIGATION,
-                Style::LiquidGlass => crate::math::SHEET,
-                Style::MaterialExpressive => crate::math::FAST_SPATIAL,
-            },
-            // A square slot puts the button and the dialog corner on the same center.
-            header_height: if expressive {
-                2. * MATERIAL_DIALOG_RADIUS
-            } else {
-                46.
-            },
-            dismiss: if self == Self::LiquidGlass {
-                DismissPlacement::Footer
-            } else {
-                DismissPlacement::Header(close)
-            },
-            back: if expressive {
-                close
-            } else {
-                SheetButton {
-                    size: control_height,
-                    radius: Radius::Style,
-                    style: ButtonStyle::TEXT,
-                }
-            },
-            actions_in_header: self == Self::Adwaita,
-            form_max_height: (self != Self::Adwaita).then_some(620.),
-            footer: if self == Self::LiquidGlass {
-                SheetFooter {
-                    height: 64.,
-                    inset: 20.,
-                    size: Vec2::new(64., 24.),
-                    radius: Radius::Full,
-                }
-            } else {
-                SheetFooter {
-                    height: 64.,
-                    inset: 16.,
-                    size: Vec2::new(80., 34.),
-                    radius: Radius::Style,
-                }
-            },
-            margin: if self == Self::LiquidGlass { 32. } else { 18. },
-            sidebar_search: match self {
-                Self::LiquidGlass => Some(28.),
-                Self::MaterialExpressive => Some(52.),
-                Self::Adwaita => None,
-            },
-            grouped_sidebar: self == Self::MaterialExpressive,
-            detail_opacity: if self == Self::LiquidGlass { 0.90 } else { 0. },
-            row_height: if self == Self::LiquidGlass { 38. } else { 52. },
-            control_height,
-            search_radius: if self == Self::Adwaita {
-                Radius::Fixed(9.)
-            } else {
-                Radius::Style
-            },
-            undershoot: self == Self::Adwaita,
-            drag_backdrop: self == Self::Adwaita,
-        }
+        self.spec().sheet
     }
 }
 

@@ -1,4 +1,8 @@
-use crate::{Buffer, Renderer, Submission};
+use crate::{
+    Buffer, Renderer, Submission,
+    device::{checked_pixel_bytes, checked_rgba_bytes, pod_bytes},
+};
+
 impl Renderer {
     pub fn mesh_flow(
         &mut self,
@@ -14,94 +18,65 @@ impl Renderer {
             || grid_width < 2
             || grid_height < 2
             || (grid_width as usize).checked_mul(grid_height as usize) != Some(offsets.len())
-            || offsets.iter().flatten().any(|value| !value.is_finite())
+            || offsets.iter().flatten().any(|v| !v.is_finite())
         {
             return Err("Invalid Vulkan MeshFlow field".into());
         }
-        let count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or("MeshFlow dimensions overflow")?;
-        if input.len() != count.checked_mul(4).ok_or("MeshFlow size overflow")? {
+        if checked_rgba_bytes(width, height, "MeshFlow")? != input.len() {
             return Err("MeshFlow source dimensions do not match its storage".into());
         }
-        let bytes = offsets
-            .iter()
-            .flat_map(|offset| offset.iter().flat_map(|value| value.to_ne_bytes()))
-            .collect::<Vec<_>>();
-        let offsets = self.upload(&bytes)?;
-        self.mesh_flow_buffer(
-            input,
-            (width, height),
-            (grid_width, grid_height),
-            offsets,
-            1.0,
-        )
+        let offsets = self.upload(pod_bytes(offsets))?;
+        self.mesh_flow_buffer(input, (width, height), (grid_width, grid_height), offsets, 1.0)
     }
 
     pub fn mesh_flow_buffer(
         &mut self,
         input: Buffer,
-        size: (u32, u32),
-        grid: (u32, u32),
+        (width, height): (u32, u32),
+        (grid_width, grid_height): (u32, u32),
         offsets: Buffer,
         scale: f32,
     ) -> Result<(Buffer, Submission), String> {
-        let (width, height) = size;
-        let (grid_width, grid_height) = grid;
-        let count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or("MeshFlow size overflow")?;
+        let count = (width as usize).checked_mul(height as usize).ok_or("MeshFlow size overflow")?;
         if width < 2
             || height < 2
             || grid_width < 2
             || grid_height < 2
             || !scale.is_finite()
             || count.checked_mul(4) != Some(input.len())
-            || (grid_width as usize)
-                .checked_mul(grid_height as usize)
-                .and_then(|n| n.checked_mul(size_of::<[f32; 2]>()))
+            || checked_pixel_bytes(grid_width, grid_height, size_of::<[f32; 2]>(), "MeshFlow").ok()
                 != Some(offsets.len())
         {
             return Err("Invalid GPU MeshFlow storage".into());
         }
         let output = self.allocate(input.len())?;
-        let mut arguments = self.arguments("mesh_flow_warp")?;
-        arguments
-            .set("input", &input.address().to_ne_bytes())?
-            .set("offsets", &offsets.address().to_ne_bytes())?
-            .set("output", &output.address().to_ne_bytes())?
-            .set("width", &width.to_ne_bytes())?
-            .set("height", &height.to_ne_bytes())?
-            .set("grid_width", &grid_width.to_ne_bytes())?
-            .set("grid_height", &grid_height.to_ne_bytes())?
-            .set("offset_scale", &scale.to_ne_bytes())?;
-        let submission = unsafe {
-            self.dispatch(
-                arguments,
-                vec![input, offsets, output.clone()],
-                [count, 1, 1],
-            )
-        }?;
+        let mut args = self.arguments("mesh_flow_warp")?;
+        args.set_val("input", input.address())?
+            .set_val("offsets", offsets.address())?
+            .set_val("output", output.address())?
+            .set_val("width", width)?
+            .set_val("height", height)?
+            .set_val("grid_width", grid_width)?
+            .set_val("grid_height", grid_height)?
+            .set_val("offset_scale", scale)?;
+        let submission =
+            unsafe { self.dispatch(args, vec![input, offsets, output.clone()], [count, 1, 1]) }?;
         Ok((output, submission))
     }
+
     pub fn background(
         &mut self,
         uniforms: &shrimply_render_core::background_spirv::BackgroundUniforms,
     ) -> Result<(Buffer, Submission), String> {
-        let width = uniforms.common.width as usize;
-        let height = uniforms.common.height as usize;
-        let length = width
-            .checked_mul(height)
-            .and_then(|count| count.checked_mul(4))
-            .ok_or("Background dimensions overflow")?;
-        let output = self.allocate(length)?;
-        let mut arguments = self.arguments("render_background")?;
-        arguments.set("output", &output.address().to_ne_bytes())?;
+        let (w, h) = (uniforms.common.width, uniforms.common.height);
+        let output = self.allocate(checked_rgba_bytes(w, h, "Background")?)?;
+        let mut args = self.arguments("render_background")?;
+        args.set_val("output", output.address())?;
         shrimply_render_core::background_arguments(uniforms, |name, bytes| {
-            arguments.set(name, bytes).map(|_| ())
+            args.set(name, bytes).map(|_| ())
         })?;
         let submission =
-            unsafe { self.dispatch(arguments, vec![output.clone()], [width, height, 1]) }?;
+            unsafe { self.dispatch(args, vec![output.clone()], [w as usize, h as usize, 1]) }?;
         Ok((output, submission))
     }
 }

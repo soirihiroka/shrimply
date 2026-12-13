@@ -7,11 +7,7 @@
   freetype,
   gcc,
   gnumake,
-  gobject-introspection,
-  gtk4,
-  gtksourceview5,
   lib,
-  libadwaita,
   libglvnd,
   lld,
   llvmPackages,
@@ -29,7 +25,6 @@
   shrimply-oidn,
   spirv-tools,
   uv,
-  vte-gtk4,
   vulkan-headers,
   vulkan-loader,
   zlib,
@@ -45,10 +40,6 @@ mkShell {
     freetype
     gcc
     gnumake
-    gobject-introspection
-    gtk4
-    gtksourceview5
-    libadwaita
     libglvnd
     lld
     ninja
@@ -62,7 +53,6 @@ mkShell {
     shrimply-slang
     spirv-tools
     uv
-    vte-gtk4
     vulkan-headers
     vulkan-loader
   ];

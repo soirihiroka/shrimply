@@ -3,53 +3,18 @@ use crate::project::{AudioItem, CaptionItem, CommentItem, Time, VideoItem};
 pub trait TimeSlice {
     fn start(&self) -> Time;
     fn end(&self) -> Time;
-
-    fn duration_nanos(&self) -> u64 {
-        self.end()
-            .as_nonnegative_nanos()
-            .saturating_sub(self.start().as_nonnegative_nanos())
-    }
 }
 
-impl TimeSlice for CommentItem {
-    fn start(&self) -> Time {
-        self.start
-    }
-
-    fn end(&self) -> Time {
-        self.end
-    }
+macro_rules! impl_time_slice {
+    ($($ty:ty),+ $(,)?) => {
+        $(impl TimeSlice for $ty {
+            fn start(&self) -> Time { self.start }
+            fn end(&self) -> Time { self.end }
+        })+
+    };
 }
 
-impl TimeSlice for CaptionItem {
-    fn start(&self) -> Time {
-        self.start
-    }
-
-    fn end(&self) -> Time {
-        self.end
-    }
-}
-
-impl TimeSlice for VideoItem {
-    fn start(&self) -> Time {
-        self.start
-    }
-
-    fn end(&self) -> Time {
-        self.end
-    }
-}
-
-impl TimeSlice for AudioItem {
-    fn start(&self) -> Time {
-        self.start
-    }
-
-    fn end(&self) -> Time {
-        self.end
-    }
-}
+impl_time_slice!(CommentItem, CaptionItem, VideoItem, AudioItem);
 
 pub fn overlapping<'a, T: TimeSlice>(
     items: &'a [T],

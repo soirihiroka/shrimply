@@ -1,9 +1,6 @@
-use crate::{Buffer, Renderer, Submission};
+use crate::{Buffer, Renderer, Submission, device::checked_pixel_bytes};
 
 impl Renderer {
-    /// Filter HDR float4 color with float4(depth, normal) guides, preserving alpha.
-    /// The input is also used as scratch; the final result is written to output.
-    /// Three GPU passes cover progressively wider neighborhoods without readback.
     pub fn denoise_atrous(
         &mut self,
         input: &Buffer,
@@ -12,9 +9,7 @@ impl Renderer {
         size: (u32, u32),
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
-        let length = (size.0 as usize)
-            .checked_mul(size.1 as usize)
-            .and_then(|count| count.checked_mul(size_of::<[f32; 4]>()));
+        let length = checked_pixel_bytes(size.0, size.1, size_of::<[f32; 4]>(), "Denoiser").ok();
         if size.0 == 0
             || size.1 == 0
             || length != Some(input.len())
@@ -28,18 +23,14 @@ impl Renderer {
         }
         let mut stages = Vec::with_capacity(3);
         for (pass, step) in [1_u32, 2, 4].into_iter().enumerate() {
-            let (source, target) = if pass % 2 == 0 {
-                (input, output)
-            } else {
-                (output, input)
-            };
+            let (source, target) = if pass % 2 == 0 { (input, output) } else { (output, input) };
             let mut args = self.arguments("denoise_atrous")?;
-            args.set("input", &source.address().to_ne_bytes())?
-                .set("output", &target.address().to_ne_bytes())?
-                .set("depth_normal", &depth_normal.address().to_ne_bytes())?
-                .set("width", &size.0.to_ne_bytes())?
-                .set("height", &size.1.to_ne_bytes())?
-                .set("step", &step.to_ne_bytes())?;
+            args.set_val("input", source.address())?
+                .set_val("output", target.address())?
+                .set_val("depth_normal", depth_normal.address())?
+                .set_val("width", size.0)?
+                .set_val("height", size.1)?
+                .set_val("step", step)?;
             stages.push(args);
         }
         submissions.push(unsafe {

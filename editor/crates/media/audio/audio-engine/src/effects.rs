@@ -1,145 +1,25 @@
-use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4, TAU};
 
 use panko_media::math::audio::{
-    FilterResponse::{Bell, HighPass, HighShelf, LowPass, LowShelf},
+    FilterResponse::{self, Bell, HighPass, HighShelf, LowPass, LowShelf},
     StateVariableFilter, StereoLimiter, decibels_to_amplitude,
 };
 use shrimply_audio_modifiers::{
-    AudioModifierEffect, DenoiseEngine, FilterMode, PitchQuality, ReverbMode,
+    AudioModifierEffect as Eff, DenoiseEngine, FilterMode, PitchQuality, ReverbMode,
 };
 use shrimply_project_document::project::{AudioItem, Time};
-use shrimply_property_model::timeline_value::*;
+use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue};
 use shrimply_rubberband::{BLOCK_SIZE as PITCH_BLOCK_SIZE, LiveShifter, Shift, Window};
 
 use super::CHANNELS;
 
 mod denoise;
-
 use denoise::{DeepFilterNetState, RnnoiseState};
 
-pub(super) struct Processor {
-    states: Vec<EffectState>,
-    sample_rate: u32,
-}
-
-enum EffectState {
-    Stateless,
-    Equalizer(EqualizerState),
-    Filter(FilterState),
-    NoiseGate(NoiseGateState),
-    Bitcrusher(BitcrusherState),
-    Chorus(Box<ChorusState>),
-    Compressor(CompressorState),
-    Limiter(LimiterState),
-    Reverb(Box<ReverbState>),
-    CloseUp(CloseUpState),
-    VoiceColor(VoiceColorState),
-    Echo(Box<EchoState>),
-    Distortion(DistortionState),
-    Rnnoise(Box<RnnoiseState>),
-    DeepFilterNet(Box<DeepFilterNetState>),
-    Pitch(Box<PitchState>),
-}
-
-struct EqualizerState {
-    channels: [EqualizerChannel; CHANNELS],
-}
-
-struct EqualizerChannel {
-    low: StateVariableFilter,
-    mid: StateVariableFilter,
-    high: StateVariableFilter,
-}
-
-struct FilterState {
-    channels: [StateVariableFilter; CHANNELS],
-}
-
-struct NoiseGateState {
-    envelope: f32,
-    gain: f32,
-    open: bool,
-}
-
-struct BitcrusherState {
-    held: [f32; CHANNELS],
-    phase: f32,
-}
-
-struct ChorusState {
-    samples: [Vec<f32>; CHANNELS],
-    write: usize,
-    phase: f32,
-    sample_rate: u32,
-    warmup_frames: usize,
-}
-
-#[derive(Default)]
-struct CompressorState {
-    envelope: f32,
-}
-
-struct LimiterState {
-    unit: StereoLimiter,
-    release_ms: f32,
-}
-
-struct CloseUpState {
-    channels: [CloseUpChannel; CHANNELS],
-    distance_cm: f32,
-    makeup_gain: f32,
-    ceiling: f32,
-}
-
-struct CloseUpChannel {
-    proximity: StateVariableFilter,
-    presence: StateVariableFilter,
-    air: StateVariableFilter,
-}
-
-struct VoiceColorState {
-    channels: [VoiceColorChannel; CHANNELS],
-    amount: f32,
-    envelope_squared: f32,
-    gain: f32,
-    level_attack: f32,
-    level_release: f32,
-    gain_reduction: f32,
-    gain_recovery: f32,
-    target_level: f32,
-    gain_min: f32,
-    gain_max: f32,
-    ceiling: f32,
-    warmup_frames: usize,
-}
-
-struct VoiceColorChannel {
-    rumble: StateVariableFilter,
-    body: StateVariableFilter,
-    presence: StateVariableFilter,
-    enclosure: StateVariableFilter,
-}
-
-const MAX_REVERB_PRE_DELAY_SECONDS: f32 = 0.5;
-const MAX_ROOM_CAPTURE_DELAY_SECONDS: f32 = 0.1;
-const MAX_ECHO_DELAY_SECONDS: f32 = 2.0;
-const MAX_CHORUS_DELAY_SECONDS: f32 = 0.04;
 const DELAY_SMOOTH_SECONDS: f32 = 0.01;
-const LEVEL_WINDOW_SECONDS: f32 = 0.05;
-const LEVEL_SMOOTH_SECONDS: f32 = 0.1;
-const MIN_LEVEL_COMPENSATION: f32 = 0.003_981_071_7;
-const MAX_LEVEL_COMPENSATION: f32 = 4.0;
 const REVERB_ROOM_SCALE_MIN: f32 = 0.7;
 const REVERB_ROOM_SCALE_MAX: f32 = 1.5;
-const REVERB_DAMPING_CUTOFF_MAX: f32 = 20_000.0;
-const REVERB_DAMPING_CUTOFF_MIN: f32 = 800.0;
-const DISTORTION_TONE_CUTOFF_MIN: f32 = 800.0;
-const DISTORTION_TONE_CUTOFF_MAX: f32 = 20_000.0;
-const FILTER_CUTOFF_MIN: f32 = 20.0;
-const FILTER_CUTOFF_MAX: f32 = 20_000.0;
-const FILTER_RESONANCE_MIN: f32 = 0.5;
-const FILTER_RESONANCE_MAX: f32 = 10.0;
-const GATE_HYSTERESIS_DB: f32 = 3.0;
+const REVERB_ALLPASS_FEEDBACK: f32 = 0.5;
 const CHORUS_PHASE_OFFSETS: [[f32; 2]; CHANNELS] = [
     [0.0, std::f32::consts::PI],
     [std::f32::consts::FRAC_PI_2, std::f32::consts::PI * 1.5],
@@ -149,93 +29,230 @@ const REVERB_COMB_DELAYS: [[f32; 4]; CHANNELS] = [
     [0.025_828, 0.027_460, 0.029_478, 0.031_270],
 ];
 const REVERB_ALLPASS_DELAYS: [[f32; 2]; CHANNELS] = [[0.012_608, 0.01], [0.013_129, 0.010_522]];
-const REVERB_ALLPASS_FEEDBACK: f32 = 0.5;
-const ROOM_CAPTURE_EARLY_GAIN: f32 = 0.45;
-const ROOM_CAPTURE_LATE_GAIN_MIN: f32 = 0.08;
-const ROOM_CAPTURE_LATE_GAIN_MAX: f32 = 0.32;
-const ROOM_CAPTURE_DISTANCE_MIN_M: f32 = 0.2;
-const ROOM_CAPTURE_DISTANCE_MAX_M: f32 = 5.0;
-const ROOM_CAPTURE_REFLECTION_CUTOFF_MAX: f32 = 18_000.0;
-const ROOM_CAPTURE_REFLECTION_CUTOFF_MIN: f32 = 4_000.0;
-const CLOSE_UP_DISTANCE_MIN_CM: f32 = 3.0;
-const CLOSE_UP_DISTANCE_MAX_CM: f32 = 100.0;
-const CLOSE_UP_PROXIMITY_GAIN_DB: f32 = 8.0;
-const CLOSE_UP_PRESENCE_GAIN_DB: f32 = 3.0;
-const CLOSE_UP_AIR_GAIN_DB: f32 = 2.0;
-const CLOSE_UP_MAKEUP_GAIN_DB: f32 = 4.0;
-const CLOSE_UP_CEILING_DBFS: f32 = -1.0;
-const CLOSE_UP_PROXIMITY_FREQUENCY_HZ: f32 = 120.0;
-const CLOSE_UP_PRESENCE_FREQUENCY_HZ: f32 = 4_000.0;
-const CLOSE_UP_AIR_FREQUENCY_HZ: f32 = 9_000.0;
-const VOICE_COLOR_RUMBLE_CUTOFF_MIN_HZ: f32 = 20.0;
-const VOICE_COLOR_RUMBLE_CUTOFF_MAX_HZ: f32 = 60.0;
-const VOICE_COLOR_BODY_GAIN_DB: f32 = -1.5;
-const VOICE_COLOR_PRESENCE_GAIN_DB: f32 = 1.8;
-const VOICE_COLOR_ENCLOSURE_GAIN_DB: f32 = -1.2;
-const VOICE_COLOR_BODY_FREQUENCY_HZ: f32 = 180.0;
-const VOICE_COLOR_PRESENCE_FREQUENCY_HZ: f32 = 3_200.0;
-const VOICE_COLOR_ENCLOSURE_FREQUENCY_HZ: f32 = 7_500.0;
-const VOICE_COLOR_ENCLOSURE_Q: f32 = 1.2;
-const VOICE_COLOR_LEVEL_ATTACK_SECONDS: f32 = 0.02;
-const VOICE_COLOR_LEVEL_RELEASE_SECONDS: f32 = 0.3;
-const VOICE_COLOR_GAIN_REDUCTION_SECONDS: f32 = 0.05;
-const VOICE_COLOR_GAIN_RECOVERY_SECONDS: f32 = 1.5;
-const VOICE_COLOR_TARGET_DBFS: f32 = -18.0;
-const VOICE_COLOR_GAIN_LIMIT_DB: f32 = 6.0;
-const VOICE_COLOR_CEILING_DBFS: f32 = -1.0;
-const VOICE_COLOR_LEVEL_FLOOR: f32 = 1.0e-9;
+const EQ_BANDS: [(FilterResponse, f32, f32); 3] =
+    [(LowShelf, 100.0, 1.0), (Bell, 1_000.0, 1.0), (HighShelf, 10_000.0, 1.0)];
+const CLOSE_UP_BANDS: [(FilterResponse, f32, f32, f32); 3] = [
+    (LowShelf, 120.0, 1.0, 8.0),
+    (Bell, 4_000.0, FRAC_1_SQRT_2, 3.0),
+    (HighShelf, 9_000.0, FRAC_1_SQRT_2, 2.0),
+];
+const VOICE_COLOR_BANDS: [(FilterResponse, f32, f32, f32); 3] = [
+    (LowShelf, 180.0, 1.0, -1.5),
+    (Bell, 3_200.0, FRAC_1_SQRT_2, 1.8),
+    (Bell, 7_500.0, 1.2, -1.2),
+];
+
+struct Cached<K: PartialEq + Copy, V: Copy>(K, V);
+
+impl<K: PartialEq + Copy, V: Copy> Cached<K, V> {
+    fn get(&mut self, key: K, compute: impl FnOnce(K) -> V) -> V {
+        if key != self.0 {
+            self.0 = key;
+            self.1 = compute(key);
+        }
+        self.1
+    }
+}
+
+struct FilterBank<const N: usize>([StateVariableFilter; N]);
+
+impl<const N: usize> FilterBank<N> {
+    fn from_scaled(sr: u32, specs: [(FilterResponse, f32, f32, f32); N], amount: f32) -> Self {
+        Self(specs.map(|(resp, freq, q, gain_db)| {
+            StateVariableFilter::new(resp, sr, freq, q, decibels_to_amplitude(gain_db * amount))
+        }))
+    }
+
+    fn process(&mut self, mut sample: f32) -> f32 {
+        for filter in &mut self.0 {
+            sample = filter.process(sample);
+        }
+        sample
+    }
+}
 
 struct DelayLine {
     samples: Vec<f32>,
     write: usize,
     filtered: f32,
+    delay: f32,
+    feedback: f32,
+}
+
+impl DelayLine {
+    fn new(frames: usize) -> Self {
+        Self {
+            samples: vec![0.0; frames.max(2)],
+            write: 0,
+            filtered: 0.0,
+            delay: 0.0,
+            feedback: 0.0,
+        }
+    }
+
+    fn for_seconds(max_seconds: f32, sr: u32) -> Self {
+        Self::new((max_seconds * sr as f32).ceil() as usize + 2)
+    }
+
+    fn read(&self, delay_frames: f32) -> f32 {
+        let mut pos = self.write as f32 - delay_frames;
+        if pos < 0.0 {
+            pos += self.samples.len() as f32;
+        }
+        debug_assert!(pos >= 0.0 && pos < self.samples.len() as f32);
+        let before = pos as usize;
+        let after = if before + 1 == self.samples.len() { 0 } else { before + 1 };
+        lerp(self.samples[before], self.samples[after], pos - before as f32)
+    }
+
+    fn write(&mut self, sample: f32) {
+        self.samples[self.write] = sample;
+    }
+
+    fn advance(&mut self) {
+        self.write += 1;
+        if self.write == self.samples.len() {
+            self.write = 0;
+        }
+    }
+
+    fn comb(&mut self, input: f32, damping: f32) -> f32 {
+        let delayed = self.read(self.delay);
+        smooth(&mut self.filtered, delayed, damping);
+        self.write(input + self.filtered * self.feedback);
+        self.advance();
+        delayed
+    }
+
+    fn allpass(&mut self, input: f32) -> f32 {
+        let delayed = self.read(self.delay);
+        self.write(input + delayed * REVERB_ALLPASS_FEEDBACK);
+        self.advance();
+        delayed - input
+    }
+}
+
+pub(super) struct FrameClock {
+    start: Time,
+    sample_rate: u32,
+    frame: usize,
+    cached: Option<Time>,
+}
+
+impl FrameClock {
+    pub(super) fn time(&mut self) -> Time {
+        *self.cached.get_or_insert_with(|| {
+            self.start.saturating_add(Time::from_fraction(
+                self.frame.min(i64::MAX as usize) as i64,
+                i64::from(self.sample_rate.max(1)),
+            ))
+        })
+    }
+
+    pub(super) fn eval(&mut self, value: &TimelineValue<f32>, min: f32, max: f32) -> f32 {
+        match &value.base {
+            TimelineBase::Const(v) => v.clamp(min, max),
+            TimelineBase::Keyframes(_) => value.value_at(self.time()).clamp(min, max),
+        }
+    }
+}
+
+pub(super) fn for_each_frame(
+    samples: &mut [f32],
+    start: Time,
+    sample_rate: u32,
+    mut f: impl FnMut(&mut FrameClock, &mut [f32; CHANNELS]),
+) {
+    for (frame, ch) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
+        let mut clock = FrameClock { start, sample_rate, frame, cached: None };
+        f(&mut clock, ch);
+    }
+}
+
+#[inline]
+pub(super) fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+#[inline]
+fn smooth(state: &mut f32, target: f32, coeff: f32) {
+    *state += coeff * (target - *state);
+}
+
+#[inline]
+fn smooth_coeff(seconds: f32, sr: u32) -> f32 {
+    crate::math::audio_smoothing_coefficient(seconds, sr)
+}
+
+#[inline]
+fn lowpass_coeff(a_hz: f32, b_hz: f32, amount: f32, sr: u32) -> f32 {
+    let cutoff = crate::math::audio_geometric_lerp(a_hz, b_hz, amount).min(sr as f32 * 0.45);
+    crate::math::audio_lowpass_coefficient(cutoff, sr)
+}
+
+fn apply_stereo_gains(
+    samples: &mut [f32],
+    param: &TimelineValue<f32>,
+    (min, max): (f32, f32),
+    start: Time,
+    sr: u32,
+    gains: impl Fn(f32) -> (f32, f32),
+) {
+    let mut cache = Cached(f32::NAN, (1.0, 1.0));
+    for_each_frame(samples, start, sr, |clock, ch| {
+        let (l, r) = cache.get(clock.eval(param, min, max), &gains);
+        ch[0] *= l;
+        ch[1] *= r;
+    });
+}
+
+pub(super) struct Processor {
+    states: Vec<EffectState>,
+    sample_rate: u32,
+}
+
+enum EffectState {
+    Stateless,
+    Equalizer([FilterBank<3>; CHANNELS]),
+    Filter([StateVariableFilter; CHANNELS]),
+    NoiseGate { env: f32, gain: f32, open: bool },
+    Bitcrusher { held: [f32; CHANNELS], phase: f32 },
+    Chorus { delay: [DelayLine; CHANNELS], phase: f32 },
+    Compressor(f32),
+    Limiter(StereoLimiter, f32),
+    Reverb(Box<ReverbState>),
+    CloseUp { channels: [FilterBank<3>; CHANNELS], makeup: Cached<f32, f32> },
+    VoiceColor { channels: [FilterBank<4>; CHANNELS], amount: f32, env_sq: f32, gain: f32, warmup: usize },
+    Echo { delay: [DelayLine; CHANNELS], delay_frames: f32, warmup: usize },
+    Distortion {
+        tone: [f32; CHANNELS],
+        dry_pow: f32,
+        wet_pow: f32,
+        comp: f32,
+        drive: Cached<f32, f32>,
+        tone_coeff: Cached<f32, f32>,
+    },
+    Rnnoise(Box<RnnoiseState>),
+    DeepFilterNet(Box<DeepFilterNetState>),
+    Pitch(Box<PitchState>),
 }
 
 struct ReverbState {
-    pre_delay: [Vec<f32>; CHANNELS],
-    pre_delay_write: usize,
+    pre_delay: [DelayLine; CHANNELS],
     combs: [[DelayLine; 4]; CHANNELS],
     allpasses: [[DelayLine; 2]; CHANNELS],
-    sample_rate: u32,
     pre_delay_frames: f32,
-    room_size: f32,
-    decay_seconds: f32,
-    damping: f32,
-    comb_delay_frames: [[f32; 4]; CHANNELS],
-    comb_feedback: [[f32; 4]; CHANNELS],
-    allpass_delay_frames: [[f32; 2]; CHANNELS],
-    damping_coefficient: f32,
-    capture_input: [Vec<f32>; CHANNELS],
-    capture_write: usize,
+    classic_key: (f32, f32),
+    damping: Cached<f32, f32>,
+    capture_input: [DelayLine; CHANNELS],
     capture_filtered: [[f32; panko_media::AUDIO_ROOM_REFLECTIONS]; CHANNELS],
     capture_delay_frames: [f32; panko_media::AUDIO_ROOM_REFLECTIONS],
     capture_gains: [f32; panko_media::AUDIO_ROOM_REFLECTIONS],
-    capture_filter_coefficient: f32,
+    capture_filter_coeff: f32,
     capture_late_gain: f32,
-    capture_normalization: f32,
-    capture_room_size: f32,
-    capture_distance_m: f32,
-    capture_absorption: f32,
+    capture_norm: f32,
+    capture_key: (f32, f32, f32),
     warmup_frames: usize,
-}
-
-struct EchoState {
-    samples: [Vec<f32>; CHANNELS],
-    write: usize,
-    sample_rate: u32,
-    delay_frames: f32,
-    warmup_frames: usize,
-}
-
-struct DistortionState {
-    tone: [f32; CHANNELS],
-    dry_power: f32,
-    wet_power: f32,
-    compensation: f32,
-    drive_db: f32,
-    drive: f32,
-    tone_amount: f32,
-    tone_coefficient: f32,
 }
 
 struct PitchState {
@@ -247,7 +264,7 @@ struct PitchState {
 }
 
 impl Processor {
-    pub(super) fn new(item: &AudioItem, sample_rate: u32) -> Result<Self, String> {
+    pub(super) fn new(item: &AudioItem, sr: u32) -> Result<Self, String> {
         let mut states = Vec::with_capacity(item.modifiers.len());
         for modifier in &item.modifiers {
             if !modifier.enabled {
@@ -255,106 +272,116 @@ impl Processor {
                 continue;
             }
             states.push(match &modifier.effect {
-                AudioModifierEffect::Equalizer(value) => {
-                    EffectState::Equalizer(EqualizerState::new(
-                        sample_rate,
-                        [
-                            value.low_db.fallback(),
-                            value.mid_db.fallback(),
-                            value.high_db.fallback(),
-                        ],
-                    ))
+                Eff::Equalizer(v) => {
+                    let gains = [v.low_db.fallback(), v.mid_db.fallback(), v.high_db.fallback()]
+                        .map(decibels_to_amplitude);
+                    EffectState::Equalizer(std::array::from_fn(|_| {
+                        FilterBank(std::array::from_fn(|i| {
+                            let (r, f, q) = EQ_BANDS[i];
+                            StateVariableFilter::new(r, sr, f, q, gains[i])
+                        }))
+                    }))
                 }
-                AudioModifierEffect::Filter(value) => {
-                    EffectState::Filter(FilterState::new(sample_rate, value.mode))
+                Eff::Filter(v) => {
+                    let resp = match v.mode {
+                        FilterMode::LowPass => LowPass,
+                        FilterMode::HighPass => HighPass,
+                    };
+                    EffectState::Filter(std::array::from_fn(|_| {
+                        StateVariableFilter::new(resp, sr, 5_000.0, FRAC_1_SQRT_2, 1.0)
+                    }))
                 }
-                AudioModifierEffect::NoiseGate(_) => EffectState::NoiseGate(NoiseGateState {
-                    envelope: 0.0,
-                    gain: 0.0,
-                    open: false,
-                }),
-                AudioModifierEffect::Bitcrusher(_) => EffectState::Bitcrusher(BitcrusherState {
-                    held: [0.0; CHANNELS],
-                    phase: 1.0,
-                }),
-                AudioModifierEffect::Chorus(_) => {
-                    EffectState::Chorus(Box::new(ChorusState::new(sample_rate)))
+                Eff::NoiseGate(_) => EffectState::NoiseGate { env: 0.0, gain: 0.0, open: false },
+                Eff::Bitcrusher(_) => EffectState::Bitcrusher { held: [0.0; CHANNELS], phase: 1.0 },
+                Eff::Chorus(_) => EffectState::Chorus {
+                    delay: std::array::from_fn(|_| DelayLine::for_seconds(0.04, sr)),
+                    phase: 0.0,
+                },
+                Eff::Compressor(_) => EffectState::Compressor(0.0),
+                Eff::Limiter(v) => {
+                    let ms = v.release_ms.fallback().clamp(1.0, 8_000.0);
+                    EffectState::Limiter(StereoLimiter::new(sr, 0.005, ms / 1_000.0), ms)
                 }
-                AudioModifierEffect::Compressor(_) => {
-                    EffectState::Compressor(CompressorState::default())
-                }
-                AudioModifierEffect::Limiter(value) => EffectState::Limiter(LimiterState::new(
-                    sample_rate,
-                    value.release_ms.fallback(),
-                )),
-                AudioModifierEffect::Reverb(value) => {
-                    EffectState::Reverb(Box::new(ReverbState::new(
-                        sample_rate,
-                        value.room_size.fallback(),
-                        value.pre_delay_ms.fallback(),
-                        value.mode,
-                    )))
-                }
-                AudioModifierEffect::CloseUp(value) => EffectState::CloseUp(CloseUpState::new(
-                    sample_rate,
-                    value.distance_cm.fallback(),
-                )),
-                AudioModifierEffect::VoiceColor(value) => EffectState::VoiceColor(
-                    VoiceColorState::new(sample_rate, value.amount.fallback(), value.auto_level),
-                ),
-                AudioModifierEffect::Echo(value) => EffectState::Echo(Box::new(EchoState::new(
-                    sample_rate,
-                    value.delay_ms.fallback(),
+                Eff::Reverb(v) => EffectState::Reverb(Box::new(ReverbState::new(
+                    sr,
+                    v.room_size.fallback(),
+                    v.pre_delay_ms.fallback(),
+                    v.mode,
                 ))),
-                AudioModifierEffect::Distortion(value) => {
-                    EffectState::Distortion(DistortionState::new(value.drive_db.fallback()))
+                Eff::CloseUp(v) => {
+                    let d = v.distance_cm.fallback().clamp(3.0, 100.0);
+                    let amount = crate::math::audio_proximity_amount(d);
+                    EffectState::CloseUp {
+                        channels: std::array::from_fn(|_| FilterBank::from_scaled(sr, CLOSE_UP_BANDS, amount)),
+                        makeup: Cached(d, db_gain(4.0 * amount)),
+                    }
                 }
-                AudioModifierEffect::Denoise(value) => match value.engine {
+                Eff::VoiceColor(v) => {
+                    let amount = v.amount.fallback().clamp(0.0, 1.0);
+                    let cutoff = crate::math::audio_geometric_lerp(20.0, 60.0, amount);
+                    EffectState::VoiceColor {
+                        channels: std::array::from_fn(|_| {
+                            let [body, pres, encl] = FilterBank::from_scaled(sr, VOICE_COLOR_BANDS, amount).0;
+                            let rumble = StateVariableFilter::new(HighPass, sr, cutoff, FRAC_1_SQRT_2, 1.0);
+                            FilterBank([rumble, body, pres, encl])
+                        }),
+                        amount,
+                        env_sq: 0.0,
+                        gain: 1.0,
+                        warmup: if v.auto_level { (1.5 * sr as f32) as usize } else { 0 },
+                    }
+                }
+                Eff::Echo(v) => {
+                    let ms = v.delay_ms.fallback().clamp(1.0, 2_000.0);
+                    EffectState::Echo {
+                        delay: std::array::from_fn(|_| DelayLine::for_seconds(2.0, sr)),
+                        delay_frames: ms * sr as f32 / 1_000.0,
+                        warmup: (ms / 1_000.0 * sr as f32) as usize,
+                    }
+                }
+                Eff::Distortion(v) => {
+                    let db = v.drive_db.fallback().clamp(0.0, 48.0);
+                    EffectState::Distortion {
+                        tone: [0.0; CHANNELS],
+                        dry_pow: 0.0,
+                        wet_pow: 0.0,
+                        comp: db_gain(-db),
+                        drive: Cached(db, db_gain(db)),
+                        tone_coeff: Cached(f32::NAN, 0.0),
+                    }
+                }
+                Eff::Denoise(v) => match v.engine {
                     DenoiseEngine::Rnnoise => {
-                        if sample_rate != 48_000 {
-                            return Err(format!(
-                                "RNNoise requires 48000 Hz audio, got {sample_rate} Hz"
-                            ));
+                        if sr != 48_000 {
+                            return Err(format!("RNNoise requires 48000 Hz audio, got {sr} Hz"));
                         }
                         EffectState::Rnnoise(Box::new(RnnoiseState::new()))
                     }
                     DenoiseEngine::DeepFilterNet => EffectState::DeepFilterNet(Box::new(
-                        DeepFilterNetState::new(sample_rate).map_err(|error| {
-                            format!("could not initialize DeepFilterNet: {error}")
-                        })?,
+                        DeepFilterNetState::new(sr)
+                            .map_err(|e| format!("could not initialize DeepFilterNet: {e}"))?,
                     )),
                 },
-                AudioModifierEffect::Pitch(value) => {
-                    EffectState::Pitch(Box::new(PitchState::new(sample_rate, value)))
+                Eff::Pitch(v) => EffectState::Pitch(Box::new(PitchState::new(sr, v))),
+                Eff::Cache(_) | Eff::Gain(_) | Eff::Pan(_) | Eff::StereoWidth(_) | Eff::Tremolo(_) | Eff::VoiceChange(_) => {
+                    EffectState::Stateless
                 }
-                AudioModifierEffect::Cache(_)
-                | AudioModifierEffect::Gain(_)
-                | AudioModifierEffect::Pan(_)
-                | AudioModifierEffect::StereoWidth(_)
-                | AudioModifierEffect::Tremolo(_)
-                | AudioModifierEffect::VoiceChange(_) => EffectState::Stateless,
             });
         }
-        Ok(Self {
-            states,
-            sample_rate,
-        })
+        Ok(Self { states, sample_rate: sr })
     }
 
     pub(super) fn warmup_frames(&self) -> usize {
         self.states
             .iter()
             .map(|state| match state {
-                EffectState::Limiter(_) => self.sample_rate as usize / 200,
+                EffectState::Limiter(..) => self.sample_rate as usize / 200,
                 EffectState::Rnnoise(_) => nnnoiseless::DenoiseState::FRAME_SIZE,
-                EffectState::DeepFilterNet(state) => {
-                    state.model.lookahead.saturating_add(1) * state.model.hop_size
-                }
+                EffectState::DeepFilterNet(s) => s.warmup_frames(),
                 EffectState::Pitch(_) => latency_frames(state),
-                EffectState::Reverb(state) => state.warmup_frames,
-                EffectState::VoiceColor(state) => state.warmup_frames,
-                EffectState::Echo(state) => state.warmup_frames,
-                EffectState::Chorus(state) => state.warmup_frames,
+                EffectState::Reverb(s) => s.warmup_frames,
+                EffectState::VoiceColor { warmup, .. } | EffectState::Echo { warmup, .. } => *warmup,
+                EffectState::Chorus { .. } => (0.04 * self.sample_rate as f32).ceil() as usize,
                 _ => 0,
             })
             .max()
@@ -374,1368 +401,465 @@ impl Processor {
         if self.states.len() != item.modifiers.len() {
             return Err("audio modifier processor does not match the item chain".to_string());
         }
+        let sr = self.sample_rate;
+        let sr_f = sr.max(1) as f32;
         let mut upstream_latency: usize = 0;
         for (modifier, state) in item.modifiers.iter().zip(&mut self.states) {
             if !modifier.enabled {
                 continue;
             }
             let state_latency = latency_frames(state);
-            let effect_start = local_start.saturating_sub(Time::from_fraction(
+            let start = local_start.saturating_sub(Time::from_fraction(
                 upstream_latency.min(i64::MAX as usize) as i64,
-                i64::from(self.sample_rate),
+                i64::from(sr),
             ));
-            let effect_measurement = match &modifier.effect {
-                AudioModifierEffect::Cache(_) => "Audio effect / Cache",
-                AudioModifierEffect::Gain(_) => "Audio effect / Gain",
-                AudioModifierEffect::Pan(_) => "Audio effect / Pan",
-                AudioModifierEffect::Pitch(_) => "Audio effect / Pitch",
-                AudioModifierEffect::Denoise(value) => match value.engine {
-                    DenoiseEngine::Rnnoise => "Audio effect / RNNoise",
-                    DenoiseEngine::DeepFilterNet => "Audio effect / DeepFilterNet",
-                },
-                AudioModifierEffect::Equalizer(_) => "Audio effect / Equalizer",
-                AudioModifierEffect::Filter(_) => "Audio effect / Filter",
-                AudioModifierEffect::NoiseGate(_) => "Audio effect / Noise gate",
-                AudioModifierEffect::StereoWidth(_) => "Audio effect / Stereo width",
-                AudioModifierEffect::Tremolo(_) => "Audio effect / Tremolo",
-                AudioModifierEffect::Bitcrusher(_) => "Audio effect / Bitcrusher",
-                AudioModifierEffect::Chorus(_) => "Audio effect / Chorus",
-                AudioModifierEffect::Compressor(_) => "Audio effect / Compressor",
-                AudioModifierEffect::Limiter(_) => "Audio effect / Limiter",
-                AudioModifierEffect::Reverb(_) => "Audio effect / Reverb",
-                AudioModifierEffect::CloseUp(_) => "Audio effect / Close up",
-                AudioModifierEffect::VoiceColor(_) => "Audio effect / Phone mic",
-                AudioModifierEffect::Echo(_) => "Audio effect / Echo",
-                AudioModifierEffect::Distortion(_) => "Audio effect / Distortion",
-                AudioModifierEffect::VoiceChange(_) => "Audio effect / Pneuma voice change",
-            };
-            let _measurement = shrimply_profiling::measure(effect_measurement);
+            let _measurement = shrimply_profiling::measure(effect_label(&modifier.effect));
             match (&modifier.effect, state) {
-                (AudioModifierEffect::Cache(_), EffectState::Stateless) => {}
-                (AudioModifierEffect::Gain(value), _) => {
-                    if let TimelineBase::Const(decibels) = &value.decibels.base {
-                        let gain = db_gain(decibels.clamp(-60.0, 36.0));
-                        for sample in samples.iter_mut() {
-                            *sample *= gain;
-                        }
-                    } else {
-                        for (frame, channels) in
-                            samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate()
-                        {
-                            let time = local_time(effect_start, frame, self.sample_rate);
-                            let gain = db_gain(value.decibels.value_at(time).clamp(-60.0, 36.0));
-                            channels[0] *= gain;
-                            channels[1] *= gain;
-                        }
-                    }
-                }
-                (AudioModifierEffect::Pan(value), _) => {
-                    if let TimelineBase::Const(position) = &value.position.base {
-                        let position = position.clamp(-1.0, 1.0);
-                        let angle = (position + 1.0) * FRAC_PI_4;
-                        let left = angle.cos() * 2.0_f32.sqrt();
-                        let right = angle.sin() * 2.0_f32.sqrt();
-                        for channels in samples.as_chunks_mut::<CHANNELS>().0 {
-                            channels[0] *= left;
-                            channels[1] *= right;
-                        }
-                    } else {
-                        for (frame, channels) in
-                            samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate()
-                        {
-                            let time = local_time(effect_start, frame, self.sample_rate);
-                            let position = value.position.value_at(time).clamp(-1.0, 1.0);
-                            let angle = (position + 1.0) * FRAC_PI_4;
-                            channels[0] *= angle.cos() * 2.0_f32.sqrt();
-                            channels[1] *= angle.sin() * 2.0_f32.sqrt();
+                (Eff::Cache(_) | Eff::VoiceChange(_), EffectState::Stateless) => {}
+                (Eff::Gain(v), _) => apply_stereo_gains(samples, &v.decibels, (-60.0, 36.0), start, sr, |db| {
+                    let g = db_gain(db);
+                    (g, g)
+                }),
+                (Eff::Pan(v), _) => apply_stereo_gains(samples, &v.position, (-1.0, 1.0), start, sr, |pos| {
+                    let a = (pos + 1.0) * FRAC_PI_4;
+                    (a.cos() * 2.0_f32.sqrt(), a.sin() * 2.0_f32.sqrt())
+                }),
+                (Eff::StereoWidth(v), _) => for_each_frame(samples, start, sr, |clock, ch| {
+                    let w = clock.eval(&v.width, 0.0, 2.0);
+                    (ch[0], ch[1]) = crate::math::audio_stereo_width(ch[0], ch[1], w);
+                }),
+                (Eff::Tremolo(v), _) => for_each_frame(samples, start, sr, |clock, ch| {
+                    let t = clock.time();
+                    let g = crate::math::audio_tremolo_gain(
+                        t,
+                        clock.eval(&v.rate_hz, 0.1, 20.0),
+                        clock.eval(&v.depth, 0.0, 1.0),
+                    );
+                    ch[0] *= g;
+                    ch[1] *= g;
+                }),
+                (Eff::Equalizer(_), EffectState::Equalizer(banks)) => {
+                    for frame in samples.as_chunks_mut::<CHANNELS>().0 {
+                        for (s, b) in frame.iter_mut().zip(banks.iter_mut()) {
+                            *s = b.process(*s);
                         }
                     }
                 }
-                (AudioModifierEffect::StereoWidth(value), _) => {
-                    if let TimelineBase::Const(width) = &value.width.base {
-                        let width = width.clamp(0.0, 2.0);
-                        for channels in samples.as_chunks_mut::<CHANNELS>().0 {
-                            (channels[0], channels[1]) =
-                                crate::math::audio_stereo_width(channels[0], channels[1], width);
+                (Eff::Filter(v), EffectState::Filter(filters)) => {
+                    let max_cut = (sr as f32 * 0.45).clamp(20.0, 20_000.0);
+                    let mut last = (f32::NAN, f32::NAN);
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let pair = (clock.eval(&v.cutoff_hz, 20.0, max_cut), clock.eval(&v.resonance, 0.5, 10.0));
+                        if pair != last {
+                            filters.iter_mut().for_each(|f| f.set_cutoff_q(pair.0, pair.1));
+                            last = pair;
                         }
-                    } else {
-                        for (frame, channels) in
-                            samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate()
-                        {
-                            let time = local_time(effect_start, frame, self.sample_rate);
-                            let width = value.width.value_at(time).clamp(0.0, 2.0);
-                            (channels[0], channels[1]) =
-                                crate::math::audio_stereo_width(channels[0], channels[1], width);
+                        for (s, f) in ch.iter_mut().zip(filters.iter_mut()) {
+                            *s = f.process(*s);
                         }
-                    }
+                    });
                 }
-                (AudioModifierEffect::Tremolo(value), _) => {
-                    let constant = match (&value.rate_hz.base, &value.depth.base) {
-                        (TimelineBase::Const(rate), TimelineBase::Const(depth)) => {
-                            Some((rate.clamp(0.1, 20.0), depth.clamp(0.0, 1.0)))
-                        }
-                        _ => None,
-                    };
-                    for (frame, channels) in
-                        samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate()
-                    {
-                        let time = local_time(effect_start, frame, self.sample_rate);
-                        let (rate, depth) = constant.unwrap_or_else(|| {
-                            (
-                                value.rate_hz.value_at(time).clamp(0.1, 20.0),
-                                value.depth.value_at(time).clamp(0.0, 1.0),
-                            )
+                (Eff::NoiseGate(v), EffectState::NoiseGate { env, gain, open }) => {
+                    let mut thresh = Cached(f32::NAN, (0.0, 0.0));
+                    let mut att = Cached(f32::NAN, 0.0);
+                    let mut rel = Cached(f32::NAN, 0.0);
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let (open_th, close_th) = thresh.get(clock.eval(&v.threshold_db, -80.0, 0.0), |db| {
+                            (decibels_to_amplitude(db), decibels_to_amplitude(db - 3.0))
                         });
-                        let gain = crate::math::audio_tremolo_gain(time, rate, depth);
-                        channels[0] *= gain;
-                        channels[1] *= gain;
+                        let att_c = att.get(clock.eval(&v.attack_ms, 0.1, 500.0), |ms| smooth_coeff(ms / 1_000.0, sr));
+                        let rel_c = rel.get(clock.eval(&v.release_ms, 1.0, 2_000.0), |ms| smooth_coeff(ms / 1_000.0, sr));
+                        let level = ch[0].abs().max(ch[1].abs());
+                        if level >= *env { *env = level; } else { smooth(env, level, rel_c); }
+                        *open = *env >= if *open { close_th } else { open_th };
+                        smooth(gain, if *open { 1.0 } else { 0.0 }, if *open { att_c } else { rel_c });
+                        ch[0] *= *gain;
+                        ch[1] *= *gain;
+                    });
+                }
+                (Eff::Bitcrusher(v), EffectState::Bitcrusher { held, phase }) => {
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let bits = clock.eval(&v.resolution_bits, 2.0, 24.0);
+                        let rate = clock.eval(&v.sample_rate_hz, 1_000.0, sr as f32);
+                        let mix = clock.eval(&v.mix, 0.0, 1.0);
+                        let dry = *ch;
+                        if *phase >= 1.0 {
+                            *phase -= phase.floor();
+                            for (h, d) in held.iter_mut().zip(dry) {
+                                *h = crate::math::audio_quantize_sample(d, bits);
+                            }
+                        }
+                        *phase += rate / sr_f;
+                        for ((s, d), h) in ch.iter_mut().zip(dry).zip(*held) {
+                            *s = lerp(d, h, mix);
+                        }
+                    });
+                }
+                (Eff::Chorus(v), EffectState::Chorus { delay, phase }) => {
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let rate = clock.eval(&v.rate_hz, 0.05, 5.0);
+                        let depth = clock.eval(&v.depth_ms, 0.0, 10.0);
+                        let delay_ms = clock.eval(&v.delay_ms, 5.0, 30.0);
+                        let mix = clock.eval(&v.mix, 0.0, 1.0);
+                        let dry = *ch;
+                        for c in 0..CHANNELS {
+                            delay[c].write(dry[c]);
+                            let wet = CHORUS_PHASE_OFFSETS[c]
+                                .iter()
+                                .map(|&off| {
+                                    let ms = crate::math::audio_chorus_delay_ms(delay_ms, depth, *phase + off)
+                                        .clamp(1_000.0 / sr_f, 40.0);
+                                    delay[c].read(ms * sr as f32 / 1_000.0)
+                                })
+                                .sum::<f32>()
+                                / CHORUS_PHASE_OFFSETS[c].len() as f32;
+                            delay[c].advance();
+                            ch[c] = lerp(dry[c], wet, mix);
+                        }
+                        *phase = (*phase + TAU * rate / sr_f).rem_euclid(TAU);
+                    });
+                }
+                (Eff::Compressor(v), EffectState::Compressor(env)) => {
+                    let mut att = Cached(f32::NAN, 0.0);
+                    let mut rel = Cached(f32::NAN, 0.0);
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let thresh = clock.eval(&v.threshold_db, -60.0, 0.0);
+                        let ratio = clock.eval(&v.ratio, 1.0, 20.0);
+                        let att_c = att.get(clock.eval(&v.attack_ms, 0.01, 2_000.0), |ms| (-1.0 / (ms / 1_000.0 * sr as f32)).exp());
+                        let rel_c = rel.get(clock.eval(&v.release_ms, 0.01, 9_000.0), |ms| (-1.0 / (ms / 1_000.0 * sr as f32)).exp());
+                        let level = ch[0].abs().max(ch[1].abs());
+                        let coeff = if level > *env { att_c } else { rel_c };
+                        *env = level + coeff * (*env - level);
+                        let env_db = 20.0 * env.max(1.0e-9).log10();
+                        let red = if env_db > thresh { thresh + (env_db - thresh) / ratio - env_db } else { 0.0 };
+                        let gain = db_gain(red + clock.eval(&v.makeup_db, 0.0, 36.0));
+                        let scaled = lerp(1.0, gain, clock.eval(&v.mix, 0.0, 1.0));
+                        ch[0] *= scaled;
+                        ch[1] *= scaled;
+                    });
+                }
+                (Eff::Limiter(v), EffectState::Limiter(unit, release_ms)) => {
+                    let next_ms = v.release_ms.value_at(start).clamp(1.0, 8_000.0);
+                    if (next_ms - *release_ms).abs() > f32::EPSILON {
+                        *unit = StereoLimiter::new(sr, 0.005, next_ms / 1_000.0);
+                        *release_ms = next_ms;
                     }
+                    let mut ceil_cache = Cached(f32::NAN, 1.0);
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let ceil = ceil_cache.get(clock.eval(&v.ceiling_db, -24.0, 0.0), |db| db_gain(db).max(f32::EPSILON));
+                        *ch = unit.process(ch.map(|s| s / ceil)).map(|s| s * ceil);
+                    });
                 }
-                (AudioModifierEffect::Pitch(value), EffectState::Pitch(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
+                (Eff::CloseUp(v), EffectState::CloseUp { channels, makeup }) => {
+                    let ceiling = db_gain(-1.0);
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let g = makeup.get(clock.eval(&v.distance_cm, 3.0, 100.0), |d| {
+                            db_gain(4.0 * crate::math::audio_proximity_amount(d))
+                        });
+                        for (s, bank) in ch.iter_mut().zip(channels.iter_mut()) {
+                            let colored = bank.process(*s) * g;
+                            *s = if g > 1.0 { crate::math::audio_soft_ceiling(colored, ceiling) } else { colored };
+                        }
+                    });
                 }
-                (AudioModifierEffect::Denoise(value), EffectState::Rnnoise(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
+                (Eff::VoiceColor(v), EffectState::VoiceColor { channels, amount, env_sq, gain, .. }) => {
+                    let (lvl_att, lvl_rel) = (smooth_coeff(0.02, sr), smooth_coeff(0.3, sr));
+                    let (g_red, g_rec) = (smooth_coeff(0.05, sr), smooth_coeff(1.5, sr));
+                    let (target_lvl, g_min, g_max, ceil) =
+                        (db_gain(-18.0), db_gain(-6.0), db_gain(6.0), db_gain(-1.0));
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let a = clock.eval(&v.amount, 0.0, 1.0);
+                        if a != *amount {
+                            let cut = crate::math::audio_geometric_lerp(20.0, 60.0, a);
+                            channels.iter_mut().for_each(|b| b.0[0].set_cutoff_q(cut, FRAC_1_SQRT_2));
+                            *amount = a;
+                        }
+                        for (s, bank) in ch.iter_mut().zip(channels.iter_mut()) {
+                            *s = crate::math::audio_soft_clip(bank.process(*s), a);
+                        }
+                        if v.auto_level {
+                            let lvl_sq = (ch[0] * ch[0] + ch[1] * ch[1]) * 0.5;
+                            smooth(env_sq, lvl_sq, if lvl_sq > *env_sq { lvl_att } else { lvl_rel });
+                            let target = (target_lvl / env_sq.max(1.0e-9).sqrt()).clamp(g_min, g_max);
+                            smooth(gain, target, if target < *gain { g_red } else { g_rec });
+                            for s in ch.iter_mut() {
+                                *s = crate::math::audio_soft_ceiling(*s * *gain, ceil);
+                            }
+                        }
+                    });
                 }
-                (AudioModifierEffect::Denoise(value), EffectState::DeepFilterNet(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate)?;
+                (Eff::Echo(v), EffectState::Echo { delay, delay_frames, .. }) => {
+                    let smoothing = smooth_coeff(DELAY_SMOOTH_SECONDS, sr);
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let ms = clock.eval(&v.delay_ms, 1.0, 2_000.0);
+                        let fb = clock.eval(&v.feedback, 0.0, 0.95);
+                        let mix = clock.eval(&v.mix, 0.0, 1.0);
+                        smooth(delay_frames, ms * sr as f32 / 1_000.0, smoothing);
+                        let dry = *ch;
+                        let wet: [f32; CHANNELS] = std::array::from_fn(|c| delay[c].read(*delay_frames));
+                        if v.ping_pong {
+                            delay[0].write((dry[0] + dry[1]) * 0.5 + wet[1] * fb);
+                            delay[1].write(wet[0] * fb);
+                        } else {
+                            for c in 0..CHANNELS {
+                                delay[c].write(dry[c] + wet[c] * fb);
+                            }
+                        }
+                        for c in 0..CHANNELS {
+                            delay[c].advance();
+                            ch[c] = dry[c] + wet[c] * mix;
+                        }
+                    });
                 }
-                (AudioModifierEffect::Equalizer(_), EffectState::Equalizer(state)) => {
-                    state.process(samples);
+                (Eff::Distortion(v), EffectState::Distortion { tone, dry_pow, wet_pow, comp, drive, tone_coeff }) => {
+                    let (lvl_c, comp_c) = (smooth_coeff(0.05, sr), smooth_coeff(0.1, sr));
+                    for_each_frame(samples, start, sr, |clock, ch| {
+                        let drv = drive.get(clock.eval(&v.drive_db, 0.0, 48.0), db_gain);
+                        let tc = tone_coeff.get(clock.eval(&v.tone, 0.0, 1.0), |t| lowpass_coeff(800.0, 20_000.0, t, sr));
+                        let dry = *ch;
+                        for (t, d) in tone.iter_mut().zip(dry) {
+                            smooth(t, (d * drv).clamp(-1.0, 1.0), tc);
+                        }
+                        let wet = *tone;
+                        smooth(dry_pow, (dry[0] * dry[0] + dry[1] * dry[1]) * 0.5, lvl_c);
+                        smooth(wet_pow, (wet[0] * wet[0] + wet[1] * wet[1]) * 0.5, lvl_c);
+                        if *dry_pow > f32::EPSILON && *wet_pow > f32::EPSILON {
+                            let target = (*dry_pow / *wet_pow).sqrt().clamp(0.003_981_071_7, 4.0);
+                            smooth(comp, target, comp_c);
+                        }
+                        let mix = clock.eval(&v.mix, 0.0, 1.0);
+                        for c in 0..CHANNELS {
+                            ch[c] = lerp(dry[c], wet[c] * *comp, mix).clamp(-1.0, 1.0);
+                        }
+                    });
                 }
-                (AudioModifierEffect::Filter(value), EffectState::Filter(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
-                }
-                (AudioModifierEffect::NoiseGate(value), EffectState::NoiseGate(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
-                }
-                (AudioModifierEffect::Bitcrusher(value), EffectState::Bitcrusher(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
-                }
-                (AudioModifierEffect::Chorus(value), EffectState::Chorus(state)) => {
-                    state.process(samples, value, effect_start);
-                }
-                (AudioModifierEffect::Compressor(value), EffectState::Compressor(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
-                }
-                (AudioModifierEffect::Limiter(value), EffectState::Limiter(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
-                }
-                (AudioModifierEffect::Reverb(value), EffectState::Reverb(state)) => {
-                    state.process(samples, value, effect_start);
-                }
-                (AudioModifierEffect::CloseUp(value), EffectState::CloseUp(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
-                }
-                (AudioModifierEffect::VoiceColor(value), EffectState::VoiceColor(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
-                }
-                (AudioModifierEffect::Echo(value), EffectState::Echo(state)) => {
-                    state.process(samples, value, effect_start);
-                }
-                (AudioModifierEffect::Distortion(value), EffectState::Distortion(state)) => {
-                    state.process(samples, value, effect_start, self.sample_rate);
-                }
-                (AudioModifierEffect::VoiceChange(_), EffectState::Stateless) => {}
+                (Eff::Reverb(v), EffectState::Reverb(s)) => s.process(samples, v, start, sr),
+                (Eff::Pitch(v), EffectState::Pitch(s)) => s.process(samples, v, start, sr),
+                (Eff::Denoise(v), EffectState::Rnnoise(s)) => s.process(samples, v, start, sr),
+                (Eff::Denoise(v), EffectState::DeepFilterNet(s)) => s.process(samples, v, start, sr)?,
                 _ => return Err("audio modifier processor state mismatch".to_string()),
             }
             upstream_latency = upstream_latency.saturating_add(state_latency);
         }
-        if let TimelineBase::Const(decibels) = &item.gain.decibels.base {
-            let gain = db_gain(decibels.clamp(-60.0, 36.0));
-            for sample in samples.iter_mut() {
-                *sample *= gain;
-            }
-        } else {
-            for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-                let time = local_time(local_start, frame, self.sample_rate);
-                let gain = db_gain(item.gain.decibels.value_at(time).clamp(-60.0, 36.0));
-                channels[0] *= gain;
-                channels[1] *= gain;
-            }
-        }
+        apply_stereo_gains(samples, &item.gain.decibels, (-60.0, 36.0), local_start, sr, |db| {
+            let g = db_gain(db);
+            (g, g)
+        });
         Ok(())
+    }
+}
+
+fn effect_label(effect: &Eff) -> &'static str {
+    match effect {
+        Eff::Cache(_) => "Audio effect / Cache",
+        Eff::Gain(_) => "Audio effect / Gain",
+        Eff::Pan(_) => "Audio effect / Pan",
+        Eff::Pitch(_) => "Audio effect / Pitch",
+        Eff::Denoise(v) => match v.engine {
+            DenoiseEngine::Rnnoise => "Audio effect / RNNoise",
+            DenoiseEngine::DeepFilterNet => "Audio effect / DeepFilterNet",
+        },
+        Eff::Equalizer(_) => "Audio effect / Equalizer",
+        Eff::Filter(_) => "Audio effect / Filter",
+        Eff::NoiseGate(_) => "Audio effect / Noise gate",
+        Eff::StereoWidth(_) => "Audio effect / Stereo width",
+        Eff::Tremolo(_) => "Audio effect / Tremolo",
+        Eff::Bitcrusher(_) => "Audio effect / Bitcrusher",
+        Eff::Chorus(_) => "Audio effect / Chorus",
+        Eff::Compressor(_) => "Audio effect / Compressor",
+        Eff::Limiter(_) => "Audio effect / Limiter",
+        Eff::Reverb(_) => "Audio effect / Reverb",
+        Eff::CloseUp(_) => "Audio effect / Close up",
+        Eff::VoiceColor(_) => "Audio effect / Phone mic",
+        Eff::Echo(_) => "Audio effect / Echo",
+        Eff::Distortion(_) => "Audio effect / Distortion",
+        Eff::VoiceChange(_) => "Audio effect / Pneuma voice change",
     }
 }
 
 fn latency_frames(state: &EffectState) -> usize {
     match state {
-        EffectState::Limiter(state) => state.unit.latency_frames(),
+        EffectState::Limiter(u, _) => u.latency_frames(),
         EffectState::Rnnoise(_) => nnnoiseless::DenoiseState::FRAME_SIZE - 1,
-        EffectState::DeepFilterNet(state) => state.latency_frames(),
-        EffectState::Pitch(state) => state.shifter.start_delay() + PITCH_BLOCK_SIZE - 1,
+        EffectState::DeepFilterNet(s) => s.latency_frames(),
+        EffectState::Pitch(s) => s.shifter.start_delay() + PITCH_BLOCK_SIZE - 1,
         _ => 0,
     }
 }
 
-impl EqualizerState {
-    fn new(sample_rate: u32, parameters: [f32; 3]) -> Self {
-        Self {
-            channels: std::array::from_fn(|_| EqualizerChannel::new(sample_rate, parameters)),
-        }
-    }
-
-    fn process(&mut self, samples: &mut [f32]) {
-        // Equalization uses the gains selected when the processor was created.
-        for samples in samples.as_chunks_mut::<CHANNELS>().0 {
-            for (sample, channel) in samples.iter_mut().zip(&mut self.channels) {
-                *sample = channel.process(*sample);
-            }
-        }
-    }
-}
-
-impl EqualizerChannel {
-    fn new(sample_rate: u32, parameters: [f32; 3]) -> Self {
-        let [low, mid, high] = parameters.map(decibels_to_amplitude);
-        Self {
-            low: StateVariableFilter::new(LowShelf, sample_rate, 100.0, 1.0, low),
-            mid: StateVariableFilter::new(Bell, sample_rate, 1_000.0, 1.0, mid),
-            high: StateVariableFilter::new(HighShelf, sample_rate, 10_000.0, 1.0, high),
-        }
-    }
-
-    fn process(&mut self, sample: f32) -> f32 {
-        let sample = self.low.process(sample);
-        let sample = self.mid.process(sample);
-        self.high.process(sample)
-    }
-}
-
-impl CloseUpState {
-    fn new(sample_rate: u32, distance_cm: f32) -> Self {
-        let distance_cm = distance_cm.clamp(CLOSE_UP_DISTANCE_MIN_CM, CLOSE_UP_DISTANCE_MAX_CM);
-        let amount = crate::math::audio_proximity_amount(distance_cm);
-        Self {
-            channels: std::array::from_fn(|_| CloseUpChannel::new(sample_rate, amount)),
-            distance_cm,
-            makeup_gain: db_gain(CLOSE_UP_MAKEUP_GAIN_DB * amount),
-            ceiling: db_gain(CLOSE_UP_CEILING_DBFS),
-        }
-    }
-
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::CloseUpModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        let constant = match &value.distance_cm.base {
-            TimelineBase::Const(distance_cm) => {
-                Some(distance_cm.clamp(CLOSE_UP_DISTANCE_MIN_CM, CLOSE_UP_DISTANCE_MAX_CM))
-            }
-            _ => None,
-        };
-        if let Some(distance_cm) = constant {
-            self.set_distance(distance_cm);
-        }
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let distance_cm = constant.unwrap_or_else(|| {
-                value
-                    .distance_cm
-                    .value_at(local_time(local_start, frame, sample_rate))
-                    .clamp(CLOSE_UP_DISTANCE_MIN_CM, CLOSE_UP_DISTANCE_MAX_CM)
-            });
-            if constant.is_none() {
-                self.set_distance(distance_cm);
-            }
-            for (sample, channel) in channels.iter_mut().zip(&mut self.channels) {
-                let colored = channel.process(*sample) * self.makeup_gain;
-                *sample = if self.makeup_gain > 1.0 {
-                    crate::math::audio_soft_ceiling(colored, self.ceiling)
-                } else {
-                    colored
-                };
-            }
-        }
-    }
-
-    fn set_distance(&mut self, distance_cm: f32) {
-        if distance_cm == self.distance_cm {
-            return;
-        }
-        self.distance_cm = distance_cm;
-        self.makeup_gain =
-            db_gain(CLOSE_UP_MAKEUP_GAIN_DB * crate::math::audio_proximity_amount(distance_cm));
-    }
-}
-
-impl CloseUpChannel {
-    fn new(sample_rate: u32, amount: f32) -> Self {
-        Self {
-            proximity: StateVariableFilter::new(
-                LowShelf,
-                sample_rate,
-                CLOSE_UP_PROXIMITY_FREQUENCY_HZ,
-                1.0,
-                decibels_to_amplitude(CLOSE_UP_PROXIMITY_GAIN_DB * amount),
-            ),
-            presence: StateVariableFilter::new(
-                Bell,
-                sample_rate,
-                CLOSE_UP_PRESENCE_FREQUENCY_HZ,
-                FRAC_1_SQRT_2,
-                decibels_to_amplitude(CLOSE_UP_PRESENCE_GAIN_DB * amount),
-            ),
-            air: StateVariableFilter::new(
-                HighShelf,
-                sample_rate,
-                CLOSE_UP_AIR_FREQUENCY_HZ,
-                FRAC_1_SQRT_2,
-                decibels_to_amplitude(CLOSE_UP_AIR_GAIN_DB * amount),
-            ),
-        }
-    }
-
-    fn process(&mut self, sample: f32) -> f32 {
-        let sample = self.proximity.process(sample);
-        let sample = self.presence.process(sample);
-        self.air.process(sample)
-    }
-}
-
-impl VoiceColorState {
-    fn new(sample_rate: u32, amount: f32, auto_level: bool) -> Self {
-        let amount = amount.clamp(0.0, 1.0);
-        Self {
-            channels: std::array::from_fn(|_| VoiceColorChannel::new(sample_rate, amount)),
-            amount,
-            envelope_squared: 0.0,
-            gain: 1.0,
-            level_attack: crate::math::audio_smoothing_coefficient(
-                VOICE_COLOR_LEVEL_ATTACK_SECONDS,
-                sample_rate,
-            ),
-            level_release: crate::math::audio_smoothing_coefficient(
-                VOICE_COLOR_LEVEL_RELEASE_SECONDS,
-                sample_rate,
-            ),
-            gain_reduction: crate::math::audio_smoothing_coefficient(
-                VOICE_COLOR_GAIN_REDUCTION_SECONDS,
-                sample_rate,
-            ),
-            gain_recovery: crate::math::audio_smoothing_coefficient(
-                VOICE_COLOR_GAIN_RECOVERY_SECONDS,
-                sample_rate,
-            ),
-            target_level: db_gain(VOICE_COLOR_TARGET_DBFS),
-            gain_min: db_gain(-VOICE_COLOR_GAIN_LIMIT_DB),
-            gain_max: db_gain(VOICE_COLOR_GAIN_LIMIT_DB),
-            ceiling: db_gain(VOICE_COLOR_CEILING_DBFS),
-            warmup_frames: if auto_level {
-                (VOICE_COLOR_GAIN_RECOVERY_SECONDS * sample_rate as f32) as usize
-            } else {
-                0
-            },
-        }
-    }
-
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::VoiceColorModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        let constant = match &value.amount.base {
-            TimelineBase::Const(amount) => Some(amount.clamp(0.0, 1.0)),
-            _ => None,
-        };
-        if let Some(amount) = constant {
-            self.set_amount(amount);
-        }
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let amount = constant.unwrap_or_else(|| {
-                value
-                    .amount
-                    .value_at(local_time(local_start, frame, sample_rate))
-                    .clamp(0.0, 1.0)
-            });
-            if constant.is_none() {
-                self.set_amount(amount);
-            }
-            for (sample, channel) in channels.iter_mut().zip(&mut self.channels) {
-                *sample = crate::math::audio_soft_clip(channel.process(*sample), amount);
-            }
-
-            if value.auto_level {
-                let level_squared =
-                    (channels[0] * channels[0] + channels[1] * channels[1]) / CHANNELS as f32;
-                let coefficient = if level_squared > self.envelope_squared {
-                    self.level_attack
-                } else {
-                    self.level_release
-                };
-                self.envelope_squared += coefficient * (level_squared - self.envelope_squared);
-                let target_gain = (self.target_level
-                    / self.envelope_squared.max(VOICE_COLOR_LEVEL_FLOOR).sqrt())
-                .clamp(self.gain_min, self.gain_max);
-                let coefficient = if target_gain < self.gain {
-                    self.gain_reduction
-                } else {
-                    self.gain_recovery
-                };
-                self.gain += coefficient * (target_gain - self.gain);
-                for sample in channels.iter_mut() {
-                    *sample = crate::math::audio_soft_ceiling(*sample * self.gain, self.ceiling);
-                }
-            }
-        }
-    }
-
-    fn set_amount(&mut self, amount: f32) {
-        if amount == self.amount {
-            return;
-        }
-        for channel in &mut self.channels {
-            channel.set_amount(amount);
-        }
-        self.amount = amount;
-    }
-}
-
-impl VoiceColorChannel {
-    fn rumble_cutoff(amount: f32) -> f32 {
-        crate::math::audio_geometric_lerp(
-            VOICE_COLOR_RUMBLE_CUTOFF_MIN_HZ,
-            VOICE_COLOR_RUMBLE_CUTOFF_MAX_HZ,
-            amount,
-        )
-    }
-
-    fn new(sample_rate: u32, amount: f32) -> Self {
-        Self {
-            rumble: StateVariableFilter::new(
-                HighPass,
-                sample_rate,
-                Self::rumble_cutoff(amount),
-                FRAC_1_SQRT_2,
-                1.0,
-            ),
-            body: StateVariableFilter::new(
-                LowShelf,
-                sample_rate,
-                VOICE_COLOR_BODY_FREQUENCY_HZ,
-                1.0,
-                decibels_to_amplitude(VOICE_COLOR_BODY_GAIN_DB * amount),
-            ),
-            presence: StateVariableFilter::new(
-                Bell,
-                sample_rate,
-                VOICE_COLOR_PRESENCE_FREQUENCY_HZ,
-                FRAC_1_SQRT_2,
-                decibels_to_amplitude(VOICE_COLOR_PRESENCE_GAIN_DB * amount),
-            ),
-            enclosure: StateVariableFilter::new(
-                Bell,
-                sample_rate,
-                VOICE_COLOR_ENCLOSURE_FREQUENCY_HZ,
-                VOICE_COLOR_ENCLOSURE_Q,
-                decibels_to_amplitude(VOICE_COLOR_ENCLOSURE_GAIN_DB * amount),
-            ),
-        }
-    }
-
-    fn set_amount(&mut self, amount: f32) {
-        self.rumble
-            .set_cutoff_q(Self::rumble_cutoff(amount), FRAC_1_SQRT_2);
-    }
-
-    fn process(&mut self, sample: f32) -> f32 {
-        let sample = self.rumble.process(sample);
-        let sample = self.body.process(sample);
-        let sample = self.presence.process(sample);
-        self.enclosure.process(sample)
-    }
-}
-
-impl FilterState {
-    fn new(sample_rate: u32, mode: FilterMode) -> Self {
-        let response = match mode {
-            FilterMode::LowPass => LowPass,
-            FilterMode::HighPass => HighPass,
-        };
-        Self {
-            channels: std::array::from_fn(|_| {
-                StateVariableFilter::new(response, sample_rate, 5_000.0, FRAC_1_SQRT_2, 1.0)
-            }),
-        }
-    }
-
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::FilterModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        let maximum_cutoff =
-            (sample_rate as f32 * 0.45).clamp(FILTER_CUTOFF_MIN, FILTER_CUTOFF_MAX);
-        let constant = match (&value.cutoff_hz.base, &value.resonance.base) {
-            (TimelineBase::Const(cutoff), TimelineBase::Const(resonance)) => Some((
-                cutoff.clamp(FILTER_CUTOFF_MIN, maximum_cutoff),
-                resonance.clamp(FILTER_RESONANCE_MIN, FILTER_RESONANCE_MAX),
-            )),
-            _ => None,
-        };
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let (cutoff, resonance) = constant.unwrap_or_else(|| {
-                let time = local_time(local_start, frame, sample_rate);
-                (
-                    value
-                        .cutoff_hz
-                        .value_at(time)
-                        .clamp(FILTER_CUTOFF_MIN, maximum_cutoff),
-                    value
-                        .resonance
-                        .value_at(time)
-                        .clamp(FILTER_RESONANCE_MIN, FILTER_RESONANCE_MAX),
-                )
-            });
-            for (sample, filter) in channels.iter_mut().zip(&mut self.channels) {
-                filter.set_cutoff_q(cutoff, resonance);
-                *sample = filter.process(*sample);
-            }
-        }
-    }
-}
-
-impl NoiseGateState {
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::NoiseGateModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        let constant = match (
-            &value.threshold_db.base,
-            &value.attack_ms.base,
-            &value.release_ms.base,
-        ) {
-            (
-                TimelineBase::Const(threshold),
-                TimelineBase::Const(attack),
-                TimelineBase::Const(release),
-            ) => Some((
-                threshold.clamp(-80.0, 0.0),
-                attack.clamp(0.1, 500.0),
-                release.clamp(1.0, 2_000.0),
-            )),
-            _ => None,
-        };
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let (threshold_db, attack_ms, release_ms) = constant.unwrap_or_else(|| {
-                let time = local_time(local_start, frame, sample_rate);
-                (
-                    value.threshold_db.value_at(time).clamp(-80.0, 0.0),
-                    value.attack_ms.value_at(time).clamp(0.1, 500.0),
-                    value.release_ms.value_at(time).clamp(1.0, 2_000.0),
-                )
-            });
-            let release =
-                crate::math::audio_smoothing_coefficient(release_ms / 1_000.0, sample_rate);
-            let level = channels[0].abs().max(channels[1].abs());
-            if level >= self.envelope {
-                self.envelope = level;
-            } else {
-                self.envelope += release * (level - self.envelope);
-            }
-            let open_threshold = decibels_to_amplitude(threshold_db);
-            let close_threshold = decibels_to_amplitude(threshold_db - GATE_HYSTERESIS_DB);
-            self.open = if self.open {
-                self.envelope >= close_threshold
-            } else {
-                self.envelope >= open_threshold
-            };
-            let coefficient = if self.open {
-                crate::math::audio_smoothing_coefficient(attack_ms / 1_000.0, sample_rate)
-            } else {
-                release
-            };
-            let target = if self.open { 1.0 } else { 0.0 };
-            self.gain += coefficient * (target - self.gain);
-            channels[0] *= self.gain;
-            channels[1] *= self.gain;
-        }
-    }
-}
-
-impl BitcrusherState {
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::BitcrusherModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        let constant = match (
-            &value.resolution_bits.base,
-            &value.sample_rate_hz.base,
-            &value.mix.base,
-        ) {
-            (
-                TimelineBase::Const(resolution_bits),
-                TimelineBase::Const(target_rate),
-                TimelineBase::Const(mix),
-            ) => Some((
-                resolution_bits.clamp(2.0, 24.0),
-                target_rate.clamp(1_000.0, sample_rate as f32),
-                mix.clamp(0.0, 1.0),
-            )),
-            _ => None,
-        };
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let (resolution_bits, target_rate, mix) = constant.unwrap_or_else(|| {
-                let time = local_time(local_start, frame, sample_rate);
-                (
-                    value.resolution_bits.value_at(time).clamp(2.0, 24.0),
-                    value
-                        .sample_rate_hz
-                        .value_at(time)
-                        .clamp(1_000.0, sample_rate as f32),
-                    value.mix.value_at(time).clamp(0.0, 1.0),
-                )
-            });
-            let dry = [channels[0], channels[1]];
-            if self.phase >= 1.0 {
-                self.phase -= self.phase.floor();
-                for (held, dry) in self.held.iter_mut().zip(dry) {
-                    *held = crate::math::audio_quantize_sample(dry, resolution_bits);
-                }
-            }
-            self.phase += target_rate / sample_rate.max(1) as f32;
-            for ((sample, dry), held) in channels.iter_mut().zip(dry).zip(self.held) {
-                *sample = dry + (held - dry) * mix;
-            }
-        }
-    }
-}
-
-impl ChorusState {
-    fn new(sample_rate: u32) -> Self {
-        let capacity = (MAX_CHORUS_DELAY_SECONDS * sample_rate as f32).ceil() as usize + 2;
-        Self {
-            samples: std::array::from_fn(|_| vec![0.0; capacity]),
-            write: 0,
-            phase: 0.0,
-            sample_rate,
-            warmup_frames: (MAX_CHORUS_DELAY_SECONDS * sample_rate as f32).ceil() as usize,
-        }
-    }
-
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::ChorusModifier,
-        local_start: Time,
-    ) {
-        let constant = match (
-            &value.rate_hz.base,
-            &value.depth_ms.base,
-            &value.delay_ms.base,
-            &value.mix.base,
-        ) {
-            (
-                TimelineBase::Const(rate),
-                TimelineBase::Const(depth),
-                TimelineBase::Const(delay),
-                TimelineBase::Const(mix),
-            ) => Some((
-                rate.clamp(0.05, 5.0),
-                depth.clamp(0.0, 10.0),
-                delay.clamp(5.0, 30.0),
-                mix.clamp(0.0, 1.0),
-            )),
-            _ => None,
-        };
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let (rate, depth, delay, mix) = constant.unwrap_or_else(|| {
-                let time = local_time(local_start, frame, self.sample_rate);
-                (
-                    value.rate_hz.value_at(time).clamp(0.05, 5.0),
-                    value.depth_ms.value_at(time).clamp(0.0, 10.0),
-                    value.delay_ms.value_at(time).clamp(5.0, 30.0),
-                    value.mix.value_at(time).clamp(0.0, 1.0),
-                )
-            });
-            let dry = [channels[0], channels[1]];
-            for channel in 0..CHANNELS {
-                self.samples[channel][self.write] = dry[channel];
-                let mut wet = 0.0;
-                for phase_offset in CHORUS_PHASE_OFFSETS[channel] {
-                    let delay_ms =
-                        crate::math::audio_chorus_delay_ms(delay, depth, self.phase + phase_offset)
-                            .clamp(1_000.0 / self.sample_rate.max(1) as f32, 40.0);
-                    wet += delayed_sample(
-                        &self.samples[channel],
-                        self.write,
-                        delay_ms * self.sample_rate as f32 / 1_000.0,
-                    );
-                }
-                wet /= CHORUS_PHASE_OFFSETS[channel].len() as f32;
-                channels[channel] = dry[channel] + (wet - dry[channel]) * mix;
-            }
-            self.write += 1;
-            if self.write == self.samples[0].len() {
-                self.write = 0;
-            }
-            self.phase += std::f32::consts::TAU * rate / self.sample_rate.max(1) as f32;
-            if self.phase >= std::f32::consts::TAU {
-                self.phase -= std::f32::consts::TAU;
-            }
-        }
-    }
-}
-
-impl CompressorState {
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::CompressorModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let time = local_time(local_start, frame, sample_rate);
-            let threshold_db = value.threshold_db.value_at(time).clamp(-60.0, 0.0);
-            let ratio = value.ratio.value_at(time).clamp(1.0, 20.0);
-            let attack = value.attack_ms.value_at(time).clamp(0.01, 2_000.0) / 1_000.0;
-            let release = value.release_ms.value_at(time).clamp(0.01, 9_000.0) / 1_000.0;
-            let level = channels[0].abs().max(channels[1].abs());
-            let coefficient = if level > self.envelope {
-                (-1.0 / (attack * sample_rate as f32)).exp()
-            } else {
-                (-1.0 / (release * sample_rate as f32)).exp()
-            };
-            self.envelope = level + coefficient * (self.envelope - level);
-            let envelope_db = 20.0 * self.envelope.max(1.0e-9).log10();
-            let reduction_db = if envelope_db > threshold_db {
-                threshold_db + (envelope_db - threshold_db) / ratio - envelope_db
-            } else {
-                0.0
-            };
-            let gain = db_gain(reduction_db + value.makeup_db.value_at(time).clamp(0.0, 36.0));
-            let mix = value.mix.value_at(time).clamp(0.0, 1.0);
-            channels[0] *= 1.0 + (gain - 1.0) * mix;
-            channels[1] *= 1.0 + (gain - 1.0) * mix;
-        }
-    }
-}
-
-impl LimiterState {
-    fn new(sample_rate: u32, release_ms: f32) -> Self {
-        const LOOKAHEAD_SECONDS: f32 = 0.005;
-        let release_ms = release_ms.clamp(1.0, 8_000.0);
-        Self {
-            unit: StereoLimiter::new(sample_rate, LOOKAHEAD_SECONDS, release_ms / 1_000.0),
-            release_ms,
-        }
-    }
-
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::LimiterModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        let release_ms = value.release_ms.value_at(local_start).clamp(1.0, 8_000.0);
-        if (release_ms - self.release_ms).abs() > f32::EPSILON {
-            *self = Self::new(sample_rate, release_ms);
-        }
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let ceiling = db_gain(
-                value
-                    .ceiling_db
-                    .value_at(local_time(local_start, frame, sample_rate))
-                    .clamp(-24.0, 0.0),
-            )
-            .max(f32::EPSILON);
-            *channels = self
-                .unit
-                .process(channels.map(|sample| sample / ceiling))
-                .map(|sample| sample * ceiling);
-        }
-    }
-}
-
-impl DelayLine {
-    fn new(frames: usize) -> Self {
-        Self {
-            samples: vec![0.0; frames.max(2)],
-            write: 0,
-            filtered: 0.0,
-        }
-    }
-
-    fn comb(&mut self, input: f32, delay_frames: f32, feedback: f32, damping: f32) -> f32 {
-        let delayed = delayed_sample(&self.samples, self.write, delay_frames);
-        self.filtered += damping * (delayed - self.filtered);
-        self.samples[self.write] = input + self.filtered * feedback;
-        self.write += 1;
-        if self.write == self.samples.len() {
-            self.write = 0;
-        }
-        delayed
-    }
-
-    fn allpass(&mut self, input: f32, delay_frames: f32) -> f32 {
-        let delayed = delayed_sample(&self.samples, self.write, delay_frames);
-        self.samples[self.write] = input + delayed * REVERB_ALLPASS_FEEDBACK;
-        self.write += 1;
-        if self.write == self.samples.len() {
-            self.write = 0;
-        }
-        delayed - input
-    }
-}
-
 impl ReverbState {
-    fn new(sample_rate: u32, room_size: f32, pre_delay_ms: f32, mode: ReverbMode) -> Self {
-        let pre_delay_capacity =
-            (MAX_REVERB_PRE_DELAY_SECONDS * sample_rate as f32).ceil() as usize + 2;
-        let capture_capacity =
-            (MAX_ROOM_CAPTURE_DELAY_SECONDS * sample_rate as f32).ceil() as usize + 2;
-        let combs = std::array::from_fn(|channel| {
-            std::array::from_fn(|line| {
-                let frames =
-                    REVERB_COMB_DELAYS[channel][line] * REVERB_ROOM_SCALE_MAX * sample_rate as f32;
-                DelayLine::new(frames.ceil() as usize + 2)
-            })
-        });
-        let allpasses = std::array::from_fn(|channel| {
-            std::array::from_fn(|line| {
-                let frames = REVERB_ALLPASS_DELAYS[channel][line]
-                    * REVERB_ROOM_SCALE_MAX
-                    * sample_rate as f32;
-                DelayLine::new(frames.ceil() as usize + 2)
-            })
-        });
-        let room_scale = REVERB_ROOM_SCALE_MIN
-            + room_size.clamp(0.0, 1.0) * (REVERB_ROOM_SCALE_MAX - REVERB_ROOM_SCALE_MIN);
-        let reflection_seconds = REVERB_COMB_DELAYS
-            .iter()
-            .flatten()
-            .copied()
-            .fold(0.0_f32, f32::max)
+    fn new(sr: u32, room_size: f32, pre_delay_ms: f32, mode: ReverbMode) -> Self {
+        let line = |base: f32| DelayLine::for_seconds(base * REVERB_ROOM_SCALE_MAX, sr);
+        let room_scale = lerp(REVERB_ROOM_SCALE_MIN, REVERB_ROOM_SCALE_MAX, room_size.clamp(0.0, 1.0));
+        let refl_s = REVERB_COMB_DELAYS.iter().flatten().copied().fold(0.0_f32, f32::max)
             + REVERB_ALLPASS_DELAYS[0].iter().sum::<f32>();
-        let warmup_seconds = match mode {
-            ReverbMode::Classic => {
-                pre_delay_ms.clamp(0.0, 500.0) / 1_000.0 + reflection_seconds * room_scale
-            }
-            ReverbMode::RoomCapture => MAX_ROOM_CAPTURE_DELAY_SECONDS,
+        let warmup_s = match mode {
+            ReverbMode::Classic => pre_delay_ms.clamp(0.0, 500.0) / 1_000.0 + refl_s * room_scale,
+            ReverbMode::RoomCapture => 0.1,
         };
         Self {
-            pre_delay: std::array::from_fn(|_| vec![0.0; pre_delay_capacity]),
-            pre_delay_write: 0,
-            combs,
-            allpasses,
-            sample_rate,
-            pre_delay_frames: pre_delay_ms.clamp(0.0, 500.0) * sample_rate as f32 / 1_000.0,
-            room_size: f32::NAN,
-            decay_seconds: f32::NAN,
-            damping: f32::NAN,
-            comb_delay_frames: [[0.0; 4]; CHANNELS],
-            comb_feedback: [[0.0; 4]; CHANNELS],
-            allpass_delay_frames: [[0.0; 2]; CHANNELS],
-            damping_coefficient: 0.0,
-            capture_input: std::array::from_fn(|_| vec![0.0; capture_capacity]),
-            capture_write: 0,
+            pre_delay: std::array::from_fn(|_| DelayLine::for_seconds(0.5, sr)),
+            combs: REVERB_COMB_DELAYS.map(|ch| ch.map(line)),
+            allpasses: REVERB_ALLPASS_DELAYS.map(|ch| ch.map(line)),
+            pre_delay_frames: pre_delay_ms.clamp(0.0, 500.0) * sr as f32 / 1_000.0,
+            classic_key: (f32::NAN, f32::NAN),
+            damping: Cached(f32::NAN, 0.0),
+            capture_input: std::array::from_fn(|_| DelayLine::for_seconds(0.1, sr)),
             capture_filtered: [[0.0; panko_media::AUDIO_ROOM_REFLECTIONS]; CHANNELS],
             capture_delay_frames: [0.0; panko_media::AUDIO_ROOM_REFLECTIONS],
             capture_gains: [0.0; panko_media::AUDIO_ROOM_REFLECTIONS],
-            capture_filter_coefficient: 0.0,
+            capture_filter_coeff: 0.0,
             capture_late_gain: 0.0,
-            capture_normalization: 1.0,
-            capture_room_size: f32::NAN,
-            capture_distance_m: f32::NAN,
-            capture_absorption: f32::NAN,
-            warmup_frames: (warmup_seconds * sample_rate as f32) as usize,
+            capture_norm: 1.0,
+            capture_key: (f32::NAN, f32::NAN, f32::NAN),
+            warmup_frames: (warmup_s * sr as f32) as usize,
         }
     }
 
-    fn update_network(&mut self, room_size: f32, decay_seconds: f32, damping: f32) {
-        if room_size != self.room_size || decay_seconds != self.decay_seconds {
-            let room_scale =
-                REVERB_ROOM_SCALE_MIN + room_size * (REVERB_ROOM_SCALE_MAX - REVERB_ROOM_SCALE_MIN);
-            for channel in 0..CHANNELS {
-                for (line, base_delay) in REVERB_COMB_DELAYS[channel].iter().enumerate() {
-                    let delay_frames = base_delay * room_scale * self.sample_rate as f32;
-                    self.comb_delay_frames[channel][line] = delay_frames;
-                    self.comb_feedback[channel][line] = crate::math::audio_decay_feedback(
-                        delay_frames / self.sample_rate as f32,
-                        decay_seconds,
-                    );
+    fn update_network(&mut self, sr: u32, room_size: f32, decay_s: f32, damping: f32) {
+        if (room_size, decay_s) != self.classic_key {
+            let scale = lerp(REVERB_ROOM_SCALE_MIN, REVERB_ROOM_SCALE_MAX, room_size);
+            let sr_f = sr as f32;
+            for c in 0..CHANNELS {
+                for (line, &base) in self.combs[c].iter_mut().zip(&REVERB_COMB_DELAYS[c]) {
+                    line.delay = base * scale * sr_f;
+                    line.feedback = crate::math::audio_decay_feedback(line.delay / sr_f, decay_s);
                 }
-                for (line, base_delay) in REVERB_ALLPASS_DELAYS[channel].iter().enumerate() {
-                    self.allpass_delay_frames[channel][line] =
-                        base_delay * room_scale * self.sample_rate as f32;
+                for (line, &base) in self.allpasses[c].iter_mut().zip(&REVERB_ALLPASS_DELAYS[c]) {
+                    line.delay = base * scale * sr_f;
                 }
             }
-            self.room_size = room_size;
-            self.decay_seconds = decay_seconds;
+            self.classic_key = (room_size, decay_s);
         }
-        if damping != self.damping {
-            let cutoff = crate::math::audio_geometric_lerp(
-                REVERB_DAMPING_CUTOFF_MAX,
-                REVERB_DAMPING_CUTOFF_MIN,
-                damping,
-            )
-            .min(self.sample_rate as f32 * 0.45);
-            self.damping_coefficient =
-                crate::math::audio_lowpass_coefficient(cutoff, self.sample_rate);
-            self.damping = damping;
+        self.damping.get(damping, |d| lowpass_coeff(20_000.0, 800.0, d, sr));
+    }
+
+    fn process_late(&mut self, c: usize, input: f32) -> f32 {
+        let damp = self.damping.1;
+        let mut wet = self.combs[c].iter_mut().map(|l| l.comb(input, damp)).sum::<f32>()
+            / self.combs[c].len() as f32;
+        for line in &mut self.allpasses[c] {
+            wet = line.allpass(wet);
         }
+        wet
     }
 
     fn process(
         &mut self,
         samples: &mut [f32],
-        value: &shrimply_audio_modifiers::ReverbModifier,
-        local_start: Time,
+        v: &shrimply_audio_modifiers::ReverbModifier,
+        start: Time,
+        sr: u32,
     ) {
-        match value.mode {
-            ReverbMode::Classic => self.process_classic(samples, value, local_start),
-            ReverbMode::RoomCapture => self.process_capture(samples, value, local_start),
-        }
-    }
-
-    fn process_classic(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::ReverbModifier,
-        local_start: Time,
-    ) {
-        let delay_smoothing =
-            crate::math::audio_smoothing_coefficient(DELAY_SMOOTH_SECONDS, self.sample_rate);
-        let constant = match (
-            &value.room_size.base,
-            &value.decay_seconds.base,
-            &value.damping.base,
-            &value.pre_delay_ms.base,
-            &value.mix.base,
-        ) {
-            (
-                TimelineBase::Const(room_size),
-                TimelineBase::Const(decay_seconds),
-                TimelineBase::Const(damping),
-                TimelineBase::Const(pre_delay_ms),
-                TimelineBase::Const(mix),
-            ) => Some((
-                room_size.clamp(0.0, 1.0),
-                decay_seconds.clamp(0.1, 20.0),
-                damping.clamp(0.0, 1.0),
-                pre_delay_ms.clamp(0.0, 500.0),
-                mix.clamp(0.0, 1.0),
-            )),
-            _ => None,
-        };
-        if let Some((room_size, decay_seconds, damping, _, _)) = constant {
-            self.update_network(room_size, decay_seconds, damping);
-        }
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let (room_size, decay_seconds, damping, pre_delay_ms, mix) =
-                constant.unwrap_or_else(|| {
-                    let time = local_time(local_start, frame, self.sample_rate);
-                    (
-                        value.room_size.value_at(time).clamp(0.0, 1.0),
-                        value.decay_seconds.value_at(time).clamp(0.1, 20.0),
-                        value.damping.value_at(time).clamp(0.0, 1.0),
-                        value.pre_delay_ms.value_at(time).clamp(0.0, 500.0),
-                        value.mix.value_at(time).clamp(0.0, 1.0),
-                    )
+        match v.mode {
+            ReverbMode::Classic => {
+                let delay_smooth = smooth_coeff(DELAY_SMOOTH_SECONDS, sr);
+                for_each_frame(samples, start, sr, |clock, ch| {
+                    self.update_network(
+                        sr,
+                        clock.eval(&v.room_size, 0.0, 1.0),
+                        clock.eval(&v.decay_seconds, 0.1, 20.0),
+                        clock.eval(&v.damping, 0.0, 1.0),
+                    );
+                    let pre_ms = clock.eval(&v.pre_delay_ms, 0.0, 500.0);
+                    let mix = clock.eval(&v.mix, 0.0, 1.0);
+                    smooth(&mut self.pre_delay_frames, pre_ms * sr as f32 / 1_000.0, delay_smooth);
+                    let dry = *ch;
+                    for c in 0..CHANNELS {
+                        self.pre_delay[c].write(dry[c]);
+                        let delayed = self.pre_delay[c].read(self.pre_delay_frames);
+                        self.pre_delay[c].advance();
+                        let wet = self.process_late(c, delayed);
+                        ch[c] = lerp(dry[c], wet, mix);
+                    }
                 });
-            if constant.is_none() {
-                self.update_network(room_size, decay_seconds, damping);
             }
-            let target_pre_delay = pre_delay_ms * self.sample_rate as f32 / 1_000.0;
-            self.pre_delay_frames += delay_smoothing * (target_pre_delay - self.pre_delay_frames);
-
-            let dry = [channels[0], channels[1]];
-            for (channel, sample) in dry.iter().copied().enumerate() {
-                self.pre_delay[channel][self.pre_delay_write] = sample;
-            }
-            let delayed: [f32; CHANNELS] = std::array::from_fn(|channel| {
-                delayed_sample(
-                    &self.pre_delay[channel],
-                    self.pre_delay_write,
-                    self.pre_delay_frames,
-                )
-            });
-            self.pre_delay_write += 1;
-            if self.pre_delay_write == self.pre_delay[0].len() {
-                self.pre_delay_write = 0;
-            }
-
-            let mut wet = [0.0; CHANNELS];
-            for channel in 0..CHANNELS {
-                for line in 0..self.combs[channel].len() {
-                    wet[channel] += self.combs[channel][line].comb(
-                        delayed[channel],
-                        self.comb_delay_frames[channel][line],
-                        self.comb_feedback[channel][line],
-                        self.damping_coefficient,
+            ReverbMode::RoomCapture => {
+                for_each_frame(samples, start, sr, |clock, ch| {
+                    self.update_capture_network(
+                        sr,
+                        clock.eval(&v.room_size, 0.0, 1.0),
+                        clock.eval(&v.distance_m, 0.2, 5.0),
+                        clock.eval(&v.damping, 0.0, 1.0),
                     );
-                }
-                wet[channel] /= self.combs[channel].len() as f32;
-                for line in 0..self.allpasses[channel].len() {
-                    wet[channel] = self.allpasses[channel][line]
-                        .allpass(wet[channel], self.allpass_delay_frames[channel][line]);
-                }
-            }
-            for channel in 0..CHANNELS {
-                channels[channel] = dry[channel] + (wet[channel] - dry[channel]) * mix;
+                    let dry = *ch;
+                    for c in 0..CHANNELS {
+                        self.capture_input[c].write(dry[c]);
+                        let mut early = 0.0;
+                        for r in 0..panko_media::AUDIO_ROOM_REFLECTIONS {
+                            let delayed = self.capture_input[c].read(self.capture_delay_frames[r]);
+                            smooth(&mut self.capture_filtered[c][r], delayed, self.capture_filter_coeff);
+                            early += self.capture_filtered[c][r] * self.capture_gains[r];
+                        }
+                        self.capture_input[c].advance();
+                        let late = self.process_late(c, dry[c] + early * 0.5);
+                        ch[c] = (dry[c] + early + late * self.capture_late_gain) * self.capture_norm;
+                    }
+                });
             }
         }
     }
 
-    fn process_capture(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::ReverbModifier,
-        local_start: Time,
-    ) {
-        let constant = match (
-            &value.room_size.base,
-            &value.damping.base,
-            &value.distance_m.base,
-        ) {
-            (
-                TimelineBase::Const(room_size),
-                TimelineBase::Const(absorption),
-                TimelineBase::Const(distance_m),
-            ) => Some((
-                room_size.clamp(0.0, 1.0),
-                absorption.clamp(0.0, 1.0),
-                distance_m.clamp(ROOM_CAPTURE_DISTANCE_MIN_M, ROOM_CAPTURE_DISTANCE_MAX_M),
-            )),
-            _ => None,
-        };
-        if let Some((room_size, absorption, distance_m)) = constant {
-            self.update_capture_network(room_size, distance_m, absorption);
-        }
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let (room_size, absorption, distance_m) = constant.unwrap_or_else(|| {
-                let time = local_time(local_start, frame, self.sample_rate);
-                (
-                    value.room_size.value_at(time).clamp(0.0, 1.0),
-                    value.damping.value_at(time).clamp(0.0, 1.0),
-                    value
-                        .distance_m
-                        .value_at(time)
-                        .clamp(ROOM_CAPTURE_DISTANCE_MIN_M, ROOM_CAPTURE_DISTANCE_MAX_M),
-                )
-            });
-            if constant.is_none() {
-                self.update_capture_network(room_size, distance_m, absorption);
-            }
-
-            let dry = [channels[0], channels[1]];
-            let mut early = [0.0; CHANNELS];
-            for channel in 0..CHANNELS {
-                self.capture_input[channel][self.capture_write] = dry[channel];
-                for reflection in 0..panko_media::AUDIO_ROOM_REFLECTIONS {
-                    let delayed = delayed_sample(
-                        &self.capture_input[channel],
-                        self.capture_write,
-                        self.capture_delay_frames[reflection],
-                    );
-                    let filtered = &mut self.capture_filtered[channel][reflection];
-                    *filtered += self.capture_filter_coefficient * (delayed - *filtered);
-                    early[channel] += *filtered * self.capture_gains[reflection];
-                }
-            }
-            self.capture_write += 1;
-            if self.capture_write == self.capture_input[0].len() {
-                self.capture_write = 0;
-            }
-
-            let mut late = [0.0; CHANNELS];
-            for channel in 0..CHANNELS {
-                let input = dry[channel] + early[channel] * 0.5;
-                for line in 0..self.combs[channel].len() {
-                    late[channel] += self.combs[channel][line].comb(
-                        input,
-                        self.comb_delay_frames[channel][line],
-                        self.comb_feedback[channel][line],
-                        self.damping_coefficient,
-                    );
-                }
-                late[channel] /= self.combs[channel].len() as f32;
-                for line in 0..self.allpasses[channel].len() {
-                    late[channel] = self.allpasses[channel][line]
-                        .allpass(late[channel], self.allpass_delay_frames[channel][line]);
-                }
-                channels[channel] =
-                    (dry[channel] + early[channel] + late[channel] * self.capture_late_gain)
-                        * self.capture_normalization;
-            }
-        }
-    }
-
-    fn update_capture_network(&mut self, room_size: f32, distance_m: f32, absorption: f32) {
-        if room_size == self.capture_room_size
-            && distance_m == self.capture_distance_m
-            && absorption == self.capture_absorption
-        {
+    fn update_capture_network(&mut self, sr: u32, room_size: f32, distance_m: f32, absorption: f32) {
+        if (room_size, distance_m, absorption) == self.capture_key {
             return;
         }
-
-        let reflection_coefficient = (1.0 - absorption).sqrt();
-        let reflections = crate::math::audio_room_reflections(distance_m, room_size);
-        for (index, reflection) in reflections.into_iter().enumerate() {
-            self.capture_delay_frames[index] = reflection.delay_seconds * self.sample_rate as f32;
-            self.capture_gains[index] =
-                reflection.relative_gain * reflection_coefficient * ROOM_CAPTURE_EARLY_GAIN;
+        let refl_coeff = (1.0 - absorption).sqrt();
+        for (i, r) in crate::math::audio_room_reflections(distance_m, room_size)
+            .into_iter()
+            .enumerate()
+        {
+            self.capture_delay_frames[i] = r.delay_seconds * sr as f32;
+            self.capture_gains[i] = r.relative_gain * refl_coeff * 0.45;
         }
-        let cutoff = crate::math::audio_geometric_lerp(
-            ROOM_CAPTURE_REFLECTION_CUTOFF_MAX,
-            ROOM_CAPTURE_REFLECTION_CUTOFF_MIN,
-            absorption,
-        )
-        .min(self.sample_rate as f32 * 0.45);
-        self.capture_filter_coefficient =
-            crate::math::audio_lowpass_coefficient(cutoff, self.sample_rate);
-        let distance_amount = (distance_m - ROOM_CAPTURE_DISTANCE_MIN_M)
-            / (ROOM_CAPTURE_DISTANCE_MAX_M - ROOM_CAPTURE_DISTANCE_MIN_M);
-        self.capture_late_gain = (ROOM_CAPTURE_LATE_GAIN_MIN
-            + (ROOM_CAPTURE_LATE_GAIN_MAX - ROOM_CAPTURE_LATE_GAIN_MIN) * distance_amount)
-            * reflection_coefficient;
-        let reflected_energy = self
-            .capture_gains
-            .iter()
-            .map(|gain| gain * gain)
-            .sum::<f32>()
+        self.capture_filter_coeff = lowpass_coeff(18_000.0, 4_000.0, absorption, sr);
+        self.capture_late_gain = lerp(0.08, 0.32, (distance_m - 0.2) / 4.8) * refl_coeff;
+        let energy = self.capture_gains.iter().map(|g| g * g).sum::<f32>()
             + self.capture_late_gain * self.capture_late_gain;
-        self.capture_normalization = (1.0 + reflected_energy).sqrt().recip();
-        self.update_network(
-            room_size,
-            crate::math::audio_room_decay_seconds(room_size, absorption),
-            absorption,
-        );
-        self.capture_room_size = room_size;
-        self.capture_distance_m = distance_m;
-        self.capture_absorption = absorption;
+        self.capture_norm = (1.0 + energy).sqrt().recip();
+        self.update_network(sr, room_size, crate::math::audio_room_decay_seconds(room_size, absorption), absorption);
+        self.capture_key = (room_size, distance_m, absorption);
     }
-}
-
-impl EchoState {
-    fn new(sample_rate: u32, delay_ms: f32) -> Self {
-        let capacity = (MAX_ECHO_DELAY_SECONDS * sample_rate as f32).ceil() as usize + 2;
-        let delay_seconds = delay_ms.clamp(1.0, 2_000.0) / 1_000.0;
-        Self {
-            samples: std::array::from_fn(|_| vec![0.0; capacity]),
-            write: 0,
-            sample_rate,
-            delay_frames: delay_ms.clamp(1.0, 2_000.0) * sample_rate as f32 / 1_000.0,
-            warmup_frames: (delay_seconds * sample_rate as f32) as usize,
-        }
-    }
-
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::EchoModifier,
-        local_start: Time,
-    ) {
-        let smoothing =
-            crate::math::audio_smoothing_coefficient(DELAY_SMOOTH_SECONDS, self.sample_rate);
-        let constant = match (&value.delay_ms.base, &value.feedback.base, &value.mix.base) {
-            (
-                TimelineBase::Const(delay_ms),
-                TimelineBase::Const(feedback),
-                TimelineBase::Const(mix),
-            ) => Some((
-                delay_ms.clamp(1.0, 2_000.0),
-                feedback.clamp(0.0, 0.95),
-                mix.clamp(0.0, 1.0),
-            )),
-            _ => None,
-        };
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let (delay_ms, feedback, mix) = constant.unwrap_or_else(|| {
-                let time = local_time(local_start, frame, self.sample_rate);
-                (
-                    value.delay_ms.value_at(time).clamp(1.0, 2_000.0),
-                    value.feedback.value_at(time).clamp(0.0, 0.95),
-                    value.mix.value_at(time).clamp(0.0, 1.0),
-                )
-            });
-            let target_delay = delay_ms * self.sample_rate as f32 / 1_000.0;
-            self.delay_frames += smoothing * (target_delay - self.delay_frames);
-            let dry = [channels[0], channels[1]];
-            let wet: [f32; CHANNELS] = std::array::from_fn(|channel| {
-                delayed_sample(&self.samples[channel], self.write, self.delay_frames)
-            });
-            if value.ping_pong {
-                self.samples[0][self.write] = (dry[0] + dry[1]) * 0.5 + wet[1] * feedback;
-                self.samples[1][self.write] = wet[0] * feedback;
-            } else {
-                for channel in 0..CHANNELS {
-                    self.samples[channel][self.write] = dry[channel] + wet[channel] * feedback;
-                }
-            }
-            self.write += 1;
-            if self.write == self.samples[0].len() {
-                self.write = 0;
-            }
-            for channel in 0..CHANNELS {
-                channels[channel] = dry[channel] + wet[channel] * mix;
-            }
-        }
-    }
-}
-
-impl DistortionState {
-    fn new(drive_db: f32) -> Self {
-        let drive_db = drive_db.clamp(0.0, 48.0);
-        Self {
-            tone: [0.0; CHANNELS],
-            dry_power: 0.0,
-            wet_power: 0.0,
-            compensation: db_gain(-drive_db),
-            drive_db,
-            drive: db_gain(drive_db),
-            tone_amount: f32::NAN,
-            tone_coefficient: 0.0,
-        }
-    }
-
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::DistortionModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        let level_coefficient =
-            crate::math::audio_smoothing_coefficient(LEVEL_WINDOW_SECONDS, sample_rate);
-        let compensation_coefficient =
-            crate::math::audio_smoothing_coefficient(LEVEL_SMOOTH_SECONDS, sample_rate);
-        for (frame, channels) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
-            let time = local_time(local_start, frame, sample_rate);
-            let drive_db = value.drive_db.value_at(time).clamp(0.0, 48.0);
-            if drive_db != self.drive_db {
-                self.drive_db = drive_db;
-                self.drive = db_gain(drive_db);
-            }
-            let tone_amount = value.tone.value_at(time).clamp(0.0, 1.0);
-            if tone_amount != self.tone_amount {
-                let cutoff = crate::math::audio_geometric_lerp(
-                    DISTORTION_TONE_CUTOFF_MIN,
-                    DISTORTION_TONE_CUTOFF_MAX,
-                    tone_amount,
-                )
-                .min(sample_rate as f32 * 0.45);
-                self.tone_coefficient = crate::math::audio_lowpass_coefficient(cutoff, sample_rate);
-                self.tone_amount = tone_amount;
-            }
-            let dry = [channels[0], channels[1]];
-            for (tone, dry) in self.tone.iter_mut().zip(dry) {
-                let clipped = (dry * self.drive).clamp(-1.0, 1.0);
-                *tone += self.tone_coefficient * (clipped - *tone);
-            }
-            let wet = self.tone;
-            let dry_power = (dry[0] * dry[0] + dry[1] * dry[1]) * 0.5;
-            let wet_power = (wet[0] * wet[0] + wet[1] * wet[1]) * 0.5;
-            self.dry_power += level_coefficient * (dry_power - self.dry_power);
-            self.wet_power += level_coefficient * (wet_power - self.wet_power);
-            if self.dry_power > f32::EPSILON && self.wet_power > f32::EPSILON {
-                let target = (self.dry_power / self.wet_power)
-                    .sqrt()
-                    .clamp(MIN_LEVEL_COMPENSATION, MAX_LEVEL_COMPENSATION);
-                self.compensation += compensation_coefficient * (target - self.compensation);
-            }
-            let mix = value.mix.value_at(time).clamp(0.0, 1.0);
-            for channel in 0..CHANNELS {
-                let wet = wet[channel] * self.compensation;
-                channels[channel] = (dry[channel] + (wet - dry[channel]) * mix).clamp(-1.0, 1.0);
-            }
-        }
-    }
-}
-
-fn delayed_sample(samples: &[f32], write: usize, delay_frames: f32) -> f32 {
-    let mut position = write as f32 - delay_frames;
-    if position < 0.0 {
-        position += samples.len() as f32;
-    }
-    debug_assert!(position >= 0.0 && position < samples.len() as f32);
-    let before = position as usize;
-    let after = if before + 1 == samples.len() {
-        0
-    } else {
-        before + 1
-    };
-    let amount = position - before as f32;
-    samples[before] + (samples[after] - samples[before]) * amount
 }
 
 impl PitchState {
-    fn new(sample_rate: u32, value: &shrimply_audio_modifiers::PitchModifier) -> Self {
-        let window = match value.quality {
+    fn new(sr: u32, v: &shrimply_audio_modifiers::PitchModifier) -> Self {
+        let window = match v.quality {
             PitchQuality::LowLatency => Window::Short,
             PitchQuality::Balanced => Window::Medium,
         };
         Self {
-            shifter: LiveShifter::new(sample_rate, window, value.link_channels),
+            shifter: LiveShifter::new(sr, window, v.link_channels),
             input: [[0.0; CHANNELS]; PITCH_BLOCK_SIZE],
             output: [[0.0; CHANNELS]; PITCH_BLOCK_SIZE],
             input_len: 0,
-            pending: Shift {
-                pitch_scale: 1.0,
-                formant_scale: 0.0,
-                preserve_formants: value.preserve_formants,
-            },
+            pending: Shift { pitch_scale: 1.0, formant_scale: 0.0, preserve_formants: v.preserve_formants },
         }
     }
 
-    fn process(
-        &mut self,
-        samples: &mut [f32],
-        value: &shrimply_audio_modifiers::PitchModifier,
-        local_start: Time,
-        sample_rate: u32,
-    ) {
-        self.pending.preserve_formants = value.preserve_formants;
-        let (frames, _) = samples.as_chunks_mut::<CHANNELS>();
-        for (frame, channels) in frames.iter_mut().enumerate() {
+    fn process(&mut self, samples: &mut [f32], v: &shrimply_audio_modifiers::PitchModifier, start: Time, sr: u32) {
+        self.pending.preserve_formants = v.preserve_formants;
+        for_each_frame(samples, start, sr, |clock, ch| {
             if self.input_len == 0 {
-                let time = local_time(local_start, frame, sample_rate);
-                let semitones = value.semitones.value_at(time).clamp(-24.0, 24.0);
-                self.pending.pitch_scale = f64::from(2.0_f32.powf(semitones / 12.0));
-                self.pending.formant_scale = if value.preserve_formants {
+                let semi = clock.eval(&v.semitones, -24.0, 24.0);
+                self.pending.pitch_scale = f64::from(2.0_f32.powf(semi / 12.0));
+                self.pending.formant_scale = if v.preserve_formants {
                     0.0
                 } else {
-                    let semitones = value.formant_semitones.value_at(time).clamp(-12.0, 12.0);
-                    f64::from(2.0_f32.powf(semitones / 12.0))
+                    f64::from(2.0_f32.powf(clock.eval(&v.formant_semitones, -12.0, 12.0) / 12.0))
                 };
             }
-            self.input[self.input_len] = *channels;
+            self.input[self.input_len] = *ch;
             self.input_len += 1;
             if self.input_len == PITCH_BLOCK_SIZE {
-                self.shifter
-                    .shift(&self.input, &mut self.output, self.pending);
+                self.shifter.shift(&self.input, &mut self.output, self.pending);
                 self.input_len = 0;
             }
-            *channels = self.output[self.input_len];
-        }
+            *ch = self.output[self.input_len];
+        });
     }
-}
-
-fn local_time(start: Time, frame: usize, sample_rate: u32) -> Time {
-    start.saturating_add(Time::from_fraction(
-        frame.min(i64::MAX as usize) as i64,
-        i64::from(sample_rate.max(1)),
-    ))
 }
 
 pub(crate) fn db_gain(decibels: f32) -> f32 {
-    if decibels <= -60.0 {
-        0.0
-    } else {
-        10.0_f32.powf(decibels / 20.0)
-    }
+    if decibels <= -60.0 { 0.0 } else { 10.0_f32.powf(decibels / 20.0) }
 }

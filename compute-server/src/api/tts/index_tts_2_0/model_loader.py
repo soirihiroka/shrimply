@@ -11,6 +11,8 @@ from torch import Tensor
 from transformers import SeamlessM4TFeatureExtractor, Wav2Vec2BertModel
 
 from api.model_progress import StreamedModelProgress
+from api.tts.index_tts_2_5.semantic_codec import EnhancedCodec
+from api.tts.index_tts_2_5.text import LANGUAGES, MultilingualTextTokenizer
 
 from .acoustic_model import AcousticModel
 from .gpt import ConditioningConfig, UnifiedVoice
@@ -19,35 +21,38 @@ from .speaker_encoder import SpeakerEncoder
 from .text import TextTokenizer
 from .vocoder import Vocoder, VocoderConfig
 
-
+type IndexVersion = Literal["2.0", "2.5"]
 _EMOTION_PROTOTYPE_COUNTS = (3, 17, 2, 8, 4, 5, 10, 24)
 
 
 @dataclass(frozen=True, slots=True)
 class ModelPaths:
+    version: IndexVersion
     main: Path
     w2v_bert: Path
-    semantic_codec: Path
+    semantic_codec: Path | None
     speaker_encoder: Path
     vocoder: Path
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class IndexModels:
+    version: IndexVersion
     device: torch.device
     dtype: torch.dtype
+    gpt_dtype: torch.dtype
     feature_extractor: SeamlessM4TFeatureExtractor
     semantic_model: Wav2Vec2BertModel
     semantic_mean: Tensor
     semantic_standard_deviation: Tensor
-    semantic_codec: RepCodec
+    semantic_codec: RepCodec | EnhancedCodec
     gpt: UnifiedVoice
     acoustic: AcousticModel
     speaker_encoder: SpeakerEncoder
     vocoder: Vocoder
     emotion_prototypes: tuple[Tensor, ...]
     speaker_prototypes: tuple[Tensor, ...]
-    tokenizer: TextTokenizer
+    tokenizer: TextTokenizer | MultilingualTextTokenizer
     emotion_text_model: Path
 
 
@@ -83,24 +88,53 @@ class VocoderFileConfig(BaseModel):
 
 
 @cache
-def download_model_paths(cache_directory: Path) -> ModelPaths:
+def download_model_paths(
+    cache_directory: Path, version: IndexVersion = "2.0"
+) -> ModelPaths:
     cache_directory.mkdir(parents=True, exist_ok=True)
     cache = str(cache_directory)
-    main = Path(
-        snapshot_download(
-            "IndexTeam/IndexTTS-2",
-            cache_dir=cache,
-            allow_patterns=[
-                "bpe.model",
-                "gpt.pth",
-                "s2mel.pth",
-                "wav2vec2bert_stats.pt",
-                "feat1.pt",
-                "feat2.pt",
-                "qwen0.6bemo4-merge/*",
-            ],
+    if version == "2.0":
+        main = Path(
+            snapshot_download(
+                "IndexTeam/IndexTTS-2",
+                cache_dir=cache,
+                allow_patterns=[
+                    "bpe.model",
+                    "gpt.pth",
+                    "s2mel.pth",
+                    "wav2vec2bert_stats.pt",
+                    "feat1.pt",
+                    "feat2.pt",
+                    "qwen0.6bemo4-merge/*",
+                ],
+            )
         )
-    )
+        semantic_codec: Path | None = Path(
+            hf_hub_download(
+                "amphion/MaskGCT",
+                "semantic_codec/model.safetensors",
+                cache_dir=cache,
+                tqdm_class=StreamedModelProgress,
+            )
+        )
+    else:
+        main = Path(
+            snapshot_download(
+                "IndexTeam/IndexTTS-2.5",
+                cache_dir=cache,
+                allow_patterns=[
+                    "codec.pth",
+                    "feat1.pt",
+                    "feat2.pt",
+                    "gpt.pth",
+                    "multilingual_zh_ja_yue_char_del.tiktoken",
+                    "qwen0.6bemo4-merge/*",
+                    "s2mel.pth",
+                    "wav2vec2bert_stats.pt",
+                ],
+            )
+        )
+        semantic_codec = None
     w2v_bert = Path(
         snapshot_download(
             "facebook/w2v-bert-2.0",
@@ -110,14 +144,6 @@ def download_model_paths(cache_directory: Path) -> ModelPaths:
                 "model.safetensors",
                 "preprocessor_config.json",
             ],
-        )
-    )
-    semantic_codec = Path(
-        hf_hub_download(
-            "amphion/MaskGCT",
-            "semantic_codec/model.safetensors",
-            cache_dir=cache,
-            tqdm_class=StreamedModelProgress,
         )
     )
     speaker_encoder = Path(
@@ -135,43 +161,57 @@ def download_model_paths(cache_directory: Path) -> ModelPaths:
             allow_patterns=["config.json", "bigvgan_generator.pt"],
         )
     )
-    return ModelPaths(main, w2v_bert, semantic_codec, speaker_encoder, vocoder)
+    return ModelPaths(version, main, w2v_bert, semantic_codec, speaker_encoder, vocoder)
 
 
 @cache
 def load_models(
     paths: ModelPaths, device: torch.device, dtype: torch.dtype
 ) -> IndexModels:
+    is_v25 = paths.version == "2.5"
+    runtime_dtype = torch.float32 if is_v25 else dtype
+
     feature_extractor = SeamlessM4TFeatureExtractor.from_pretrained(
         paths.w2v_bert, local_files_only=True
     )
     semantic_model = Wav2Vec2BertModel.from_pretrained(
         paths.w2v_bert,
         local_files_only=True,
-        dtype=dtype,
+        dtype=runtime_dtype,
         device_map=device,
     )
     semantic_model.eval()
     statistics = _load_state_dict(paths.main / "wav2vec2bert_stats.pt")
-    semantic_mean = statistics["mean"].to(device=device, dtype=dtype)
+    semantic_mean = statistics["mean"].to(device=device, dtype=runtime_dtype)
     semantic_standard_deviation = torch.sqrt(statistics["var"]).to(
-        device=device, dtype=dtype
+        device=device, dtype=runtime_dtype
     )
 
-    with torch.device("meta"):
-        semantic_codec = RepCodec(
-            codebook_size=8_192,
-            hidden_size=1_024,
-            codebook_dim=8,
-            vocos_dim=384,
-            vocos_intermediate_dim=2_048,
-            vocos_num_layers=12,
+    semantic_codec: RepCodec | EnhancedCodec
+    if is_v25:
+        with torch.device("meta"):
+            semantic_codec = EnhancedCodec()
+        semantic_codec.to_empty(device=device)
+        semantic_codec.load_state_dict(
+            _load_state_dict(paths.main / "codec.pth", "model"), strict=True
         )
-    semantic_codec.to_empty(device=device)
-    semantic_codec.load_state_dict(
-        load_file(paths.semantic_codec, device=str(device)), strict=True
-    )
-    semantic_codec.to(device=device, dtype=dtype).eval()
+    else:
+        if paths.semantic_codec is None:
+            raise ValueError("IndexTTS 2.0 requires a semantic codec checkpoint path")
+        with torch.device("meta"):
+            semantic_codec = RepCodec(
+                codebook_size=8_192,
+                hidden_size=1_024,
+                codebook_dim=8,
+                vocos_dim=384,
+                vocos_intermediate_dim=2_048,
+                vocos_num_layers=12,
+            )
+        semantic_codec.to_empty(device=device)
+        semantic_codec.load_state_dict(
+            load_file(paths.semantic_codec, device=str(device)), strict=True
+        )
+    semantic_codec.to(device=device, dtype=runtime_dtype).eval()
 
     default_dtype = torch.get_default_dtype()
     torch.set_default_dtype(dtype)
@@ -184,13 +224,15 @@ def load_models(
                 max_text_tokens=600,
                 max_mel_tokens=1_815,
                 mel_length_compression=1_024,
-                number_text_tokens=12_000,
+                number_text_tokens=60_509 if is_v25 else 12_000,
                 start_text_token=0,
                 stop_text_token=1,
                 number_mel_codes=8_194,
                 start_mel_token=8_192,
                 stop_mel_token=8_193,
-                condition_module=ConditioningConfig(
+                condition_module=None
+                if is_v25
+                else ConditioningConfig(
                     output_size=512,
                     linear_units=2_048,
                     attention_heads=8,
@@ -206,6 +248,9 @@ def load_models(
                     input_layer="conv2d2",
                     perceiver_multiplier=2,
                 ),
+                num_languages=len(LANGUAGES) if is_v25 else None,
+                cast_emo_input=is_v25,
+                version_label="IndexTTS 2.5" if is_v25 else "IndexTTS 2",
             )
     finally:
         torch.set_default_dtype(default_dtype)
@@ -226,7 +271,7 @@ def load_models(
         if state is None:
             raise ValueError(f"Acoustic checkpoint is missing module {name}")
         module.load_state_dict(state, strict=True)
-    acoustic.to(device=device, dtype=dtype).eval()
+    acoustic.to(device=device, dtype=runtime_dtype).eval()
     acoustic.prepare()
 
     with torch.device("meta"):
@@ -235,7 +280,7 @@ def load_models(
     speaker_encoder.load_state_dict(
         _load_state_dict(paths.speaker_encoder), strict=True
     )
-    speaker_encoder.to(device=device, dtype=dtype).eval()
+    speaker_encoder.to(device=device, dtype=runtime_dtype).eval()
 
     vocoder_config = VocoderFileConfig.model_validate_json(
         (paths.vocoder / "config.json").read_text(encoding="utf-8")
@@ -247,26 +292,35 @@ def load_models(
         _load_state_dict(paths.vocoder / "bigvgan_generator.pt", "generator"),
         strict=True,
     )
-    vocoder.to(device=device, dtype=dtype).eval()
+    vocoder.to(device=device, dtype=runtime_dtype).eval()
 
     emotion_values = _load_tensor(paths.main / "feat2.pt").to(
         device=device, dtype=dtype
     )
     speaker_values = _load_tensor(paths.main / "feat1.pt").to(
-        device=device, dtype=dtype
+        device=device, dtype=runtime_dtype
     )
     emotion_prototypes = tuple(emotion_values.split(_EMOTION_PROTOTYPE_COUNTS, dim=0))
     speaker_prototypes = tuple(speaker_values.split(_EMOTION_PROTOTYPE_COUNTS, dim=0))
     if len(emotion_prototypes) != 8 or len(speaker_prototypes) != 8:
         raise ValueError("Emotion prototype checkpoint has an invalid shape")
 
-    tokenizer = TextTokenizer(
-        paths.main / "bpe.model",
-        paths.main.parent / "indextts-normalizer-cache",
+    tokenizer: TextTokenizer | MultilingualTextTokenizer = (
+        MultilingualTextTokenizer(
+            paths.main / "multilingual_zh_ja_yue_char_del.tiktoken",
+            paths.main.parent / "indextts-2.5-normalizer-cache",
+        )
+        if is_v25
+        else TextTokenizer(
+            paths.main / "bpe.model",
+            paths.main.parent / "indextts-normalizer-cache",
+        )
     )
     return IndexModels(
+        version=paths.version,
         device=device,
-        dtype=dtype,
+        dtype=runtime_dtype,
+        gpt_dtype=dtype,
         feature_extractor=feature_extractor,
         semantic_model=semantic_model,
         semantic_mean=semantic_mean,

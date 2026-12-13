@@ -61,8 +61,7 @@ impl Animation {
         if width <= Fraction::from(0) || height <= Fraction::from(0) {
             return Err("viewport dimensions must be positive".into());
         }
-        let width = to_f64(width)?;
-        let height = to_f64(height)?;
+        let [width, height] = [to_f64(width)?, to_f64(height)?];
         let mut sampler = None;
         let mut elements = Vec::new();
         for (index, layer) in self.layers.iter().enumerate() {
@@ -73,18 +72,16 @@ impl Animation {
                 elements.push(element);
                 continue;
             }
-            if sampler.is_none() {
-                let mut frame_sampler = self.reactive.sampler(time)?;
-                frame_sampler.use_shader_images = use_shader_images;
-                sampler = Some(frame_sampler);
-            }
+            let frame_sampler = match &mut sampler {
+                Some(sampler) => sampler,
+                None => {
+                    let mut frame_sampler = self.reactive.sampler(time)?;
+                    frame_sampler.use_shader_images = use_shader_images;
+                    sampler.insert(frame_sampler)
+                }
+            };
             let mut element = layer.element.clone();
-            self.sample_in_place(
-                &mut element,
-                time,
-                sampler.as_mut().expect("frame sampler"),
-                &mut |_, _| Ok(()),
-            )?;
+            self.sample_in_place(&mut element, time, frame_sampler, &mut |_, _| Ok(()))?;
             tree::resolve(
                 &mut element,
                 [width, height],
@@ -295,10 +292,7 @@ impl Node for Element {
     }
 
     fn place(&mut self, position: [f64; 2], in_flow: bool) {
-        self.position = Vec2 {
-            values: position,
-            unit: Unit::Length,
-        };
+        self.position = Vec2::length(position[0], position[1]);
         if in_flow {
             self.layout.x_align = Align::Start;
             self.layout.y_align = Align::Start;

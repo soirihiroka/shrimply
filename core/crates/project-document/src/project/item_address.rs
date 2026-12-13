@@ -4,11 +4,140 @@ use uuid::Uuid;
 use super::lifecycle::replace_preserving_readers;
 use super::{
     AudioItem, AudioSource, AudioTrack, CaptionItem, CaptionTrack, CommentItem, CommentTrack,
-    Project, Time, VideoItem, VideoItemContent, VisualTrack, playback_speed_is_zero,
-    scaled_time_delta, unscaled_time_delta,
+    FoldedSequence, Project, SequenceReference, Time, VideoItem, VideoItemContent, VisualTrack,
+    playback_speed_is_zero, scaled_time_delta, unscaled_time_delta,
 };
 
 pub use shrimply_project_types::TrackKind as ItemKind;
+
+pub(super) struct ClipTransitionInfo {
+    pub intro: Option<Time>,
+    pub outro: Option<Time>,
+    pub to_next: Option<(Uuid, Time)>,
+}
+
+pub(super) trait TimelineItem {
+    fn id(&self) -> Uuid;
+    fn id_mut(&mut self) -> &mut Uuid;
+    fn start(&self) -> Time;
+    fn end(&self) -> Time;
+    fn times_mut(&mut self) -> (&mut Time, &mut Time);
+}
+
+pub(super) trait TimelineTrack: Default {
+    type Item: TimelineItem;
+    const KIND_NAME: &'static str;
+    fn id(&self) -> Uuid;
+    fn id_mut(&mut self) -> &mut Uuid;
+    fn items(&self) -> &[Self::Item];
+    fn items_mut(&mut self) -> &mut Vec<Self::Item>;
+}
+
+pub(super) trait SequenceTrack: TimelineTrack {
+    fn root_tracks(project: &Project) -> &[Self];
+    fn root_tracks_mut(project: &mut Project) -> &mut Vec<Self>;
+    fn folded_tracks(sequence: &FoldedSequence) -> &[Self];
+    fn folded_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self>;
+    fn sequence_reference(item: &Self::Item) -> Option<SequenceReference>;
+    fn host_time(item: &Self::Item) -> SequenceHostTime;
+    fn clip_transition_info(item: &Self::Item) -> ClipTransitionInfo;
+    fn clear_to_next(item: &mut Self::Item);
+    fn clamp_to_next(item: &mut Self::Item, maximum: Time);
+}
+
+macro_rules! impl_timeline_item {
+    ($($ty:ty),+ $(,)?) => {
+        $(impl TimelineItem for $ty {
+            fn id(&self) -> Uuid { self.id }
+            fn id_mut(&mut self) -> &mut Uuid { &mut self.id }
+            fn start(&self) -> Time { self.start }
+            fn end(&self) -> Time { self.end }
+            fn times_mut(&mut self) -> (&mut Time, &mut Time) { (&mut self.start, &mut self.end) }
+        })+
+    };
+}
+
+macro_rules! impl_timeline_track {
+    ($(($track:ty, $item:ty, $name:literal)),+ $(,)?) => {
+        $(impl TimelineTrack for $track {
+            type Item = $item;
+            const KIND_NAME: &'static str = $name;
+            fn id(&self) -> Uuid { self.id }
+            fn id_mut(&mut self) -> &mut Uuid { &mut self.id }
+            fn items(&self) -> &[Self::Item] { &self.items }
+            fn items_mut(&mut self) -> &mut Vec<Self::Item> { &mut self.items }
+        })+
+    };
+}
+
+impl_timeline_item!(CommentItem, CaptionItem, VideoItem, AudioItem);
+impl_timeline_track!(
+    (CommentTrack, CommentItem, "comment"),
+    (CaptionTrack, CaptionItem, "caption"),
+    (VisualTrack, VideoItem, "visual"),
+    (AudioTrack, AudioItem, "audio"),
+);
+
+macro_rules! impl_sequence_track {
+    ($track:ty, $field:ident, $seq_ref:expr) => {
+        impl SequenceTrack for $track {
+            fn root_tracks(project: &Project) -> &[Self] {
+                &project.$field
+            }
+            fn root_tracks_mut(project: &mut Project) -> &mut Vec<Self> {
+                &mut project.$field
+            }
+            fn folded_tracks(sequence: &FoldedSequence) -> &[Self] {
+                &sequence.$field
+            }
+            fn folded_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self> {
+                &mut sequence.$field
+            }
+            fn sequence_reference(item: &Self::Item) -> Option<SequenceReference> {
+                ($seq_ref)(item)
+            }
+            fn host_time(item: &Self::Item) -> SequenceHostTime {
+                SequenceHostTime {
+                    start: item.start,
+                    end: item.end,
+                    offset: item.time_offset,
+                    speed: item.playback_speed,
+                }
+            }
+            fn clip_transition_info(item: &Self::Item) -> ClipTransitionInfo {
+                ClipTransitionInfo {
+                    intro: item.transitions.intro.as_ref().map(|value| value.duration),
+                    outro: item.transitions.outro.as_ref().map(|value| value.duration),
+                    to_next: item
+                        .transitions
+                        .to_next
+                        .as_ref()
+                        .map(|value| (value.target_item_id, value.duration)),
+                }
+            }
+            fn clear_to_next(item: &mut Self::Item) {
+                item.transitions.to_next = None;
+            }
+            fn clamp_to_next(item: &mut Self::Item, maximum: Time) {
+                if let Some(transition) = item.transitions.to_next.as_mut() {
+                    transition.duration = transition.duration.min(maximum);
+                    if transition.duration <= Time::ZERO {
+                        item.transitions.to_next = None;
+                    }
+                }
+            }
+        }
+    };
+}
+
+impl_sequence_track!(VisualTrack, video_tracks, |item: &VideoItem| match item.content {
+    VideoItemContent::FoldedSequence(reference) => Some(reference),
+    _ => None,
+});
+impl_sequence_track!(AudioTrack, audio_tracks, |item: &AudioItem| match &item.source {
+    AudioSource::FoldedSequence(reference) => Some(*reference),
+    _ => None,
+});
 
 /// The logical nesting of shared folded-sequence instances.
 ///
@@ -23,23 +152,18 @@ impl SequenceScopeId {
     pub fn root() -> Self {
         Self::default()
     }
-
     pub fn from_instance_ids(instance_ids: Vec<Uuid>) -> Self {
         Self(instance_ids)
     }
-
     pub fn instance_ids(&self) -> &[Uuid] {
         &self.0
     }
-
     pub fn is_root(&self) -> bool {
         self.0.is_empty()
     }
-
     pub fn parent(&self) -> Option<Self> {
         (!self.0.is_empty()).then(|| Self(self.0[..self.0.len() - 1].to_vec()))
     }
-
     pub fn child(&self, instance_id: Uuid) -> Self {
         let mut instance_ids = self.0.clone();
         instance_ids.push(instance_id);
@@ -127,40 +251,11 @@ pub enum TrackRef<'a> {
     Audio(&'a AudioTrack),
 }
 
-impl TrackRef<'_> {
-    pub fn enabled(&self) -> bool {
-        match self {
-            Self::Comment(track) => track.enabled,
-            Self::Caption(track) => track.enabled,
-            Self::Video(track) => track.enabled,
-            Self::Audio(track) => track.enabled,
-        }
-    }
-
-    pub fn caption_language(&self) -> Option<String> {
-        match self {
-            Self::Caption(track) => super::supported_caption_language(&track.language),
-            _ => None,
-        }
-    }
-}
-
 pub enum TrackMut<'a> {
     Comment(&'a mut CommentTrack),
     Caption(&'a mut CaptionTrack),
     Video(&'a mut VisualTrack),
     Audio(&'a mut AudioTrack),
-}
-
-impl<'a> TrackMut<'a> {
-    pub fn enabled_mut(self) -> &'a mut bool {
-        match self {
-            Self::Comment(track) => &mut track.enabled,
-            Self::Caption(track) => &mut track.enabled,
-            Self::Video(track) => &mut track.enabled,
-            Self::Audio(track) => &mut track.enabled,
-        }
-    }
 }
 
 #[derive(serde::Serialize)]
@@ -187,20 +282,71 @@ pub enum ProjectItem {
     Audio(Box<AudioItem>),
 }
 
-impl TrackAddress {
-    pub fn kind(&self) -> ItemKind {
-        match self {
-            Self::Comment { .. } => ItemKind::Comment,
-            Self::Caption { .. } => ItemKind::Caption,
-            Self::Video { .. } => ItemKind::Video,
-            Self::Audio { .. } => ItemKind::Audio,
+macro_rules! match_four {
+    ($val:expr, $ident:ident => $body:expr) => {
+        match $val {
+            Self::Comment($ident) => $body,
+            Self::Caption($ident) => $body,
+            Self::Video($ident) => $body,
+            Self::Audio($ident) => $body,
         }
+    };
+}
+
+macro_rules! impl_item_kind {
+    ($($ty:ty),+ $(,)?) => {
+        $(impl $ty {
+            pub fn kind(&self) -> ItemKind {
+                match self {
+                    Self::Comment { .. } => ItemKind::Comment,
+                    Self::Caption { .. } => ItemKind::Caption,
+                    Self::Video { .. } => ItemKind::Video,
+                    Self::Audio { .. } => ItemKind::Audio,
+                }
+            }
+        })+
+    };
+}
+
+impl_item_kind!(TrackAddress, ItemAddress, ItemRef<'_>, ProjectItem);
+
+impl TrackRef<'_> {
+    pub fn enabled(&self) -> bool {
+        match_four!(self, track => track.enabled)
     }
 
+    pub fn caption_language(&self) -> Option<String> {
+        match self {
+            Self::Caption(track) => super::supported_caption_language(&track.language),
+            _ => None,
+        }
+    }
+}
+
+impl<'a> TrackMut<'a> {
+    pub fn enabled_mut(self) -> &'a mut bool {
+        match_four!(self, track => &mut track.enabled)
+    }
+
+    pub fn replace_from_json(self, value: serde_json::Value) -> serde_json::Result<()> {
+        match self {
+            Self::Comment(track) => *track = serde_json::from_value(value)?,
+            Self::Caption(track) => *track = serde_json::from_value(value)?,
+            Self::Video(track) => replace_preserving_readers(track, value, |track, visit| {
+                track.items.iter_mut().for_each(|item| item.visit_assets_mut(visit));
+            })?,
+            Self::Audio(track) => replace_preserving_readers(track, value, |track, visit| {
+                track.items.iter_mut().for_each(|item| item.visit_assets_mut(visit));
+            })?,
+        }
+        Ok(())
+    }
+}
+
+impl TrackAddress {
     pub fn sequence_path(&self) -> &[Uuid] {
         match self {
-            Self::Comment { .. } => &[],
-            Self::Caption { .. } => &[],
+            Self::Comment { .. } | Self::Caption { .. } => &[],
             Self::Video { sequence_path, .. } | Self::Audio { sequence_path, .. } => sequence_path,
         }
     }
@@ -220,26 +366,14 @@ impl TrackAddress {
 
     pub fn item(&self, item_id: Uuid) -> ItemAddress {
         match self {
-            Self::Comment { track_id } => ItemAddress::Comment {
-                track_id: *track_id,
-                item_id,
-            },
-            Self::Caption { track_id } => ItemAddress::Caption {
-                track_id: *track_id,
-                item_id,
-            },
-            Self::Video {
-                sequence_path,
-                track_id,
-            } => ItemAddress::Video {
+            Self::Comment { track_id } => ItemAddress::Comment { track_id: *track_id, item_id },
+            Self::Caption { track_id } => ItemAddress::Caption { track_id: *track_id, item_id },
+            Self::Video { sequence_path, track_id } => ItemAddress::Video {
                 sequence_path: sequence_path.clone(),
                 track_id: *track_id,
                 item_id,
             },
-            Self::Audio {
-                sequence_path,
-                track_id,
-            } => ItemAddress::Audio {
+            Self::Audio { sequence_path, track_id } => ItemAddress::Audio {
                 sequence_path: sequence_path.clone(),
                 track_id: *track_id,
                 item_id,
@@ -249,36 +383,15 @@ impl TrackAddress {
 }
 
 impl ItemAddress {
-    pub fn kind(&self) -> ItemKind {
-        match self {
-            Self::Comment { .. } => ItemKind::Comment,
-            Self::Caption { .. } => ItemKind::Caption,
-            Self::Video { .. } => ItemKind::Video,
-            Self::Audio { .. } => ItemKind::Audio,
-        }
-    }
-
     pub fn track(&self) -> TrackAddress {
         match self {
-            Self::Comment { track_id, .. } => TrackAddress::Comment {
-                track_id: *track_id,
-            },
-            Self::Caption { track_id, .. } => TrackAddress::Caption {
-                track_id: *track_id,
-            },
-            Self::Video {
-                sequence_path,
-                track_id,
-                ..
-            } => TrackAddress::Video {
+            Self::Comment { track_id, .. } => TrackAddress::Comment { track_id: *track_id },
+            Self::Caption { track_id, .. } => TrackAddress::Caption { track_id: *track_id },
+            Self::Video { sequence_path, track_id, .. } => TrackAddress::Video {
                 sequence_path: sequence_path.clone(),
                 track_id: *track_id,
             },
-            Self::Audio {
-                sequence_path,
-                track_id,
-                ..
-            } => TrackAddress::Audio {
+            Self::Audio { sequence_path, track_id, .. } => TrackAddress::Audio {
                 sequence_path: sequence_path.clone(),
                 track_id: *track_id,
             },
@@ -287,8 +400,7 @@ impl ItemAddress {
 
     pub fn sequence_path(&self) -> &[Uuid] {
         match self {
-            Self::Comment { .. } => &[],
-            Self::Caption { .. } => &[],
+            Self::Comment { .. } | Self::Caption { .. } => &[],
             Self::Video { sequence_path, .. } | Self::Audio { sequence_path, .. } => sequence_path,
         }
     }
@@ -346,31 +458,12 @@ impl<'a> ItemRef<'a> {
         (!asset.path().as_os_str().is_empty()).then_some(asset)
     }
 
-    pub fn kind(&self) -> ItemKind {
-        match self {
-            Self::Comment(_) => ItemKind::Comment,
-            Self::Caption(_) => ItemKind::Caption,
-            Self::Video(_) => ItemKind::Video,
-            Self::Audio(_) => ItemKind::Audio,
-        }
-    }
-
     pub fn id(&self) -> Uuid {
-        match self {
-            Self::Comment(item) => item.id,
-            Self::Caption(item) => item.id,
-            Self::Video(item) => item.id,
-            Self::Audio(item) => item.id,
-        }
+        match_four!(self, item => item.id)
     }
 
     pub fn times(&self) -> (Time, Time) {
-        match self {
-            Self::Comment(item) => (item.start, item.end),
-            Self::Caption(item) => (item.start, item.end),
-            Self::Video(item) => (item.start, item.end),
-            Self::Audio(item) => (item.start, item.end),
-        }
+        match_four!(self, item => (item.start, item.end))
     }
 }
 
@@ -390,78 +483,132 @@ impl ItemMut<'_> {
     }
 }
 
-impl TrackMut<'_> {
-    pub fn replace_from_json(self, value: serde_json::Value) -> serde_json::Result<()> {
-        match self {
-            Self::Comment(track) => *track = serde_json::from_value(value)?,
-            Self::Caption(track) => *track = serde_json::from_value(value)?,
-            Self::Video(track) => replace_preserving_readers(track, value, |track, visit| {
-                for item in &mut track.items {
-                    item.visit_assets_mut(visit);
-                }
-            })?,
-            Self::Audio(track) => replace_preserving_readers(track, value, |track, visit| {
-                for item in &mut track.items {
-                    item.visit_assets_mut(visit);
-                }
-            })?,
-        }
-        Ok(())
-    }
-}
-
 impl ProjectItem {
-    pub fn kind(&self) -> ItemKind {
-        match self {
-            Self::Comment(_) => ItemKind::Comment,
-            Self::Caption(_) => ItemKind::Caption,
-            Self::Video(_) => ItemKind::Video,
-            Self::Audio(_) => ItemKind::Audio,
-        }
-    }
-
     pub fn id(&self) -> Uuid {
-        match self {
-            Self::Comment(item) => item.id,
-            Self::Caption(item) => item.id,
-            Self::Video(item) => item.id,
-            Self::Audio(item) => item.id,
-        }
+        match_four!(self, item => item.id)
     }
 
     pub fn times(&self) -> (Time, Time) {
-        match self {
-            Self::Comment(item) => (item.start, item.end),
-            Self::Caption(item) => (item.start, item.end),
-            Self::Video(item) => (item.start, item.end),
-            Self::Audio(item) => (item.start, item.end),
-        }
+        match_four!(self, item => (item.start, item.end))
     }
 
     pub fn set_times(&mut self, start: Time, end: Time) {
         let (start, end) = (start.min(end), start.max(end));
-        match self {
-            Self::Comment(item) => {
-                item.start = start;
-                item.end = end;
-            }
-            Self::Caption(item) => {
-                item.start = start;
-                item.end = end;
-            }
-            Self::Video(item) => {
-                item.start = start;
-                item.end = end;
-            }
-            Self::Audio(item) => {
-                item.start = start;
-                item.end = end;
-            }
-        }
+        match_four!(self, item => {
+            item.start = start;
+            item.end = end;
+        });
     }
 }
 
+fn find_track<T: TimelineTrack>(tracks: &[T], id: Uuid) -> Option<&T> {
+    tracks.iter().find(|track| track.id() == id)
+}
+
+fn find_track_mut<T: TimelineTrack>(tracks: &mut [T], id: Uuid) -> Option<&mut T> {
+    tracks.iter_mut().find(|track| track.id() == id)
+}
+
+fn insert_sorted<T: TimelineTrack>(track: &mut T, item: T::Item) {
+    let start = item.start();
+    let index = track
+        .items()
+        .partition_point(|candidate| candidate.start() <= start);
+    track.items_mut().insert(index, item);
+}
+
+fn take_sequence_item<T: SequenceTrack>(track: &mut T, item_id: Uuid) -> Option<T::Item> {
+    let index = track.items().iter().position(|item| item.id() == item_id)?;
+    let mut item = track.items_mut().remove(index);
+    T::clear_to_next(&mut item);
+    for candidate in track.items_mut() {
+        if T::clip_transition_info(candidate)
+            .to_next
+            .is_some_and(|(target, _)| target == item_id)
+        {
+            T::clear_to_next(candidate);
+        }
+    }
+    Some(item)
+}
+
+fn remove_track_by_id<T: TimelineTrack>(tracks: &mut Vec<T>, track_id: Uuid) -> bool {
+    let old_len = tracks.len();
+    tracks.retain(|track| track.id() != track_id);
+    tracks.len() != old_len
+}
+
 impl Project {
+    fn walk_sequence_path<T: SequenceTrack>(
+        &self,
+        path: &[Uuid],
+        mut visit: impl FnMut(&T::Item, SequenceReference) -> Option<()>,
+    ) -> Option<Option<Uuid>> {
+        let mut tracks = T::root_tracks(self);
+        let mut sequence_id = None;
+        for &host_id in path {
+            let host = tracks
+                .iter()
+                .flat_map(TimelineTrack::items)
+                .find(|item| item.id() == host_id)?;
+            let reference = T::sequence_reference(host)?;
+            visit(host, reference)?;
+            sequence_id = Some(reference.sequence_id);
+            tracks = T::folded_tracks(self.folded_sequence(reference.sequence_id)?);
+        }
+        Some(sequence_id)
+    }
+
+    fn sequence_for_path<T: SequenceTrack>(&self, path: &[Uuid]) -> Option<Option<Uuid>> {
+        self.walk_sequence_path::<T>(path, |_, _| Some(()))
+    }
+
+    fn tracks_for_path<T: SequenceTrack>(&self, path: &[Uuid]) -> Option<&[T]> {
+        match self.sequence_for_path::<T>(path)? {
+            Some(id) => Some(T::folded_tracks(self.folded_sequence(id)?)),
+            None => Some(T::root_tracks(self)),
+        }
+    }
+
+    fn tracks_for_path_mut<T: SequenceTrack>(&mut self, path: &[Uuid]) -> Option<&mut Vec<T>> {
+        match self.sequence_for_path::<T>(path)? {
+            Some(id) => Some(T::folded_tracks_mut(self.folded_sequence_mut(id)?)),
+            None => Some(T::root_tracks_mut(self)),
+        }
+    }
+
+    fn tracks_for_scope<T: SequenceTrack>(&self, scope: &SequenceScopeId) -> Option<&[T]> {
+        match self.sequence_id_for_scope(scope)? {
+            Some(id) => Some(T::folded_tracks(self.folded_sequence(id)?)),
+            None => Some(T::root_tracks(self)),
+        }
+    }
+
+    fn paths_for_scope<T: SequenceTrack>(&self, scope: &SequenceScopeId) -> Vec<Vec<Uuid>> {
+        let mut candidates = vec![(T::root_tracks(self), Vec::new())];
+        for &instance_id in scope.instance_ids() {
+            let mut next = Vec::new();
+            for (tracks, path) in candidates {
+                for item in tracks.iter().flat_map(TimelineTrack::items) {
+                    let Some(reference) = T::sequence_reference(item) else {
+                        continue;
+                    };
+                    if reference.instance_id != instance_id {
+                        continue;
+                    }
+                    let Some(sequence) = self.folded_sequence(reference.sequence_id) else {
+                        continue;
+                    };
+                    let mut child_path = path.clone();
+                    child_path.push(item.id());
+                    next.push((T::folded_tracks(sequence), child_path));
+                }
+            }
+            candidates = next;
+        }
+        candidates.into_iter().map(|(_, path)| path).collect()
+    }
+
     pub fn root_track_index(&self, kind: ItemKind, id: Uuid) -> Option<usize> {
         match kind {
             ItemKind::Comment => self.comment_tracks.iter().position(|track| track.id == id),
@@ -486,35 +633,20 @@ impl Project {
     ) -> Option<SequenceScopeId> {
         let mut instance_ids = Vec::with_capacity(sequence_path.len());
         match kind {
-            ItemKind::Comment => return sequence_path.is_empty().then(SequenceScopeId::root),
-            ItemKind::Caption => return sequence_path.is_empty().then(SequenceScopeId::root),
+            ItemKind::Comment | ItemKind::Caption => {
+                return sequence_path.is_empty().then(SequenceScopeId::root);
+            }
             ItemKind::Video => {
-                let mut tracks = self.video_tracks.as_slice();
-                for host_id in sequence_path {
-                    let host = tracks
-                        .iter()
-                        .flat_map(|track| &track.items)
-                        .find(|item| item.id == *host_id)?;
-                    let VideoItemContent::FoldedSequence(reference) = host.content else {
-                        return None;
-                    };
+                self.walk_sequence_path::<VisualTrack>(sequence_path, |_, reference| {
                     instance_ids.push(reference.instance_id);
-                    tracks = &self.folded_sequence(reference.sequence_id)?.video_tracks;
-                }
+                    Some(())
+                })?;
             }
             ItemKind::Audio => {
-                let mut tracks = self.audio_tracks.as_slice();
-                for host_id in sequence_path {
-                    let host = tracks
-                        .iter()
-                        .flat_map(|track| &track.items)
-                        .find(|item| item.id == *host_id)?;
-                    let AudioSource::FoldedSequence(reference) = &host.source else {
-                        return None;
-                    };
+                self.walk_sequence_path::<AudioTrack>(sequence_path, |_, reference| {
                     instance_ids.push(reference.instance_id);
-                    tracks = &self.folded_sequence(reference.sequence_id)?.audio_tracks;
-                }
+                    Some(())
+                })?;
             }
         }
         Some(SequenceScopeId::from_instance_ids(instance_ids))
@@ -529,10 +661,11 @@ impl Project {
         scope: &SequenceScopeId,
     ) -> Vec<Vec<Uuid>> {
         match kind {
-            ItemKind::Comment => scope.is_root().then(Vec::new).into_iter().collect(),
-            ItemKind::Caption => scope.is_root().then(Vec::new).into_iter().collect(),
-            ItemKind::Video => self.video_paths_for_scope(scope),
-            ItemKind::Audio => self.audio_paths_for_scope(scope),
+            ItemKind::Comment | ItemKind::Caption => {
+                scope.is_root().then(Vec::new).into_iter().collect()
+            }
+            ItemKind::Video => self.paths_for_scope::<VisualTrack>(scope),
+            ItemKind::Audio => self.paths_for_scope::<AudioTrack>(scope),
         }
     }
 
@@ -550,41 +683,16 @@ impl Project {
 
     pub fn sequence_id_for_scope(&self, scope: &SequenceScopeId) -> Option<Option<Uuid>> {
         let mut sequence_id = None;
-        for instance_id in scope.instance_ids() {
+        for &instance_id in scope.instance_ids() {
             let (video_tracks, audio_tracks) = match sequence_id {
-                Some(sequence_id) => {
-                    let sequence = self.folded_sequence(sequence_id)?;
-                    (
-                        sequence.video_tracks.as_slice(),
-                        sequence.audio_tracks.as_slice(),
-                    )
+                Some(id) => {
+                    let sequence = self.folded_sequence(id)?;
+                    (sequence.video_tracks.as_slice(), sequence.audio_tracks.as_slice())
                 }
                 None => (self.video_tracks.as_slice(), self.audio_tracks.as_slice()),
             };
-            let mut references = video_tracks
-                .iter()
-                .flat_map(|track| &track.items)
-                .filter_map(|item| match item.content {
-                    VideoItemContent::FoldedSequence(reference)
-                        if reference.instance_id == *instance_id =>
-                    {
-                        Some(reference)
-                    }
-                    _ => None,
-                })
-                .chain(
-                    audio_tracks
-                        .iter()
-                        .flat_map(|track| &track.items)
-                        .filter_map(|item| match &item.source {
-                            AudioSource::FoldedSequence(reference)
-                                if reference.instance_id == *instance_id =>
-                            {
-                                Some(*reference)
-                            }
-                            _ => None,
-                        }),
-                );
+            let mut references = super::lifecycle::sequence_references(video_tracks, audio_tracks)
+                .filter(|reference| reference.instance_id == instance_id);
             let reference = references.next()?;
             if references.any(|candidate| candidate.sequence_id != reference.sequence_id) {
                 return None;
@@ -596,252 +704,85 @@ impl Project {
     }
 
     pub fn video_tracks_for_scope(&self, scope: &SequenceScopeId) -> Option<&[VisualTrack]> {
-        match self.sequence_id_for_scope(scope)? {
-            Some(sequence_id) => Some(&self.folded_sequence(sequence_id)?.video_tracks),
-            None => Some(&self.video_tracks),
-        }
+        self.tracks_for_scope::<VisualTrack>(scope)
     }
 
     pub fn audio_tracks_for_scope(&self, scope: &SequenceScopeId) -> Option<&[AudioTrack]> {
-        match self.sequence_id_for_scope(scope)? {
-            Some(sequence_id) => Some(&self.folded_sequence(sequence_id)?.audio_tracks),
-            None => Some(&self.audio_tracks),
-        }
-    }
-
-    fn video_paths_for_scope(&self, scope: &SequenceScopeId) -> Vec<Vec<Uuid>> {
-        let mut candidates = vec![(self.video_tracks.as_slice(), Vec::new())];
-        for instance_id in scope.instance_ids() {
-            let mut next = Vec::new();
-            for (tracks, path) in candidates {
-                for item in tracks.iter().flat_map(|track| &track.items) {
-                    let VideoItemContent::FoldedSequence(reference) = item.content else {
-                        continue;
-                    };
-                    if reference.instance_id != *instance_id {
-                        continue;
-                    }
-                    let Some(sequence) = self.folded_sequence(reference.sequence_id) else {
-                        continue;
-                    };
-                    let mut child_path = path.clone();
-                    child_path.push(item.id);
-                    next.push((sequence.video_tracks.as_slice(), child_path));
-                }
-            }
-            candidates = next;
-        }
-        candidates.into_iter().map(|(_, path)| path).collect()
-    }
-
-    fn audio_paths_for_scope(&self, scope: &SequenceScopeId) -> Vec<Vec<Uuid>> {
-        let mut candidates = vec![(self.audio_tracks.as_slice(), Vec::new())];
-        for instance_id in scope.instance_ids() {
-            let mut next = Vec::new();
-            for (tracks, path) in candidates {
-                for item in tracks.iter().flat_map(|track| &track.items) {
-                    let AudioSource::FoldedSequence(reference) = &item.source else {
-                        continue;
-                    };
-                    if reference.instance_id != *instance_id {
-                        continue;
-                    }
-                    let Some(sequence) = self.folded_sequence(reference.sequence_id) else {
-                        continue;
-                    };
-                    let mut child_path = path.clone();
-                    child_path.push(item.id);
-                    next.push((sequence.audio_tracks.as_slice(), child_path));
-                }
-            }
-            candidates = next;
-        }
-        candidates.into_iter().map(|(_, path)| path).collect()
+        self.tracks_for_scope::<AudioTrack>(scope)
     }
 
     pub fn track(&self, address: &TrackAddress) -> Option<TrackRef<'_>> {
         match address {
-            TrackAddress::Comment { track_id } => self
-                .comment_tracks
-                .iter()
-                .find(|track| track.id == *track_id)
-                .map(TrackRef::Comment),
-            TrackAddress::Caption { track_id } => self
-                .caption_tracks
-                .iter()
-                .find(|track| track.id == *track_id)
-                .map(TrackRef::Caption),
-            TrackAddress::Video {
-                sequence_path,
-                track_id,
-            } => self
-                .video_tracks_for_path(sequence_path)?
-                .iter()
-                .find(|track| track.id == *track_id)
-                .map(TrackRef::Video),
-            TrackAddress::Audio {
-                sequence_path,
-                track_id,
-            } => self
-                .audio_tracks_for_path(sequence_path)?
-                .iter()
-                .find(|track| track.id == *track_id)
-                .map(TrackRef::Audio),
+            TrackAddress::Comment { track_id } => {
+                find_track(&self.comment_tracks, *track_id).map(TrackRef::Comment)
+            }
+            TrackAddress::Caption { track_id } => {
+                find_track(&self.caption_tracks, *track_id).map(TrackRef::Caption)
+            }
+            TrackAddress::Video { sequence_path, track_id } => {
+                find_track(self.tracks_for_path::<VisualTrack>(sequence_path)?, *track_id)
+                    .map(TrackRef::Video)
+            }
+            TrackAddress::Audio { sequence_path, track_id } => {
+                find_track(self.tracks_for_path::<AudioTrack>(sequence_path)?, *track_id)
+                    .map(TrackRef::Audio)
+            }
         }
     }
 
     pub fn track_mut(&mut self, address: &TrackAddress) -> Option<TrackMut<'_>> {
         match address {
-            TrackAddress::Comment { track_id } => self
-                .comment_tracks
-                .iter_mut()
-                .find(|track| track.id == *track_id)
-                .map(TrackMut::Comment),
-            TrackAddress::Caption { track_id } => self
-                .caption_tracks
-                .iter_mut()
-                .find(|track| track.id == *track_id)
-                .map(TrackMut::Caption),
-            TrackAddress::Video {
-                sequence_path,
-                track_id,
-            } => {
-                let sequence_id = self.video_sequence_for_path(sequence_path)?;
-                let tracks = match sequence_id {
-                    Some(sequence_id) => &mut self.folded_sequence_mut(sequence_id)?.video_tracks,
-                    None => &mut self.video_tracks,
-                };
-                tracks
-                    .iter_mut()
-                    .find(|track| track.id == *track_id)
+            TrackAddress::Comment { track_id } => {
+                find_track_mut(&mut self.comment_tracks, *track_id).map(TrackMut::Comment)
+            }
+            TrackAddress::Caption { track_id } => {
+                find_track_mut(&mut self.caption_tracks, *track_id).map(TrackMut::Caption)
+            }
+            TrackAddress::Video { sequence_path, track_id } => {
+                find_track_mut(self.tracks_for_path_mut::<VisualTrack>(sequence_path)?, *track_id)
                     .map(TrackMut::Video)
             }
-            TrackAddress::Audio {
-                sequence_path,
-                track_id,
-            } => {
-                let sequence_id = self.audio_sequence_for_path(sequence_path)?;
-                let tracks = match sequence_id {
-                    Some(sequence_id) => &mut self.folded_sequence_mut(sequence_id)?.audio_tracks,
-                    None => &mut self.audio_tracks,
-                };
-                tracks
-                    .iter_mut()
-                    .find(|track| track.id == *track_id)
+            TrackAddress::Audio { sequence_path, track_id } => {
+                find_track_mut(self.tracks_for_path_mut::<AudioTrack>(sequence_path)?, *track_id)
                     .map(TrackMut::Audio)
             }
         }
     }
 
     pub fn item(&self, address: &ItemAddress) -> Option<ItemRef<'_>> {
+        let item_id = address.item_id();
         match self.track(&address.track())? {
-            TrackRef::Comment(track) => track
-                .items
-                .iter()
-                .find(|item| item.id == address.item_id())
-                .map(ItemRef::Comment),
-            TrackRef::Caption(track) => track
-                .items
-                .iter()
-                .find(|item| item.id == address.item_id())
-                .map(ItemRef::Caption),
-            TrackRef::Video(track) => track
-                .items
-                .iter()
-                .find(|item| item.id == address.item_id())
-                .map(ItemRef::Video),
-            TrackRef::Audio(track) => track
-                .items
-                .iter()
-                .find(|item| item.id == address.item_id())
-                .map(ItemRef::Audio),
+            TrackRef::Comment(t) => t.items.iter().find(|i| i.id == item_id).map(ItemRef::Comment),
+            TrackRef::Caption(t) => t.items.iter().find(|i| i.id == item_id).map(ItemRef::Caption),
+            TrackRef::Video(t) => t.items.iter().find(|i| i.id == item_id).map(ItemRef::Video),
+            TrackRef::Audio(t) => t.items.iter().find(|i| i.id == item_id).map(ItemRef::Audio),
         }
     }
 
     pub fn item_mut(&mut self, address: &ItemAddress) -> Option<ItemMut<'_>> {
         let item_id = address.item_id();
         match self.track_mut(&address.track())? {
-            TrackMut::Comment(track) => track
-                .items
-                .iter_mut()
-                .find(|item| item.id == item_id)
-                .map(ItemMut::Comment),
-            TrackMut::Caption(track) => track
-                .items
-                .iter_mut()
-                .find(|item| item.id == item_id)
-                .map(ItemMut::Caption),
-            TrackMut::Video(track) => track
-                .items
-                .iter_mut()
-                .find(|item| item.id == item_id)
-                .map(ItemMut::Video),
-            TrackMut::Audio(track) => track
-                .items
-                .iter_mut()
-                .find(|item| item.id == item_id)
-                .map(ItemMut::Audio),
-        }
-    }
-
-    pub fn comment_item(&self, address: &ItemAddress) -> Option<&CommentItem> {
-        match self.item(address)? {
-            ItemRef::Caption(_) => None,
-            ItemRef::Comment(item) => Some(item),
-            ItemRef::Video(_) | ItemRef::Audio(_) => None,
-        }
-    }
-
-    pub fn comment_item_mut(&mut self, address: &ItemAddress) -> Option<&mut CommentItem> {
-        match self.item_mut(address)? {
-            ItemMut::Caption(_) => None,
-            ItemMut::Comment(item) => Some(item),
-            ItemMut::Video(_) | ItemMut::Audio(_) => None,
+            TrackMut::Comment(t) => t.items.iter_mut().find(|i| i.id == item_id).map(ItemMut::Comment),
+            TrackMut::Caption(t) => t.items.iter_mut().find(|i| i.id == item_id).map(ItemMut::Caption),
+            TrackMut::Video(t) => t.items.iter_mut().find(|i| i.id == item_id).map(ItemMut::Video),
+            TrackMut::Audio(t) => t.items.iter_mut().find(|i| i.id == item_id).map(ItemMut::Audio),
         }
     }
 
     pub fn caption_item(&self, address: &ItemAddress) -> Option<&CaptionItem> {
-        match self.item(address)? {
-            ItemRef::Comment(_) => None,
-            ItemRef::Caption(item) => Some(item),
-            ItemRef::Video(_) | ItemRef::Audio(_) => None,
-        }
+        match self.item(address)? { ItemRef::Caption(item) => Some(item), _ => None }
     }
-
-    pub fn caption_item_mut(&mut self, address: &ItemAddress) -> Option<&mut CaptionItem> {
-        match self.item_mut(address)? {
-            ItemMut::Comment(_) => None,
-            ItemMut::Caption(item) => Some(item),
-            ItemMut::Video(_) | ItemMut::Audio(_) => None,
-        }
-    }
-
     pub fn video_item(&self, address: &ItemAddress) -> Option<&VideoItem> {
-        match self.item(address)? {
-            ItemRef::Video(item) => Some(item),
-            ItemRef::Comment(_) | ItemRef::Caption(_) | ItemRef::Audio(_) => None,
-        }
+        match self.item(address)? { ItemRef::Video(item) => Some(item), _ => None }
     }
-
     pub fn video_item_mut(&mut self, address: &ItemAddress) -> Option<&mut VideoItem> {
-        match self.item_mut(address)? {
-            ItemMut::Video(item) => Some(item),
-            ItemMut::Comment(_) | ItemMut::Caption(_) | ItemMut::Audio(_) => None,
-        }
+        match self.item_mut(address)? { ItemMut::Video(item) => Some(item), _ => None }
     }
-
     pub fn audio_item(&self, address: &ItemAddress) -> Option<&AudioItem> {
-        match self.item(address)? {
-            ItemRef::Audio(item) => Some(item),
-            ItemRef::Comment(_) | ItemRef::Caption(_) | ItemRef::Video(_) => None,
-        }
+        match self.item(address)? { ItemRef::Audio(item) => Some(item), _ => None }
     }
-
     pub fn audio_item_mut(&mut self, address: &ItemAddress) -> Option<&mut AudioItem> {
-        match self.item_mut(address)? {
-            ItemMut::Audio(item) => Some(item),
-            ItemMut::Comment(_) | ItemMut::Caption(_) | ItemMut::Video(_) => None,
-        }
+        match self.item_mut(address)? { ItemMut::Audio(item) => Some(item), _ => None }
     }
 
     pub fn take_item(&mut self, address: &ItemAddress) -> Option<ProjectItem> {
@@ -858,46 +799,10 @@ impl Project {
                 .position(|item| item.id == item_id)
                 .map(|index| ProjectItem::Caption(track.items.remove(index))),
             TrackMut::Video(track) => {
-                track
-                    .items
-                    .iter()
-                    .position(|item| item.id == item_id)
-                    .map(|index| {
-                        let mut item = track.items.remove(index);
-                        item.transitions.to_next = None;
-                        for candidate in &mut track.items {
-                            if candidate
-                                .transitions
-                                .to_next
-                                .as_ref()
-                                .is_some_and(|transition| transition.target_item_id == item_id)
-                            {
-                                candidate.transitions.to_next = None;
-                            }
-                        }
-                        ProjectItem::Video(Box::new(item))
-                    })
+                take_sequence_item(track, item_id).map(|item| ProjectItem::Video(Box::new(item)))
             }
             TrackMut::Audio(track) => {
-                track
-                    .items
-                    .iter()
-                    .position(|item| item.id == item_id)
-                    .map(|index| {
-                        let mut item = track.items.remove(index);
-                        item.transitions.to_next = None;
-                        for candidate in &mut track.items {
-                            if candidate
-                                .transitions
-                                .to_next
-                                .as_ref()
-                                .is_some_and(|transition| transition.target_item_id == item_id)
-                            {
-                                candidate.transitions.to_next = None;
-                            }
-                        }
-                        ProjectItem::Audio(Box::new(item))
-                    })
+                take_sequence_item(track, item_id).map(|item| ProjectItem::Audio(Box::new(item)))
             }
         }
     }
@@ -912,83 +817,38 @@ impl Project {
         sequence_path: &[Uuid],
     ) -> bool {
         let reference = match self.item(source) {
-            Some(ItemRef::Video(item)) => match &item.content {
-                VideoItemContent::FoldedSequence(reference) => Some(*reference),
-                _ => None,
-            },
-            Some(ItemRef::Audio(item)) => match &item.source {
-                AudioSource::FoldedSequence(reference) => Some(*reference),
-                AudioSource::Media
-                | AudioSource::Tts(_)
-                | AudioSource::Generator(_)
-                | AudioSource::Live(_) => None,
-            },
-            Some(ItemRef::Comment(_)) => None,
-            Some(ItemRef::Caption(_)) => None,
+            Some(ItemRef::Video(item)) => VisualTrack::sequence_reference(item),
+            Some(ItemRef::Audio(item)) => AudioTrack::sequence_reference(item),
+            Some(ItemRef::Comment(_) | ItemRef::Caption(_)) => None,
             None => return false,
         };
         let Some(reference) = reference else {
             return true;
         };
-        let destination = match source.kind() {
-            ItemKind::Comment => Some(None),
-            ItemKind::Caption => Some(None),
-            ItemKind::Video => self.video_sequence_for_path(sequence_path),
-            ItemKind::Audio => self.audio_sequence_for_path(sequence_path),
-        };
-        destination.is_some_and(|destination| {
-            self.can_insert_sequence_reference(reference.sequence_id, destination)
-        })
+        self.sequence_for_kind_path(source.kind(), sequence_path)
+            .is_some_and(|destination| {
+                self.can_insert_sequence_reference(reference.sequence_id, destination)
+            })
+    }
+
+    fn sequence_for_kind_path(&self, kind: ItemKind, sequence_path: &[Uuid]) -> Option<Option<Uuid>> {
+        match kind {
+            ItemKind::Comment | ItemKind::Caption => sequence_path.is_empty().then_some(None),
+            ItemKind::Video => self.sequence_for_path::<VisualTrack>(sequence_path),
+            ItemKind::Audio => self.sequence_for_path::<AudioTrack>(sequence_path),
+        }
     }
 
     pub fn insert_item(&mut self, track: &TrackAddress, item: ProjectItem) -> Option<ItemAddress> {
         let item_id = item.id();
-        let sequence_path = track.sequence_path().to_vec();
         match (self.track_mut(track)?, item) {
-            (TrackMut::Comment(track), ProjectItem::Comment(item)) => {
-                let index = track
-                    .items
-                    .partition_point(|candidate| candidate.start <= item.start);
-                track.items.insert(index, item);
-                Some(ItemAddress::Comment {
-                    track_id: track.id,
-                    item_id,
-                })
-            }
-            (TrackMut::Caption(track), ProjectItem::Caption(item)) => {
-                let index = track
-                    .items
-                    .partition_point(|candidate| candidate.start <= item.start);
-                track.items.insert(index, item);
-                Some(ItemAddress::Caption {
-                    track_id: track.id,
-                    item_id,
-                })
-            }
-            (TrackMut::Video(track), ProjectItem::Video(item)) => {
-                let index = track
-                    .items
-                    .partition_point(|candidate| candidate.start <= item.start);
-                track.items.insert(index, *item);
-                Some(ItemAddress::Video {
-                    sequence_path,
-                    track_id: track.id,
-                    item_id,
-                })
-            }
-            (TrackMut::Audio(track), ProjectItem::Audio(item)) => {
-                let index = track
-                    .items
-                    .partition_point(|candidate| candidate.start <= item.start);
-                track.items.insert(index, *item);
-                Some(ItemAddress::Audio {
-                    sequence_path,
-                    track_id: track.id,
-                    item_id,
-                })
-            }
-            _ => None,
+            (TrackMut::Comment(t), ProjectItem::Comment(i)) => insert_sorted(t, i),
+            (TrackMut::Caption(t), ProjectItem::Caption(i)) => insert_sorted(t, i),
+            (TrackMut::Video(t), ProjectItem::Video(i)) => insert_sorted(t, *i),
+            (TrackMut::Audio(t), ProjectItem::Audio(i)) => insert_sorted(t, *i),
+            _ => return None,
         }
+        Some(track.item(item_id))
     }
 
     pub fn insert_item_on_new_track(
@@ -1005,73 +865,47 @@ impl Project {
         item: ProjectItem,
         top: bool,
     ) -> Option<ItemAddress> {
+        let item_id = item.id();
         match item {
             ProjectItem::Comment(item) if sequence_path.is_empty() => {
-                let track = CommentTrack {
-                    items: vec![item],
-                    ..Default::default()
-                };
-                let address = ItemAddress::Comment {
-                    track_id: track.id,
-                    item_id: track.items[0].id,
-                };
+                let track = CommentTrack { items: vec![item], ..Default::default() };
+                let track_id = track.id;
                 self.comment_tracks.push(track);
-                Some(address)
+                Some(ItemAddress::Comment { track_id, item_id })
             }
             ProjectItem::Caption(item) if sequence_path.is_empty() => {
-                let track = CaptionTrack {
-                    items: vec![item],
-                    ..Default::default()
-                };
-                let address = ItemAddress::Caption {
-                    track_id: track.id,
-                    item_id: track.items[0].id,
-                };
+                let track = CaptionTrack { items: vec![item], ..Default::default() };
+                let track_id = track.id;
                 self.caption_tracks.push(track);
-                Some(address)
+                Some(ItemAddress::Caption { track_id, item_id })
             }
             ProjectItem::Video(item) => {
-                let sequence_id = self.video_sequence_for_path(sequence_path)?;
-                let track = VisualTrack {
-                    items: vec![*item],
-                    ..Default::default()
-                };
-                let address = ItemAddress::Video {
-                    sequence_path: sequence_path.to_vec(),
-                    track_id: track.id,
-                    item_id: track.items[0].id,
-                };
-                let tracks = match sequence_id {
-                    Some(sequence_id) => &mut self.folded_sequence_mut(sequence_id)?.video_tracks,
-                    None => &mut self.video_tracks,
-                };
+                let tracks = self.tracks_for_path_mut::<VisualTrack>(sequence_path)?;
+                let track = VisualTrack { items: vec![*item], ..Default::default() };
+                let track_id = track.id;
                 tracks.push(track);
-                Some(address)
+                Some(ItemAddress::Video {
+                    sequence_path: sequence_path.to_vec(),
+                    track_id,
+                    item_id,
+                })
             }
             ProjectItem::Audio(item) => {
-                let sequence_id = self.audio_sequence_for_path(sequence_path)?;
-                let track = AudioTrack {
-                    items: vec![*item],
-                    ..Default::default()
-                };
-                let address = ItemAddress::Audio {
-                    sequence_path: sequence_path.to_vec(),
-                    track_id: track.id,
-                    item_id: track.items[0].id,
-                };
-                let tracks = match sequence_id {
-                    Some(sequence_id) => &mut self.folded_sequence_mut(sequence_id)?.audio_tracks,
-                    None => &mut self.audio_tracks,
-                };
+                let tracks = self.tracks_for_path_mut::<AudioTrack>(sequence_path)?;
+                let track = AudioTrack { items: vec![*item], ..Default::default() };
+                let track_id = track.id;
                 if top {
                     tracks.insert(0, track);
                 } else {
                     tracks.push(track);
                 }
-                Some(address)
+                Some(ItemAddress::Audio {
+                    sequence_path: sequence_path.to_vec(),
+                    track_id,
+                    item_id,
+                })
             }
-            ProjectItem::Comment(_) => None,
-            ProjectItem::Caption(_) => None,
+            ProjectItem::Comment(_) | ProjectItem::Caption(_) => None,
         }
     }
 
@@ -1110,24 +944,10 @@ impl Project {
         let Some(target) = self.track(target) else {
             return false;
         };
-        !match target {
-            TrackRef::Comment(track) => track
-                .items
-                .iter()
-                .any(|item| item.id != source_id && item.start < end && item.end > start),
-            TrackRef::Caption(track) => track
-                .items
-                .iter()
-                .any(|item| item.id != source_id && item.start < end && item.end > start),
-            TrackRef::Video(track) => track
-                .items
-                .iter()
-                .any(|item| item.id != source_id && item.start < end && item.end > start),
-            TrackRef::Audio(track) => track
-                .items
-                .iter()
-                .any(|item| item.id != source_id && item.start < end && item.end > start),
-        }
+        !target.items().any(|item| {
+            let (item_start, item_end) = item.times();
+            item.id() != source_id && item_start < end && item_end > start
+        })
     }
 
     pub fn move_item_to_new_track(
@@ -1137,27 +957,7 @@ impl Project {
         start: Time,
         end: Time,
     ) -> Option<ItemAddress> {
-        if sequence_path.contains(&source.item_id())
-            || !self.can_move_item_to_sequence_path(source, sequence_path)
-        {
-            return None;
-        }
-        let valid_target = match source.kind() {
-            ItemKind::Comment => sequence_path.is_empty(),
-            ItemKind::Caption => sequence_path.is_empty(),
-            ItemKind::Video => self.video_sequence_for_path(sequence_path).is_some(),
-            ItemKind::Audio => self.audio_sequence_for_path(sequence_path).is_some(),
-        };
-        if !valid_target {
-            return None;
-        }
-
-        let mut item = self.take_item(source)?;
-        item.set_times(start, end);
-        Some(
-            self.insert_item_on_new_track(sequence_path, item)
-                .expect("a prevalidated new-track insertion must succeed"),
-        )
+        self.move_item_to_new_track_at(source, sequence_path, start, end, false)
     }
 
     pub fn move_item_to_new_top_track(
@@ -1167,83 +967,50 @@ impl Project {
         start: Time,
         end: Time,
     ) -> Option<ItemAddress> {
-        if start >= end
-            || sequence_path.contains(&source.item_id())
-            || !self.can_move_item_to_sequence_path(source, sequence_path)
-        {
+        if start >= end {
             return None;
         }
-        match source.kind() {
-            ItemKind::Comment if !sequence_path.is_empty() => return None,
-            ItemKind::Caption if !sequence_path.is_empty() => return None,
-            ItemKind::Video if self.video_sequence_for_path(sequence_path).is_none() => {
-                return None;
-            }
-            ItemKind::Audio if self.audio_sequence_for_path(sequence_path).is_none() => {
-                return None;
-            }
-            ItemKind::Comment | ItemKind::Caption | ItemKind::Video | ItemKind::Audio => {}
+        self.move_item_to_new_track_at(source, sequence_path, start, end, true)
+    }
+
+    fn move_item_to_new_track_at(
+        &mut self,
+        source: &ItemAddress,
+        sequence_path: &[Uuid],
+        start: Time,
+        end: Time,
+        top: bool,
+    ) -> Option<ItemAddress> {
+        if sequence_path.contains(&source.item_id())
+            || !self.can_move_item_to_sequence_path(source, sequence_path)
+            || self
+                .sequence_for_kind_path(source.kind(), sequence_path)
+                .is_none()
+        {
+            return None;
         }
         let mut item = self.take_item(source)?;
         item.set_times(start, end);
         Some(
-            self.insert_item_on_new_track_at(sequence_path, item, true)
-                .expect("a prevalidated top-track insertion must succeed"),
+            self.insert_item_on_new_track_at(sequence_path, item, top)
+                .expect("a prevalidated new-track insertion must succeed"),
         )
     }
 
     pub fn remove_track(&mut self, address: &TrackAddress) -> bool {
         match address {
             TrackAddress::Comment { track_id } => {
-                let old_len = self.comment_tracks.len();
-                self.comment_tracks.retain(|track| track.id != *track_id);
-                self.comment_tracks.len() != old_len
+                remove_track_by_id(&mut self.comment_tracks, *track_id)
             }
             TrackAddress::Caption { track_id } => {
-                let old_len = self.caption_tracks.len();
-                self.caption_tracks.retain(|track| track.id != *track_id);
-                self.caption_tracks.len() != old_len
+                remove_track_by_id(&mut self.caption_tracks, *track_id)
             }
-            TrackAddress::Video {
-                sequence_path,
-                track_id,
-            } => {
-                let Some(sequence_id) = self.video_sequence_for_path(sequence_path) else {
-                    return false;
-                };
-                let tracks = match sequence_id {
-                    Some(sequence_id) => {
-                        let Some(sequence) = self.folded_sequence_mut(sequence_id) else {
-                            return false;
-                        };
-                        &mut sequence.video_tracks
-                    }
-                    None => &mut self.video_tracks,
-                };
-                let old_len = tracks.len();
-                tracks.retain(|track| track.id != *track_id);
-                tracks.len() != old_len
-            }
-            TrackAddress::Audio {
-                sequence_path,
-                track_id,
-            } => {
-                let Some(sequence_id) = self.audio_sequence_for_path(sequence_path) else {
-                    return false;
-                };
-                let tracks = match sequence_id {
-                    Some(sequence_id) => {
-                        let Some(sequence) = self.folded_sequence_mut(sequence_id) else {
-                            return false;
-                        };
-                        &mut sequence.audio_tracks
-                    }
-                    None => &mut self.audio_tracks,
-                };
-                let old_len = tracks.len();
-                tracks.retain(|track| track.id != *track_id);
-                tracks.len() != old_len
-            }
+            TrackAddress::Video { sequence_path, track_id } => self
+                .tracks_for_path_mut::<VisualTrack>(sequence_path)
+                .is_some_and(|tracks| remove_track_by_id(tracks, *track_id)),
+            TrackAddress::Audio { sequence_path, track_id } => self
+                .tracks_for_path_mut::<AudioTrack>(sequence_path)
+                .is_some_and(|tracks| remove_track_by_id(tracks, *track_id)),
         }
     }
 
@@ -1313,8 +1080,7 @@ impl Project {
     pub fn projected_item(&self, address: &ItemAddress) -> Option<(ItemRef<'_>, (Time, Time))> {
         let item = self.item(address)?;
         let project = interval_projection(self.sequence_hosts(&address.track())?)?;
-        let times = project(item.times())?;
-        Some((item, times))
+        Some((item, project(item.times())?))
     }
 
     /// Resolve a track and its sequence hosts once, preserving track order and
@@ -1325,10 +1091,7 @@ impl Project {
     ) -> Option<impl Iterator<Item = (ItemRef<'_>, (Time, Time))>> {
         let items = self.track(track)?.items();
         let project = interval_projection(self.sequence_hosts(track)?)?;
-        Some(items.filter_map(move |item| {
-            let times = project(item.times())?;
-            Some((item, times))
-        }))
+        Some(items.filter_map(move |item| Some((item, project(item.times())?))))
     }
 
     pub fn timeline_item_times(&self, address: &ItemAddress) -> Option<(Time, Time)> {
@@ -1336,54 +1099,8 @@ impl Project {
         map_interval(&self.sequence_hosts(&address.track())?, times)
     }
 
-    fn video_sequence_for_path(&self, path: &[Uuid]) -> Option<Option<Uuid>> {
-        self.walk_video_sequence_path(path, |_| Some(()))
-    }
-
-    fn walk_video_sequence_path(
-        &self,
-        path: &[Uuid],
-        mut visit: impl FnMut(&VideoItem) -> Option<()>,
-    ) -> Option<Option<Uuid>> {
-        let mut tracks = self.video_tracks.as_slice();
-        let mut sequence_id = None;
-        for host_id in path {
-            let host = tracks
-                .iter()
-                .flat_map(|track| &track.items)
-                .find(|item| item.id == *host_id)?;
-            let VideoItemContent::FoldedSequence(reference) = host.content else {
-                return None;
-            };
-            visit(host)?;
-            sequence_id = Some(reference.sequence_id);
-            tracks = &self.folded_sequence(reference.sequence_id)?.video_tracks;
-        }
-        Some(sequence_id)
-    }
-
-    fn audio_sequence_for_path(&self, path: &[Uuid]) -> Option<Option<Uuid>> {
-        let mut tracks = self.audio_tracks.as_slice();
-        let mut sequence_id = None;
-        for host_id in path {
-            let host = tracks
-                .iter()
-                .flat_map(|track| &track.items)
-                .find(|item| item.id == *host_id)?;
-            let AudioSource::FoldedSequence(reference) = &host.source else {
-                return None;
-            };
-            sequence_id = Some(reference.sequence_id);
-            tracks = &self.folded_sequence(reference.sequence_id)?.audio_tracks;
-        }
-        Some(sequence_id)
-    }
-
     pub fn video_tracks_for_path(&self, path: &[Uuid]) -> Option<&[VisualTrack]> {
-        match self.video_sequence_for_path(path)? {
-            Some(sequence_id) => Some(&self.folded_sequence(sequence_id)?.video_tracks),
-            None => Some(&self.video_tracks),
-        }
+        self.tracks_for_path::<VisualTrack>(path)
     }
 
     pub fn visual_sequence_sample_position(
@@ -1391,7 +1108,7 @@ impl Project {
         path: &[Uuid],
         mut position: Time,
     ) -> Option<Time> {
-        self.walk_video_sequence_path(path, |host| {
+        self.walk_sequence_path::<VisualTrack>(path, |host, _| {
             if position < host.start || position >= host.end {
                 return None;
             }
@@ -1402,14 +1119,20 @@ impl Project {
     }
 
     pub fn audio_tracks_for_path(&self, path: &[Uuid]) -> Option<&[AudioTrack]> {
-        match self.audio_sequence_for_path(path)? {
-            Some(sequence_id) => Some(&self.folded_sequence(sequence_id)?.audio_tracks),
-            None => Some(&self.audio_tracks),
-        }
+        self.tracks_for_path::<AudioTrack>(path)
     }
 
     fn sequence_hosts(&self, track: &TrackAddress) -> Option<Vec<SequenceHostTime>> {
         self.sequence_hosts_for_path(track.kind(), track.sequence_path())
+    }
+
+    fn collect_hosts<T: SequenceTrack>(&self, path: &[Uuid]) -> Option<Vec<SequenceHostTime>> {
+        let mut hosts = Vec::with_capacity(path.len());
+        self.walk_sequence_path::<T>(path, |host, _| {
+            hosts.push(T::host_time(host));
+            Some(())
+        })?;
+        Some(hosts)
     }
 
     fn sequence_hosts_for_path(
@@ -1418,48 +1141,15 @@ impl Project {
         sequence_path: &[Uuid],
     ) -> Option<Vec<SequenceHostTime>> {
         match kind {
-            ItemKind::Comment => sequence_path.is_empty().then(Vec::new),
-            ItemKind::Caption => sequence_path.is_empty().then(Vec::new),
-            ItemKind::Video => {
-                let mut hosts = Vec::with_capacity(sequence_path.len());
-                self.walk_video_sequence_path(sequence_path, |host| {
-                    hosts.push(SequenceHostTime {
-                        start: host.start,
-                        end: host.end,
-                        offset: host.time_offset,
-                        speed: host.playback_speed,
-                    });
-                    Some(())
-                })?;
-                Some(hosts)
-            }
-            ItemKind::Audio => {
-                let mut tracks = self.audio_tracks.as_slice();
-                let mut hosts = Vec::with_capacity(sequence_path.len());
-                for host_id in sequence_path {
-                    let host = tracks
-                        .iter()
-                        .flat_map(|track| &track.items)
-                        .find(|item| item.id == *host_id)?;
-                    let AudioSource::FoldedSequence(reference) = &host.source else {
-                        return None;
-                    };
-                    hosts.push(SequenceHostTime {
-                        start: host.start,
-                        end: host.end,
-                        offset: host.time_offset,
-                        speed: host.playback_speed,
-                    });
-                    tracks = &self.folded_sequence(reference.sequence_id)?.audio_tracks;
-                }
-                Some(hosts)
-            }
+            ItemKind::Comment | ItemKind::Caption => sequence_path.is_empty().then(Vec::new),
+            ItemKind::Video => self.collect_hosts::<VisualTrack>(sequence_path),
+            ItemKind::Audio => self.collect_hosts::<AudioTrack>(sequence_path),
         }
     }
 }
 
 #[derive(Clone, Copy)]
-struct SequenceHostTime {
+pub(super) struct SequenceHostTime {
     start: Time,
     end: Time,
     offset: Time,

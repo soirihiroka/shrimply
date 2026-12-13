@@ -1,11 +1,10 @@
 //! Ordered raster state changes surrounding the shared pixel kernels.
 use std::sync::Arc;
 
+use crate::modifiers::Eval;
 use shrimply_asset::AssetSnapshot;
 use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
-use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve_color, resolve_scalar,
-};
+use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 pub use shrimply_render_core::load_lut_cached;
 use shrimply_render_core::{CubeLut, VideoSampleMethod, effects::PixelEffect};
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
@@ -66,12 +65,7 @@ impl Operation {
                 }
             }
             Self::RasterBoundary => {}
-            Self::Pixel(_)
-            | Self::Dithering(_)
-            | Self::ColorGrading(_)
-            | Self::Sam2Mask(_)
-            | Self::TransparentFillMask(_)
-            | Self::Mask(_) => return false,
+            _ => return false,
         }
         true
     }
@@ -129,23 +123,18 @@ pub struct ModifierPlan {
 
 pub fn plan(item: &VideoItem) -> Result<ModifierPlan, String> {
     item.modifier_output_state()?;
-    let mut source = Vec::new();
-    let mut raster = Vec::new();
+    let (mut source, mut raster) = (Vec::new(), Vec::new());
     for (index, modifier) in item.modifiers.iter().enumerate() {
-        if !modifier.enabled {
-            continue;
-        }
-        match &modifier.effect {
-            ModifierEffect::Raster(_) => raster.push(index),
-            _ => source.push(index),
+        if modifier.enabled {
+            match &modifier.effect {
+                ModifierEffect::Raster(_) => raster.push(index),
+                _ => source.push(index),
+            }
         }
     }
     Ok(ModifierPlan { source, raster })
 }
 
-/// Resolves the raster portion of a modifier chain after its source renderer has run.
-/// Source renderers consume their native stages, such as OBJ scene entries, before
-/// producing the RGBA input for this chain.
 pub fn after_source(
     request: ChainRequest<'_>,
     evaluation: &VisualEvaluation,
@@ -154,21 +143,17 @@ pub fn after_source(
 ) -> Result<Vec<Modifier>, String> {
     let mut resolved = Vec::new();
     for modifier_index in plan(request.item)?.raster {
-        if let Some(modifier) = modifier(
-            ModifierRequest {
-                project: request.project,
-                address: request.address,
-                item: request.item,
-                position: request.position,
-                scope_positions: request.scope_positions,
-                modifier_index,
-                require_complete_assets: request.require_complete_assets,
-            },
-            evaluation,
-            expressions,
-            content_accurate,
-        )? {
-            resolved.push(modifier);
+        let req = ModifierRequest {
+            project: request.project,
+            address: request.address,
+            item: request.item,
+            position: request.position,
+            scope_positions: request.scope_positions,
+            modifier_index,
+            require_complete_assets: request.require_complete_assets,
+        };
+        if let Some(m) = modifier(req, evaluation, expressions, content_accurate)? {
+            resolved.push(m);
         }
     }
     Ok(resolved)
@@ -177,22 +162,16 @@ pub fn after_source(
 pub fn external_dependencies(request: ChainRequest<'_>) -> Result<Vec<ExternalDependency>, String> {
     let mut dependencies = Vec::new();
     for index in plan(request.item)?.raster {
-        let modifier = &request.item.modifiers[index];
-        let ModifierEffect::Raster(effect) = &modifier.effect else {
-            continue;
-        };
-        let RasterModifierEffect::Mask(mask) = &**effect else {
-            continue;
-        };
-        let Some(source) = external_mask_source(
-            request.project,
-            request.address,
-            request.scope_positions,
-            mask.item_id,
-        ) else {
-            continue;
-        };
-        if !dependencies.contains(&source) {
+        if let ModifierEffect::Raster(effect) = &request.item.modifiers[index].effect
+            && let RasterModifierEffect::Mask(mask) = &**effect
+            && let Some(source) = external_mask_source(
+                request.project,
+                request.address,
+                request.scope_positions,
+                mask.item_id,
+            )
+            && !dependencies.contains(&source)
+        {
             dependencies.push(source);
         }
     }
@@ -345,53 +324,43 @@ fn operation(
     expressions: &mut TransformExpressionCache,
     content_accurate: bool,
 ) -> Result<Option<Operation>, String> {
+    let mut e = Eval {
+        evaluation,
+        expressions,
+    };
     Ok(Some(match effect {
         RasterModifierEffect::Cache(_) => Operation::RasterBoundary,
-        RasterModifierEffect::CornerPin(effect) => Operation::Pixel(crate::modifiers::corner_pin(
-            effect,
-            evaluation,
-            expressions,
-        )?),
+        RasterModifierEffect::CornerPin(effect) => {
+            Operation::Pixel(crate::modifiers::corner_pin(effect, e.evaluation, e.expressions)?)
+        }
         RasterModifierEffect::Transform(effect) => Operation::Transform(
-            crate::vector_modifiers::transform(effect, evaluation, expressions).composed(),
+            crate::vector_modifiers::transform(effect, e.evaluation, e.expressions).composed(),
         ),
-        RasterModifierEffect::Opacity(effect) => Operation::Opacity(
-            crate::vector_modifiers::opacity(effect, evaluation, expressions),
-        ),
+        RasterModifierEffect::Opacity(effect) => {
+            Operation::Opacity(crate::vector_modifiers::opacity(effect, e.evaluation, e.expressions))
+        }
         RasterModifierEffect::Sampling(effect) => {
-            Operation::Sampling(sampling(effect, evaluation, expressions, content_accurate))
+            Operation::Sampling(sampling(effect, e.evaluation, e.expressions, content_accurate))
         }
         RasterModifierEffect::TextureBounds(effect) => {
-            let edges = [
-                &effect.edges.top,
-                &effect.edges.right,
-                &effect.edges.bottom,
-                &effect.edges.left,
-            ]
-            .map(|value| resolve_scalar(value, evaluation, expressions));
-            let address_mode = match effect.address_mode.value_at(evaluation.local_time()) {
-                shrimply_property_model::TextureAddressMode::Transparent => {
-                    shrimply_render_core::TextureAddressMode::Transparent
-                }
-                shrimply_property_model::TextureAddressMode::ClampToEdge => {
-                    shrimply_render_core::TextureAddressMode::ClampToEdge
-                }
-                shrimply_property_model::TextureAddressMode::Repeat => {
-                    shrimply_render_core::TextureAddressMode::Repeat
-                }
-                shrimply_property_model::TextureAddressMode::MirrorRepeat => {
-                    shrimply_render_core::TextureAddressMode::MirrorRepeat
-                }
-                shrimply_property_model::TextureAddressMode::BlurredMirror => {
-                    shrimply_render_core::TextureAddressMode::BlurredMirror
-                }
-                shrimply_property_model::TextureAddressMode::Stochastic => {
-                    shrimply_render_core::TextureAddressMode::Stochastic
-                }
-            };
+            use shrimply_property_model::TextureAddressMode as Src;
+            use shrimply_render_core::TextureAddressMode as Dst;
             Operation::TextureBounds {
-                edges,
-                address_mode,
+                edges: [
+                    &effect.edges.top,
+                    &effect.edges.right,
+                    &effect.edges.bottom,
+                    &effect.edges.left,
+                ]
+                .map(|v| e.s(v)),
+                address_mode: match effect.address_mode.value_at(e.t()) {
+                    Src::Transparent => Dst::Transparent,
+                    Src::ClampToEdge => Dst::ClampToEdge,
+                    Src::Repeat => Dst::Repeat,
+                    Src::MirrorRepeat => Dst::MirrorRepeat,
+                    Src::BlurredMirror => Dst::BlurredMirror,
+                    Src::Stochastic => Dst::Stochastic,
+                },
             }
         }
         RasterModifierEffect::Crop(effect) => {
@@ -399,8 +368,7 @@ fn operation(
                 shrimply_visual_modifiers::crop::CropModifier::Percentage(edges) => (false, edges),
                 shrimply_visual_modifiers::crop::CropModifier::Pixels(edges) => (true, edges),
             };
-            let edges = [&edges.top, &edges.right, &edges.bottom, &edges.left]
-                .map(|value| resolve_scalar(value, evaluation, expressions));
+            let edges = [&edges.top, &edges.right, &edges.bottom, &edges.left].map(|v| e.s(v));
             if pixels {
                 Operation::CropPixels(edges)
             } else {
@@ -408,28 +376,27 @@ fn operation(
             }
         }
         RasterModifierEffect::Dithering(effect) => {
-            use shrimply_visual_modifiers::dithering::{DitheringColorMode, DitheringPattern};
+            use shrimply_render_core::{DitheringColorMode as DstC, DitheringPattern as DstP};
+            use shrimply_visual_modifiers::dithering::{
+                DitheringColorMode as SrcC, DitheringPattern as SrcP,
+            };
             Operation::Dithering(Dithering {
-                pattern: match effect.pattern.value_at(evaluation.local_time()) {
-                    DitheringPattern::Bayer2x2 => shrimply_render_core::DitheringPattern::Bayer2x2,
-                    DitheringPattern::Bayer4x4 => shrimply_render_core::DitheringPattern::Bayer4x4,
-                    DitheringPattern::Bayer8x8 => shrimply_render_core::DitheringPattern::Bayer8x8,
+                pattern: match effect.pattern.value_at(e.t()) {
+                    SrcP::Bayer2x2 => DstP::Bayer2x2,
+                    SrcP::Bayer4x4 => DstP::Bayer4x4,
+                    SrcP::Bayer8x8 => DstP::Bayer8x8,
                 },
-                color_mode: match effect.color_mode.value_at(evaluation.local_time()) {
-                    DitheringColorMode::Color => shrimply_render_core::DitheringColorMode::Color,
-                    DitheringColorMode::Grayscale => {
-                        shrimply_render_core::DitheringColorMode::Grayscale
-                    }
-                    DitheringColorMode::Palette => {
-                        shrimply_render_core::DitheringColorMode::Palette
-                    }
+                color_mode: match effect.color_mode.value_at(e.t()) {
+                    SrcC::Color => DstC::Color,
+                    SrcC::Grayscale => DstC::Grayscale,
+                    SrcC::Palette => DstC::Palette,
                 },
-                levels: resolve_scalar(&effect.levels, evaluation, expressions).clamp(2.0, 256.0),
-                amount: resolve_scalar(&effect.amount, evaluation, expressions).clamp(0.0, 1.0),
+                levels: e.sc(&effect.levels, 2.0, 256.0),
+                amount: e.sc(&effect.amount, 0.0, 1.0),
                 palette: effect
                     .palette
                     .iter()
-                    .map(|color| resolve_color(color, evaluation, expressions).to_rgba_u32())
+                    .map(|color| e.c(color).to_rgba_u32())
                     .collect(),
             })
         }
@@ -452,61 +419,46 @@ fn operation(
                         load_lut_cached(&effect.lut_path).ok().flatten(),
                     )
                 };
-            let mut resolve_rgb = |values: &[_; 3], min: f32, max: f32| {
-                values
-                    .each_ref()
-                    .map(|value| resolve_scalar(value, evaluation, expressions).clamp(min, max))
+            let rgb = |e: &mut Eval<'_, '_>, values: &[_; 3], min: f32, max: f32| {
+                values.each_ref().map(|v| e.sc(v, min, max))
             };
-            let lift = resolve_rgb(&effect.lift, -1.0, 1.0);
-            let gamma = resolve_rgb(&effect.gamma, 0.1, 4.0);
-            let gain = resolve_rgb(&effect.gain, 0.0, 4.0);
-            let offset = resolve_rgb(&effect.offset, -1.0, 1.0);
+            let lift = rgb(&mut e, &effect.lift, -1.0, 1.0);
+            let gamma = rgb(&mut e, &effect.gamma, 0.1, 4.0);
+            let gain = rgb(&mut e, &effect.gain, 0.0, 4.0);
+            let offset = rgb(&mut e, &effect.offset, -1.0, 1.0);
             Operation::ColorGrading(shrimply_render_core::ColorGradingSpec {
                 input_transfer,
                 output_transfer,
                 input_gamut,
                 output_gamut,
-                kelvin: resolve_scalar(&effect.kelvin, evaluation, expressions)
-                    .clamp(2000.0, 15000.0),
-                tint: resolve_scalar(&effect.tint, evaluation, expressions).clamp(-100.0, 100.0),
-                exposure: resolve_scalar(&effect.exposure, evaluation, expressions)
-                    .clamp(-10.0, 10.0),
-                highlight_recovery: resolve_scalar(
-                    &effect.highlight_recovery,
-                    evaluation,
-                    expressions,
-                )
-                .clamp(0.0, 1.0),
-                contrast: resolve_scalar(&effect.contrast, evaluation, expressions).clamp(0.0, 2.0),
-                midpoint: resolve_scalar(&effect.midpoint, evaluation, expressions)
-                    .clamp(0.05, 0.95),
-                highlights: resolve_scalar(&effect.highlights, evaluation, expressions)
-                    .clamp(-1.0, 1.0),
-                shadows: resolve_scalar(&effect.shadows, evaluation, expressions).clamp(-1.0, 1.0),
-                saturation: resolve_scalar(&effect.saturation, evaluation, expressions)
-                    .clamp(0.0, 2.0),
+                kelvin: e.sc(&effect.kelvin, 2000.0, 15000.0),
+                tint: e.sc(&effect.tint, -100.0, 100.0),
+                exposure: e.sc(&effect.exposure, -10.0, 10.0),
+                highlight_recovery: e.sc(&effect.highlight_recovery, 0.0, 1.0),
+                contrast: e.sc(&effect.contrast, 0.0, 2.0),
+                midpoint: e.sc(&effect.midpoint, 0.05, 0.95),
+                highlights: e.sc(&effect.highlights, -1.0, 1.0),
+                shadows: e.sc(&effect.shadows, -1.0, 1.0),
+                saturation: e.sc(&effect.saturation, 0.0, 2.0),
                 lift,
                 gamma,
                 gain,
                 offset,
-                hue_shift: resolve_scalar(&effect.hue_shift, evaluation, expressions) / 360.0,
-                vibrance: resolve_scalar(&effect.vibrance, evaluation, expressions)
-                    .clamp(-1.0, 1.0),
-                mix: resolve_scalar(&effect.mix, evaluation, expressions).clamp(0.0, 1.0),
-                hue_center: resolve_scalar(&effect.hue_center, evaluation, expressions) / 360.0,
-                hue_range: (resolve_scalar(&effect.hue_range, evaluation, expressions) / 360.0)
-                    .clamp(0.0, 1.0),
-                luma_min: resolve_scalar(&effect.luma_min, evaluation, expressions).clamp(0.0, 1.0),
-                luma_max: resolve_scalar(&effect.luma_max, evaluation, expressions).clamp(0.0, 1.0),
+                hue_shift: e.s(&effect.hue_shift) / 360.0,
+                vibrance: e.sc(&effect.vibrance, -1.0, 1.0),
+                mix: e.sc(&effect.mix, 0.0, 1.0),
+                hue_center: e.s(&effect.hue_center) / 360.0,
+                hue_range: (e.s(&effect.hue_range) / 360.0).clamp(0.0, 1.0),
+                luma_min: e.sc(&effect.luma_min, 0.0, 1.0),
+                luma_max: e.sc(&effect.luma_max, 0.0, 1.0),
                 lut,
-                lut_intensity: resolve_scalar(&effect.lut_intensity, evaluation, expressions)
-                    .clamp(0.0, 1.0),
+                lut_intensity: e.sc(&effect.lut_intensity, 0.0, 1.0),
                 lut_before_grade: effect.use_embedded_braw_lut || effect.lut_before_grade,
             })
         }
         _ => {
             return Ok(
-                crate::modifiers::pixel_effect(effect, evaluation, expressions)
+                crate::modifiers::pixel_effect(effect, e.evaluation, e.expressions)
                     .map(Operation::Pixel),
             );
         }

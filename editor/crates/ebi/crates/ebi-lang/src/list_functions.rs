@@ -1,6 +1,6 @@
 //! One declaration registry for typed persistent-list methods and their callback effects.
-use crate::prelude::{Builtin, Execution, Parameter};
-use ebi_core::{Number, Type, Unit, math};
+use crate::prelude::{Builtin, Execution, parameter, req};
+use ebi_core::{Number, Type, math};
 use std::sync::OnceLock;
 
 pub(crate) const SLICE_NAME: &str = "List.slice";
@@ -166,38 +166,24 @@ pub(crate) fn definitions() -> &'static [Definition] {
         specs
             .iter()
             .map(|(name, documentation, operation, arguments, callback)| {
-                let mut parameters = vec![Parameter {
-                    name: "items",
-                    ty: if *operation == Slice {
-                        Type::Unknown
-                    } else {
-                        Type::List(Box::new(Type::Unknown), ebi_core::ListLength::Unknown)
-                    },
-                    required: true,
-                }];
-                parameters.extend(arguments.iter().map(|(name, required)| Parameter {
-                    name,
-                    ty: match *name {
-                        "other" => {
-                            Type::List(Box::new(Type::Unknown), ebi_core::ListLength::Unknown)
-                        }
-                        "count" | "start" | "end" | "step" | "lo" | "hi" => Type::Numeric(Unit::Number),
-                        "reverse" => Type::Bool,
-                        _ => Type::Unknown,
-                    },
-                    required: *required,
+                let mut parameters = vec![req(
+                    "items",
+                    if *operation == Slice { Type::Unknown } else { Type::list(Type::Unknown) },
+                )];
+                parameters.extend(arguments.iter().map(|&(name, required)| {
+                    parameter(
+                        name,
+                        match name {
+                            "other" => Type::list(Type::Unknown),
+                            "count" | "start" | "end" | "step" | "lo" | "hi" => Type::number(),
+                            "reverse" => Type::Bool,
+                            _ => Type::Unknown,
+                        },
+                        required,
+                    )
                 }));
-                let mut builtin = Builtin {
-                    name,
-                    documentation,
-                    parameters,
-                    result: Type::Unknown,
-                    state_effect: false,
-                    timing: Default::default(),
-                    content: Default::default(),
-                    execute: Execution::List,
-                    check: crate::native_types::fixed,
-                };
+                let mut builtin =
+                    Builtin::new(name, documentation, parameters, Type::Unknown, Execution::List);
                 crate::prelude::finalize(&mut builtin);
                 Definition {
                     builtin,
@@ -237,12 +223,7 @@ pub(crate) fn ordered(ty: &Type) -> bool {
     *ty == Type::Unknown || ebi_core::math::operations::binary_type("<", ty, ty).is_ok()
 }
 pub(crate) fn record(fields: impl IntoIterator<Item = (&'static str, Type)>) -> Type {
-    Type::Record(
-        fields
-            .into_iter()
-            .map(|(name, ty)| (name.into(), ty))
-            .collect(),
-    )
+    Type::record(fields)
 }
 pub(crate) fn constant_count(
     expression: Option<&crate::ast::Expr>,
@@ -261,7 +242,7 @@ pub(crate) fn constant_slice_bound(expression: &crate::ast::Expr) -> Option<i128
 fn constant_number(expression: &crate::ast::Expr) -> Option<Number> {
     let value = crate::analysis::constant(expression, &std::collections::BTreeMap::new())?;
     ebi_core::math::cast::coerce_value(
-        &Type::Numeric(Unit::Number),
+        &Type::number(),
         value,
         ebi_core::math::cast::CastContext::Argument,
     )

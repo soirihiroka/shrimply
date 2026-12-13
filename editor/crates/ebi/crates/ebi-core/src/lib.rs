@@ -1,4 +1,7 @@
 //! Platform-independent values, exact arithmetic, scene tracks and verification.
+#[macro_use]
+mod macros;
+pub mod args;
 pub mod cache;
 pub mod code;
 mod collection;
@@ -94,3 +97,62 @@ pub mod template;
 pub mod text;
 pub use template::{Template, TemplatePart};
 pub mod sql;
+
+pub fn digest_json(value: &impl Serialize) -> Result<String, String> {
+    serde_json::to_vec(value)
+        .map(|bytes| digest(&bytes))
+        .map_err(|error| format!("serialization digest failed: {error}"))
+}
+
+pub fn earlier(a: Option<Fraction>, b: Option<Fraction>) -> Option<Fraction> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+pub(crate) fn next_revision(counter: &std::sync::atomic::AtomicU64) -> u64 {
+    use std::sync::atomic::Ordering;
+    counter
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            Some(n.wrapping_add(1).max(1))
+        })
+        .expect("monotonic revision")
+        .wrapping_add(1)
+        .max(1)
+}
+
+pub(crate) fn bounded_arc_seq<'de, D, T>(
+    deserializer: D,
+    max: usize,
+    label: &'static str,
+) -> Result<std::sync::Arc<[T]>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    struct Visitor<T>(usize, &'static str, std::marker::PhantomData<T>);
+    impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+        type Value = std::sync::Arc<[T]>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "up to {} {}", self.0, self.1)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(self.0));
+            while let Some(item) = seq.next_element()? {
+                if items.len() >= self.0 {
+                    return Err(serde::de::Error::custom(format!(
+                        "{} exceed maximum length {}",
+                        self.1, self.0
+                    )));
+                }
+                items.push(item);
+            }
+            Ok(items.into())
+        }
+    }
+    deserializer.deserialize_seq(Visitor(max, label, std::marker::PhantomData))
+}

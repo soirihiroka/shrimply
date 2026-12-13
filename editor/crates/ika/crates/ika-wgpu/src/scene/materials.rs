@@ -9,20 +9,13 @@
 //! prefilter. Both return transparent if backdrop sampling is off.
 
 use super::*;
-use shrimply_resource_pipeline::fingerprint::digest;
-use wgpu::util::DeviceExt;
+use crate::gpu;
+use shrimply_resource_pipeline::fingerprint::digest_bytes;
+use wgpu::{BufferBindingType, ShaderStages};
 
 mod blur;
-mod glass;
-mod hatches;
-mod marble;
-mod paper;
-mod ripple;
-pub use glass::Glass;
-pub use hatches::Hatches;
-pub use marble::Marble;
-pub use paper::{Eggshell, Paper};
-pub use ripple::Ripple;
+mod presets;
+pub use presets::{Eggshell, Glass, Hatches, Marble, Paper, Ripple};
 
 const SHADER_LIMIT: usize = 64 * 1024;
 const UNIFORM_BYTES: usize = std::mem::size_of::<Uniforms>();
@@ -41,13 +34,6 @@ include!(concat!(env!("OUT_DIR"), "/surface_adapter_layout.rs"));
 mod bindings {
     include!(concat!(env!("OUT_DIR"), "/material_layer_bindings.rs"));
 }
-const MATERIAL_BINDINGS: [u32; 5] = [
-    bindings::IMAGE_BINDING,
-    bindings::IMAGE_SAMPLER_BINDING,
-    bindings::SURFACE_BINDING,
-    bindings::IKA_SURFACE_LAYER_BINDING,
-    bindings::LAYER_VALUES_BINDING,
-];
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -69,6 +55,10 @@ const _: () = {
     assert!(bindings::SURFACE_VIEWPORT_OFFSET == std::mem::offset_of!(Uniforms, viewport));
 };
 
+fn flag(value: bool) -> f32 {
+    f32::from(u8::from(value))
+}
+
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 enum Output {
     Over,
@@ -87,32 +77,18 @@ impl Output {
         }
     }
 
-    fn pipeline_key(self, source: &str, layer: bool) -> (String, Self, bool) {
-        (digest(source.as_bytes()), self, layer)
+    fn pipeline_key(self, source: &str, layer: bool) -> ([u8; 32], Self, bool) {
+        (digest_bytes(source.as_bytes()), self, layer)
     }
 
     fn blend(self) -> Option<wgpu::BlendState> {
+        use wgpu::BlendFactor::{One, OneMinusSrcAlpha, SrcAlpha, Zero};
         match self {
             Self::Over => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             Self::Replace => None,
-            Self::Add | Self::DestinationOut | Self::DestinationIn => {
-                use wgpu::BlendFactor::{One, OneMinusSrcAlpha, SrcAlpha, Zero};
-                let (src_factor, dst_factor) = match self {
-                    Self::Add => (One, One),
-                    Self::DestinationOut => (Zero, OneMinusSrcAlpha),
-                    Self::DestinationIn => (Zero, SrcAlpha),
-                    _ => unreachable!(),
-                };
-                let component = wgpu::BlendComponent {
-                    src_factor,
-                    dst_factor,
-                    operation: wgpu::BlendOperation::Add,
-                };
-                Some(wgpu::BlendState {
-                    color: component,
-                    alpha: component,
-                })
-            }
+            Self::Add => Some(gpu::uniform_blend(One, One)),
+            Self::DestinationOut => Some(gpu::uniform_blend(Zero, OneMinusSrcAlpha)),
+            Self::DestinationIn => Some(gpu::uniform_blend(Zero, SrcAlpha)),
         }
     }
 }
@@ -197,17 +173,13 @@ fn compile_pipeline(
         GLASS | SHADOW | HATCHES | MARBLE | PAPER | EGGSHELL | RIPPLE | LAYER
     );
     let source = if builtin {
-        std::borrow::Cow::Borrowed(source.trim_end_matches('\0'))
+        std::borrow::Cow::Borrowed(source)
     } else {
         let source = format!("{SURFACE_ADAPTER}\n{source}");
         validate(&source)?;
         std::borrow::Cow::Owned(source)
     };
-
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Ika surface shader"),
-        source: wgpu::ShaderSource::Wgsl(source),
-    });
+    let module = gpu::wgsl_module(device, "Ika surface shader", source);
     let targets = [Some(wgpu::ColorTargetState {
         format,
         blend: output.blend(),
@@ -218,7 +190,7 @@ fn compile_pipeline(
     } else {
         bindings::SURFACE_OVERLAY_ENTRY
     };
-    let pipeline = Arc::new(geometry_pipeline(
+    Ok(Arc::new(geometry_pipeline(
         device,
         layout,
         &module,
@@ -226,8 +198,7 @@ fn compile_pipeline(
         Vertex::LAYOUT,
         None,
         &targets,
-    ));
-    Ok(pipeline)
+    )))
 }
 
 pub(super) struct Renderer {
@@ -239,7 +210,7 @@ pub(super) struct Renderer {
     values: Cache<Arc<str>, wgpu::Buffer>,
     overlay: Builtin,
     shadow: Builtin,
-    pipelines: Cache<(String, Output, bool), wgpu::RenderPipeline>,
+    pipelines: Cache<([u8; 32], Output, bool), wgpu::RenderPipeline>,
     input_bytes: Vec<u8>,
     input_stride: usize,
     input_buffer: upload::Upload,
@@ -254,63 +225,54 @@ impl Renderer {
         scene: &wgpu::BindGroupLayout,
         fallback: wgpu::TextureView,
     ) -> Self {
-        let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Ika material bindings"),
-            entries: &[
-                wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(UNIFORM_BYTES as u64),
-                },
-                wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(4),
-                },
-            ]
-            .into_iter()
-            .zip(MATERIAL_BINDINGS)
-            .map(|(ty, binding)| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty,
-                count: None,
-            })
-            .collect::<Vec<_>>(),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Ika material pipeline layout"),
-            bind_group_layouts: &[Some(scene), Some(&bindings)],
-            immediate_size: 0,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Ika backdrop sampler"),
-            min_filter: wgpu::FilterMode::Linear,
-            mag_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        let entries = [
+            gpu::bgl_texture(bindings::IMAGE_BINDING, ShaderStages::FRAGMENT, true, false),
+            gpu::bgl_sampler(bindings::IMAGE_SAMPLER_BINDING, ShaderStages::FRAGMENT),
+            gpu::bgl_buffer(
+                bindings::SURFACE_BINDING,
+                ShaderStages::FRAGMENT,
+                BufferBindingType::Uniform,
+                true,
+                Some(UNIFORM_BYTES as u64),
+            ),
+            gpu::bgl_texture(
+                bindings::IKA_SURFACE_LAYER_BINDING,
+                ShaderStages::FRAGMENT,
+                true,
+                false,
+            ),
+            gpu::bgl_buffer(
+                bindings::LAYER_VALUES_BINDING,
+                ShaderStages::FRAGMENT,
+                BufferBindingType::Storage { read_only: true },
+                false,
+                Some(4),
+            ),
+        ];
+        let bindings = gpu::bind_group_layout(device, "Ika material bindings", &entries);
+        let pipeline_layout = gpu::pipeline_layout(
+            device,
+            "Ika material pipeline layout",
+            &[Some(scene), Some(&bindings)],
+        );
+        let sampler = gpu::sampler(
+            device,
+            "Ika backdrop sampler",
+            true,
+            false,
+            [wgpu::AddressMode::ClampToEdge; 2],
+        );
         Self {
             bindings,
             pipeline_layout,
             sampler,
             fallback,
-            empty_values: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Ika empty layer values"),
-                size: 4,
-                usage: wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            }),
+            empty_values: gpu::buffer(
+                device,
+                "Ika empty layer values",
+                4,
+                wgpu::BufferUsages::STORAGE,
+            ),
             values: Cache::new(2 * 1024 * 1024, 64),
             overlay: Builtin::new(LAYER),
             shadow: Builtin::new(SHADOW),
@@ -375,10 +337,7 @@ impl Renderer {
                 displacement,
             }) if sigma > 0. => {
                 let sigma = sigma.clamp(0., 128.);
-                (
-                    sigma,
-                    blur::Area::new(geometry, region, sigma, displacement),
-                )
+                (sigma, blur::Area::new(geometry, region, sigma, displacement))
             }
             _ => (0., None),
         };
@@ -409,21 +368,16 @@ impl Renderer {
         size: [u32; 2],
         effect: &LayerEffect,
         opacity: f32,
-        layer: ([u32; 2], wgpu::TextureView),
+        (source_origin, layer): ([u32; 2], wgpu::TextureView),
     ) -> Result<Prepared, String> {
-        let (source_origin, layer) = layer;
         let mut inputs = [[0.; 4]; 6];
         let mut buffer = None;
+        let origin_vec = gpu::u32_vec2(source_origin);
         let output = match effect {
             LayerEffect::Pixel(_) => unreachable!("pixel filters resolve with the Ika compositor"),
             LayerEffect::Blend(mode) | LayerEffect::BlendLinear(mode) => {
                 let linear = matches!(effect, LayerEffect::BlendLinear(_));
-                inputs[0] = [
-                    1.,
-                    opacity,
-                    f32::from(*mode as u8),
-                    f32::from(u8::from(linear)),
-                ];
+                inputs[0] = [1., opacity, f32::from(*mode as u8), flag(linear)];
                 Output::Replace
             }
             LayerEffect::Composite { operation, linear } => {
@@ -438,7 +392,7 @@ impl Renderer {
                         5.
                     }
                 };
-                inputs[0] = [12., opacity, mode, f32::from(u8::from(*linear))];
+                inputs[0] = [12., opacity, mode, flag(*linear)];
                 Output::Replace
             }
             LayerEffect::Hsv {
@@ -465,12 +419,7 @@ impl Renderer {
             }
             LayerEffect::Blur { sigma, horizontal } => {
                 let maximum = size[0].max(size[1]) as f32;
-                inputs[0] = [
-                    4.,
-                    opacity,
-                    sigma.clamp(0., maximum),
-                    u8::from(*horizontal).into(),
-                ];
+                inputs[0] = [4., opacity, sigma.clamp(0., maximum), flag(*horizontal)];
                 Output::Over
             }
             LayerEffect::Add => {
@@ -482,7 +431,7 @@ impl Renderer {
                 Output::DestinationOut
             }
             LayerEffect::Mask { luminance } => {
-                inputs[0] = [8., opacity, f32::from(u8::from(*luminance)), 0.];
+                inputs[0] = [8., opacity, flag(*luminance), 0.];
                 Output::DestinationIn
             }
             LayerEffect::AlphaThreshold { lower, upper } => {
@@ -494,16 +443,11 @@ impl Renderer {
                 frequency,
             } => {
                 inputs[0] = [7., opacity, amplitude.x, amplitude.y];
-                inputs[1] = [
-                    frequency.x,
-                    frequency.y,
-                    source_origin[0] as f32,
-                    source_origin[1] as f32,
-                ];
+                inputs[1] = [frequency.x, frequency.y, origin_vec.x, origin_vec.y];
                 Output::Over
             }
             LayerEffect::ColorMatrix { rows, linear } => {
-                inputs[0] = [9., opacity, f32::from(u8::from(*linear)), 0.];
+                inputs[0] = [9., opacity, flag(*linear), 0.];
                 for (index, &[r, g, b, a, bias]) in rows.iter().enumerate() {
                     inputs[index + 1] = [r, g, b, a];
                     inputs[5][index] = bias;
@@ -516,12 +460,12 @@ impl Renderer {
             }
             LayerEffect::DirectionalBlur { sigma, linear } => {
                 let radius = sigma.length();
-                let direction = sigma.try_normalize().unwrap_or(panko::Vec2::X);
+                let direction = sigma.try_normalize().unwrap_or(Vec2::X);
                 inputs[0] = [
                     11.,
                     opacity,
                     radius.min(size[0].max(size[1]) as f32),
-                    f32::from(u8::from(*linear)),
+                    flag(*linear),
                 ];
                 inputs[1] = [direction.x, direction.y, 0., 0.];
                 Output::Over
@@ -533,7 +477,7 @@ impl Renderer {
             } => {
                 inputs[0] = [13., opacity, f32::from(channels[0]), f32::from(channels[1])];
                 inputs[1] = [x.x, x.y, y.x, y.y];
-                inputs[2][0] = f32::from(u8::from(*linear));
+                inputs[2][0] = flag(*linear);
                 Output::Replace
             }
             LayerEffect::ComponentTransfer {
@@ -541,7 +485,7 @@ impl Renderer {
                 values,
                 linear,
             } => {
-                inputs[0] = [15., opacity, f32::from(u8::from(*linear)), 0.];
+                inputs[0] = [15., opacity, flag(*linear), 0.];
                 inputs[1..5].copy_from_slice(channels);
                 buffer = self.layer_values(device, values)?;
                 Output::Over
@@ -552,7 +496,7 @@ impl Renderer {
                 erode,
             } => {
                 inputs[0] = [14., opacity, step.x, step.y];
-                inputs[1] = [*radius as f32, f32::from(u8::from(*erode)), 0., 0.];
+                inputs[1] = [*radius as f32, flag(*erode), 0., 0.];
                 Output::Over
             }
             LayerEffect::Lighting { light, to_local } => {
@@ -572,16 +516,12 @@ impl Renderer {
                     }
                 };
                 let [x, y, z] = position.to_array();
-                let [a, b0, c, d] = to_local.matrix2.to_cols_array();
-                let origin = to_local.transform_point2(panko::Vec2::from_array(
-                    source_origin.map(|side| side as f32),
-                ));
-                inputs[0] = [16., opacity, mode, f32::from(u8::from(light.linear))];
+                inputs[0] = [16., opacity, mode, flag(light.linear)];
                 inputs[1] = [r, g, b, light.surface_scale];
                 inputs[2] = [x, y, z, light.strength];
                 inputs[3][3] = light.specular_exponent.unwrap_or(0.);
-                inputs[4] = [a, b0, c, d];
-                inputs[5][..2].copy_from_slice(&origin.to_array());
+                inputs[4] = to_local.matrix2.to_cols_array();
+                inputs[5][..2].copy_from_slice(&to_local.transform_point2(origin_vec).to_array());
                 Output::Over
             }
             LayerEffect::Turbulence {
@@ -595,35 +535,27 @@ impl Renderer {
             } => {
                 let mut base = *frequency;
                 if let Some(tile) = tile {
-                    let tile_size = panko::Vec2::new(tile.width(), tile.height());
-                    let align = |frequency: f32, size: f32| {
-                        let cycles = frequency * size;
+                    let tile_size = Vec2::new(tile.width(), tile.height());
+                    let align = |f: f32, s: f32| {
+                        let cycles = f * s;
                         let [low, high] = [cycles.floor(), cycles.ceil()];
                         if cycles == 0. {
                             0.
                         } else if cycles * cycles < low * high {
-                            low / size
+                            low / s
                         } else {
-                            high / size
+                            high / s
                         }
                     };
-                    base = panko::Vec2::new(align(base.x, tile_size.x), align(base.y, tile_size.y));
+                    base = Vec2::new(align(base.x, tile_size.x), align(base.y, tile_size.y));
                     let cells = (tile_size * base).round();
-                    let end = (panko::Vec2::new(tile.min.x, tile.min.y) * base).floor() + cells;
+                    let end = (Vec2::new(tile.min.x, tile.min.y) * base).floor() + cells;
                     inputs[3] = [cells.x, cells.y, end.x, end.y];
                 }
-                let origin = to_local.transform_point2(panko::Vec2::from_array(
-                    source_origin.map(|side| side as f32),
-                ));
-                inputs[0] = [
-                    17.,
-                    opacity,
-                    f32::from(u8::from(*fractal)),
-                    f32::from(u8::from(*linear)),
-                ];
+                inputs[0] = [17., opacity, flag(*fractal), flag(*linear)];
                 inputs[1] = [base.x, base.y, (*octaves).min(16) as f32, 0.];
                 inputs[4] = to_local.matrix2.to_cols_array();
-                inputs[5][..2].copy_from_slice(&origin.to_array());
+                inputs[5][..2].copy_from_slice(&to_local.transform_point2(origin_vec).to_array());
                 buffer = self.layer_values(device, lattice)?;
                 Output::Over
             }
@@ -656,20 +588,18 @@ impl Renderer {
         if let Some(buffer) = self.values.get(&values.key) {
             return Ok(Some(buffer.as_ref().clone()));
         }
-        let bytes = bytemuck::cast_slice(&values.samples);
-        if bytes.len() > device.limits().max_storage_buffer_binding_size as usize {
+        let bytes = std::mem::size_of_val(&*values.samples);
+        if bytes > device.limits().max_storage_buffer_binding_size as usize {
             return Err("Ika layer data exceeds the WebGPU storage binding limit".into());
         }
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Ika immutable layer values"),
-            contents: bytes,
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        self.values.insert(
-            Arc::clone(&values.key),
-            Arc::new(buffer.clone()),
-            bytes.len(),
+        let buffer = gpu::buffer_init(
+            device,
+            "Ika immutable layer values",
+            &values.samples,
+            wgpu::BufferUsages::STORAGE,
         );
+        self.values
+            .insert(Arc::clone(&values.key), Arc::new(buffer.clone()), bytes);
         Ok(Some(buffer))
     }
 
@@ -719,12 +649,7 @@ impl Renderer {
         let uniforms = Uniforms {
             inputs,
             bounds: [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
-            viewport: [
-                width.recip(),
-                height.recip(),
-                f32::from(u8::from(backdrop)),
-                blur_sigma,
-            ],
+            viewport: [width.recip(), height.recip(), flag(backdrop), blur_sigma],
         };
         let start = self.input_bytes.len();
         let offset =
@@ -753,18 +678,20 @@ impl Renderer {
         material: &Prepared,
     ) -> Arc<wgpu::BindGroup> {
         let create = || {
-            Arc::new(
-                self.create_binding(
-                    device,
-                    backdrop.unwrap_or(&self.fallback),
-                    filtered
-                        .or(material.layer.as_ref())
-                        .unwrap_or(&self.fallback),
-                    material.values.as_ref().unwrap_or(&self.empty_values),
-                ),
-            )
+            Arc::new(self.create_binding(
+                device,
+                backdrop.unwrap_or(&self.fallback),
+                filtered
+                    .or(material.layer.as_ref())
+                    .unwrap_or(&self.fallback),
+                material.values.as_ref().unwrap_or(&self.empty_values),
+            ))
         };
-        if backdrop.is_none() && filtered.is_none() && material.layer.is_none() {
+        if backdrop.is_none()
+            && filtered.is_none()
+            && material.layer.is_none()
+            && material.values.is_none()
+        {
             return Arc::clone(self.common_binding.get_or_init(create));
         }
         create()
@@ -777,13 +704,18 @@ impl Renderer {
         layer: &wgpu::TextureView,
         values: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Ika surface bind group"),
-            layout: &self.bindings,
-            entries: &[
-                wgpu::BindingResource::TextureView(backdrop),
-                wgpu::BindingResource::Sampler(&self.sampler),
-                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: bindings::IMAGE_BINDING,
+                resource: wgpu::BindingResource::TextureView(backdrop),
+            },
+            wgpu::BindGroupEntry {
+                binding: bindings::IMAGE_SAMPLER_BINDING,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: bindings::SURFACE_BINDING,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: self
                         .bound_inputs
                         .as_ref()
@@ -791,20 +723,22 @@ impl Renderer {
                     offset: 0,
                     size: wgpu::BufferSize::new(UNIFORM_BYTES as u64),
                 }),
-                wgpu::BindingResource::TextureView(layer),
-                values.as_entire_binding(),
-            ]
-            .into_iter()
-            .zip(MATERIAL_BINDINGS)
-            .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
-            .collect::<Vec<_>>(),
-        })
+            },
+            wgpu::BindGroupEntry {
+                binding: bindings::IKA_SURFACE_LAYER_BINDING,
+                resource: wgpu::BindingResource::TextureView(layer),
+            },
+            wgpu::BindGroupEntry {
+                binding: bindings::LAYER_VALUES_BINDING,
+                resource: values.as_entire_binding(),
+            },
+        ];
+        gpu::bind_group(device, "Ika surface bind group", &self.bindings, &entries)
     }
 }
 
 fn validate(source: &str) -> Result<(), String> {
-    let module = naga::front::wgsl::parse_str(source)
-        .map_err(|error| format!("invalid surface shader: {}", error.emit_to_string(source)))?;
+    let module = gpu::validate_wgsl(source, "surface")?;
     let resources = module
         .global_variables
         .iter()
@@ -815,12 +749,6 @@ fn validate(source: &str) -> Result<(), String> {
     {
         return Err("a surface shader may only use Ika's inputs and entry points".into());
     }
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::LINEAR_INTERPOLATION,
-    )
-    .validate(&module)
-    .map_err(|error| format!("invalid surface shader: {}", error.emit_to_string(source)))?;
     Ok(())
 }
 
@@ -860,13 +788,7 @@ impl<'a> FlatFrame<'a> {
             if !draw.reads_backdrop() {
                 continue;
             }
-            let backdrop = gpu.scratch.target(
-                &gpu.device,
-                gpu.format,
-                scratch::Kind::Backdrop,
-                pass.size,
-                level,
-            );
+            let backdrop = gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level);
             {
                 let mut before = begin(
                     encoder,
@@ -887,10 +809,7 @@ impl<'a> FlatFrame<'a> {
                             scratch::Kind::BackdropHorizontal,
                             scratch::Kind::BackdropGaussian,
                         ]
-                        .map(|kind| {
-                            gpu.scratch
-                                .target(&gpu.device, gpu.format, kind, pass.size, level)
-                        });
+                        .map(|kind| gpu.scratch_target(kind, pass.size, level));
                         let [from_backdrop, from_horizontal] = [&backdrop.view, &horizontal.view]
                             .map(|source| {
                                 gpu.materials
@@ -911,8 +830,10 @@ impl<'a> FlatFrame<'a> {
                         result
                     });
                     let mut effect = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
+                    let mut state = self.buffers.begin(&mut effect);
                     self.draw_material(
                         &mut effect,
+                        &mut state,
                         draw,
                         material,
                         Some(&backdrop.view),
@@ -931,11 +852,8 @@ impl<'a> FlatFrame<'a> {
                     } else {
                         scratch::Kind::TransientMultisample
                     };
-                    let multisample =
-                        gpu.scratch
-                            .target(&gpu.device, gpu.format, kind, size, level + 1);
-                    let image =
-                        bind_image(&gpu.device, &gpu.image_layout, &gpu.sampler, &backdrop.view);
+                    let multisample = gpu.scratch_target(kind, size, level + 1);
+                    let image = gpu.bind_image(&gpu.sampler, &backdrop.view);
                     let seed = Draw {
                         indices: seed.clone(),
                         kind: DrawKind::Geometry {
@@ -953,8 +871,8 @@ impl<'a> FlatFrame<'a> {
                     );
                     let mut composite = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
                     let opacity = f64::from(*opacity);
-                    self.buffers
-                        .bind(&mut composite, gpu.backdrop_composite_pipeline());
+                    let mut state = self.buffers.begin(&mut composite);
+                    state.set_pipeline(&mut composite, gpu.backdrop_composite_pipeline());
                     composite.set_blend_constant(wgpu::Color {
                         r: opacity,
                         g: opacity,
@@ -985,37 +903,21 @@ impl<'a> FlatFrame<'a> {
     }
 
     fn draw_segment(&self, pass: &mut wgpu::RenderPass<'_>, seed: Option<&Draw>, draws: &[Draw]) {
-        let mut start = 0;
-        let mut seed = seed;
-        for (index, draw) in draws.iter().enumerate() {
+        let mut state = self.buffers.begin(pass);
+        for draw in seed.into_iter().chain(draws) {
             if let Some(material) = draw.material() {
-                if start < index || seed.is_some() {
-                    self.buffers.draw(
-                        pass,
-                        &self.renderer.pipeline,
-                        seed.take().into_iter().chain(&draws[start..index]),
-                        None,
-                        false,
-                    );
-                }
-                self.draw_material(pass, draw, material, None, None);
-                start = index + 1;
+                self.draw_material(pass, &mut state, draw, material, None, None);
+            } else {
+                self.buffers
+                    .draw_one(pass, &mut state, &self.renderer.pipeline, draw, None, false);
             }
-        }
-        if start < draws.len() || seed.is_some() {
-            self.buffers.draw(
-                pass,
-                &self.renderer.pipeline,
-                seed.into_iter().chain(&draws[start..]),
-                None,
-                false,
-            );
         }
     }
 
     fn draw_material(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
+        state: &mut PassState,
         draw: &Draw,
         material: &Prepared,
         backdrop: Option<&wgpu::TextureView>,
@@ -1025,7 +927,8 @@ impl<'a> FlatFrame<'a> {
         let bindings = gpu
             .materials
             .bind(&gpu.device, backdrop, filtered, material);
-        self.buffers.bind(pass, &material.pipeline);
+        state.set_pipeline(pass, &material.pipeline);
+        state.clear_group1();
         pass.set_bind_group(
             self::bindings::SURFACE_GROUP,
             &*bindings,
@@ -1042,14 +945,6 @@ fn begin<'encoder>(
     load: wgpu::LoadOp<wgpu::Color>,
     store: wgpu::StoreOp,
 ) -> wgpu::RenderPass<'encoder> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Ika 2D layer"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: msaa,
-            depth_slice: None,
-            resolve_target,
-            ops: wgpu::Operations { load, store },
-        })],
-        ..Default::default()
-    })
+    let color = [Some(gpu::color_attachment(msaa, resolve_target, load, store))];
+    gpu::render_pass(encoder, "Ika 2D layer", &color, None)
 }

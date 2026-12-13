@@ -31,29 +31,21 @@ pub const BOUNDS_HANDLES: [BoundsHandle; 8] = [
 
 impl BoundsHandle {
     pub const fn opposite(self) -> Self {
-        match self {
-            Self::TopLeft => Self::BottomRight,
-            Self::Top => Self::Bottom,
-            Self::TopRight => Self::BottomLeft,
-            Self::Right => Self::Left,
-            Self::BottomRight => Self::TopLeft,
-            Self::Bottom => Self::Top,
-            Self::BottomLeft => Self::TopRight,
-            Self::Left => Self::Right,
-        }
+        BOUNDS_HANDLES[(self as usize + 4) % 8]
     }
 
     pub const fn axes(self) -> (i8, i8) {
-        match self {
-            Self::TopLeft => (-1, -1),
-            Self::Top => (0, -1),
-            Self::TopRight => (1, -1),
-            Self::Right => (1, 0),
-            Self::BottomRight => (1, 1),
-            Self::Bottom => (0, 1),
-            Self::BottomLeft => (-1, 1),
-            Self::Left => (-1, 0),
-        }
+        const AXES: [(i8, i8); 8] = [
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+        ];
+        AXES[self as usize]
     }
 }
 

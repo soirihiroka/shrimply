@@ -8,18 +8,20 @@ use std::path::Path;
 
 use panko_core::{Fraction, Time, time_from_signed_frame};
 use roxmltree::{Document, Node};
-use shrimply_media_import::interchange::{MediaClip, document, interchange_path, pack_tracks};
+use shrimply_media_import::interchange::{
+    MediaClip, MediaTrackKind, NestedClip, document, pack_lanes, range_duration,
+    resolve_media_path, warn_if_offline,
+    xml::{Element, at, child, children, text},
+};
 use shrimply_project_document::project::{
-    AudioItem, AudioSource, AudioTrack, CanvasSize, FoldedSequence, InterchangeDocument, Project,
-    SequenceReference, VideoItem, VisualSource, VisualTrack,
+    AudioItem, AudioTrack, CanvasSize, FoldedSequence, InterchangeDocument, Project, VideoItem,
+    VisualTrack,
 };
 use uuid::Uuid;
 use zip::ZipArchive;
 
 const MAX_ARCHIVE_XML_BYTES: usize = 128 * 1024 * 1024;
 const MAX_SEQUENCE_DEPTH: usize = 64;
-
-type Element<'a> = Node<'a, 'a>;
 
 pub fn from_file(path: &Path) -> Result<InterchangeDocument, String> {
     let file =
@@ -113,7 +115,9 @@ fn import(path: &Path, documents: &[(&str, Document<'_>)]) -> Result<Interchange
         .find(|(name, xml)| *name == "project.xml" && xml.root_element().has_tag_name("SM_Project"))
         .map(|(_, xml)| xml.root_element())
         .ok_or("The archive does not contain a Resolve project.xml")?;
-    let handles = children(project_xml, "TimelineHandleVec", "Element")
+    let handles = child(project_xml, "TimelineHandleVec")
+        .into_iter()
+        .flat_map(|node| children(node, "Element"))
         .filter_map(|element| element.text())
         .collect::<Vec<_>>();
     let active = number::<usize>(project_xml, "CurrentTimelineIndex")
@@ -142,17 +146,14 @@ fn import(path: &Path, documents: &[(&str, Document<'_>)]) -> Result<Interchange
             for record in root.descendants().filter(Node::is_element) {
                 let timeline = record.has_tag_name("Sm2MpTimelineClip");
                 let holder = if timeline {
-                    child(record, "TimelineSharedHandle")
-                        .and_then(|node| child(node, "Sm2Timeline"))
+                    at(record, &["TimelineSharedHandle", "Sm2Timeline"])
                 } else if record.has_tag_name("Sm2MpCompoundClip") {
                     Some(record)
                 } else {
                     None
                 };
                 let Some(holder) = holder else { continue };
-                let Some(sequence) =
-                    child(holder, "Sequence").and_then(|node| child(node, "Sm2Sequence"))
-                else {
+                let Some(sequence) = at(holder, &["Sequence", "Sm2Sequence"]) else {
                     continue;
                 };
                 let Some(id) = sequence.attribute("DbId") else {
@@ -207,32 +208,14 @@ fn import(path: &Path, documents: &[(&str, Document<'_>)]) -> Result<Interchange
     project.audio_tracks = timeline.audio_tracks;
     project.folded_sequences = importer.folded_sequences;
     project.prune_folded_sequences();
-    document(project, importer.warnings.into_iter().collect())
-}
-
-fn child<'a>(node: Element<'a>, tag: &str) -> Option<Element<'a>> {
-    node.children().find(|node| node.has_tag_name(tag))
-}
-
-fn children<'a>(
-    node: Element<'a>,
-    field: &'static str,
-    tag: &'static str,
-) -> impl Iterator<Item = Element<'a>> {
-    child(node, field)
-        .into_iter()
-        .flat_map(move |field| field.children().filter(move |node| node.has_tag_name(tag)))
+    document(project, importer.warnings)
 }
 
 fn records<'a>(node: Element<'a>, field: &'static str) -> impl Iterator<Item = Element<'a>> {
-    children(node, field, "Element").filter_map(|element| element.first_element_child())
-}
-
-fn text<'a>(node: Element<'a>, tag: &str) -> Option<&'a str> {
-    child(node, tag)?
-        .text()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
+    child(node, field)
+        .into_iter()
+        .flat_map(|field| children(field, "Element"))
+        .filter_map(|element| element.first_element_child())
 }
 
 fn number<T: std::str::FromStr>(node: Element<'_>, tag: &str) -> Option<T> {
@@ -269,38 +252,28 @@ impl Sequence<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum TrackKind {
-    Video,
-    Audio,
+fn track_field(kind: MediaTrackKind) -> &'static str {
+    match kind {
+        MediaTrackKind::Video => "VideoTrackVec",
+        MediaTrackKind::Audio => "AudioTrackVec",
+    }
 }
 
-impl TrackKind {
-    fn tracks(self) -> &'static str {
-        match self {
-            Self::Video => "VideoTrackVec",
-            Self::Audio => "AudioTrackVec",
-        }
-    }
-
-    fn clip(self) -> &'static str {
-        match self {
-            Self::Video => "Sm2TiVideoClip",
-            Self::Audio => "Sm2TiAudioClip",
-        }
+fn clip_tag(kind: MediaTrackKind) -> &'static str {
+    match kind {
+        MediaTrackKind::Video => "Sm2TiVideoClip",
+        MediaTrackKind::Audio => "Sm2TiAudioClip",
     }
 }
 
 struct Clip {
-    range: Range<Time>,
-    offset: Time,
     rate: Option<Fraction>,
     source: Source,
 }
 
 enum Source {
     Media(MediaClip),
-    Nested { id: Uuid, duration: Time },
+    Nested(NestedClip),
 }
 
 struct Importer<'a> {
@@ -330,9 +303,9 @@ impl<'a> Importer<'a> {
             .get(sequence.id)
             .copied()
             .or_else(|| {
-                [TrackKind::Video, TrackKind::Audio]
+                [MediaTrackKind::Video, MediaTrackKind::Audio]
                     .into_iter()
-                    .any(|kind| records(sequence.node, kind.tracks()).next().is_some())
+                    .any(|kind| records(sequence.node, track_field(kind)).next().is_some())
                     .then_some(sequence.node)
             })
             .ok_or("The Resolve archive is missing the timeline's track data")?;
@@ -341,8 +314,8 @@ impl<'a> Importer<'a> {
             video_tracks: Vec::new(),
             audio_tracks: Vec::new(),
         };
-        for kind in [TrackKind::Video, TrackKind::Audio] {
-            for track in records(root, kind.tracks()) {
+        for kind in [MediaTrackKind::Video, MediaTrackKind::Audio] {
+            for track in records(root, track_field(kind)) {
                 let mut clips = Vec::new();
                 for node in records(track, "Items") {
                     if let Some(clip) = self.clip(node, kind, metadata, output)? {
@@ -366,11 +339,11 @@ impl<'a> Importer<'a> {
     fn clip(
         &mut self,
         node: Element<'a>,
-        kind: TrackKind,
+        kind: MediaTrackKind,
         metadata: Metadata,
         output: Metadata,
     ) -> Result<Option<Clip>, String> {
-        if !node.has_tag_name(kind.clip()) {
+        if !node.has_tag_name(clip_tag(kind)) {
             self.warnings.insert(format!(
                 "Resolve item type {} was omitted.",
                 node.tag_name().name()
@@ -421,22 +394,22 @@ impl<'a> Importer<'a> {
                 ));
                 return Ok(None);
             }
-            Source::Nested { id, duration }
+            Source::Nested(NestedClip {
+                sequence_id: id,
+                range,
+                source_offset: offset,
+                source_duration: duration,
+            })
         } else if let Some(reference) = text(node, "MediaFilePath") {
-            let base = self.path.parent().unwrap_or_else(|| Path::new("."));
-            let path = interchange_path(base, &reference.replace('\\', "/"))?;
-            let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-            if !path.is_file() {
-                self.warnings
-                    .insert(format!("Media is offline: {}", path.display()));
-            }
-            let trim_end = offset.saturating_add(range.end.saturating_sub(range.start));
+            let path = resolve_media_path(self.path, reference)?;
+            warn_if_offline(&path, &mut self.warnings);
+            let trim_end = offset.saturating_add(range_duration(&range));
             let source_duration = timemap
                 .and_then(|value| math::source_duration(value, rate.unwrap_or(metadata.fps)))
                 .map(|duration| duration.max(trim_end));
             Source::Media(MediaClip {
                 path,
-                range: range.clone(),
+                range,
                 source_offset: offset,
                 source_duration,
                 stream: number(node, "MediaTrackIdx").unwrap_or(0),
@@ -447,12 +420,7 @@ impl<'a> Importer<'a> {
             ));
             return Ok(None);
         };
-        Ok(Some(Clip {
-            range,
-            offset,
-            rate,
-            source,
-        }))
+        Ok(Some(Clip { rate, source }))
     }
 
     fn nested(&mut self, id: &'a str, output: Metadata) -> Result<(Uuid, Time), String> {
@@ -493,25 +461,22 @@ impl<'a> Importer<'a> {
     fn push_tracks(
         &mut self,
         result: &mut FoldedSequence,
-        kind: TrackKind,
+        kind: MediaTrackKind,
         canvas: CanvasSize,
         clips: Vec<Clip>,
     ) {
-        let mut lanes = pack_tracks(
+        let (lanes, overflowed) = pack_lanes(
             clips
                 .into_iter()
-                .map(|clip| (clip.range.clone(), clip))
+                .map(|clip| (clip.range(), clip))
                 .collect(),
         );
-        if lanes.is_empty() {
-            lanes.push(Vec::new());
-        }
-        if lanes.len() > 1 {
+        if overflowed {
             self.warnings
                 .insert("Overlapping Resolve clips were placed on adjacent tracks.".into());
         }
         match kind {
-            TrackKind::Video => {
+            MediaTrackKind::Video => {
                 result
                     .video_tracks
                     .extend(lanes.into_iter().map(|lane| VisualTrack {
@@ -519,7 +484,7 @@ impl<'a> Importer<'a> {
                         ..VisualTrack::default()
                     }))
             }
-            TrackKind::Audio => {
+            MediaTrackKind::Audio => {
                 result
                     .audio_tracks
                     .extend(lanes.into_iter().map(|lane| AudioTrack {
@@ -532,6 +497,13 @@ impl<'a> Importer<'a> {
 }
 
 impl Clip {
+    fn range(&self) -> Range<Time> {
+        match &self.source {
+            Source::Media(media) => media.range.clone(),
+            Source::Nested(nested) => nested.range.clone(),
+        }
+    }
+
     fn video(self, canvas: CanvasSize) -> VideoItem {
         match self.source {
             Source::Media(media) => {
@@ -541,31 +513,14 @@ impl Clip {
                 }
                 clip
             }
-            Source::Nested { id, duration } => {
-                let mut item = VideoItem::background_item(canvas, self.range.start, self.range.end);
-                item.content = VisualSource::FoldedSequence(sequence_reference(id));
-                item.time_offset = self.offset;
-                item.source_duration = duration;
-                item
-            }
+            Source::Nested(nested) => nested.video(canvas),
         }
     }
 
     fn audio(self) -> AudioItem {
         match self.source {
             Source::Media(media) => media.audio(),
-            Source::Nested { id, duration } => AudioItem::builder(self.range.start, self.range.end)
-                .source(AudioSource::FoldedSequence(sequence_reference(id)))
-                .time_offset(self.offset)
-                .source_duration(duration)
-                .build(),
+            Source::Nested(nested) => nested.audio(),
         }
-    }
-}
-
-fn sequence_reference(id: Uuid) -> SequenceReference {
-    SequenceReference {
-        sequence_id: id,
-        instance_id: Uuid::new_v4(),
     }
 }

@@ -19,7 +19,7 @@ impl Ripple {
         let mut fields = Self::read(arguments)?.fields();
         if let Some(ease) = arguments.get("ease") {
             if let Value::Curve(curve) = ease
-                && !Type::Numeric(Unit::Number).accepts(&curve.value_type())
+                && !Type::number().accepts(&curve.value_type())
             {
                 return Err("ripple ease requires a Curve of Numbers".into());
             }
@@ -33,15 +33,13 @@ impl Ripple {
     }
 
     fn fields(&self) -> OrdMap<String, Value> {
+        let origin = List::typed(
+            Type::Fraction,
+            self.origin.into_iter().map(Value::Fraction).collect(),
+        );
         [
             ("tint".to_owned(), Value::Color(self.tint.clone())),
-            (
-                "origin".into(),
-                Value::List(List::typed(
-                    Type::Fraction,
-                    self.origin.into_iter().map(Value::Fraction).collect(),
-                )),
-            ),
+            ("origin".into(), Value::List(origin)),
             ("grain".into(), Value::Fraction(self.grain)),
             ("phase".into(), Value::Fraction(self.phase)),
             ("elapsed".into(), Value::Fraction(self.elapsed)),
@@ -51,21 +49,14 @@ impl Ripple {
     }
 
     pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
-        let Value::Record(fields) = value else {
-            return Err("ripple effect requires its settings".into());
-        };
-        Self::read(fields)
+        Self::read(value.fields().map_err(|_| "ripple effect requires its settings")?)
     }
 
     fn read(fields: &OrdMap<String, Value>) -> Result<Self, String> {
         let tint = match fields.get("tint") {
             Some(Value::Color(color)) if color.has_valid_channels() => color.clone(),
             Some(_) => return Err("ripple tint requires a valid Color".into()),
-            None => Color(
-                Color::parse("blue2")?
-                    .0
-                    .with_alpha(Fraction::new(176u64, 255u64)),
-            ),
+            None => Color(Color::parse("blue2")?.0.with_alpha(Fraction::new(176u64, 255u64))),
         };
         let origin = match fields.get("origin") {
             Some(value) => {
@@ -73,39 +64,27 @@ impl Ripple {
                 if values.len() != 2 {
                     return Err("ripple origin requires two Numbers in [0, 1]".into());
                 }
-                [
-                    normalized(&values[0], "origin")?,
-                    normalized(&values[1], "origin")?,
-                ]
+                [normalized(&values[0], "origin")?, normalized(&values[1], "origin")?]
             }
             None => [Fraction::new(1u64, 2u64); 2],
         };
+        let norm_or = |key, default| fields.get(key).map_or(Ok(default), |v| normalized(v, key));
         Ok(Self {
             tint,
             origin,
-            grain: fields
-                .get("grain")
-                .map_or(Ok(1.into()), |v| normalized(v, "grain"))?,
-            phase: fields
-                .get("phase")
-                .map_or(Ok(0.into()), |v| normalized(v, "phase"))?,
-            elapsed: fields
-                .get("elapsed")
-                .map_or(Ok(0.into()), |v| v.number().map(|n| n.value))?,
+            grain: norm_or("grain", 1.into())?,
+            phase: norm_or("phase", 0.into())?,
+            elapsed: fields.get("elapsed").map_or(Ok(0.into()), |v| Ok(v.number()?.value))?,
         })
     }
 }
 
 fn normalized(value: &Value, field: &str) -> Result<Fraction, String> {
-    let number = value.number()?;
-    if number.unit != Unit::Number
-        || !math::finite(&number.value)
-        || number.value < 0.into()
-        || number.value > 1.into()
-    {
+    let n = value.number()?;
+    if n.unit != Unit::Number || !math::finite(&n.value) || !(0.into()..=1.into()).contains(&n.value) {
         return Err(format!("ripple {field} requires Numbers in [0, 1]"));
     }
-    Ok(number.value)
+    Ok(n.value)
 }
 
 pub(crate) fn sample(track: &Track, time: Fraction) -> Result<Value, String> {
@@ -113,9 +92,11 @@ pub(crate) fn sample(track: &Track, time: Fraction) -> Result<Value, String> {
     if local_time < track.start || local_time >= track.end {
         return Ok(Value::None);
     }
-    let Value::Record(mut fields) = track.from.clone() else {
-        return Err("missing ripple settings for the active track".into());
-    };
+    let mut fields = track
+        .from
+        .fields()
+        .map_err(|_| "missing ripple settings for the active track")?
+        .clone();
     let (start, end) = track.interpolation.unwrap_or((track.start, track.end));
     let progress = math::progress(local_time, start, end)?;
     let phase = match fields.remove("ease") {
@@ -126,8 +107,7 @@ pub(crate) fn sample(track: &Track, time: Fraction) -> Result<Value, String> {
     if phase <= 0.into() || phase >= 1.into() {
         return Ok(Value::None);
     }
-    let elapsed = math::arithmetic("-", local_time, start)?;
     fields.insert("phase".into(), Value::Fraction(phase));
-    fields.insert("elapsed".into(), Value::Fraction(elapsed));
+    fields.insert("elapsed".into(), Value::Fraction(math::arithmetic("-", local_time, start)?));
     Ok(Value::Record(fields))
 }

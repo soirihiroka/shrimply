@@ -1,12 +1,9 @@
-use hashbrown::HashSet;
-
 use serde::{Deserialize, Serialize};
 use shrimply_property_model::timeline_value::{
     TimelineStepVariant, TimelineValue, deserialize_timeline_value,
 };
 use uuid::Uuid;
 
-use super::{KeyframeSpan, ModifierModel};
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
     PointerEvent, PreviewBuilder, PreviewContext, PreviewEditSink, PreviewProvider,
@@ -53,23 +50,12 @@ pub struct MaskModifier {
     pub invert: bool,
 }
 
-impl ModifierModel for MaskModifier {
-    fn display_name(&self) -> &'static str {
-        "Mask"
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        &["matte", "cutout", "alpha", "clip"]
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        super::ensure_timeline_value_ids(&mut self.mode, seen);
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        super::timeline_value_span(&self.mode)
-    }
-}
+shrimply_property_model::impl_modifier_model!(
+    MaskModifier,
+    "Mask",
+    keywords: ["matte", "cutout", "alpha", "clip"],
+    other: [mode],
+);
 
 #[derive(Clone, Copy)]
 #[cfg(feature = "preview")]

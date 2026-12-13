@@ -110,66 +110,38 @@ fn surrounding_clip_transition_durations(
     drag: &ClipTransitionDrag,
     project: &Project,
 ) -> Option<(Option<Time>, Option<Time>)> {
+    macro_rules! surrounding {
+        ($items:expr) => {{
+            let index = $items
+                .iter()
+                .position(|item| item.id == drag.outgoing.item_id())?;
+            let previous = index.checked_sub(1).and_then(|index| {
+                $items[index]
+                    .transitions
+                    .to_next
+                    .as_ref()
+                    .filter(|transition| transition.target_item_id == drag.outgoing.item_id())
+                    .map(|transition| transition.duration)
+            });
+            let next = $items
+                .get(index + 1)?
+                .transitions
+                .to_next
+                .as_ref()
+                .filter(|transition| {
+                    $items
+                        .get(index + 2)
+                        .is_some_and(|item| transition.target_item_id == item.id)
+                })
+                .map(|transition| transition.duration);
+            Some((previous, next))
+        }};
+    }
     let track_address = drag.outgoing.track();
     match project.track(&track_address)? {
-        crate::project::TrackRef::Video(track) => {
-            let index = track
-                .items
-                .iter()
-                .position(|item| item.id == drag.outgoing.item_id())?;
-            let previous = index.checked_sub(1).and_then(|index| {
-                track.items[index]
-                    .transitions
-                    .to_next
-                    .as_ref()
-                    .filter(|transition| transition.target_item_id == drag.outgoing.item_id())
-                    .map(|transition| transition.duration)
-            });
-            let next = track
-                .items
-                .get(index + 1)?
-                .transitions
-                .to_next
-                .as_ref()
-                .filter(|transition| {
-                    track
-                        .items
-                        .get(index + 2)
-                        .is_some_and(|item| transition.target_item_id == item.id)
-                })
-                .map(|transition| transition.duration);
-            Some((previous, next))
-        }
-        crate::project::TrackRef::Audio(track) => {
-            let index = track
-                .items
-                .iter()
-                .position(|item| item.id == drag.outgoing.item_id())?;
-            let previous = index.checked_sub(1).and_then(|index| {
-                track.items[index]
-                    .transitions
-                    .to_next
-                    .as_ref()
-                    .filter(|transition| transition.target_item_id == drag.outgoing.item_id())
-                    .map(|transition| transition.duration)
-            });
-            let next = track
-                .items
-                .get(index + 1)?
-                .transitions
-                .to_next
-                .as_ref()
-                .filter(|transition| {
-                    track
-                        .items
-                        .get(index + 2)
-                        .is_some_and(|item| transition.target_item_id == item.id)
-                })
-                .map(|transition| transition.duration);
-            Some((previous, next))
-        }
-        crate::project::TrackRef::Comment(_) => None,
-        crate::project::TrackRef::Caption(_) => None,
+        crate::project::TrackRef::Video(track) => surrounding!(track.items),
+        crate::project::TrackRef::Audio(track) => surrounding!(track.items),
+        crate::project::TrackRef::Comment(_) | crate::project::TrackRef::Caption(_) => None,
     }
 }
 

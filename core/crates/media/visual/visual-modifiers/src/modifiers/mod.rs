@@ -1,15 +1,12 @@
-use hashbrown::HashSet;
-
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
 use std::any::Any;
-use uuid::Uuid;
 
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{PreviewBuilder, PreviewProvider, PreviewTarget};
 
+use shrimply_property_model::impl_modifier_model_enum;
 pub use shrimply_property_model::modifier_model::*;
-use shrimply_property_model::timeline_value::*;
 
 pub mod alpha_outline;
 pub mod bulge_pinch;
@@ -332,74 +329,6 @@ impl RasterModifierEffect {
     ];
 }
 
-macro_rules! impl_modifier_model_enum {
-    ($name:ty, $($variant:ident),+ $(,)?) => {
-        impl $name {
-            fn model(&self) -> &dyn ModifierModel {
-                match self { $(Self::$variant(value) => value),+ }
-            }
-
-            fn model_mut(&mut self) -> &mut dyn ModifierModel {
-                match self { $(Self::$variant(value) => value),+ }
-            }
-        }
-
-        impl ModifierModel for $name {
-            fn display_name(&self) -> &'static str {
-                self.model().display_name()
-            }
-            fn keywords(&self) -> &'static [&'static str] {
-                self.model().keywords()
-            }
-            fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-                self.model_mut().ensure_ids(seen)
-            }
-            fn keyframe_span(&self) -> KeyframeSpan {
-                self.model().keyframe_span()
-            }
-            fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-                self.model().number(id)
-            }
-            fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-                self.model_mut().number_mut(id)
-            }
-            fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
-                self.model().number2(id)
-            }
-            fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
-                self.model_mut().number2_mut(id)
-            }
-            fn number3(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec3>> {
-                self.model().number3(id)
-            }
-            fn number3_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec3>> {
-                self.model_mut().number3_mut(id)
-            }
-            fn color_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<shrimply_property_model::Color<u8>>> {
-                self.model_mut().color_mut(id)
-            }
-            fn text(&self, id: Uuid) -> Option<&TimelineValue<String>> {
-                self.model().text(id)
-            }
-            fn text_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<String>> {
-                self.model_mut().text_mut(id)
-            }
-            fn integer(&self, id: Uuid) -> Option<&TimelineValue<u32>> {
-                self.model().integer(id)
-            }
-            fn integer_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<u32>> {
-                self.model_mut().integer_mut(id)
-            }
-            fn sample_method(&self, id: Uuid) -> Option<&TimelineValue<shrimply_property_model::VideoSampleMethod>> {
-                self.model().sample_method(id)
-            }
-            fn sample_method_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<shrimply_property_model::VideoSampleMethod>> {
-                self.model_mut().sample_method_mut(id)
-            }
-        }
-    };
-}
-
 impl_modifier_model_enum!(
     VectorModifierEffect,
     Transform,
@@ -524,12 +453,12 @@ impl ModifierEffect {
 
     #[cfg(feature = "preview")]
     pub fn preview_target_mut(&mut self, target: PreviewTarget) -> Option<&mut dyn Any> {
-        if target.facet() != MODIFIER_PREVIEW_FACET {
+        if !preview::is_target(target) {
             return None;
         }
         match self {
-            Self::Vector(effect) => effect.preview_target_mut(target),
-            Self::Raster(effect) => effect.preview_target_mut(target),
+            Self::Vector(effect) => effect.preview_target_mut(),
+            Self::Raster(effect) => effect.preview_target_mut(),
             Self::Scene3d(_) | Self::Vectorize(_) | Self::Rasterize(_) => None,
         }
     }
@@ -571,10 +500,10 @@ impl VectorModifierEffect {
 
 impl VectorModifierEffect {
     #[cfg(feature = "preview")]
-    fn preview_target_mut(&mut self, target: PreviewTarget) -> Option<&mut dyn Any> {
+    fn preview_target_mut(&mut self) -> Option<&mut dyn Any> {
         match self {
-            Self::Transform(effect) if preview::is_target(target) => Some(effect.as_mut()),
-            Self::Repeat(effect) if preview::is_target(target) => Some(effect.as_mut()),
+            Self::Transform(effect) => Some(effect.as_mut()),
+            Self::Repeat(effect) => Some(effect.as_mut()),
             _ => None,
         }
     }
@@ -619,30 +548,30 @@ impl RasterModifierEffect {
 
 impl RasterModifierEffect {
     #[cfg(feature = "preview")]
-    fn preview_target_mut(&mut self, target: PreviewTarget) -> Option<&mut dyn Any> {
+    fn preview_target_mut(&mut self) -> Option<&mut dyn Any> {
         match self {
-            Self::Transform(effect) if preview::is_target(target) => Some(effect.as_mut()),
-            Self::TextureBounds(effect) if preview::is_target(target) => Some(effect),
-            Self::Crop(effect) if preview::is_target(target) => Some(effect),
-            Self::CornerPin(effect) if preview::is_target(target) => Some(effect),
-            Self::Fisheye(effect) if preview::is_target(target) => Some(effect),
-            Self::Twirl(effect) if preview::is_target(target) => Some(effect),
-            Self::BulgePinch(effect) if preview::is_target(target) => Some(effect),
-            Self::Kaleidoscope(effect) if preview::is_target(target) => Some(effect),
-            Self::LensDistortion(effect) if preview::is_target(target) => Some(effect),
-            Self::RadialBlur(effect) if preview::is_target(target) => Some(effect),
-            Self::ZoomBlur(effect) if preview::is_target(target) => Some(effect),
-            Self::DirectionalBlur(effect) if preview::is_target(target) => Some(effect),
-            Self::Emboss(effect) if preview::is_target(target) => Some(effect),
-            Self::WaveRipple(effect) if preview::is_target(target) => Some(effect),
-            Self::Sam2(effect) if preview::is_target(target) => Some(effect),
-            Self::TransparentFill(effect) if preview::is_target(target) => Some(effect),
-            Self::ChromaticAberration(effect) if preview::is_target(target) => Some(effect),
-            Self::PixelateMosaic(effect) if preview::is_target(target) => Some(effect),
-            Self::Vignette(effect) if preview::is_target(target) => Some(effect),
-            Self::ScanlinesCrt(effect) if preview::is_target(target) => Some(effect),
-            Self::ErodeDilate(effect) if preview::is_target(target) => Some(effect),
-            Self::DisplacementMap(effect) if preview::is_target(target) => Some(effect),
+            Self::Transform(effect) => Some(effect.as_mut()),
+            Self::TextureBounds(effect) => Some(effect),
+            Self::Crop(effect) => Some(effect),
+            Self::CornerPin(effect) => Some(effect),
+            Self::Fisheye(effect) => Some(effect),
+            Self::Twirl(effect) => Some(effect),
+            Self::BulgePinch(effect) => Some(effect),
+            Self::Kaleidoscope(effect) => Some(effect),
+            Self::LensDistortion(effect) => Some(effect),
+            Self::RadialBlur(effect) => Some(effect),
+            Self::ZoomBlur(effect) => Some(effect),
+            Self::DirectionalBlur(effect) => Some(effect),
+            Self::Emboss(effect) => Some(effect),
+            Self::WaveRipple(effect) => Some(effect),
+            Self::Sam2(effect) => Some(effect),
+            Self::TransparentFill(effect) => Some(effect),
+            Self::ChromaticAberration(effect) => Some(effect),
+            Self::PixelateMosaic(effect) => Some(effect),
+            Self::Vignette(effect) => Some(effect),
+            Self::ScanlinesCrt(effect) => Some(effect),
+            Self::ErodeDilate(effect) => Some(effect),
+            Self::DisplacementMap(effect) => Some(effect),
             _ => None,
         }
     }

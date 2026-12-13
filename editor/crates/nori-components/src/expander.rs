@@ -97,13 +97,7 @@ impl Expander {
                         area.height() - self.header_height(),
                     ),
                 );
-                ui.with_clip(rect, |ui| {
-                    if expanded {
-                        body(ui, rect)
-                    } else {
-                        ui.without_input(|ui| body(ui, rect))
-                    }
-                });
+                ui.with_clip(rect, |ui| ui.with_input(expanded, |ui| body(ui, rect)));
             }
             if self.dimmed {
                 // Reuse the card clip without compositing an offscreen layer per section.

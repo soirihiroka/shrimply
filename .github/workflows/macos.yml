@@ -63,23 +63,19 @@ jobs:
         with:
           profile: release
 
-      - name: Build AppKit and Nori releases
+      - name: Build macOS release
         env:
           SHRIMPLY_DEV_BUILD: "1"
         run: make macos-release
 
-      - name: Package and verify signed application bundles
-        run: |
-          bash packaging/macos/package.sh shrimply Shrimply dev.shrimply.Shrimply
-          bash packaging/macos/package.sh shrimply-nori "Shrimply Nori" dev.shrimply.Shrimply.Nori
+      - name: Package and verify signed application bundle
+        run: bash packaging/macos/package.sh shrimply-nori
 
-      - name: Upload signed application ZIPs
+      - name: Upload signed application ZIP
         uses: actions/upload-artifact@v7
         with:
           name: shrimply-macos-arm64
-          path: |
-            dist/shrimply-macos-arm64.zip
-            dist/shrimply-nori-macos-arm64.zip
+          path: dist/shrimply-macos-arm64.zip
           compression-level: 0
           if-no-files-found: error
 
@@ -90,4 +86,3 @@ jobs:
       contents: write
     with:
       artifact: shrimply-macos-arm64
-      nori-artifact: shrimply-nori-macos-arm64

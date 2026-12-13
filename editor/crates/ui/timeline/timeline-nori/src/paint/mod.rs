@@ -119,8 +119,12 @@ fn draw_track_label(painter: &TimelinePainter, label: TrackLabel<'_>) {
 
 pub fn draw_label(painter: &TimelinePainter, bounds: Rect, text: &str, color: Color) {
     let inset = vec2(LABEL_INSET, 0.0);
+    let inner = Rect::from_min_max(bounds.min + inset, bounds.max - inset);
+    if text.is_empty() || inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return;
+    }
     painter.with_clip_rect(bounds).system_text_ellipsized(
-        Rect::from_min_max(bounds.min + inset, bounds.max - inset),
+        inner,
         text,
         FontId::proportional(ITEM_LABEL_FONT_SIZE),
         color,

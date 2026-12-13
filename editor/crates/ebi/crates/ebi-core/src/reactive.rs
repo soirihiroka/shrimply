@@ -62,6 +62,84 @@ pub enum Node {
         context: math::cast::CastContext,
     },
 }
+impl Node {
+    fn visit_children(&self, mut visit: impl FnMut(NodeId)) {
+        match self {
+            Self::Constant(_) | Self::Cell(_) => {}
+            Self::Unary { value, .. }
+            | Self::Seconds(value)
+            | Self::Coerce { value, .. }
+            | Self::Index { list: value, .. }
+            | Self::Field { record: value, .. } => visit(*value),
+            Self::Binary { left, right, .. } => {
+                visit(*left);
+                visit(*right);
+            }
+            Self::Conditional { condition, yes, no } => {
+                visit(*condition);
+                visit(*yes);
+                visit(*no);
+            }
+            Self::Math { args, .. } | Self::List { values: args } => {
+                for &id in args {
+                    visit(id);
+                }
+            }
+            Self::Record { fields } | Self::NativeConfig { arguments: fields, .. } => {
+                for &id in fields.values() {
+                    visit(id);
+                }
+            }
+            Self::Template { parts } => {
+                for part in parts.iter() {
+                    if let crate::TemplatePart::Hole { value, format, .. } = part {
+                        visit(*value);
+                        if let Some(format) = format {
+                            visit(*format);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn same_shape(&self, other: &Self) -> bool {
+        use crate::TemplatePart::{Hole, Text};
+        match (self, other) {
+            (Self::Unary { op: a, .. }, Self::Unary { op: b, .. })
+            | (Self::Binary { op: a, .. }, Self::Binary { op: b, .. }) => a == b,
+            (Self::Conditional { .. }, Self::Conditional { .. })
+            | (Self::Seconds(_), Self::Seconds(_)) => true,
+            (Self::Index { index: a, .. }, Self::Index { index: b, .. }) => a == b,
+            (Self::Field { name: a, .. }, Self::Field { name: b, .. }) => a == b,
+            (
+                Self::Coerce { expected: a, context: c, .. },
+                Self::Coerce { expected: b, context: d, .. },
+            ) => a == b && c == d,
+            (Self::Math { name: a, args: x }, Self::Math { name: b, args: y }) => {
+                a == b && x.len() == y.len()
+            }
+            (Self::List { values: a }, Self::List { values: b }) => a.len() == b.len(),
+            (Self::Record { fields: a }, Self::Record { fields: b }) => a.keys().eq(b.keys()),
+            (
+                Self::NativeConfig { operation: a, arguments: x },
+                Self::NativeConfig { operation: b, arguments: y },
+            ) => a == b && x.keys().eq(y.keys()),
+            (Self::Template { parts: a }, Self::Template { parts: b }) => {
+                a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|(a, b)| match (a, b) {
+                        (Text(a), Text(b)) => a == b,
+                        (
+                            Hole { format: x, conversion: u, .. },
+                            Hole { format: y, conversion: v, .. },
+                        ) => x.is_some() == y.is_some() && u == v,
+                        _ => false,
+                    })
+            }
+            _ => false,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Expression {
     operation: Node,
@@ -210,29 +288,7 @@ impl ReactiveGraph {
                 Node::Cell(id) => {
                     cells.insert(*id);
                 }
-                Node::Constant(_) => {}
-                Node::Unary { value, .. } | Node::Seconds(value) | Node::Coerce { value, .. } => {
-                    pending.push(*value);
-                }
-                Node::Binary { left, right, .. } => {
-                    pending.push(*left);
-                    pending.push(*right);
-                }
-                Node::Conditional { condition, yes, no } => pending.extend([*condition, *yes, *no]),
-                Node::Math { args, .. } => pending.extend(args),
-                Node::Template { parts } => {
-                    for part in parts.iter() {
-                        if let crate::TemplatePart::Hole { value, format, .. } = part {
-                            pending.push(*value);
-                            pending.extend(format);
-                        }
-                    }
-                }
-                Node::List { values } => pending.extend(values),
-                Node::Record { fields } => pending.extend(fields.values()),
-                Node::NativeConfig { arguments, .. } => pending.extend(arguments.values()),
-                Node::Index { list, .. } => pending.push(*list),
-                Node::Field { record, .. } => pending.push(*record),
+                op => op.visit_children(|child| pending.push(child)),
             }
         }
         Ok(cells)
@@ -393,9 +449,7 @@ impl ReactiveGraph {
         let start = interval.start;
         let end = interval.end;
         let cycle = interval.cycle;
-        check_time(start)?;
-        check_time(end)?;
-        math::temporal::writer_end(start, math::arithmetic("-", end, start)?)?;
+        check_track_timing(start, end)?;
         if let Some(curve) = &curve
             && let Some((natural_start, natural_end)) = interval.interpolation
         {
@@ -424,19 +478,8 @@ impl ReactiveGraph {
             0
         };
         // Insert after equal-time events: the last source write wins at an instant.
-        let index = cell
-            .tracks
-            .binary_search_by(|track| {
-                if track.start <= start {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Greater
-                }
-            })
-            .unwrap_err();
-        let previous = index
-            .checked_sub(1)
-            .and_then(|index| cell.tracks.get(index));
+        let index = Track::insert_index(&cell.tracks, start);
+        let previous = index.checked_sub(1).and_then(|i| cell.tracks.get(i));
         let next = cell.tracks.get(index);
         if cell.tracks.back().is_some_and(|track| {
             track.cycle.is_some_and(|previous| {
@@ -474,13 +517,7 @@ impl ReactiveGraph {
             next
         });
         for candidate in std::iter::once(&track).chain(successor.as_ref()) {
-            if interpolated_type(&cell.ty) && candidate.end > candidate.start {
-                candidate.sample(math::lerp(
-                    candidate.start,
-                    candidate.end,
-                    Fraction::new(1u64, 2u64),
-                )?)?;
-            }
+            check_track_midpoint(&cell.ty, candidate)?;
         }
         let bytes = self.reserve(2 * std::mem::size_of::<Track>() + value_bytes + curve_bytes)?;
         let mut tracks = cell.tracks.clone();
@@ -741,10 +778,7 @@ impl ReactiveGraph {
                 } else {
                     Type::union(types)?
                 };
-                Ok((
-                    Type::List(Box::new(element), crate::ListLength::Exact(values.len())),
-                    depth + 1,
-                ))
+                Ok((Type::vec(element, values.len()), depth + 1))
             }
             Node::Record { fields } => {
                 let mut depth = 0;
@@ -900,50 +934,12 @@ impl ReactiveGraph {
             let mut previous: Option<Fraction> = None;
             let mut previous_value = &cell.initial;
             for track in &cell.tracks {
-                check_time(track.start)?;
-                check_time(track.end)?;
-                math::temporal::writer_end(
-                    track.start,
-                    math::arithmetic("-", track.end, track.start)?,
-                )?;
-                if previous.is_some_and(|end| end > track.start)
-                    || track.reveal.is_some()
-                    || track.horizontal.is_some()
-                    || track.bounded
-                {
-                    return Err("invalid or overlapping retained cell tracks".into());
-                }
-                crate::validate_value(&cell.ty, &track.from)?;
-                let target = state_value_bytes(&cell.ty, &track.to)?
-                    + if let Some(curve) = &track.curve {
-                        if curve.duration().is_none()
-                            || track.easing != Easing::Linear
-                            || !cell.ty.accepts(&curve.value_type())
-                        {
-                            return Err("invalid retained keyframed curve track".into());
-                        }
-                        curve.resident_bytes()
-                    } else {
-                        0
-                    };
+                let target = validate_cell_track(&cell.ty, track, previous, previous_value)?;
                 state_bytes = state_bytes
                     .checked_add(target)
                     .ok_or("retained state size overflow")?;
                 if state_bytes > MAX_REACTIVE_BYTES {
                     return Err("retained state exceeds its byte budget".into());
-                }
-                if &track.from != previous_value {
-                    return Err(
-                        "retained track starting value differs from its chronological predecessor"
-                            .into(),
-                    );
-                }
-                if interpolated_type(&cell.ty) && track.end > track.start {
-                    track.sample(math::lerp(
-                        track.start,
-                        track.end,
-                        Fraction::new(1u64, 2u64),
-                    )?)?;
                 }
                 previous = Some(track.end);
                 previous_value = &track.to;
@@ -1048,11 +1044,7 @@ impl ReactiveGraph {
                     let (_, b) = new.next().expect("peeked binding");
                     compare(id, Some(a), Some(b));
                 }
-                (Some((a, _)), Some((b, _))) if a < b => {
-                    let (id, properties) = old.next().expect("peeked binding");
-                    compare(id, Some(properties), None);
-                }
-                (Some(_), None) => {
+                (Some((a, _)), b) if b.is_none_or(|(b, _)| a < b) => {
                     let (id, properties) = old.next().expect("peeked binding");
                     compare(id, Some(properties), None);
                 }
@@ -1077,7 +1069,7 @@ impl ReactiveGraph {
             _ => Some(Fraction::from(0)),
         };
         self.visit_changed_bindings(next, birth, |_, _, time| {
-            earliest = earlier(earliest, Some(time))
+            earliest = crate::earlier(earliest, Some(time))
         });
         earliest
     }
@@ -1101,7 +1093,6 @@ impl ReactiveGraph {
         // by MAX_REACTIVE_DEPTH and memoized once per shared pair of subexpressions.
         let left = &self.nodes[a];
         let right = &next.nodes[b];
-        let mut children = |a, b| self.node_changed_from(next, a, b, memo);
         let zero = Some(Fraction::from(0));
         let changed = if left.ty != right.ty {
             zero
@@ -1109,151 +1100,28 @@ impl ReactiveGraph {
             match (&left.operation, &right.operation) {
                 (Node::Constant(a), Node::Constant(b)) if a == b => None,
                 (Node::Cell(a), Node::Cell(b)) => {
-                    let a = &self.cells[a];
-                    let b = &next.cells[b];
+                    let (a, b) = (&self.cells[a], &next.cells[b]);
                     if a.ty != b.ty || a.initial != b.initial {
                         zero
                     } else {
-                        let common = a
-                            .tracks
-                            .iter()
-                            .zip(&b.tracks)
-                            .take_while(|(a, b)| a == b)
-                            .count();
+                        let common = a.tracks.iter().zip(&b.tracks).take_while(|(a, b)| a == b).count();
                         a.tracks
                             .iter()
                             .skip(common)
                             .zip(b.tracks.iter().skip(common))
                             .find_map(|(a, b)| a.changed_from(b))
                             .into_iter()
-                            .chain(
-                                a.tracks
-                                    .iter()
-                                    .skip(b.tracks.len())
-                                    .map(|track| track.start),
-                            )
-                            .chain(
-                                b.tracks
-                                    .iter()
-                                    .skip(a.tracks.len())
-                                    .map(|track| track.start),
-                            )
+                            .chain(a.tracks.iter().skip(b.tracks.len()).map(|t| t.start))
+                            .chain(b.tracks.iter().skip(a.tracks.len()).map(|t| t.start))
                             .min()
                     }
                 }
-                (Node::Unary { op: a, value: x }, Node::Unary { op: b, value: y }) if a == b => {
-                    children(*x, *y)
-                }
-                (
-                    Node::Binary {
-                        op: a,
-                        left: x,
-                        right: y,
-                    },
-                    Node::Binary {
-                        op: b,
-                        left: u,
-                        right: v,
-                    },
-                ) if a == b => earlier(children(*x, *u), children(*y, *v)),
-                (
-                    Node::Conditional {
-                        condition: a,
-                        yes: x,
-                        no: y,
-                    },
-                    Node::Conditional {
-                        condition: b,
-                        yes: u,
-                        no: v,
-                    },
-                ) => earlier(
-                    children(*a, *b),
-                    earlier(children(*x, *u), children(*y, *v)),
-                ),
-                (Node::Index { list: a, index: x }, Node::Index { list: b, index: y })
-                    if x == y =>
-                {
-                    children(*a, *b)
-                }
-                (Node::Field { record: a, name: x }, Node::Field { record: b, name: y })
-                    if x == y =>
-                {
-                    children(*a, *b)
-                }
-                (Node::Seconds(a), Node::Seconds(b)) => children(*a, *b),
-                (
-                    Node::Coerce {
-                        value: a,
-                        expected: x,
-                        context: c,
-                    },
-                    Node::Coerce {
-                        value: b,
-                        expected: y,
-                        context: d,
-                    },
-                ) if x == y && c == d => children(*a, *b),
-                (Node::Math { name: a, args: x }, Node::Math { name: b, args: y })
-                    if a == b && x.len() == y.len() =>
-                {
-                    x.iter()
-                        .zip(y)
-                        .fold(None, |time, (&a, &b)| earlier(time, children(a, b)))
-                }
-                (Node::List { values: a }, Node::List { values: b }) if a.len() == b.len() => a
-                    .iter()
-                    .zip(b)
-                    .fold(None, |time, (&a, &b)| earlier(time, children(a, b))),
-                (Node::Record { fields: a }, Node::Record { fields: b })
-                    if a.keys().eq(b.keys()) =>
-                {
-                    a.values()
-                        .zip(b.values())
-                        .fold(None, |time, (&a, &b)| earlier(time, children(a, b)))
-                }
-                (
-                    Node::NativeConfig {
-                        operation: a,
-                        arguments: x,
-                    },
-                    Node::NativeConfig {
-                        operation: b,
-                        arguments: y,
-                    },
-                ) if a == b && x.keys().eq(y.keys()) => x
-                    .values()
-                    .zip(y.values())
-                    .fold(None, |time, (&a, &b)| earlier(time, children(a, b))),
-                (Node::Template { parts: a }, Node::Template { parts: b })
-                    if a.len() == b.len() =>
-                {
-                    a.iter().zip(b.iter()).fold(None, |time, (a, b)| {
-                        use crate::TemplatePart::{Hole, Text};
-                        let changed = match (a, b) {
-                            (Text(a), Text(b)) if a == b => None,
-                            (
-                                Hole {
-                                    value: a,
-                                    format: x,
-                                    conversion: u,
-                                },
-                                Hole {
-                                    value: b,
-                                    format: y,
-                                    conversion: v,
-                                },
-                            ) if u == v => {
-                                let format = match (x, y) {
-                                    (Some(a), Some(b)) => children(*a, *b),
-                                    (None, None) => None,
-                                    _ => zero,
-                                };
-                                earlier(children(*a, *b), format)
-                            }
-                            _ => zero,
-                        };
-                        earlier(time, changed)
+                (a_op, b_op) if a_op.same_shape(b_op) => {
+                    let (mut ca, mut cb) = (Vec::new(), Vec::new());
+                    a_op.visit_children(|id| ca.push(id));
+                    b_op.visit_children(|id| cb.push(id));
+                    ca.into_iter().zip(cb).fold(None, |time, (x, y)| {
+                        crate::earlier(time, self.node_changed_from(next, x, y, memo))
                     })
                 }
                 _ => zero,
@@ -1263,12 +1131,6 @@ impl ReactiveGraph {
             memo.insert((a, b), changed);
         }
         changed
-    }
-}
-fn earlier(a: Option<Fraction>, b: Option<Fraction>) -> Option<Fraction> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
     }
 }
 fn node_bytes(node: &Node) -> Result<usize, String> {
@@ -1511,6 +1373,51 @@ fn check_time(time: Fraction) -> Result<(), String> {
         Ok(())
     }
 }
+fn check_track_timing(start: Fraction, end: Fraction) -> Result<(), String> {
+    check_time(start)?;
+    check_time(end)?;
+    math::temporal::writer_end(start, math::arithmetic("-", end, start)?)?;
+    Ok(())
+}
+fn check_track_midpoint(ty: &Type, track: &Track) -> Result<(), String> {
+    if interpolated_type(ty) && track.end > track.start {
+        track.sample(math::lerp(track.start, track.end, Fraction::new(1u64, 2u64))?)?;
+    }
+    Ok(())
+}
+fn validate_cell_track(
+    ty: &Type,
+    track: &Track,
+    previous_end: Option<Fraction>,
+    previous_value: &Value,
+) -> Result<usize, String> {
+    check_track_timing(track.start, track.end)?;
+    if previous_end.is_some_and(|end| end > track.start)
+        || track.reveal.is_some()
+        || track.horizontal.is_some()
+        || track.bounded
+    {
+        return Err("invalid or overlapping retained cell tracks".into());
+    }
+    crate::validate_value(ty, &track.from)?;
+    let target = state_value_bytes(ty, &track.to)?
+        + if let Some(curve) = &track.curve {
+            if curve.duration().is_none()
+                || track.easing != Easing::Linear
+                || !ty.accepts(&curve.value_type())
+            {
+                return Err("invalid retained keyframed curve track".into());
+            }
+            curve.resident_bytes()
+        } else {
+            0
+        };
+    if &track.from != previous_value {
+        return Err("retained track starting value differs from its chronological predecessor".into());
+    }
+    check_track_midpoint(ty, track)?;
+    Ok(target)
+}
 fn state_schema_bytes(ty: &Type) -> Result<usize, String> {
     let mut remaining = MAX_REACTIVE_BYTES;
     crate::type_budget::charge(ty, &mut remaining)?;
@@ -1595,63 +1502,51 @@ fn property_type(property: Property, ty: &Type) -> Result<(), String> {
         return if expected.accepts(ty) {
             Ok(())
         } else {
-            Err(format!(
-                "retained {property:?} requires {expected}, found {ty}"
-            ))
+            Err(format!("retained {property:?} requires {expected}, found {ty}"))
         };
     }
-    let valid = match property {
-        Property::PlotCamera
-        | Property::PlotDepth
-        | Property::PlotSeries
-        | Property::PlotPoints
-        | Property::PlotPaint
-        | Property::PlotRadius
-        | Property::PlotStrokeWidth => math::projection::Plot::property_type(property)
-            .is_some_and(|expected| expected.accepts(ty)),
-        Property::Position | Property::Scroll => Type::coordinates().accepts(ty),
-        Property::PathSegments => math::path::segments_type().accepts(ty),
-        Property::Rotation => math::operations::scalar_unit(ty) == Some(Unit::Angle),
-        Property::Scale
-        | Property::StretchX
-        | Property::Opacity
-        | Property::Reveal
-        | Property::FontWeight => math::operations::scalar_unit(ty) == Some(Unit::Number),
-        Property::Radius => math::operations::scalar_unit(ty) == Some(Unit::Length),
-        Property::Width | Property::Height => matches!(
-            math::operations::scalar_unit(ty),
-            Some(Unit::Length | Unit::Percent)
-        ),
-        Property::Fill => crate::Paint::ty().accepts(ty),
-        Property::Material => crate::Material::ty().accepts(ty),
-        Property::Ripple => false,
-        Property::CornerStyle => crate::CornerStyle::ty().accepts(ty),
-        Property::Effects => crate::effect::list_type().accepts(ty),
-        Property::Latex => *ty == Type::Element,
-        Property::Texture => Type::union([Type::Texture, Type::Shader])
-            .expect("Image texture sources")
-            .accepts(ty),
-        Property::Code
-        | Property::CodeLanguage
-        | Property::CodeTheme
-        | Property::CodeSpans
-        | Property::CodeLineHeight
-        | Property::CodeTabSize
-        | Property::CodeLineNumbers
-        | Property::CodeScopeIndicators => unreachable!("Code properties validated above"),
-        Property::Overflow | Property::OverflowX | Property::OverflowY => {
-            crate::Overflow::ty().accepts(ty)
-        }
-        Property::PositionMode => crate::PositionMode::ty().accepts(ty),
-        Property::Text => Type::String.accepts(ty),
-        Property::TextCursors => crate::text::Cursor::list_type().accepts(ty),
-        Property::WhiteSpace => crate::text::WhiteSpace::ty().accepts(ty),
-        Property::OverflowWrap => crate::text::OverflowWrap::ty().accepts(ty),
-        Property::Font => *ty == Type::Font,
-        Property::FontSize => math::operations::scalar_unit(ty) == Some(Unit::Length),
-        Property::XAlign | Property::YAlign => {
-            use crate::NativeEnum;
-            *ty == crate::Align::ty()
+    let valid = if property.is_plot() {
+        math::projection::Plot::property_type(property).is_some_and(|expected| expected.accepts(ty))
+    } else if property.is_code() {
+        unreachable!("Code properties validated above")
+    } else {
+        match property {
+            Property::Position | Property::Scroll => Type::coordinates().accepts(ty),
+            Property::PathSegments => math::path::segments_type().accepts(ty),
+            Property::Rotation => math::operations::scalar_unit(ty) == Some(Unit::Angle),
+            Property::Scale
+            | Property::StretchX
+            | Property::Opacity
+            | Property::Reveal
+            | Property::FontWeight => math::operations::scalar_unit(ty) == Some(Unit::Number),
+            Property::Radius | Property::FontSize => {
+                math::operations::scalar_unit(ty) == Some(Unit::Length)
+            }
+            Property::Width | Property::Height => matches!(
+                math::operations::scalar_unit(ty),
+                Some(Unit::Length | Unit::Percent)
+            ),
+            Property::Fill => crate::Paint::ty().accepts(ty),
+            Property::Material => crate::Material::ty().accepts(ty),
+            Property::Ripple => false,
+            Property::CornerStyle => crate::CornerStyle::ty().accepts(ty),
+            Property::Effects => crate::effect::list_type().accepts(ty),
+            Property::Latex => *ty == Type::Element,
+            Property::Texture => Type::union_of([Type::Texture, Type::Shader]).accepts(ty),
+            Property::Overflow | Property::OverflowX | Property::OverflowY => {
+                crate::Overflow::ty().accepts(ty)
+            }
+            Property::PositionMode => crate::PositionMode::ty().accepts(ty),
+            Property::Text => Type::String.accepts(ty),
+            Property::TextCursors => crate::text::Cursor::list_type().accepts(ty),
+            Property::WhiteSpace => crate::text::WhiteSpace::ty().accepts(ty),
+            Property::OverflowWrap => crate::text::OverflowWrap::ty().accepts(ty),
+            Property::Font => *ty == Type::Font,
+            Property::XAlign | Property::YAlign => {
+                use crate::NativeEnum;
+                *ty == crate::Align::ty()
+            }
+            _ => unreachable!("plot/code properties handled above"),
         }
     };
     if valid {

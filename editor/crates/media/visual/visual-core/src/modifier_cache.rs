@@ -5,7 +5,7 @@ pub use frames::{render_and_encode, render_and_store_images};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 
 use panko_core::Fraction;
 use serde::{Deserialize, Serialize};
@@ -13,8 +13,10 @@ use shrimply_project_document::project::{
     CanvasSize, ItemAddress, Project, RepeatStrategy, Time, Transform, VideoItem, VideoItemContent,
     fraction_denominator, fraction_numerator,
 };
-use shrimply_resource_pipeline::{
-    Event, JobContext, Pipeline, Processor, RequestDisposition, Subscription, TryNext,
+use shrimply_resource_pipeline::JobContext;
+use shrimply_resource_pipeline::baked_cache::BakedCache;
+pub use shrimply_resource_pipeline::baked_cache::{
+    BakeProgress as Progress, BakeStatus as Status,
 };
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect, cache::CacheModifier};
 use uuid::Uuid;
@@ -33,30 +35,11 @@ enum Storage {
 
 const CACHE_VERSION: u32 = 2;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Status {
-    Missing,
-    Baking { completed: u64, total: u64 },
-    Ready,
-    Failed(String),
-}
-
-struct Job {
-    status: Status,
-    subscription: Option<Subscription<CacheKey, Progress, ()>>,
-}
-
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct CacheKey {
     root: PathBuf,
     address: ItemAddress,
     modifier_id: Uuid,
-}
-
-#[derive(Clone, Copy)]
-pub struct Progress {
-    pub completed: u64,
-    pub total: u64,
 }
 
 pub struct BakeRequest {
@@ -79,7 +62,6 @@ pub type BakeExecutor = fn(BakeRequest, &JobContext<Progress>) -> Result<(), Str
 struct BakeInput {
     project: Project,
     address: ItemAddress,
-    key: CacheKey,
     start: Time,
     duration: Time,
     time_offset: Time,
@@ -87,15 +69,6 @@ struct BakeInput {
     settings: CacheModifier,
     executor: BakeExecutor,
     storage: Storage,
-}
-
-struct BakeProcessor {
-    inputs: Arc<Mutex<HashMap<CacheKey, BakeInput>>>,
-}
-
-struct Runtime {
-    pipeline: Pipeline<CacheKey, BakeProcessor>,
-    inputs: Arc<Mutex<HashMap<CacheKey, BakeInput>>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,146 +107,22 @@ struct ReadyEntry {
     total_frames: u64,
 }
 
-static JOBS: LazyLock<Mutex<HashMap<CacheKey, Job>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static READY: LazyLock<Mutex<HashMap<CacheKey, ReadyEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static CACHE_OPERATIONS: Mutex<()> = Mutex::new(());
-static RUNTIME: LazyLock<Runtime> = LazyLock::new(Runtime::new);
-
-impl Job {
-    fn refresh(&mut self) -> bool {
-        let Some(subscription) = self.subscription.as_mut() else {
-            return false;
-        };
-        let terminal = loop {
-            match subscription.try_next() {
-                TryNext::Event(Event::Progress(progress)) => {
-                    self.status = Status::Baking {
-                        completed: progress.completed,
-                        total: progress.total,
-                    };
-                }
-                TryNext::Event(Event::Finished(_)) => break Some(Status::Ready),
-                TryNext::Event(Event::Failed(error)) => {
-                    break Some(Status::Failed(error.to_string()));
-                }
-                TryNext::Event(Event::Cancelled) => break Some(Status::Missing),
-                TryNext::Empty => break None,
-                TryNext::Closed => {
-                    break Some(Status::Failed(
-                        "visual cache job closed without a terminal event".to_string(),
-                    ));
-                }
-            }
-        };
-        let Some(status) = terminal else {
-            return false;
-        };
-        self.status = status;
-        self.subscription = None;
-        true
-    }
-}
-
-impl Runtime {
-    fn new() -> Self {
-        let inputs = Arc::new(Mutex::new(HashMap::new()));
-        Self {
-            pipeline: Pipeline::new(
-                BakeProcessor {
-                    inputs: inputs.clone(),
-                },
-                |job| {
-                    std::thread::Builder::new()
-                        .name("visual-cache".into())
-                        .spawn(job)
-                        .expect("spawn visual cache worker");
-                },
-            ),
-            inputs,
-        }
-    }
-
-    fn request(
-        &self,
-        input: BakeInput,
-    ) -> (RequestDisposition, Subscription<CacheKey, Progress, ()>) {
-        let key = input.key.clone();
-        let mut inputs = self
-            .inputs
-            .lock()
-            .expect("visual cache input lock poisoned");
-        assert!(
-            !inputs.contains_key(&key),
-            "visual cache input already exists"
-        );
-        inputs.insert(key.clone(), input);
-        drop(inputs);
-        let request = self.pipeline.request(key.clone());
-        if request.0 == RequestDisposition::Joined {
-            self.discard_input(&key);
-        }
-        request
-    }
-
-    fn cancel(&self, key: &CacheKey) {
-        self.pipeline.cancel(key);
-        self.discard_input(key);
-    }
-
-    fn discard_input(&self, key: &CacheKey) {
-        self.inputs
-            .lock()
-            .expect("visual cache input lock poisoned")
-            .remove(key);
-    }
-}
-
-impl Processor<CacheKey> for BakeProcessor {
-    type Progress = Progress;
-    type Output = ();
-
-    fn process(
-        &self,
-        key: CacheKey,
-        context: &JobContext<Self::Progress>,
-    ) -> Result<Self::Output, String> {
-        let input = self
-            .inputs
-            .lock()
-            .expect("visual cache input lock poisoned")
-            .remove(&key)
-            .ok_or_else(|| "visual cache bake input disappeared".to_string())?;
-        bake_inner(input, context)
-    }
-}
+static CACHE: LazyLock<BakedCache<CacheKey, BakeInput>> = LazyLock::new(|| {
+    BakedCache::builder("visual", cache_directory, bake_inner)
+        .on_invalidate(|key| {
+            READY
+                .lock()
+                .expect("visual modifier ready cache lock poisoned")
+                .remove(key);
+        })
+        .build()
+});
 
 pub fn status(address: &ItemAddress, modifier_id: Uuid) -> Status {
     let key = cache_key(address, modifier_id);
-    status_for_key(&key)
-}
-
-fn status_for_key(key: &CacheKey) -> Status {
-    let job = {
-        let mut jobs = JOBS
-            .lock()
-            .expect("visual modifier cache job lock poisoned");
-        jobs.get_mut(key).map(|job| {
-            let terminal = job.refresh();
-            (job.status.clone(), terminal)
-        })
-    };
-    if let Some((status, terminal)) = job {
-        if terminal {
-            RUNTIME.discard_input(key);
-        }
-        return status;
-    }
-    match ready_entry(key) {
-        Ok(_) => Status::Ready,
-        Err(error) if cache_directory(key).exists() => Status::Failed(error),
-        Err(_) => Status::Missing,
-    }
+    CACHE.status(&key, |key| ready_entry(key).map(|_| ()))
 }
 
 pub fn bake(
@@ -301,69 +150,21 @@ fn bake_with_storage(
     executor: BakeExecutor,
     storage: Storage,
 ) -> Result<(), String> {
-    let _operation = CACHE_OPERATIONS
-        .lock()
-        .expect("visual cache operation lock poisoned");
     let key = cache_key(&address, modifier_id);
-    if matches!(status_for_key(&key), Status::Baking { .. }) {
-        return Err("this cache is already baking".to_string());
-    }
-    let mut input = bake_input(project, &address, modifier_id, key.clone(), executor)?;
-    input.storage = storage;
-    let (first_frame, end_frame) = frame_range(input.start, input.duration, input.project.fps)?;
-    let total = end_frame - first_frame;
-    invalidate_inner(&key)?;
-    let (disposition, subscription) = RUNTIME.request(input);
-    if disposition == RequestDisposition::Joined {
-        subscription.cancel();
-        return Err("this cache is already baking".to_string());
-    }
-    JOBS.lock()
-        .expect("visual modifier cache job lock poisoned")
-        .insert(
-            key,
-            Job {
-                status: Status::Baking {
-                    completed: 0,
-                    total,
-                },
-                subscription: Some(subscription),
-            },
-        );
-    Ok(())
+    CACHE.bake(key, || {
+        let mut input = bake_input(project, &address, modifier_id, executor)?;
+        input.storage = storage;
+        let (first_frame, end_frame) = frame_range(input.start, input.duration, input.project.fps)?;
+        Ok((input, end_frame - first_frame))
+    })
 }
 
 pub fn invalidate(address: &ItemAddress, modifier_id: Uuid) -> Result<(), String> {
-    let _operation = CACHE_OPERATIONS
-        .lock()
-        .expect("visual cache operation lock poisoned");
-    invalidate_inner(&cache_key(address, modifier_id))
+    CACHE.invalidate(&cache_key(address, modifier_id))
 }
 
 pub(crate) fn cancel_all() {
-    let _operation = CACHE_OPERATIONS
-        .lock()
-        .expect("visual cache operation lock poisoned");
-    // Dropping the sole subscription signals cancellation to the pipeline.
-    JOBS.lock()
-        .expect("visual modifier cache job lock poisoned")
-        .clear();
-}
-
-fn invalidate_inner(key: &CacheKey) -> Result<(), String> {
-    RUNTIME.cancel(key);
-    JOBS.lock()
-        .expect("visual modifier cache job lock poisoned")
-        .remove(key);
-    READY
-        .lock()
-        .expect("visual modifier ready cache lock poisoned")
-        .remove(key);
-    match fs::remove_dir_all(cache_directory(key)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("could not invalidate visual cache: {error}")),
-    }
+    CACHE.cancel_all();
 }
 
 pub fn effective_item_at(
@@ -445,7 +246,6 @@ fn bake_input(
     mut project: Project,
     address: &ItemAddress,
     modifier_id: Uuid,
-    key: CacheKey,
     executor: BakeExecutor,
 ) -> Result<BakeInput, String> {
     let (start, end) = project
@@ -507,7 +307,6 @@ fn bake_input(
     Ok(BakeInput {
         project,
         address: address.clone(),
-        key,
         start,
         duration,
         time_offset,
@@ -518,15 +317,19 @@ fn bake_input(
     })
 }
 
-fn bake_inner(input: BakeInput, context: &JobContext<Progress>) -> Result<(), String> {
+fn bake_inner(
+    key: CacheKey,
+    input: BakeInput,
+    context: &JobContext<Progress>,
+) -> Result<(), String> {
     let _rendering = crate::workers::begin_rendering()?;
     if context.is_cancelled() {
         return Err("visual cache bake cancelled".to_string());
     }
-    let root = input.key.root.clone();
+    let root = key.root.clone();
     fs::create_dir_all(&root).map_err(|error| format!("could not create cache folder: {error}"))?;
     let temporary = tempfile::Builder::new()
-        .prefix(&format!(".{}-", input.key.modifier_id.simple()))
+        .prefix(&format!(".{}-", key.modifier_id.simple()))
         .tempdir_in(&root)
         .map_err(|error| format!("could not create temporary cache folder: {error}"))?;
     let BakeInput {
@@ -538,9 +341,7 @@ fn bake_inner(input: BakeInput, context: &JobContext<Progress>) -> Result<(), St
         playback_speed,
         settings,
         executor,
-        key,
         storage,
-        ..
     } = input;
     let width = project.canvas_size.width.max(1);
     let height = project.canvas_size.height.max(1);
@@ -610,26 +411,7 @@ fn bake_inner(input: BakeInput, context: &JobContext<Progress>) -> Result<(), St
             .map_err(|error| format!("could not encode visual cache manifest: {error}"))?,
     )
     .map_err(|error| format!("could not write visual cache manifest: {error}"))?;
-    let destination = cache_directory(&key);
-    let _operation = CACHE_OPERATIONS
-        .lock()
-        .expect("visual cache operation lock poisoned");
-    if context.is_cancelled() {
-        return Err("visual cache bake cancelled".to_string());
-    }
-    fs::create_dir_all(
-        destination
-            .parent()
-            .expect("visual cache destination must have a parent"),
-    )
-    .map_err(|error| format!("could not create visual cache destination: {error}"))?;
-    fs::rename(temporary.path(), &destination)
-        .map_err(|error| format!("could not finish visual cache: {error}"))?;
-    READY
-        .lock()
-        .expect("visual modifier ready cache lock poisoned")
-        .remove(&key);
-    Ok(())
+    CACHE.commit(&key, context, temporary.path())
 }
 
 fn ready_entry(key: &CacheKey) -> Result<ReadyEntry, String> {

@@ -22,4 +22,3 @@ pub const CREDIT_SECTIONS: &[(&str, &[&str])] = &[
     ("Agents", &["ChatGPT", "Gemini", "Claude"]),
     ("Artwork", &["Icon by sadgabi20", "Loading screen by ishto"]),
 ];
-pub const ICON_NAME: &str = "dev.shrimply.Shrimply";

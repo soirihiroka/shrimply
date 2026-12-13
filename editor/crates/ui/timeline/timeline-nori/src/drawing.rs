@@ -462,11 +462,15 @@ pub(crate) fn draw_collaborators(
     ];
     let origin = timeline_x(view);
     let right = f64::from(track_clip.max.x);
+    let track_rows = items::track_rows(project);
+    let row_for = |address: &crate::project::TrackAddress| {
+        track_rows.iter().position(|row| &row.address == address)
+    };
     for peer in collaborators {
         let color = COLORS[(peer.id % COLORS.len() as u128) as usize];
         let tracks = painter.with_clip_rect(track_clip);
         for selected in &peer.selected_tracks {
-            if let Some(row) = items::row_for_address(project, selected) {
+            if let Some(row) = row_for(selected) {
                 let track = rect(
                     origin,
                     row_screen_y(row, view),
@@ -483,7 +487,7 @@ pub(crate) fn draw_collaborators(
             }
         }
         for selected in &peer.selected {
-            let Some(row) = items::row_for_address(project, &selected.track()) else {
+            let Some(row) = row_for(&selected.track()) else {
                 continue;
             };
             let Some((start, end)) = project.timeline_item_times(selected) else {

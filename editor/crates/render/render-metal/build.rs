@@ -24,11 +24,14 @@ fn main() {
         } else {
             &compiler
         };
-        let source_path = directory.join(format!("{module}.slang"));
         let (artifacts, changed) = cached_artifacts(&directory, &output, module).map_or_else(
             || {
                 (
-                    compiler.compile(&source_path, shrimply_slang_build::Target::Metal, &[]),
+                    compiler.compile(
+                        &directory.join(format!("{module}.slang")),
+                        shrimply_slang_build::Target::Metal,
+                        &[],
+                    ),
                     true,
                 )
             },
@@ -53,7 +56,12 @@ fn main() {
         let reflection: serde_json::Value =
             serde_json::from_slice(&artifacts.reflection).expect("Slang Metal reflection");
         let abi = std::str::from_utf8(&artifacts.abi).expect("Slang Metal ABI");
-        writeln!(generated, "Module {{ name: {module:?}, source: include_str!(concat!(env!(\"OUT_DIR\"), \"/{}\")), kernels: &[", artifacts.filename).unwrap();
+        writeln!(
+            generated,
+            "Module {{ name: {module:?}, source: include_str!(concat!(env!(\"OUT_DIR\"), \"/{}\")), kernels: &[",
+            artifacts.filename
+        )
+        .unwrap();
         for entry in reflection["entryPoints"]
             .as_array()
             .expect("compute entries")
@@ -76,18 +84,15 @@ fn main() {
             )
             .unwrap();
             for parameter in entry["parameters"].as_array().expect("kernel parameters") {
-                let binding = &parameter["binding"];
-                if binding["kind"] != "uniform" {
-                    continue;
+                if parameter["binding"]["kind"] == "uniform" {
+                    write_fields(&mut generated, parameter, "", 0);
                 }
-                write_fields(&mut generated, parameter, "", 0);
             }
             generated.push_str("], textures: &[\n");
             for line in abi.lines() {
                 let mut fields = line.split('\t');
                 if fields.next() == Some("metal-texture") && fields.next() == Some(name) {
-                    let texture = fields.next().expect("texture name");
-                    writeln!(generated, "{texture:?},").unwrap();
+                    writeln!(generated, "{:?},", fields.next().expect("texture name")).unwrap();
                 }
             }
             generated.push_str("] },\n");
@@ -105,73 +110,69 @@ fn cached_artifacts(
     output: &std::path::Path,
     module: &str,
 ) -> Option<shrimply_slang_build::Artifacts> {
-    use std::time::SystemTime;
+    let mtime = |path: &std::path::Path| path.metadata().ok()?.modified().ok();
+    let dir_files = |dir: std::path::PathBuf, keep: fn(&std::path::Path) -> bool| {
+        std::fs::read_dir(dir).ok().map(|entries| {
+            entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| keep(p))
+                .collect::<Vec<_>>()
+        })
+    };
 
-    let filename = format!("{module}.metal");
-    let code = output.join(&filename);
-    let reflection = output.join(format!("{module}.metal.reflection.json"));
-    let abi = output.join(format!("{module}.metal.abi"));
+    let metal_name = format!("{module}.metal");
+    let (code, reflection, abi) = (
+        output.join(&metal_name),
+        output.join(format!("{module}.metal.reflection.json")),
+        output.join(format!("{module}.metal.abi")),
+    );
     let generated = [&code, &reflection, &abi]
         .into_iter()
-        .map(|path| path.metadata().ok()?.modified().ok())
+        .map(|p| mtime(p))
         .collect::<Option<Vec<_>>>()?
         .into_iter()
         .min()?;
-    let filename = format!("{module}.slang");
-    let source = directory.join(&filename);
+    let slang_name = format!("{module}.slang");
+    let source = directory.join(&slang_name);
     let source = if source.is_file() {
         source
     } else {
-        std::path::Path::new(shrimply_slang_build::SHARED_SHADER_MODULES).join(&filename)
+        std::path::Path::new(shrimply_slang_build::SHARED_SHADER_MODULES).join(&slang_name)
     };
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let slang_build = manifest.join("../../gpu/slang/slang-build");
     let mut inputs = vec![
         source,
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"),
+        manifest.join("build.rs"),
+        slang_build.join("compiler.cpp"),
+        slang_build.join("build.rs"),
+        slang_build.join("src/slang.rs"),
     ];
     if module == "tracking" {
         inputs.push(directory.join("../../../../../vendor/vision/shaders/tracking.slang"));
     }
-    inputs.extend(
-        [
-            directory.join("modules"),
-            std::path::PathBuf::from(shrimply_slang_build::SHARED_SHADER_MODULES),
-        ]
-        .into_iter()
-        .map(std::fs::read_dir)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "slang")
-        }),
-    );
-    let slang_build =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gpu/slang/slang-build");
-    inputs.push(slang_build.join("compiler.cpp"));
-    inputs.push(slang_build.join("build.rs"));
-    inputs.push(slang_build.join("src/slang.rs"));
-    inputs.extend(
-        std::path::Path::new(shrimply_slang_build::LIBRARY_DIR)
-            .read_dir()
-            .ok()?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("libslang"))
-            }),
-    );
+    for dir in [
+        directory.join("modules"),
+        std::path::PathBuf::from(shrimply_slang_build::SHARED_SHADER_MODULES),
+    ] {
+        inputs.extend(dir_files(dir, |p| p.extension().is_some_and(|e| e == "slang"))?);
+    }
+    inputs.extend(dir_files(
+        std::path::PathBuf::from(shrimply_slang_build::LIBRARY_DIR),
+        |p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("libslang"))
+        },
+    )?);
     let newest_input = inputs
-        .into_iter()
-        .map(|path| path.metadata().ok()?.modified().ok())
-        .collect::<Option<Vec<SystemTime>>>()?
+        .iter()
+        .map(|p| mtime(p))
+        .collect::<Option<Vec<_>>>()?
         .into_iter()
         .max()?;
     (generated >= newest_input).then(|| shrimply_slang_build::Artifacts {
-        filename,
+        filename: metal_name,
         reflection: std::fs::read(reflection).expect("read cached Metal reflection"),
         abi: std::fs::read(abi).expect("read cached Metal ABI"),
     })

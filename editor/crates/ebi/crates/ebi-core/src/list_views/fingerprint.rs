@@ -5,13 +5,15 @@ use serde::{
     Serializer,
     ser::{SerializeMap, SerializeSeq},
 };
-use std::sync::Arc;
+use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+
+type Memo = RefCell<BTreeMap<usize, String>>;
 
 #[derive(Default)]
 struct Signatures {
-    documents: std::cell::RefCell<std::collections::BTreeMap<usize, String>>,
-    options: std::cell::RefCell<std::collections::BTreeMap<usize, String>>,
-    fonts: std::cell::RefCell<std::collections::BTreeMap<usize, String>>,
+    documents: Memo,
+    options: Memo,
+    fonts: Memo,
 }
 #[derive(Serialize)]
 enum FontKey {
@@ -19,63 +21,54 @@ enum FontKey {
     Family(Arc<[String]>),
 }
 impl Signatures {
+    fn memo<T>(
+        cache: &Memo,
+        value: &Arc<T>,
+        compute: impl FnOnce() -> Result<String, String>,
+    ) -> Result<String, String> {
+        let id = Arc::as_ptr(value) as usize;
+        if let Some(hash) = cache.borrow().get(&id) {
+            return Ok(hash.clone());
+        }
+        let hash = compute()?;
+        cache.borrow_mut().insert(id, hash.clone());
+        Ok(hash)
+    }
     fn font(&self, font: &crate::Font) -> FontKey {
         match font {
             crate::Font::Family(names) => FontKey::Family(names.clone()),
             crate::Font::Asset(bytes) => FontKey::Asset(
-                self.fonts
-                    .borrow_mut()
-                    .entry(Arc::as_ptr(bytes) as usize)
-                    .or_insert_with(|| crate::digest(bytes))
-                    .clone(),
+                Self::memo(&self.fonts, bytes, || Ok(crate::digest(bytes)))
+                    .expect("infallible font digest"),
             ),
         }
     }
     fn document(&self, document: &Arc<crate::code::Document>) -> Result<String, String> {
-        let id = Arc::as_ptr(document) as usize;
-        if let Some(hash) = self.documents.borrow().get(&id) {
-            return Ok(hash.clone());
-        }
-        let hash = crate::digest(
-            &serde_json::to_vec(&document.visual_recipe()).map_err(|e| e.to_string())?,
-        );
-        self.documents.borrow_mut().insert(id, hash.clone());
-        Ok(hash)
+        Self::memo(&self.documents, document, || {
+            crate::digest_json(&document.visual_recipe())
+        })
     }
     fn options(&self, options: &Arc<crate::code::view::Options>) -> Result<String, String> {
-        let id = Arc::as_ptr(options) as usize;
-        if let Some(hash) = self.options.borrow().get(&id) {
-            return Ok(hash.clone());
-        }
-        let hash = crate::digest(
-            &serde_json::to_vec(&options.visual_recipe(self.font(&options.font)))
-                .map_err(|e| e.to_string())?,
-        );
-        self.options.borrow_mut().insert(id, hash.clone());
-        Ok(hash)
+        Self::memo(&self.options, options, || {
+            crate::digest_json(&options.visual_recipe(self.font(&options.font)))
+        })
     }
     fn code(
         &self,
         document: &Arc<crate::code::Document>,
         options: &Arc<crate::code::view::Options>,
     ) -> Result<String, String> {
-        Ok(crate::digest(
-            &serde_json::to_vec(&(self.document(document)?, self.options(options)?))
-                .map_err(|e| e.to_string())?,
-        ))
+        crate::digest_json(&(self.document(document)?, self.options(options)?))
     }
     fn snapshot(&self, snapshot: &crate::code::view::Snapshot) -> Result<String, String> {
-        Ok(crate::digest(
-            &serde_json::to_vec(&(
-                self.code(&snapshot.document, &snapshot.options)?,
-                &snapshot.folded,
-                &snapshot.selection,
-            ))
-            .map_err(|e| e.to_string())?,
+        crate::digest_json(&(
+            self.code(&snapshot.document, &snapshot.options)?,
+            &snapshot.folded,
+            &snapshot.selection,
         ))
     }
 }
-struct CatalogEntry<'a>(&'a Element, &'a Signatures);
+
 struct TextKey<'a>(&'a Geometry, &'a Signatures);
 impl Serialize for TextKey<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -97,15 +90,29 @@ impl Serialize for TextKey<'_> {
         (text, size, outline, bounds, pending, self.1.font(font)).serialize(serializer)
     }
 }
+
 #[derive(Serialize)]
-enum GeometryKey<'a> {
+enum GeometryKey<'a, C> {
     Media(&'a str, &'a Fraction, &'a Fraction, crate::media::Fit),
-    Box(&'a crate::CornerRadius, Vec<&'a str>),
+    Box(&'a crate::CornerRadius, Vec<C>),
     Leaf(&'a Geometry),
     Text(TextKey<'a>),
-    Code(Vec<&'a str>, String),
+    Code(Vec<C>, String),
 }
-impl Serialize for CatalogEntry<'_> {
+
+/// Source trees/style recipes are preparation metadata. Only the native visual
+/// children and normal element properties identify a drawable Code frame.
+/// `RECURSIVE = false` serializes child ids (catalog entries); `true` recurses.
+struct ElementKey<'a, const RECURSIVE: bool>(&'a Element, &'a Signatures);
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ChildKey<'a> {
+    Id(&'a str),
+    Element(ElementKey<'a, true>),
+}
+
+impl<'a, const RECURSIVE: bool> Serialize for ElementKey<'a, RECURSIVE> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         // Exhaustive destructuring makes new visual Element fields a compile
         // error here until they are included in the cache identity.
@@ -122,6 +129,18 @@ impl Serialize for CatalogEntry<'_> {
             horizontal,
             layout,
         } = self.0;
+        let map_children = |children: &'a Vector<Element>| -> Vec<ChildKey<'a>> {
+            children
+                .iter()
+                .map(|child| {
+                    if RECURSIVE {
+                        ChildKey::Element(ElementKey(child, self.1))
+                    } else {
+                        ChildKey::Id(child.id.as_str())
+                    }
+                })
+                .collect()
+        };
         let geometry = match geometry.as_ref() {
             Geometry::Media {
                 asset,
@@ -129,88 +148,20 @@ impl Serialize for CatalogEntry<'_> {
                 height,
                 fit,
             } => GeometryKey::Media(asset.fingerprint(), width, height, *fit),
-            Geometry::Box { children, radius } => GeometryKey::Box(
-                radius,
-                children.iter().map(|child| child.id.as_str()).collect(),
-            ),
+            Geometry::Box { children, radius } => GeometryKey::Box(radius, map_children(children)),
             Geometry::Code {
                 children,
                 document,
                 options,
                 ..
             } => GeometryKey::Code(
-                children.iter().map(|child| child.id.as_str()).collect(),
+                map_children(children),
                 self.1
                     .code(document, options)
                     .map_err(serde::ser::Error::custom)?,
             ),
             geometry @ Geometry::Text { .. } => GeometryKey::Text(TextKey(geometry, self.1)),
             geometry => GeometryKey::Leaf(geometry),
-        };
-        (
-            id, geometry, position, rotation, scale, opacity, fill, stroke, reveal, horizontal,
-            layout,
-        )
-            .serialize(serializer)
-    }
-}
-
-/// Source trees/style recipes are preparation metadata. Only the native visual
-/// children and normal element properties identify a drawable Code frame.
-struct VisualElement<'a>(&'a Element, &'a Signatures);
-#[derive(Serialize)]
-enum VisualGeometry<'a> {
-    Media(&'a str, &'a Fraction, &'a Fraction, crate::media::Fit),
-    Box(&'a crate::CornerRadius, Vec<VisualElement<'a>>),
-    Leaf(&'a Geometry),
-    Text(TextKey<'a>),
-    Code(Vec<VisualElement<'a>>, String),
-}
-impl Serialize for VisualElement<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let Element {
-            id,
-            geometry,
-            position,
-            rotation,
-            scale,
-            opacity,
-            fill,
-            stroke,
-            reveal,
-            horizontal,
-            layout,
-        } = self.0;
-        let geometry = match geometry.as_ref() {
-            Geometry::Media {
-                asset,
-                width,
-                height,
-                fit,
-            } => VisualGeometry::Media(asset.fingerprint(), width, height, *fit),
-            Geometry::Box { children, radius } => VisualGeometry::Box(
-                radius,
-                children
-                    .iter()
-                    .map(|child| VisualElement(child, self.1))
-                    .collect(),
-            ),
-            Geometry::Code {
-                children,
-                document,
-                options,
-                ..
-            } => VisualGeometry::Code(
-                children
-                    .iter()
-                    .map(|child| VisualElement(child, self.1))
-                    .collect(),
-                self.1
-                    .code(document, options)
-                    .map_err(serde::ser::Error::custom)?,
-            ),
-            geometry @ Geometry::Text { .. } => VisualGeometry::Text(TextKey(geometry, self.1)),
-            geometry => VisualGeometry::Leaf(geometry),
         };
         (
             id, geometry, position, rotation, scale, opacity, fill, stroke, reveal, horizontal,
@@ -258,7 +209,7 @@ impl Serialize for Catalog<'_> {
                 .get(id)
                 .is_some_and(|cell| self.cells.contains(cell))
             {
-                map.serialize_entry(id, &CatalogEntry(element, self.signatures))?;
+                map.serialize_entry(id, &ElementKey::<false>(element, self.signatures))?;
             }
         }
         map.end()
@@ -269,24 +220,14 @@ impl Serialize for Transitions<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
         for event in self.0 {
-            if let Some(operation) = &event.operation {
-                sequence.serialize_element(&(
-                    event.start,
-                    event.end,
-                    event.easing,
-                    Some(descriptor(operation)),
-                    Option::<Vec<&str>>::None,
-                ))?;
-            } else {
-                let items = ids(&event.to.items).map_err(serde::ser::Error::custom)?;
-                sequence.serialize_element(&(
-                    event.start,
-                    event.end,
-                    event.easing,
-                    Option::<(&str, usize, usize, Option<&str>)>::None,
-                    Some(items),
-                ))?;
-            }
+            let (operation, items) = match &event.operation {
+                Some(operation) => (Some(descriptor(operation)), None),
+                None => (
+                    None,
+                    Some(ids(&event.to.items).map_err(serde::ser::Error::custom)?),
+                ),
+            };
+            sequence.serialize_element(&(event.start, event.end, event.easing, operation, items))?;
         }
         sequence.end()
     }
@@ -346,7 +287,7 @@ impl Animation {
         let visible = self
             .list_views
             .reachable_views(self.layers.iter().map(|layer| &layer.element));
-        let views: std::collections::BTreeMap<_, _> = visible
+        let views: BTreeMap<_, _> = visible
             .iter()
             .map(|id| (*id, self.list_views.views[*id]))
             .collect();
@@ -382,7 +323,7 @@ impl Animation {
                     (
                         &layer.birth,
                         &layer.cycle,
-                        VisualElement(&layer.element, &signatures),
+                        ElementKey::<true>(&layer.element, &signatures),
                     )
                 })
                 .collect::<Vec<_>>(),

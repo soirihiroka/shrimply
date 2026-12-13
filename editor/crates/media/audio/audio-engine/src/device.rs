@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use panko_core::Fraction;
-
 use shrimply_project_document::project::{Project, Time};
 
 use super::{CHANNELS, output::TransportKind, runtime::AudioRuntime, worker::AudioCommand};
@@ -25,11 +24,7 @@ pub unsafe fn initialize_android_context(
         "Android audio host requires live application resources"
     );
     INITIALIZED.call_once(|| unsafe { ndk_context::initialize_android_context(vm, context) });
-    assert_eq!(
-        ndk_context::android_context().vm(),
-        vm,
-        "Android audio VM changed"
-    );
+    assert_eq!(ndk_context::android_context().vm(), vm, "Android audio VM changed");
 }
 
 const SCRUB_PREVIEW_MS: u64 = 120;
@@ -69,11 +64,11 @@ struct PlayerState {
 
 impl PlayerState {
     fn collect_failure(&mut self, report_render_error: bool) {
-        let failure = self
+        if let Some(failure) = self
             .runtime
             .as_ref()
-            .and_then(|runtime| runtime.output.observe_failure(report_render_error));
-        if let Some(failure) = failure {
+            .and_then(|r| r.output.observe_failure(report_render_error))
+        {
             if !failure.render_error {
                 self.runtime = None;
             }
@@ -90,9 +85,7 @@ impl PlayerState {
         }
         if self.runtime.is_none() {
             match AudioRuntime::new(&self.project, levels.clone()) {
-                Ok(runtime) => {
-                    self.runtime = Some(runtime);
-                }
+                Ok(runtime) => self.runtime = Some(runtime),
                 Err(error) => {
                     tracing::error!(%error, "Could not initialize audio playback");
                     self.failure = Some(error);
@@ -159,10 +152,9 @@ impl AudioPlayer {
     pub fn set_playing(&self, playing: bool, position: Time, speed: Fraction) {
         let mut state = self.state.borrow_mut();
         if playing {
-            let Some(runtime) = state.runtime(&self.levels) else {
-                return;
-            };
-            runtime.play_from(position, speed);
+            if let Some(runtime) = state.runtime(&self.levels) {
+                runtime.play_from(position, speed);
+            }
         } else if let Some(runtime) = &state.runtime {
             runtime.output.stop_transport();
             runtime.send(AudioCommand::Pause);

@@ -22,7 +22,6 @@ mod switch;
 
 use panko::{Color, Vec2};
 use panko_interpolation::cubic_bezier;
-use presets::{Adwaita, LiquidGlass, MaterialExpressive, ThemeStyle};
 use std::{
     sync::{Arc, LazyLock},
     time::Duration,
@@ -77,17 +76,21 @@ pub struct ButtonAppearance {
     pub ripple: bool,
 }
 
+impl ButtonAppearance {
+    pub(crate) const DEFAULT: Self = Self {
+        radius: DEFAULT_CORNER_RADIUS,
+        timing: BACKGROUND_TIMING,
+        spatial_timing: BACKGROUND_TIMING,
+        pressed_scale: 1.0,
+        pressed_radius: None,
+        selected_radius: None,
+        ripple: false,
+    };
+}
+
 impl Default for ButtonAppearance {
     fn default() -> Self {
-        Self {
-            radius: DEFAULT_CORNER_RADIUS,
-            timing: BACKGROUND_TIMING,
-            spatial_timing: BACKGROUND_TIMING,
-            pressed_scale: 1.0,
-            pressed_radius: None,
-            selected_radius: None,
-            ripple: false,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -205,24 +208,28 @@ pub struct ModalStyle {
     pub outer_padding: fn(Vec2) -> Vec2,
 }
 
+impl ModalStyle {
+    pub(crate) const DEFAULT: Self = Self {
+        bottom_sheet: |window, size, requested| requested.then(|| size.min(window)),
+        transition: ModalTransition::Zoom(0.98),
+        motion: Timing {
+            duration: Duration::from_millis(160),
+            easing: panko_interpolation::ease_out_cubic,
+        },
+        exit: Timing {
+            duration: Duration::from_millis(140),
+            easing: panko_interpolation::ease_out_cubic,
+        },
+        shadow: 7.0,
+        shadow_strength: 1.,
+        scrim_opacity: 0.38,
+        outer_padding: |_| Vec2::ZERO,
+    };
+}
+
 impl Default for ModalStyle {
     fn default() -> Self {
-        Self {
-            bottom_sheet: |window, size, requested| requested.then(|| size.min(window)),
-            transition: ModalTransition::Zoom(0.98),
-            motion: Timing {
-                duration: Duration::from_millis(160),
-                easing: panko_interpolation::ease_out_cubic,
-            },
-            exit: Timing {
-                duration: Duration::from_millis(140),
-                easing: panko_interpolation::ease_out_cubic,
-            },
-            shadow: 7.0,
-            shadow_strength: 1.,
-            scrim_opacity: 0.38,
-            outer_padding: |_| Vec2::ZERO,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -294,48 +301,54 @@ pub enum DropdownIndicator {
 }
 
 impl DropdownStyle {
+    pub(crate) const BASE: Self = Self {
+        glass: None,
+        surface: Color::TRANSPARENT,
+        foreground: Color::TRANSPARENT,
+        border: Color::TRANSPARENT,
+        radius: 4.0,
+        row_radius: 4.0,
+        row_padding: 10.,
+        row_gap: 0.,
+        separator_inset: 0.,
+        separator_align_label: false,
+        hover_fill: None,
+        indicator_size: 16.,
+        indicator_gap: 8.,
+        shortcut_opacity: 0.55,
+        separator_height: 9.,
+        // GtkPopoverMenu uses GtkStack's slide-left-right transition.
+        page_motion: Timing {
+            duration: Duration::from_millis(200),
+            easing: panko_interpolation::ease_out_cubic,
+        },
+        shadows: &[(0., 2., 5., 0.24)],
+        padding: 4.0,
+        gap: 4.0,
+        row_height: 32.0,
+        opening_scale: 0.98,
+        motion: ModalStyle::DEFAULT.motion,
+        exit: ModalStyle::DEFAULT.exit,
+        placement: DropdownPlacement::BelowEnd,
+        indicator: DropdownIndicator::Trailing,
+        minimum_width: 0.0,
+        max_content_height: f32::INFINITY,
+        search_minimum: Vec2::new(280., 240.),
+        search_height: 34.,
+        sheet_content: Vec2::new(360., 560.),
+        sheet_padding: 12.,
+        sheet_search_height: [180., 240.],
+        arrow_width: 0.0,
+        match_trigger_width: false,
+        trigger_padding: Some(8.),
+    };
+
     pub fn from_palette(colors: Palette) -> Self {
-        let timing = ModalStyle::default();
         Self {
-            glass: None,
             surface: colors.dialog,
             foreground: colors.foreground,
             border: colors.border,
-            radius: 4.0,
-            row_radius: 4.0,
-            row_padding: 10.,
-            row_gap: 0.,
-            separator_inset: 0.,
-            separator_align_label: false,
-            hover_fill: None,
-            indicator_size: 16.,
-            indicator_gap: 8.,
-            shortcut_opacity: 0.55,
-            separator_height: 9.,
-            // GtkPopoverMenu uses GtkStack's slide-left-right transition.
-            page_motion: Timing {
-                duration: Duration::from_millis(200),
-                easing: panko_interpolation::ease_out_cubic,
-            },
-            shadows: &[(0., 2., 5., 0.24)],
-            padding: 4.0,
-            gap: 4.0,
-            row_height: 32.0,
-            opening_scale: 0.98,
-            motion: timing.motion,
-            exit: timing.exit,
-            placement: DropdownPlacement::BelowEnd,
-            indicator: DropdownIndicator::Trailing,
-            minimum_width: 0.0,
-            max_content_height: f32::INFINITY,
-            search_minimum: Vec2::new(280., 240.),
-            search_height: 34.,
-            sheet_content: Vec2::new(360., 560.),
-            sheet_padding: 12.,
-            sheet_search_height: [180., 240.],
-            arrow_width: 0.0,
-            match_trigger_width: false,
-            trigger_padding: Some(8.),
+            ..Self::BASE
         }
     }
 }
@@ -565,108 +578,45 @@ pub trait Theme {
     }
 }
 
+macro_rules! forward_theme {
+    ($(fn $name:ident(&self $(, $arg:ident : $ty:ty)*) $(-> $ret:ty)?;)*) => {
+        $(
+            fn $name(&self $(, $arg: $ty)*) $(-> $ret)? {
+                (**self).$name($($arg),*)
+            }
+        )*
+    };
+}
+
 impl<T: Theme + ?Sized> Theme for &T {
-    fn inactive_card_overlay(&self) -> Color {
-        (**self).inactive_card_overlay()
-    }
-
-    fn row_group_style(&self) -> RowGroupStyle {
-        (**self).row_group_style()
-    }
-
-    fn entry_style(&self, search: bool) -> EntryStyle {
-        (**self).entry_style(search)
-    }
-
-    fn tooltip_colors(&self) -> (Color, Color, Color) {
-        (**self).tooltip_colors()
-    }
-
-    fn toggle_group_colors(&self) -> Option<(Color, Color)> {
-        (*self).toggle_group_colors()
-    }
-
-    fn continuous_corners(&self) -> bool {
-        (*self).continuous_corners()
-    }
-    fn typography(&self) -> Arc<Typography> {
-        (*self).typography()
-    }
-
-    fn check_timing(&self, radio: bool, selected: bool) -> Timing {
-        (*self).check_timing(radio, selected)
-    }
-    fn check_style(&self, radio: bool, state: ButtonState, motion: CheckMotion) -> CheckStyle {
-        (*self).check_style(radio, state, motion)
-    }
-
-    fn scale_style(&self, hover: f32, press: f32) -> ScaleStyle {
-        (*self).scale_style(hover, press)
-    }
-
-    fn switch_style(&self, state: ButtonState) -> SwitchStyle {
-        (*self).switch_style(state)
-    }
-
-    fn stepper_style(&self) -> StepperStyle {
-        (*self).stepper_style()
-    }
-
-    fn scrollbar_layout(&self) -> ScrollbarLayout {
-        (*self).scrollbar_layout()
-    }
-
-    fn scrollbar_style(&self, expansion: f32, active: bool) -> ScrollbarStyle {
-        (*self).scrollbar_style(expansion, active)
-    }
-
-    fn header_style(&self) -> crate::HeaderStyle {
-        (*self).header_style()
-    }
-    fn sheet_style(&self) -> crate::SheetStyle {
-        (*self).sheet_style()
-    }
-    fn about_style(&self) -> crate::SheetStyle {
-        (*self).about_style()
-    }
-    fn alert_style(&self, short: bool) -> crate::AlertStyle {
-        (*self).alert_style(short)
-    }
-
-    fn alert_motion(&self) -> ModalStyle {
-        (*self).alert_motion()
-    }
-
-    fn modal_style(&self) -> ModalStyle {
-        (*self).modal_style()
-    }
-
-    fn dropdown_style(&self) -> DropdownStyle {
-        (*self).dropdown_style()
-    }
-
-    fn glass_style(&self) -> Option<GlassStyle> {
-        (*self).glass_style()
-    }
-
-    fn scroll_behavior(&self) -> ScrollBehavior {
-        (*self).scroll_behavior()
-    }
-
-    fn draw_scroll_effect(&self, painter: &mut dyn ScrollEffectPainter, effect: ScrollEffect) {
-        (*self).draw_scroll_effect(painter, effect);
-    }
-
-    fn palette(&self) -> Palette {
-        (*self).palette()
-    }
-
-    fn button_appearance(&self) -> ButtonAppearance {
-        (*self).button_appearance()
-    }
-
-    fn draw_button(&self, painter: &mut dyn ButtonPainter, input: ButtonInput) {
-        (*self).draw_button(painter, input);
+    forward_theme! {
+        fn inactive_card_overlay(&self) -> Color;
+        fn row_group_style(&self) -> RowGroupStyle;
+        fn entry_style(&self, search: bool) -> EntryStyle;
+        fn tooltip_colors(&self) -> (Color, Color, Color);
+        fn toggle_group_colors(&self) -> Option<(Color, Color)>;
+        fn continuous_corners(&self) -> bool;
+        fn typography(&self) -> Arc<Typography>;
+        fn check_timing(&self, radio: bool, selected: bool) -> Timing;
+        fn check_style(&self, radio: bool, state: ButtonState, motion: CheckMotion) -> CheckStyle;
+        fn scale_style(&self, hover: f32, press: f32) -> ScaleStyle;
+        fn switch_style(&self, state: ButtonState) -> SwitchStyle;
+        fn stepper_style(&self) -> StepperStyle;
+        fn scrollbar_layout(&self) -> ScrollbarLayout;
+        fn scrollbar_style(&self, expansion: f32, active: bool) -> ScrollbarStyle;
+        fn header_style(&self) -> crate::HeaderStyle;
+        fn sheet_style(&self) -> crate::SheetStyle;
+        fn about_style(&self) -> crate::SheetStyle;
+        fn alert_style(&self, short: bool) -> crate::AlertStyle;
+        fn alert_motion(&self) -> ModalStyle;
+        fn modal_style(&self) -> ModalStyle;
+        fn dropdown_style(&self) -> DropdownStyle;
+        fn glass_style(&self) -> Option<GlassStyle>;
+        fn scroll_behavior(&self) -> ScrollBehavior;
+        fn draw_scroll_effect(&self, painter: &mut dyn ScrollEffectPainter, effect: ScrollEffect);
+        fn palette(&self) -> Palette;
+        fn button_appearance(&self) -> ButtonAppearance;
+        fn draw_button(&self, painter: &mut dyn ButtonPainter, input: ButtonInput);
     }
 }
 
@@ -697,12 +647,16 @@ pub enum Style {
 impl Style {
     pub const ALL: [Self; 3] = [Self::Adwaita, Self::MaterialExpressive, Self::LiquidGlass];
 
-    pub const fn id(self) -> &'static str {
+    pub(crate) const fn spec(self) -> &'static presets::StyleSpec {
         match self {
-            Self::Adwaita => "adwaita",
-            Self::MaterialExpressive => "material-expressive",
-            Self::LiquidGlass => "liquid-glass",
+            Self::Adwaita => &presets::ADWAITA,
+            Self::MaterialExpressive => &presets::MATERIAL_EXPRESSIVE,
+            Self::LiquidGlass => &presets::LIQUID_GLASS,
         }
+    }
+
+    pub const fn id(self) -> &'static str {
+        self.spec().id
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
@@ -713,106 +667,30 @@ impl Style {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Adwaita => "Adwaita",
-            Self::MaterialExpressive => "Material Expressive",
-            Self::LiquidGlass => "LiquidGlass",
-        }
-    }
-
-    fn provider(self) -> &'static dyn ThemeStyle {
-        match self {
-            Self::Adwaita => &Adwaita,
-            Self::MaterialExpressive => &MaterialExpressive,
-            Self::LiquidGlass => &LiquidGlass,
-        }
+        self.spec().label
     }
 
     pub fn typography(self) -> Arc<Typography> {
-        self.provider().typography()
+        presets::typography(self)
     }
 
     pub fn modal_style(self) -> ModalStyle {
-        match self {
-            Self::Adwaita => ModalStyle {
-                bottom_sheet: math::adwaita_bottom_sheet,
-                transition: ModalTransition::Zoom(0.8),
-                motion: Timing {
-                    duration: Duration::from_millis(350),
-                    easing: math::adwaita_dialog_open,
-                },
-                exit: Timing {
-                    duration: Duration::from_millis(200),
-                    easing: panko_interpolation::ease_out_cubic,
-                },
-                shadow: 7.0,
-                shadow_strength: 1.,
-                scrim_opacity: 0.38,
-                outer_padding: |size| {
-                    let progress = ((size - Vec2::splat(720.0)) / 720.0).max(Vec2::ZERO);
-                    let minimum = Vec2::new(30.0, 20.0);
-                    minimum + (Vec2::splat(120.0) - minimum) * progress
-                },
-            },
-            Self::MaterialExpressive => ModalStyle {
-                bottom_sheet: math::material_bottom_sheet,
-                // Material3 dialog's m3_motion_fade_enter and m3_motion_fade_exit.
-                transition: ModalTransition::ZoomIn(0.8),
-                motion: Timing {
-                    duration: Duration::from_millis(400),
-                    easing: math::material_dialog_enter,
-                },
-                exit: Timing {
-                    duration: Duration::from_millis(150),
-                    easing: math::material_dialog_exit,
-                },
-                ..ModalStyle::default()
-            },
-            Self::LiquidGlass => ModalStyle {
-                transition: ModalTransition::SlideFromTop,
-                motion: math::SHEET,
-                exit: Timing {
-                    duration: Duration::from_millis(200),
-                    easing: |t| t * t,
-                },
-                shadow: 12.,
-                shadow_strength: 2.5,
-                scrim_opacity: 0.32,
-                ..ModalStyle::default()
-            },
-        }
+        self.spec().modal
     }
 
     pub fn tokens(self, dark: bool, material_seed: Option<Color<u8>>) -> Tokens {
-        let provider = self.provider();
+        let spec = self.spec();
         let seed = material_seed.unwrap_or(panko::perceptual::material::Expressive::DEFAULT_SEED);
         Tokens {
-            palette: provider.palette(dark, seed),
+            palette: presets::palette(self, dark, seed),
             material_seed: (self == Self::MaterialExpressive).then_some(seed),
-            button: provider.button(),
-            surfaces: provider.shell(),
+            button: spec.button,
+            surfaces: spec.surfaces,
         }
     }
 
     pub fn scroll_behavior(self) -> ScrollBehavior {
-        if self == Self::MaterialExpressive {
-            // Material3 PullToRefreshDefaults.PositionalThreshold and DragMultiplier.
-            ScrollBehavior {
-                refresh_threshold: 80.0,
-                pull_multiplier: 0.5,
-                displace_content: false,
-                ..ScrollBehavior::default()
-            }
-        } else if self == Self::Adwaita {
-            ScrollBehavior {
-                overshoot_limit: Some(OVERSHOOT_MAX_DISTANCE as f32),
-                displace_content: false,
-                rebound: math::REBOUND,
-                ..ScrollBehavior::default()
-            }
-        } else {
-            ScrollBehavior::default()
-        }
+        self.spec().scroll_behavior
     }
 
     pub fn draw_scroll_effect(

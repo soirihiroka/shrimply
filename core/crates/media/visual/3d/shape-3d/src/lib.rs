@@ -180,6 +180,12 @@ impl ModifierModel for Shape3dModifier {
         self.number3s_mut().into_iter().find(|value| value.id == id)
     }
 
+    fn color(&self, id: Uuid) -> Option<&TimelineValue<Color<u8>>> {
+        shrimply_scene_3d::material_colors(&self.material)
+            .into_iter()
+            .find(|value| value.id == id)
+    }
+
     fn color_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<Color<u8>>> {
         shrimply_scene_3d::material_colors_mut(&mut self.material)
             .into_iter()

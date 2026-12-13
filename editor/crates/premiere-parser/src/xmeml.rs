@@ -49,13 +49,16 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
         .filter_map(|node| Some((node.attribute("id")?, node)))
         .collect();
     let context = Context { path, fps, files };
-    for (tag, kind) in [("video", TrackKind::Video), ("audio", TrackKind::Audio)] {
+    for (tag, kind) in [
+        ("video", MediaTrackKind::Video),
+        ("audio", MediaTrackKind::Audio),
+    ] {
         let tracks = at(sequence, &["media", tag])
             .into_iter()
             .flat_map(|media| children(media, "track"));
         for track in tracks {
             // Premiere's XML exports stereo tracks as two mono views of the same clips.
-            if matches!(kind, TrackKind::Audio)
+            if matches!(kind, MediaTrackKind::Audio)
                 && track.attribute("premiereTrackType") == Some("Stereo")
                 && track.attribute("totalExplodedTrackCount") == Some("2")
                 && track.attribute("currentExplodedTrackIndex") == Some("1")
@@ -105,7 +108,7 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
     {
         warnings.insert("XML markers were omitted.".into());
     }
-    finish(project, warnings)
+    document(project, warnings)
 }
 
 struct Context<'a, 'input> {
@@ -146,9 +149,10 @@ impl Context<'_, '_> {
             warnings.insert(format!("Skipped {name}: no media path."));
             return None;
         };
-        let path = referenced_media(self.path, reference, warnings)
+        let path = resolve_media_path(self.path, reference)
             .map_err(|error| warnings.insert(error))
             .ok()?;
+        warn_if_offline(&path, warnings);
         let source_rate = rate(node).or_else(|| rate(file)).unwrap_or(self.fps);
         let source_offset = number(node, "pproTicksIn")
             .map(tick_time)

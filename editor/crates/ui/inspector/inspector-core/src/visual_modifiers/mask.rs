@@ -86,72 +86,7 @@ pub fn source_label(
         .unwrap_or_else(|| shrimply_i18n::text("Missing item").into_owned())
 }
 
-pub(super) fn mode<'a>(
-    item: &'a shrimply_project_document::project::VideoItem,
-    path: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<MaskMode>> {
-    let value = modifier(item, path, "effect/effect/config/mode")?;
-    (value.mode.id == timeline_id).then_some(&value.mode)
-}
-
-pub fn mode_value(effect: &ModifierEffect) -> Option<&TimelineValue<MaskMode>> {
-    let ModifierEffect::Raster(effect) = effect else {
-        return None;
-    };
-    let RasterModifierEffect::Mask(value) = &**effect else {
-        return None;
-    };
-    Some(&value.mode)
-}
-
-pub fn mode_value_mut(effect: &mut ModifierEffect) -> Option<&mut TimelineValue<MaskMode>> {
-    let ModifierEffect::Raster(effect) = effect else {
-        return None;
-    };
-    let RasterModifierEffect::Mask(value) = &mut **effect else {
-        return None;
-    };
-    Some(&mut value.mode)
-}
-
-pub(super) fn is_mode(item: &shrimply_project_document::project::VideoItem, path: &str) -> bool {
-    modifier(item, path, "effect/effect/config/mode").is_some()
-}
-
 impl InspectorController {
-    pub fn mask_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let address = super::video_address(target)?;
-        let item = project
-            .video_item(address)
-            .ok_or_else(|| "mask item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "mask modifier is no longer available".to_string())?;
-        let ModifierEffect::Raster(effect) = &modifier.effect else {
-            return Err("mask modifier is no longer available".to_string());
-        };
-        let RasterModifierEffect::Mask(value) = &**effect else {
-            return Err("mask modifier is no longer available".to_string());
-        };
-        Ok(presentation(
-            &project,
-            address,
-            value,
-            index,
-            modifier_id,
-            crate::model::target_runtime(&project, &self.player_state, target),
-        ))
-    }
-
     pub fn clear_mask_source(
         &self,
         target: &InspectorTarget,
@@ -214,22 +149,4 @@ fn mask_modifier_mut<'a>(
             _ => None,
         })
         .ok_or_else(|| "mask modifier is no longer available".to_string())
-}
-
-fn modifier<'a>(
-    item: &'a shrimply_project_document::project::VideoItem,
-    path: &str,
-    expected_field: &str,
-) -> Option<&'a MaskModifier> {
-    let (modifier, field) = super::visual_modifier_at_path(item, path)?;
-    if field != expected_field {
-        return None;
-    }
-    let ModifierEffect::Raster(effect) = &modifier.effect else {
-        return None;
-    };
-    let RasterModifierEffect::Mask(value) = &**effect else {
-        return None;
-    };
-    Some(value)
 }

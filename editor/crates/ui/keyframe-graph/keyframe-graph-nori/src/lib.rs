@@ -12,34 +12,25 @@ use uuid::Uuid;
 mod controller;
 mod math;
 pub use controller::{
-    FRAME_GRAPH_CONTEXT_ACTIONS, FRAME_GRAPH_HEIGHT, FrameGraphAction, FrameGraphCommand,
-    FrameGraphComponentAction, FrameGraphComponents, FrameGraphContextAction,
-    FrameGraphInputResult, FrameGraphKey, FrameGraphKeyMove, FrameGraphModifiers,
-    FrameGraphPointerButton, FrameGraphPointerPosition, FrameGraphScrollInput, FrameGraphState,
-    FrameGraphStatus, GRAPH_SLIDER_HEIGHT,
+    FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction, FrameGraphCommand, FrameGraphComponentAction,
+    FrameGraphComponents, FrameGraphContextAction, FrameGraphInputResult, FrameGraphKey,
+    FrameGraphKeyMove, FrameGraphModifiers, FrameGraphPointerButton, FrameGraphPointerPosition,
+    FrameGraphScrollInput, FrameGraphState, FrameGraphStatus,
 };
-pub use math::value_y;
 
-pub const GRAPH_PAD: f64 = 12.0;
-pub const STEP_GRAPH_RANGE: (f64, f64) = (-0.15, 1.15);
-pub const CURSOR_LANE_HEIGHT: f64 = 18.0;
+pub(crate) const GRAPH_PAD: f64 = 12.0;
+pub(crate) const STEP_GRAPH_RANGE: (f64, f64) = (-0.15, 1.15);
+pub(crate) const CURSOR_LANE_HEIGHT: f64 = 18.0;
 const STEP_KEY_RADIUS: f32 = 4.0;
 const STEP_SELECTED_KEY_RADIUS: f32 = 5.0;
 const STEP_SELECTION_OUTLINE_WIDTH: f32 = 1.0;
 const STEP_SELECTION_OUTLINE_ALPHA: f32 = 0.65;
 const SPEED_CURVE_STEPS: usize = 48;
 const CURVE_BREAK_OFFSET: f64 = 1.0 / (SPEED_CURVE_STEPS as f64 * 64.0);
-
-const PLAYHEAD_HANDLE_WIDTH: f64 = 16.0;
-const PLAYHEAD_HANDLE_HEIGHT: f64 = 8.0;
-const PLAYHEAD_HANDLE_TOP: f64 = 0.0;
-const PLAYHEAD_HANDLE_TRIANGLE_HEIGHT: f64 = 5.0;
 const FRAME_TICK_MIN_WIDTH: f64 = 8.0;
 const GRAPH_GRID_TARGET_PX: f64 = 80.0;
 const RULER_TICK_ALPHA: f32 = 0.42;
 const SPEED_FILL_ALPHA: f32 = 0.18;
-const VIRTUAL_PLAYHEAD_DASH: f64 = 4.0;
-const VIRTUAL_PLAYHEAD_GAP: f64 = 4.0;
 
 pub type GraphDomain = (Time, Time);
 
@@ -88,30 +79,49 @@ pub enum KeyframeGraph {
 impl KeyframeGraph {
     pub fn key_times(&self) -> Vec<Time> {
         let mut times: Vec<_> = match self {
-            Self::Step { points } => points.iter().map(|point| point.time).collect(),
-            Self::RawValue { points, .. } => points.iter().map(|point| point.time).collect(),
+            Self::Step { points } | Self::RawValue { points, .. } => {
+                points.iter().map(|point| point.time).collect()
+            }
             Self::Speed { keys, .. } => keys.clone(),
         };
-        times.sort();
-        times.dedup_by(|left, right| left.approx_eq(*right));
+        sort_dedup_times(&mut times);
         times
     }
 }
 
-#[derive(Clone, Copy)]
-struct GraphFrame<'a> {
-    painter: &'a TimelinePainter<'a>,
-    width: f64,
-    height: f64,
-    domain: GraphDomain,
-    playhead: Time,
-    frame_step: Time,
-    selected_keys: &'a [Time],
-    focused_key: Option<Time>,
-    accent_color: Color,
+pub(crate) fn sort_dedup_times(times: &mut Vec<Time>) {
+    times.sort();
+    times.dedup_by(|left, right| left.approx_eq(*right));
 }
 
-pub struct KeyframeGraphDraw<'a> {
+pub(crate) fn graph_plot_width(width: f64) -> f64 {
+    (width - GRAPH_PAD * 2.0).max(1.0)
+}
+
+pub(crate) fn segment_time(start: Time, end: Time, progress: f64) -> Time {
+    let s = start.as_secs_f64();
+    Time::from_seconds_f64(s + (end.as_secs_f64() - s) * progress)
+}
+
+pub(crate) fn fill_curve_progresses(interpolation: Interpolation, out: &mut Vec<f64>) {
+    out.clear();
+    out.extend((0..=SPEED_CURVE_STEPS).map(|step| step as f64 / SPEED_CURVE_STEPS as f64));
+    let breakpoints = interpolation.derivative_breakpoints();
+    if breakpoints.is_empty() {
+        return;
+    }
+    for &breakpoint in breakpoints {
+        out.extend([
+            (breakpoint - CURVE_BREAK_OFFSET).max(0.0),
+            breakpoint,
+            (breakpoint + CURVE_BREAK_OFFSET).min(1.0),
+        ]);
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+}
+
+pub(crate) struct KeyframeGraphDraw<'a> {
     pub painter: &'a TimelinePainter<'a>,
     pub width: f64,
     pub height: f64,
@@ -122,13 +132,12 @@ pub struct KeyframeGraphDraw<'a> {
     pub scrollbar: Option<nori::scrollbar::Scrollbar>,
     pub overscroll: Option<(shrimply_components_nori::Edge, f64)>,
     pub playhead: Time,
-    pub virtual_playhead: Option<Time>,
     pub selected_keys: &'a [Time],
     pub focused_key: Option<Time>,
     pub accent_color: Color,
 }
 
-pub fn draw_keyframes(draw: KeyframeGraphDraw<'_>) {
+pub(crate) fn draw_keyframes(draw: KeyframeGraphDraw<'_>) {
     let KeyframeGraphDraw {
         painter,
         width,
@@ -140,26 +149,18 @@ pub fn draw_keyframes(draw: KeyframeGraphDraw<'_>) {
         scrollbar,
         overscroll,
         playhead,
-        virtual_playhead,
         selected_keys,
         focused_key,
         accent_color,
     } = draw;
-    let keyframe_playhead = virtual_playhead.unwrap_or(playhead);
+    let theme = shrimply_cross_ui_theme::current();
 
-    painter.rect_filled(
-        rect(0.0, 0.0, width, height),
-        0,
-        shrimply_cross_ui_theme::current().view_bg,
-    );
+    painter.rect_filled(rect(0.0, 0.0, width, height), 0, theme.view_bg);
 
-    let ticks: Vec<_> = graph_time_ticks(width, domain, frame_step)
-        .into_iter()
-        .map(|tick| (time_x(tick.time, width, domain), tick.frame))
-        .filter(|(x, _)| (GRAPH_PAD..=width - GRAPH_PAD).contains(x))
-        .collect();
-    draw_cursor_lane(painter, width, &ticks, accent_color);
-    if matches!(graph, KeyframeGraph::Step { .. }) {
+    let ticks = graph_screen_ticks(width, domain, frame_step);
+    draw_cursor_lane(painter, width, &ticks, accent_color, &theme);
+    let is_step = matches!(graph, KeyframeGraph::Step { .. });
+    if is_step {
         shrimply_discrete_keyframe_graph_nori::draw(shrimply_discrete_keyframe_graph_nori::Draw {
             painter,
             width,
@@ -167,9 +168,9 @@ pub fn draw_keyframes(draw: KeyframeGraphDraw<'_>) {
             ruler_height: CURSOR_LANE_HEIGHT,
             domain,
             frame_step,
-            border_color: shrimply_cross_ui_theme::current().sidebar_border,
-            foreground_color: shrimply_cross_ui_theme::current().view_fg,
-            shade_color: shrimply_cross_ui_theme::current().sidebar_shade,
+            border_color: theme.sidebar_border,
+            foreground_color: theme.view_fg,
+            shade_color: theme.sidebar_shade,
         });
     }
     {
@@ -179,21 +180,11 @@ pub fn draw_keyframes(draw: KeyframeGraphDraw<'_>) {
             width,
             (content_height - CURSOR_LANE_HEIGHT).max(0.0),
         ));
-        if !matches!(graph, KeyframeGraph::Step { .. }) {
-            draw_grid(&graph_painter, width, content_height, &ticks);
+        if !is_step {
+            draw_grid(&graph_painter, width, content_height, &ticks, theme.sidebar_shade);
         }
-        let frame = GraphFrame {
-            painter: &graph_painter,
-            width,
-            height: content_height,
-            domain,
-            playhead: keyframe_playhead,
-            frame_step,
-            selected_keys,
-            focused_key,
-            accent_color,
-        };
         let range = math::graph_range(graph);
+        let mut progresses = Vec::new();
         match graph {
             KeyframeGraph::Step { .. } => {}
             KeyframeGraph::RawValue {
@@ -202,15 +193,20 @@ pub fn draw_keyframes(draw: KeyframeGraphDraw<'_>) {
                 static_value,
             } => {
                 if points.is_empty() {
-                    draw_static_value(
+                    let y = math::value_y(*static_value, content_height, (*static_value - 1.0, *static_value + 1.0));
+                    draw_hline(&graph_painter, width, y, Stroke::new(2.0, accent_color));
+                } else {
+                    draw_raw_values(
                         &graph_painter,
                         width,
                         content_height,
-                        *static_value,
+                        domain,
+                        points,
+                        segments,
+                        range,
                         accent_color,
+                        &mut progresses,
                     );
-                } else {
-                    draw_raw_values(frame, points, segments, range);
                 }
             }
             KeyframeGraph::Speed {
@@ -219,99 +215,85 @@ pub fn draw_keyframes(draw: KeyframeGraphDraw<'_>) {
                 static_value,
             } => {
                 if segments.is_empty() {
-                    draw_static_line(
+                    let y = math::value_y(*static_value, content_height, range);
+                    draw_hline(&graph_painter, width, y, Stroke::new(2.0, accent_color));
+                } else {
+                    draw_speed_segments(
                         &graph_painter,
                         width,
-                        value_y(*static_value, content_height, range),
+                        content_height,
+                        domain,
+                        segments,
+                        keys,
+                        range,
                         accent_color,
+                        theme.sidebar_border,
+                        &mut progresses,
                     );
-                } else {
-                    draw_speed_segments(frame, segments, keys, range);
                 }
             }
         }
-        draw_graph_markers(frame, graph);
+        draw_graph_markers(
+            &graph_painter,
+            graph,
+            domain,
+            width,
+            content_height,
+            frame_step,
+            playhead,
+            selected_keys,
+            focused_key,
+            accent_color,
+        );
     }
     painter.rect_stroke(
         rect(0.5, 0.5, width - 1.0, content_height - 1.0),
         0,
-        Stroke::new(1.0, shrimply_cross_ui_theme::current().sidebar_border),
+        Stroke::new(1.0, theme.sidebar_border),
         StrokeKind::Inside,
     );
-    if let Some(virtual_playhead) = virtual_playhead {
-        draw_virtual_playhead(
-            painter,
-            width,
-            content_height,
-            domain,
-            virtual_playhead,
-            accent_color,
-        );
+    if domain.1 > domain.0 {
+        let x = time_x(playhead, width, domain);
+        if (GRAPH_PAD..=width - GRAPH_PAD).contains(&x) {
+            let frame_width =
+                (frame_step.as_secs_f64() / graph_seconds_per_pixel(width, domain)).max(1.0);
+            cursor::draw_playhead(
+                painter,
+                x,
+                frame_width,
+                content_height,
+                accent_color,
+                cursor::PlayheadStyle {
+                    ruler_height: CURSOR_LANE_HEIGHT,
+                    frame_y: None,
+                    handle_width: 16.0,
+                    handle_height: 8.0,
+                    handle_top: 0.0,
+                    triangle_height: 5.0,
+                },
+            );
+        }
     }
-    draw_playhead(
-        painter,
-        width,
-        content_height,
-        domain,
-        frame_step,
-        playhead,
-        accent_color,
-    );
-    if let Some((edge, distance)) = overscroll {
-        draw_graph_overscroll(painter, width, content_height, edge, distance);
+    if let Some((edge, distance)) = overscroll
+        && width > 0.0
+        && content_height > CURSOR_LANE_HEIGHT
+    {
+        shrimply_components_nori::draw_overshoot(
+            painter.canvas(),
+            Rect::from_xywh(
+                0.0,
+                CURSOR_LANE_HEIGHT as f32,
+                width as f32,
+                (content_height - CURSOR_LANE_HEIGHT) as f32,
+            ),
+            edge,
+            distance,
+            theme.view_fg,
+        );
     }
     if let Some(scrollbar) = scrollbar {
         shrimply_components_nori::draw_scrollbar(painter.canvas(), scrollbar);
     }
-}
-
-fn draw_virtual_playhead(
-    painter: &TimelinePainter,
-    width: f64,
-    height: f64,
-    domain: GraphDomain,
-    playhead: Time,
-    color: Color,
-) {
-    let x = time_x(playhead, width, domain);
-    if x < GRAPH_PAD || x > width - GRAPH_PAD {
-        return;
-    }
-    let stroke = Stroke::new(1.0, color.alpha_multiply(0.75));
-    let mut y = CURSOR_LANE_HEIGHT;
-    while y < height {
-        let end = (y + VIRTUAL_PLAYHEAD_DASH).min(height);
-        painter.line_segment(
-            [vec2(x as f32, y as f32), vec2(x as f32, end as f32)],
-            stroke,
-        );
-        y += VIRTUAL_PLAYHEAD_DASH + VIRTUAL_PLAYHEAD_GAP;
-    }
-}
-
-fn draw_graph_overscroll(
-    painter: &TimelinePainter,
-    width: f64,
-    content_height: f64,
-    edge: shrimply_components_nori::Edge,
-    distance: f64,
-) {
-    if width <= 0.0 || content_height <= CURSOR_LANE_HEIGHT {
-        return;
-    }
-
-    shrimply_components_nori::draw_overshoot(
-        painter.canvas(),
-        shrimply_components_nori::Rect::from_xywh(
-            0.0,
-            CURSOR_LANE_HEIGHT as f32,
-            width as f32,
-            (content_height - CURSOR_LANE_HEIGHT) as f32,
-        ),
-        edge,
-        distance,
-        shrimply_cross_ui_theme::current().view_fg,
-    );
 }
 
 fn draw_cursor_lane(
@@ -319,15 +301,10 @@ fn draw_cursor_lane(
     width: f64,
     ticks: &[(f64, bool)],
     accent_color: Color,
+    theme: &shrimply_cross_ui_theme::Theme,
 ) {
-    painter.rect_filled(
-        rect(0.0, 0.0, width, CURSOR_LANE_HEIGHT),
-        0,
-        shrimply_cross_ui_theme::current().sidebar_bg,
-    );
-    let tick_color = shrimply_cross_ui_theme::current()
-        .view_fg
-        .alpha_multiply(RULER_TICK_ALPHA);
+    painter.rect_filled(rect(0.0, 0.0, width, CURSOR_LANE_HEIGHT), 0, theme.sidebar_bg);
+    let tick_color = theme.view_fg.alpha_multiply(RULER_TICK_ALPHA);
     for &(x, frame) in ticks {
         let tick_height = if frame { 5.0 } else { 7.0 };
         painter.rect_filled(
@@ -343,8 +320,13 @@ fn draw_cursor_lane(
     );
 }
 
-fn draw_grid(painter: &TimelinePainter, width: f64, height: f64, ticks: &[(f64, bool)]) {
-    let stroke = Stroke::new(1.0, shrimply_cross_ui_theme::current().sidebar_shade);
+fn draw_grid(
+    painter: &TimelinePainter,
+    width: f64,
+    height: f64,
+    ticks: &[(f64, bool)],
+    color: Color,
+) {
     let graph_top = CURSOR_LANE_HEIGHT;
     let graph_bottom = (height - GRAPH_PAD).max(graph_top);
     let horizontal = (1..4).map(|step| {
@@ -354,104 +336,100 @@ fn draw_grid(painter: &TimelinePainter, width: f64, height: f64, ticks: &[(f64, 
     let vertical = ticks
         .iter()
         .map(|&(x, _)| Axis::Horizontal.mark(x, [graph_top, graph_bottom]));
-    for line in horizontal.chain(vertical) {
-        painter.line_segment(line.map(|[x, y]| vec2(x as f32, y as f32)), stroke);
-    }
+    painter.stroke_segments(
+        horizontal
+            .chain(vertical)
+            .map(|line| line.map(|[x, y]| vec2(x as f32, y as f32))),
+        Stroke::new(1.0, color),
+    );
 }
 
-#[derive(Clone, Copy)]
-struct GraphTimeTick {
-    time: Time,
-    frame: bool,
-}
-
-fn graph_time_ticks(width: f64, domain: GraphDomain, frame_step: Time) -> Vec<GraphTimeTick> {
+fn graph_screen_ticks(width: f64, domain: GraphDomain, frame_step: Time) -> Vec<(f64, bool)> {
     let start_time = domain.0.max(Time::ZERO);
     let end_time = domain.1.max(start_time);
-    let start = start_time.as_secs_f64();
-    let end = end_time.as_secs_f64();
     let seconds_per_pixel = graph_seconds_per_pixel(width, domain);
     let frame_step_seconds = frame_step.as_secs_f64();
-    if frame_step_seconds.is_finite() && frame_step_seconds > 0.0 {
-        let frame_width = frame_step_seconds / seconds_per_pixel;
-        if frame_width >= FRAME_TICK_MIN_WIDTH {
-            let start_frame = fraction_floor_i64(start_time.seconds / frame_step.seconds)
-                .expect("visible frame index must fit i64")
-                .max(0) as u64;
-            let end_frame = (-fraction_floor_i64(-(end_time.seconds / frame_step.seconds))
-                .expect("visible frame index must fit i64"))
+    let in_bounds = |x: f64| (GRAPH_PAD..=width - GRAPH_PAD).contains(&x);
+    if frame_step_seconds.is_finite()
+        && frame_step_seconds > 0.0
+        && frame_step_seconds / seconds_per_pixel >= FRAME_TICK_MIN_WIDTH
+    {
+        let start_frame = fraction_floor_i64(start_time.seconds / frame_step.seconds)
+            .expect("visible frame index must fit i64")
             .max(0) as u64;
-            return (start_frame..=end_frame)
-                .map(|frame| GraphTimeTick {
-                    time: Time {
+        let end_frame = (-fraction_floor_i64(-(end_time.seconds / frame_step.seconds))
+            .expect("visible frame index must fit i64"))
+        .max(0) as u64;
+        return (start_frame..=end_frame)
+            .filter_map(|frame| {
+                let x = time_x(
+                    Time {
                         seconds: frame_step.seconds * Fraction::from(frame),
                     },
-                    frame: true,
-                })
-                .collect();
-        }
+                    width,
+                    domain,
+                );
+                in_bounds(x).then_some((x, true))
+            })
+            .collect();
     }
-
-    let target = (seconds_per_pixel * GRAPH_GRID_TARGET_PX).max(0.001);
-    let Some(step) = tick_step(target, &[1., 2., 5., 10.]) else {
+    let Some(step) = tick_step(
+        (seconds_per_pixel * GRAPH_GRID_TARGET_PX).max(0.001),
+        &[1., 2., 5., 10.],
+    ) else {
         return Vec::new();
     };
+    let (start, end) = (start_time.as_secs_f64(), end_time.as_secs_f64());
     let mut tick = (start / step).floor() * step;
     let mut ticks = Vec::new();
     while tick <= end {
         if tick >= 0.0 {
-            ticks.push(GraphTimeTick {
-                time: Time::from_seconds_f64(tick),
-                frame: false,
-            });
+            let x = time_x(Time::from_seconds_f64(tick), width, domain);
+            if in_bounds(x) {
+                ticks.push((x, false));
+            }
         }
         tick += step;
     }
     ticks
 }
 
-fn graph_plot_width(width: f64) -> f64 {
-    (width - GRAPH_PAD * 2.0).max(1.0)
-}
-
 fn graph_seconds_per_pixel(width: f64, domain: GraphDomain) -> f64 {
-    let visible_seconds = domain
+    domain
         .1
         .saturating_sub(domain.0)
         .as_secs_f64()
-        .max(f64::EPSILON);
-    visible_seconds / graph_plot_width(width)
+        .max(f64::EPSILON)
+        / graph_plot_width(width)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_raw_values(
-    frame: GraphFrame<'_>,
+    painter: &TimelinePainter,
+    width: f64,
+    height: f64,
+    domain: GraphDomain,
     points: &[KeyframePoint],
     segments: &[RawSegment],
     range: (f64, f64),
+    accent_color: Color,
+    progresses: &mut Vec<f64>,
 ) {
-    let painter = frame.painter;
-    let width = frame.width;
-    let height = frame.height;
-    let domain = frame.domain;
     let mut path = Path::builder().with_svg();
     if let Some(first) = points.first() {
         let (first_x, first_y) = raw_point(*first, width, height, domain, range);
         path.move_to(point(GRAPH_PAD as f32, first_y as f32));
         path.line_to(point(first_x as f32, first_y as f32));
         for segment in segments {
-            for progress in curve_sample_progresses(segment.interpolation)
-                .into_iter()
-                .skip(1)
-            {
-                let time = Time::from_seconds_f64(
-                    segment.start.as_secs_f64()
-                        + segment.end.signed_sub(segment.start).as_secs_f64() * progress,
-                );
-                let eased = segment.interpolation.value(progress);
-                let value = segment.start_value + (segment.end_value - segment.start_value) * eased;
+            fill_curve_progresses(segment.interpolation, progresses);
+            for &progress in progresses.iter().skip(1) {
+                let time = segment_time(segment.start, segment.end, progress);
+                let value = segment.start_value
+                    + (segment.end_value - segment.start_value)
+                        * segment.interpolation.value(progress);
                 path.line_to(point(
                     time_x(time, width, domain) as f32,
-                    value_y(value, height, range) as f32,
+                    math::value_y(value, height, range) as f32,
                 ));
             }
         }
@@ -461,45 +439,56 @@ fn draw_raw_values(
         path.move_to(point(last_x as f32, last_y as f32));
         path.line_to(point((width - GRAPH_PAD) as f32, last_y as f32));
     }
-    painter.path_stroke(&path.build(), Stroke::new(2.0, frame.accent_color));
+    painter.path_stroke(&path.build(), Stroke::new(2.0, accent_color));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_speed_segments(
-    frame: GraphFrame<'_>,
+    painter: &TimelinePainter,
+    width: f64,
+    height: f64,
+    domain: GraphDomain,
     segments: &[SpeedSegment],
     keys: &[Time],
     range: (f64, f64),
+    accent_color: Color,
+    border_color: Color,
+    progresses: &mut Vec<f64>,
 ) {
-    draw_speed_baseline(frame.painter, frame.width, frame.height, range);
-    draw_speed_holds(frame, keys, range);
-    for segment in segments {
-        draw_speed_curve(frame, segment, range);
-    }
-}
-
-fn draw_speed_curve(frame: GraphFrame<'_>, segment: &SpeedSegment, range: (f64, f64)) {
-    let painter = frame.painter;
-    let width = frame.width;
-    let height = frame.height;
-    let domain = frame.domain;
-    let baseline = value_y(0.0, height, range) as f32;
-    let mut points = Vec::new();
-    for progress in curve_sample_progresses(segment.interpolation) {
-        let time = Time::from_seconds_f64(
-            segment.start.as_secs_f64()
-                + (segment.end.as_secs_f64() - segment.start.as_secs_f64()) * progress,
+    let y0 = math::value_y(0.0, height, range);
+    draw_hline(painter, width, y0, Stroke::new(1.0, border_color));
+    if let (Some(&first), Some(&last)) = (keys.iter().min(), keys.iter().max()) {
+        let y = y0 as f32;
+        painter.stroke_segments(
+            [
+                [vec2(GRAPH_PAD as f32, y), vec2(time_x(first, width, domain) as f32, y)],
+                [
+                    vec2(time_x(last, width, domain) as f32, y),
+                    vec2((width - GRAPH_PAD) as f32, y),
+                ],
+            ],
+            Stroke::new(2.0, accent_color),
         );
-        if let Some(speed) = segment_speed_at(segment, progress) {
-            points.push(Vec2::new(
-                time_x(time, width, domain) as f32,
-                value_y(speed, height, range) as f32,
-            ));
-        } else {
-            draw_speed_curve_section(painter, &points, baseline, frame.accent_color);
-            points.clear();
-        }
     }
-    draw_speed_curve_section(painter, &points, baseline, frame.accent_color);
+    let baseline = y0 as f32;
+    let mut curve_points = Vec::new();
+    for segment in segments {
+        curve_points.clear();
+        fill_curve_progresses(segment.interpolation, progresses);
+        for &progress in progresses.iter() {
+            let time = segment_time(segment.start, segment.end, progress);
+            if let Some(speed) = segment_speed_at(segment, progress) {
+                curve_points.push(Vec2::new(
+                    time_x(time, width, domain) as f32,
+                    math::value_y(speed, height, range) as f32,
+                ));
+            } else {
+                draw_speed_curve_section(painter, &curve_points, baseline, accent_color);
+                curve_points.clear();
+            }
+        }
+        draw_speed_curve_section(painter, &curve_points, baseline, accent_color);
+    }
 }
 
 fn draw_speed_curve_section(
@@ -508,203 +497,83 @@ fn draw_speed_curve_section(
     baseline: f32,
     color: Color,
 ) {
-    let Some(first) = points.first() else {
-        return;
-    };
-    let Some(last) = points.last() else {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return;
     };
     let mut fill = Path::builder().with_svg();
     fill.move_to(point(first.x, baseline));
-    for sample in points {
+    let mut line = Path::builder().with_svg();
+    line.move_to(point(first.x, first.y));
+    for (index, sample) in points.iter().enumerate() {
         fill.line_to(point(sample.x, sample.y));
+        if index > 0 {
+            line.line_to(point(sample.x, sample.y));
+        }
     }
     fill.line_to(point(last.x, baseline));
     fill.close();
     painter.path_filled(&fill.build(), color.alpha_multiply(SPEED_FILL_ALPHA));
-
-    let mut line = Path::builder().with_svg();
-    line.move_to(point(first.x, first.y));
-    for sample in &points[1..] {
-        line.line_to(point(sample.x, sample.y));
-    }
     painter.path_stroke(&line.build(), Stroke::new(2.0, color));
 }
 
-fn draw_speed_holds(frame: GraphFrame<'_>, keys: &[Time], range: (f64, f64)) {
-    let Some(first) = keys.iter().min() else {
-        return;
-    };
-    let Some(last) = keys.iter().max() else {
-        return;
-    };
-    let painter = frame.painter;
-    let width = frame.width;
-    let height = frame.height;
-    let domain = frame.domain;
-    let y = value_y(0.0, height, range);
-    let first_x = time_x(*first, width, domain);
-    let last_x = time_x(*last, width, domain);
-    let stroke = Stroke::new(2.0, frame.accent_color);
+fn draw_hline(painter: &TimelinePainter, width: f64, y: f64, stroke: Stroke) {
     painter.line_segment(
-        [
-            vec2(GRAPH_PAD as f32, y as f32),
-            vec2(first_x as f32, y as f32),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            vec2(last_x as f32, y as f32),
-            vec2((width - GRAPH_PAD) as f32, y as f32),
-        ],
+        [vec2(GRAPH_PAD as f32, y as f32), vec2((width - GRAPH_PAD) as f32, y as f32)],
         stroke,
     );
 }
 
-fn draw_speed_baseline(painter: &TimelinePainter, width: f64, height: f64, range: (f64, f64)) {
-    let y = value_y(0.0, height, range);
-    painter.line_segment(
-        [
-            vec2(GRAPH_PAD as f32, y as f32),
-            vec2((width - GRAPH_PAD) as f32, y as f32),
-        ],
-        Stroke::new(1.0, shrimply_cross_ui_theme::current().sidebar_border),
-    );
-}
-
-fn draw_static_value(
+#[allow(clippy::too_many_arguments)]
+fn draw_graph_markers(
     painter: &TimelinePainter,
+    graph: &KeyframeGraph,
+    domain: GraphDomain,
     width: f64,
     height: f64,
-    value: f64,
+    frame_step: Time,
+    playhead: Time,
+    selected_keys: &[Time],
+    focused_key: Option<Time>,
     accent_color: Color,
 ) {
-    let y = value_y(value, height, (value - 1.0, value + 1.0));
-    draw_static_line(painter, width, y, accent_color);
-}
-
-fn draw_static_line(painter: &TimelinePainter, width: f64, y: f64, accent_color: Color) {
-    painter.line_segment(
-        [
-            vec2(GRAPH_PAD as f32, y as f32),
-            vec2((width - GRAPH_PAD) as f32, y as f32),
-        ],
-        Stroke::new(2.0, accent_color),
-    );
-}
-
-fn draw_graph_markers(frame: GraphFrame<'_>, graph: &KeyframeGraph) {
-    for (time, position) in math::keyframe_positions(
-        graph,
-        frame.domain,
-        frame.width,
-        frame.height,
-        frame.frame_step,
-    ) {
-        let selected = key_selected(frame, time);
-        if matches!(graph, KeyframeGraph::Step { .. }) {
+    let is_step = matches!(graph, KeyframeGraph::Step { .. });
+    math::for_each_keyframe_position(graph, domain, width, height, frame_step, |time, pos| {
+        let selected = time.snapped(frame_step) == playhead.snapped(frame_step)
+            || focused_key.is_some_and(|focused| focused.approx_eq(time))
+            || selected_keys.iter().any(|s| s.approx_eq(time));
+        if is_step {
             let radius = if selected {
                 STEP_SELECTED_KEY_RADIUS
             } else {
                 STEP_KEY_RADIUS
             };
-            let center = vec2(position.x as f32, position.y as f32);
-            frame
-                .painter
-                .circle_filled(center, radius, frame.accent_color);
+            let center = vec2(pos.x as f32, pos.y as f32);
+            painter.circle_filled(center, radius, accent_color);
             if selected {
-                frame.painter.circle_stroke(
+                painter.circle_stroke(
                     center,
                     radius + STEP_SELECTION_OUTLINE_WIDTH,
                     Stroke::new(
                         STEP_SELECTION_OUTLINE_WIDTH,
-                        frame
-                            .accent_color
-                            .alpha_multiply(STEP_SELECTION_OUTLINE_ALPHA),
+                        accent_color.alpha_multiply(STEP_SELECTION_OUTLINE_ALPHA),
                     ),
                 );
             }
         } else {
-            draw_keyframe_diamond(
-                frame.painter,
-                position.x,
-                position.y,
-                selected,
-                frame.accent_color,
+            let size = if selected { 5.5 } else { 4.2 };
+            let color = if selected { Color::YELLOW2 } else { accent_color };
+            let (x, y) = (pos.x, pos.y);
+            painter.polygon_filled(
+                &[
+                    vec2(x as f32, (y - size) as f32),
+                    vec2((x + size) as f32, y as f32),
+                    vec2(x as f32, (y + size) as f32),
+                    vec2((x - size) as f32, y as f32),
+                ],
+                color,
             );
         }
-    }
-}
-
-fn key_selected(frame: GraphFrame<'_>, time: Time) -> bool {
-    same_frame(time, frame.playhead, frame.frame_step)
-        || frame
-            .focused_key
-            .is_some_and(|focused| focused.approx_eq(time))
-        || frame
-            .selected_keys
-            .iter()
-            .any(|selected| selected.approx_eq(time))
-}
-
-fn draw_keyframe_diamond(
-    painter: &TimelinePainter,
-    x: f64,
-    y: f64,
-    selected: bool,
-    accent_color: Color,
-) {
-    let size = if selected { 5.5 } else { 4.2 };
-    let color = if selected {
-        Color::YELLOW2
-    } else {
-        accent_color
-    };
-    painter.convex_polygon(
-        &[
-            vec2(x as f32, (y - size) as f32),
-            vec2((x + size) as f32, y as f32),
-            vec2(x as f32, (y + size) as f32),
-            vec2((x - size) as f32, y as f32),
-        ],
-        color,
-        Stroke::none(),
-    );
-}
-
-fn draw_playhead(
-    painter: &TimelinePainter,
-    width: f64,
-    height: f64,
-    domain: GraphDomain,
-    frame_step: Time,
-    playhead: Time,
-    color: Color,
-) {
-    if domain.1 <= domain.0 {
-        return;
-    }
-    let x = time_x(playhead, width, domain);
-    if x < GRAPH_PAD || x > width - GRAPH_PAD {
-        return;
-    }
-    let frame_width = (frame_step.as_secs_f64() / graph_seconds_per_pixel(width, domain)).max(1.0);
-    cursor::draw_playhead(
-        painter,
-        x,
-        frame_width,
-        height,
-        color,
-        cursor::PlayheadStyle {
-            ruler_height: CURSOR_LANE_HEIGHT,
-            frame_y: None,
-            handle_width: PLAYHEAD_HANDLE_WIDTH,
-            handle_height: PLAYHEAD_HANDLE_HEIGHT,
-            handle_top: PLAYHEAD_HANDLE_TOP,
-            triangle_height: PLAYHEAD_HANDLE_TRIANGLE_HEIGHT,
-        },
-    );
+    });
 }
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
@@ -714,7 +583,7 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
     )
 }
 
-pub fn raw_point(
+pub(crate) fn raw_point(
     point: KeyframePoint,
     width: f64,
     height: f64,
@@ -723,11 +592,11 @@ pub fn raw_point(
 ) -> (f64, f64) {
     (
         time_x(point.time, width, domain),
-        value_y(point.value, height, range),
+        math::value_y(point.value, height, range),
     )
 }
 
-pub fn time_x(time: Time, width: f64, domain: GraphDomain) -> f64 {
+pub(crate) fn time_x(time: Time, width: f64, domain: GraphDomain) -> f64 {
     let duration = domain
         .1
         .saturating_sub(domain.0)
@@ -736,47 +605,47 @@ pub fn time_x(time: Time, width: f64, domain: GraphDomain) -> f64 {
     GRAPH_PAD + (time.as_secs_f64() - domain.0.as_secs_f64()) / duration * (width - GRAPH_PAD * 2.0)
 }
 
-pub fn raw_range(points: &[KeyframePoint], segments: &[RawSegment]) -> (f64, f64) {
-    let samples = segments.iter().flat_map(|segment| {
-        curve_sample_progresses(segment.interpolation)
-            .into_iter()
-            .map(move |progress| {
-                segment.start_value
-                    + (segment.end_value - segment.start_value)
-                        * segment.interpolation.value(progress)
-            })
-    });
-    let min_value = points
-        .iter()
-        .map(|point| point.value)
-        .chain(samples.clone())
-        .fold(f64::INFINITY, f64::min);
-    let max_value = points
-        .iter()
-        .map(|point| point.value)
-        .chain(samples)
-        .fold(f64::NEG_INFINITY, f64::max);
+pub(crate) fn raw_range(points: &[KeyframePoint], segments: &[RawSegment]) -> (f64, f64) {
+    let mut min_value = f64::INFINITY;
+    let mut max_value = f64::NEG_INFINITY;
+    for point in points {
+        min_value = min_value.min(point.value);
+        max_value = max_value.max(point.value);
+    }
+    let mut progresses = Vec::new();
+    for segment in segments {
+        fill_curve_progresses(segment.interpolation, &mut progresses);
+        for &progress in &progresses {
+            let value = segment.start_value
+                + (segment.end_value - segment.start_value)
+                    * segment.interpolation.value(progress);
+            min_value = min_value.min(value);
+            max_value = max_value.max(value);
+        }
+    }
     if !min_value.is_finite() || !max_value.is_finite() {
         return (-1.0, 1.0);
     }
-    if (max_value - min_value).abs() <= f64::EPSILON {
-        let padding = min_value.abs().max(1.0) * 0.5;
-        return (min_value - padding, max_value + padding);
-    }
-    let padding = (max_value - min_value) * 0.08;
+    let span = max_value - min_value;
+    let padding = if span.abs() <= f64::EPSILON {
+        min_value.abs().max(1.0) * 0.5
+    } else {
+        span * 0.08
+    };
     (min_value - padding, max_value + padding)
 }
 
-pub fn speed_range(segments: &[SpeedSegment]) -> (f64, f64) {
-    let mut minimum = 0.0_f64;
-    let mut maximum = 0.0_f64;
-    for speed in segments.iter().flat_map(|segment| {
-        curve_sample_progresses(segment.interpolation)
-            .into_iter()
-            .filter_map(move |progress| segment_speed_at(segment, progress))
-    }) {
-        minimum = minimum.min(speed);
-        maximum = maximum.max(speed);
+pub(crate) fn speed_range(segments: &[SpeedSegment]) -> (f64, f64) {
+    let (mut minimum, mut maximum) = (0.0_f64, 0.0_f64);
+    let mut progresses = Vec::new();
+    for segment in segments {
+        fill_curve_progresses(segment.interpolation, &mut progresses);
+        for &progress in &progresses {
+            if let Some(speed) = segment_speed_at(segment, progress) {
+                minimum = minimum.min(speed);
+                maximum = maximum.max(speed);
+            }
+        }
     }
     if (maximum - minimum).abs() <= f64::EPSILON {
         return (-1.0, 1.0);
@@ -785,23 +654,7 @@ pub fn speed_range(segments: &[SpeedSegment]) -> (f64, f64) {
     (minimum - padding, maximum + padding)
 }
 
-pub fn curve_sample_progresses(interpolation: Interpolation) -> Vec<f64> {
-    let mut samples: Vec<_> = (0..=SPEED_CURVE_STEPS)
-        .map(|step| step as f64 / SPEED_CURVE_STEPS as f64)
-        .collect();
-    for breakpoint in interpolation.derivative_breakpoints() {
-        samples.extend([
-            (breakpoint - CURVE_BREAK_OFFSET).max(0.0),
-            *breakpoint,
-            (breakpoint + CURVE_BREAK_OFFSET).min(1.0),
-        ]);
-    }
-    samples.sort_by(f64::total_cmp);
-    samples.dedup();
-    samples
-}
-
-pub fn segment_speed_at(segment: &SpeedSegment, progress: f64) -> Option<f64> {
+pub(crate) fn segment_speed_at(segment: &SpeedSegment, progress: f64) -> Option<f64> {
     if segment.interpolation == Interpolation::Jump {
         return Some(0.0);
     }
@@ -830,9 +683,7 @@ pub(crate) fn graph_value_at(graph: &KeyframeGraph, playhead: Time) -> f64 {
             if playhead <= first.time {
                 return first.value;
             }
-            let last = points
-                .last()
-                .expect("non-empty raw graph must have a last point");
+            let last = points.last().expect("non-empty raw graph must have a last point");
             if playhead >= last.time {
                 return last.value;
             }
@@ -863,14 +714,6 @@ pub(crate) fn graph_value_at(graph: &KeyframeGraph, playhead: Time) -> f64 {
                 .clamp(0.0, 1.0);
                 segment_speed_at(segment, progress)
             })
-            .unwrap_or(if segments.is_empty() {
-                *static_value
-            } else {
-                0.0
-            }),
+            .unwrap_or(if segments.is_empty() { *static_value } else { 0.0 }),
     }
-}
-
-fn same_frame(left: Time, right: Time, frame_step: Time) -> bool {
-    left.snapped(frame_step) == right.snapped(frame_step)
 }

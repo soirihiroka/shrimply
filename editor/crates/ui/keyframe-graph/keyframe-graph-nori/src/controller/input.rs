@@ -11,6 +11,16 @@ pub struct FrameGraphInputResult {
 }
 
 impl FrameGraphInputResult {
+    fn handled(actions: Vec<FrameGraphComponentAction>, focus: bool) -> Self {
+        Self {
+            actions,
+            focus,
+            handled: true,
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
     /// Keep native adapters from dropping gesture cancellation or history requests.
     pub fn into_actions(mut self, component: usize) -> Vec<FrameGraphComponentAction> {
         if self.cancelled {
@@ -49,13 +59,7 @@ impl FrameGraphComponents {
                 modifiers,
             )
         });
-        FrameGraphInputResult {
-            actions,
-            focus: true,
-            handled: true,
-            redraw: true,
-            ..Default::default()
-        }
+        FrameGraphInputResult::handled(actions, true)
     }
 
     pub fn input_update_pointer(
@@ -77,21 +81,12 @@ impl FrameGraphComponents {
                 },
             );
         }
-        FrameGraphInputResult {
-            actions,
-            handled: true,
-            redraw: true,
-            ..Default::default()
-        }
+        FrameGraphInputResult::handled(actions, false)
     }
 
     pub fn input_end_pointer(&mut self) -> FrameGraphInputResult {
-        FrameGraphInputResult {
-            actions: self.active_actions(FrameGraphState::end_pointer),
-            handled: true,
-            redraw: true,
-            ..Default::default()
-        }
+        let actions = self.active_actions(FrameGraphState::end_pointer);
+        FrameGraphInputResult::handled(actions, false)
     }
 
     pub fn input_scroll(
@@ -116,23 +111,14 @@ impl FrameGraphComponents {
         position: FrameGraphPointerPosition,
     ) -> FrameGraphInputResult {
         self.magnify(magnification, position.x, position.width);
-        FrameGraphInputResult {
-            handled: true,
-            redraw: true,
-            ..Default::default()
-        }
+        FrameGraphInputResult::handled(Vec::new(), false)
     }
 
     pub fn input_key(&mut self, key: FrameGraphKey) -> FrameGraphInputResult {
-        FrameGraphInputResult {
-            actions: self.active_actions(|state| state.key(key)),
-            handled: true,
-            redraw: true,
-            ..Default::default()
-        }
+        let actions = self.active_actions(|state| state.key(key));
+        FrameGraphInputResult::handled(actions, false)
     }
 
-    /// Native hosts forward logical contacts; gesture recognition stays shared.
     pub fn input_touch(
         &mut self,
         changes: &[nori::input::TouchChange],
@@ -146,24 +132,20 @@ impl FrameGraphComponents {
         {
             self.touch_playhead = Some(self.playhead());
         }
-        let gestures = self.touch.update(changes);
+        let at = |point: shrimply_components_nori::Vec2| FrameGraphPointerPosition {
+            x: f64::from(point.x),
+            y: f64::from(point.y),
+            ..position
+        };
         let mut result = FrameGraphInputResult::default();
-        for gesture in gestures {
+        for gesture in self.touch.update(changes) {
             let update = match gesture {
                 TouchAction::Press(point) => self.input_begin_pointer(
                     FrameGraphPointerButton::Primary,
-                    FrameGraphPointerPosition {
-                        x: f64::from(point.x),
-                        y: f64::from(point.y),
-                        ..position
-                    },
+                    at(point),
                     FrameGraphModifiers::default(),
                 ),
-                TouchAction::Move(point) => self.input_update_pointer(FrameGraphPointerPosition {
-                    x: f64::from(point.x),
-                    y: f64::from(point.y),
-                    ..position
-                }),
+                TouchAction::Move(point) => self.input_update_pointer(at(point)),
                 TouchAction::Release(_) => self.input_end_pointer(),
                 TouchAction::Cancel(_) => self.input_cancel_pointer(),
                 TouchAction::Transform {
@@ -171,11 +153,7 @@ impl FrameGraphComponents {
                     center,
                     scale,
                 } => {
-                    let anchor = FrameGraphPointerPosition {
-                        x: f64::from(center.x),
-                        y: f64::from(center.y),
-                        ..position
-                    };
+                    let anchor = at(center);
                     let mut update = self.input_scroll(
                         f64::from(previous_center.x - center.x),
                         0.0,
@@ -217,27 +195,27 @@ impl FrameGraphComponents {
         &mut self,
         position: FrameGraphPointerPosition,
     ) -> FrameGraphInputResult {
-        let point = self.touch.poll_long_press();
-        point.map_or_else(FrameGraphInputResult::default, |point| {
-            let mut result = self.input_begin_pointer(
-                FrameGraphPointerButton::Secondary,
-                FrameGraphPointerPosition {
-                    x: f64::from(point.x),
-                    y: f64::from(point.y),
-                    ..position
-                },
-                FrameGraphModifiers::default(),
-            );
-            for action in &mut result.actions {
-                match &mut action.action {
-                    FrameGraphAction::ContextMenuRequested { touch, .. }
-                    | FrameGraphAction::InterpolationRequested { touch, .. }
-                    | FrameGraphAction::TextInterpolationRequested { touch, .. } => *touch = true,
-                    _ => {}
-                }
+        let Some(point) = self.touch.poll_long_press() else {
+            return FrameGraphInputResult::default();
+        };
+        let mut result = self.input_begin_pointer(
+            FrameGraphPointerButton::Secondary,
+            FrameGraphPointerPosition {
+                x: f64::from(point.x),
+                y: f64::from(point.y),
+                ..position
+            },
+            FrameGraphModifiers::default(),
+        );
+        for action in &mut result.actions {
+            match &mut action.action {
+                FrameGraphAction::ContextMenuRequested { touch, .. }
+                | FrameGraphAction::InterpolationRequested { touch, .. }
+                | FrameGraphAction::TextInterpolationRequested { touch, .. } => *touch = true,
+                _ => {}
             }
-            result
-        })
+        }
+        result
     }
 
     pub fn input_cancel_touch(&mut self) -> FrameGraphInputResult {

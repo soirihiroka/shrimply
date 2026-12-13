@@ -50,6 +50,17 @@ impl std::fmt::Debug for TimeMap {
     }
 }
 impl TimeMap {
+    fn charge_metadata(&mut self, bytes: usize, max_bytes: usize, hint: &str) -> Result<(), String> {
+        let next = self
+            .metadata_bytes
+            .checked_add(bytes)
+            .ok_or("time map metadata size overflow")?;
+        if next > max_bytes {
+            return Err(format!("time map execution metadata exceeds {max_bytes} bytes{hint}"));
+        }
+        self.metadata_bytes = next;
+        Ok(())
+    }
     pub fn push(&mut self, entry: TimeMapEntry, max_bytes: usize) -> Result<(), String> {
         math::temporal::viewport(entry.start)?;
         if let Some(end) = entry.end {
@@ -58,17 +69,11 @@ impl TimeMap {
                 return Err("source execution ends before it begins".into());
             }
         }
-        let bytes = entry.estimated_bytes();
-        let metadata_bytes = self
-            .metadata_bytes
-            .checked_add(bytes)
-            .ok_or("time map metadata size overflow")?;
-        if metadata_bytes > max_bytes {
-            return Err(format!(
-                "time map execution metadata exceeds {max_bytes} bytes; reduce repeated scheduling or increase the host's time-map limit"
-            ));
-        }
-        self.metadata_bytes = metadata_bytes;
+        self.charge_metadata(
+            entry.estimated_bytes(),
+            max_bytes,
+            "; reduce repeated scheduling or increase the host's time-map limit",
+        )?;
         self.entries.push_back(Arc::new(entry));
         Ok(())
     }
@@ -136,15 +141,7 @@ impl TimeMap {
                     event_index.boundaries([until])?;
                 }
             }
-            self.metadata_bytes = self
-                .metadata_bytes
-                .checked_add(entry.estimated_bytes())
-                .ok_or("time map metadata size overflow")?;
-            if self.metadata_bytes > max_bytes {
-                return Err(format!(
-                    "time map execution metadata exceeds {max_bytes} bytes"
-                ));
-            }
+            self.charge_metadata(entry.estimated_bytes(), max_bytes, "")?;
             let spans = source_spans.entry(entry.source.clone()).or_default();
             spans
                 .entry((entry.span.start, entry.span.end))
@@ -204,11 +201,11 @@ struct SpanSummary {
 }
 impl SourceIndex {
     fn new(spans: BTreeMap<(usize, usize), Fraction>) -> Self {
+        let spans: Vec<_> = spans.into_iter().collect();
         let mut index = Self {
-            spans: spans.into_iter().collect(),
-            tree: Vec::new(),
+            tree: vec![None; spans.len().saturating_mul(4)],
+            spans,
         };
-        index.tree.resize(index.spans.len().saturating_mul(4), None);
         if !index.spans.is_empty() {
             index.build(1, 0, index.spans.len());
         }
@@ -262,11 +259,9 @@ impl SourceIndex {
             return Some(summary.earliest);
         }
         let middle = left + (right - left) / 2;
-        let a = self.query(node * 2, left, middle, limit, start);
-        let b = self.query(node * 2 + 1, middle, right, limit, start);
-        match (a, b) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        crate::earlier(
+            self.query(node * 2, left, middle, limit, start),
+            self.query(node * 2 + 1, middle, right, limit, start),
+        )
     }
 }

@@ -1,12 +1,12 @@
 //! Client-side mesh device registry and active shared live-session state.
-use shrimply_project_protocol::{LivePlaybackOwner, LiveRecordingRequest};
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use std::{
-    fs,
-    sync::{Arc, Mutex, OnceLock},
+use shrimply_project_protocol::{
+    LivePlaybackOwner, LiveRecordingRequest, LiveRecordingSessionState, LiveSessionSummary,
+    MeshHostDevices,
 };
-
-use shrimply_project_protocol::{LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices};
 use shrimply_project_types::{LiveDeviceDescriptor, LiveMediaKind};
 use uuid::Uuid;
 
@@ -110,7 +110,7 @@ pub fn bind_new_clip(
     address: &shrimply_project_document::project::ItemAddress,
 ) {
     let Some(host_id) = ({
-        let mesh = state().lock().expect("mesh state poisoned");
+        let mesh = lock_state();
         mesh.project_id.map(|_| mesh.local_host_id.clone())
     }) else {
         return;
@@ -131,7 +131,7 @@ pub fn bind_new_clip(
 
 pub fn set_local_host_name(name: String) {
     if !name.trim().is_empty() {
-        let mut mesh = state().lock().expect("mesh state poisoned");
+        let mut mesh = lock_state();
         if mesh.local_host_name != name {
             mesh.local_host_name = name;
             mesh.device_revision = mesh.device_revision.wrapping_add(1);
@@ -140,65 +140,60 @@ pub fn set_local_host_name(name: String) {
 }
 
 pub fn set_local_devices(devices: Arc<[LiveDeviceDescriptor]>) {
-    let mut guard = state().lock().expect("mesh state poisoned");
+    let mut guard = lock_state();
     if !same_devices(&guard.local_devices, &devices) {
         guard.device_revision = guard.device_revision.wrapping_add(1);
     }
     guard.local_devices = devices;
 }
 
-fn state() -> &'static Mutex<MeshSnapshot> {
+fn lock_state() -> MutexGuard<'static, MeshSnapshot> {
     static STATE: OnceLock<Mutex<MeshSnapshot>> = OnceLock::new();
-    STATE.get_or_init(|| {
-        Mutex::new(MeshSnapshot {
-            #[cfg(not(target_arch = "wasm32"))]
-            local_host_id: load_or_create_host_id(),
-            #[cfg(not(target_arch = "wasm32"))]
-            local_host_name: default_host_name(),
-            #[cfg(target_arch = "wasm32")]
-            local_host_id: Uuid::new_v4().to_string(),
-            #[cfg(target_arch = "wasm32")]
-            local_host_name: "Browser".into(),
-            ..MeshSnapshot::default()
+    STATE
+        .get_or_init(|| {
+            Mutex::new(MeshSnapshot {
+                #[cfg(not(target_arch = "wasm32"))]
+                local_host_id: load_or_create_host_id(),
+                #[cfg(not(target_arch = "wasm32"))]
+                local_host_name: default_host_name(),
+                #[cfg(target_arch = "wasm32")]
+                local_host_id: Uuid::new_v4().to_string(),
+                #[cfg(target_arch = "wasm32")]
+                local_host_name: "Browser".into(),
+                ..MeshSnapshot::default()
+            })
         })
-    })
+        .lock()
+        .expect("mesh state poisoned")
 }
 
 pub fn local_host_id() -> String {
-    state()
-        .lock()
-        .expect("mesh state poisoned")
-        .local_host_id
-        .clone()
+    lock_state().local_host_id.clone()
 }
 
 pub fn snapshot() -> MeshSnapshot {
-    state().lock().expect("mesh state poisoned").clone()
+    lock_state().clone()
 }
 
 pub fn playback_owned_remotely(item_id: Uuid) -> bool {
-    let mesh = state().lock().expect("mesh state poisoned");
+    let mesh = lock_state();
     mesh.playback_owner(item_id)
         .is_some_and(|owner| owner.participant != mesh.local_participant)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn set_connection(project_id: Uuid, client: ProjectClient) {
-    let mut guard = state().lock().expect("mesh state poisoned");
+    let mut guard = lock_state();
     guard.project_id = Some(project_id);
     guard.client = Some(client);
 }
 
 pub fn queue_recording_request(request: LiveRecordingRequest) {
-    state()
-        .lock()
-        .expect("mesh state poisoned")
-        .recording_requests
-        .push(request);
+    lock_state().recording_requests.push(request);
 }
 
 pub fn take_recording_requests(can_start: bool) -> Vec<LiveRecordingRequest> {
-    let mut mesh = state().lock().expect("mesh state poisoned");
+    let mut mesh = lock_state();
     let requests = std::mem::take(&mut mesh.recording_requests);
     if can_start {
         return requests;
@@ -218,7 +213,7 @@ pub fn update_sync(
     live_recordings: Vec<LiveRecordingSessionState>,
     live_playback: Vec<LivePlaybackOwner>,
 ) {
-    let mut guard = state().lock().expect("mesh state poisoned");
+    let mut guard = lock_state();
     guard.local_participant = local_participant;
     if guard.hosts.len() != hosts.len()
         || !guard.hosts.iter().zip(&hosts).all(|(a, b)| {
@@ -246,10 +241,9 @@ pub fn update_sync(
 }
 
 pub fn clear() {
-    let mut guard = state().lock().expect("mesh state poisoned");
-    let local = guard.local_host_id.clone();
+    let mut guard = lock_state();
     *guard = MeshSnapshot {
-        local_host_id: local,
+        local_host_id: guard.local_host_id.clone(),
         local_host_name: guard.local_host_name.clone(),
         local_devices: guard.local_devices.clone(),
         device_revision: guard.device_revision.wrapping_add(1),
@@ -258,13 +252,16 @@ pub fn clear() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn trimmed(value: String) -> Option<String> {
+    let t = value.trim();
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn load_or_create_host_id() -> String {
     let path = shrimply_path_core::config_directory().join("mesh-host-id");
-    if let Ok(existing) = fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
-        }
+    if let Some(existing) = fs::read_to_string(&path).ok().and_then(trimmed) {
+        return existing;
     }
     let id = Uuid::new_v4().to_string();
     if let Some(parent) = path.parent() {
@@ -284,38 +281,29 @@ fn default_host_name() -> String {
     }
     ["USER", "USERNAME", "LOGNAME"]
         .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .find(|user| !user.trim().is_empty())
-        .map_or_else(|| host.clone(), |user| format!("{}@{host}", user.trim()))
+        .find_map(|key| std::env::var(key).ok().and_then(trimmed))
+        .map_or_else(|| host.clone(), |user| format!("{user}@{host}"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn machine_name() -> Option<String> {
-    if let Ok(name) = std::env::var("HOSTNAME")
-        && !name.trim().is_empty()
-    {
-        return Some(name.trim().to_owned());
+    if let Some(name) = std::env::var("HOSTNAME").ok().and_then(trimmed) {
+        return Some(name);
     }
     #[cfg(target_os = "linux")]
-    if let Ok(name) = std::fs::read_to_string("/etc/hostname")
-        && !name.trim().is_empty()
-    {
-        return Some(name.trim().to_owned());
+    if let Some(name) = fs::read_to_string("/etc/hostname").ok().and_then(trimmed) {
+        return Some(name);
     }
     #[cfg(target_os = "macos")]
-    if let Ok(output) = std::process::Command::new("/bin/hostname")
+    if let Some(name) = std::process::Command::new("/bin/hostname")
         .arg("-s")
         .output()
-        && output.status.success()
-        && let Ok(name) = String::from_utf8(output.stdout)
-        && !name.trim().is_empty()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(trimmed)
     {
-        return Some(name.trim().to_owned());
+        return Some(name);
     }
-    if let Ok(name) = std::env::var("COMPUTERNAME")
-        && !name.trim().is_empty()
-    {
-        return Some(name.trim().to_owned());
-    }
-    None
+    std::env::var("COMPUTERNAME").ok().and_then(trimmed)
 }

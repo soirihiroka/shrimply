@@ -232,8 +232,6 @@ pub struct SessionState {
 pub enum BridgeCommand {
     Snapshot,
     ProjectName,
-    FlushCheckpoint,
-    ReloadCheckpoint,
     Execute(ApiCall),
     ApplyChanges(ApplyChanges),
     SessionUpdates(Box<SessionUpdates>),
@@ -366,14 +364,6 @@ impl std::fmt::Display for BuildVersion {
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VersionResponse {
-    pub cli: BuildVersion,
-    pub editor: Option<BuildVersion>,
-    /// Includes errors from an older editor that does not implement this query.
-    pub editor_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

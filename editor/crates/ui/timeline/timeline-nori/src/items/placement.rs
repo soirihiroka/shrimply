@@ -2,8 +2,8 @@ use crate::project::{Project, Time, VisualTrack};
 use crate::timeline_search::{self, TimeSlice};
 
 use super::{
-    DragCollisionMode, DragIndicator, DraggedGroup, TrackKind, set_track_offset, target_item_times,
-    target_track_at_y, target_track_index, track_count,
+    DragCollisionMode, DragIndicator, DraggedGroup, TimelineTrack, TrackKind, dispatch_track_kind,
+    set_track_offset, target_item_times, target_track_at_y, target_track_index, track_count,
 };
 
 #[derive(Clone, Copy)]
@@ -264,6 +264,19 @@ pub fn placements_collide_with_project(
         .any(|placement| collides_with_track(project, group, placement))
 }
 
+fn is_dragged_item(
+    group: &DraggedGroup,
+    kind: TrackKind,
+    existing_track_index: usize,
+    item_index: usize,
+) -> bool {
+    group.items.iter().any(|item| {
+        item.key.kind == kind
+            && item.key.track_index == existing_track_index
+            && item.key.item_index == item_index
+    })
+}
+
 fn collides_with_track(project: &Project, group: &DraggedGroup, placement: ItemPlacement) -> bool {
     let Some(existing_track_index) =
         existing_track_index(group, placement.key.kind, placement.target_track_index)
@@ -271,58 +284,28 @@ fn collides_with_track(project: &Project, group: &DraggedGroup, placement: ItemP
         return false;
     };
 
-    match placement.key.kind {
-        TrackKind::Comment => {
-            project
-                .comment_tracks
-                .get(existing_track_index)
-                .is_none_or(|track| {
-                    collides_with_remaining(&track.items, group, placement, existing_track_index)
-                })
-        }
-        TrackKind::Caption => {
-            project
-                .caption_tracks
-                .get(existing_track_index)
-                .is_none_or(|track| {
-                    collides_with_remaining(&track.items, group, placement, existing_track_index)
-                })
-        }
-        TrackKind::Video => project
-            .video_tracks
+    dispatch_track_kind!(placement.key.kind, |T| {
+        T::tracks(project)
             .get(existing_track_index)
             .is_none_or(|track| {
-                collides_with_remaining(&track.items, group, placement, existing_track_index)
-            }),
-        TrackKind::Audio => project
-            .audio_tracks
-            .get(existing_track_index)
-            .is_none_or(|track| {
-                collides_with_remaining(&track.items, group, placement, existing_track_index)
-            }),
-    }
+                collides_ignoring(track.items(), placement.start, placement.end, |index| {
+                    is_dragged_item(group, placement.key.kind, existing_track_index, index)
+                })
+            })
+    })
 }
 
-fn collides_with_remaining<T: Clone + TimeSlice>(
+pub(super) fn collides_ignoring<T: TimeSlice>(
     items: &[T],
-    group: &DraggedGroup,
-    placement: ItemPlacement,
-    existing_track_index: usize,
+    start: Time,
+    end: Time,
+    mut is_ignored: impl FnMut(usize) -> bool,
 ) -> bool {
-    let remaining: Vec<_> = items
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| {
-            !group.items.iter().any(|item| {
-                item.key.kind == placement.key.kind
-                    && item.key.track_index == existing_track_index
-                    && item.key.item_index == *index
-            })
-        })
-        .map(|(_, item)| item.clone())
-        .collect();
-
-    timeline_search::collides(&remaining, placement.start, placement.end)
+    let range_start = start.min(end);
+    let range_end = start.max(end);
+    timeline_search::overlapping(items, range_start, range_end).any(|(index, item)| {
+        !is_ignored(index) && item.start() < range_end && item.end() > range_start
+    })
 }
 
 pub fn new_track_indices(group: &DraggedGroup, kind: TrackKind) -> Vec<usize> {
@@ -362,75 +345,34 @@ pub fn overwrite_indicators(
     placements: &[ItemPlacement],
 ) -> Vec<DragIndicator> {
     let mut indicators = Vec::new();
-    for placement in placements {
+    for &placement in placements {
         let Some(existing_track_index) =
             existing_track_index(group, placement.key.kind, placement.target_track_index)
         else {
             continue;
         };
-        match placement.key.kind {
-            TrackKind::Comment => {
-                if let Some(track) = project.comment_tracks.get(existing_track_index) {
-                    collect_overwrite_indicators(
-                        &track.items,
-                        group,
-                        *placement,
-                        existing_track_index,
-                        &mut indicators,
-                    );
-                }
+        dispatch_track_kind!(placement.key.kind, |T| {
+            if let Some(track) = T::tracks(project).get(existing_track_index) {
+                collect_collision_indicators(
+                    track.items(),
+                    placement,
+                    |index| is_dragged_item(group, placement.key.kind, existing_track_index, index),
+                    &mut indicators,
+                );
             }
-            TrackKind::Caption => {
-                if let Some(track) = project.caption_tracks.get(existing_track_index) {
-                    collect_overwrite_indicators(
-                        &track.items,
-                        group,
-                        *placement,
-                        existing_track_index,
-                        &mut indicators,
-                    );
-                }
-            }
-            TrackKind::Video => {
-                if let Some(track) = project.video_tracks.get(existing_track_index) {
-                    collect_overwrite_indicators(
-                        &track.items,
-                        group,
-                        *placement,
-                        existing_track_index,
-                        &mut indicators,
-                    );
-                }
-            }
-            TrackKind::Audio => {
-                if let Some(track) = project.audio_tracks.get(existing_track_index) {
-                    collect_overwrite_indicators(
-                        &track.items,
-                        group,
-                        *placement,
-                        existing_track_index,
-                        &mut indicators,
-                    );
-                }
-            }
-        }
+        });
     }
     indicators
 }
 
-fn collect_overwrite_indicators<T: TimeSlice>(
+pub(super) fn collect_collision_indicators<T: TimeSlice>(
     items: &[T],
-    group: &DraggedGroup,
     placement: ItemPlacement,
-    existing_track_index: usize,
+    mut is_ignored: impl FnMut(usize) -> bool,
     indicators: &mut Vec<DragIndicator>,
 ) {
     for (item_index, item) in items.iter().enumerate() {
-        if group.items.iter().any(|dragged| {
-            dragged.key.kind == placement.key.kind
-                && dragged.key.track_index == existing_track_index
-                && dragged.key.item_index == item_index
-        }) {
+        if is_ignored(item_index) {
             continue;
         }
         let start = item.start().max(placement.start);

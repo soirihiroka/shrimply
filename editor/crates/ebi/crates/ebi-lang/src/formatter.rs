@@ -6,7 +6,7 @@ mod sink;
 pub(crate) use document::Doc;
 use ebi_core::Diagnostic;
 pub use indentation::{NewlineEdit, newline_edit, tag_indent_edit};
-pub(crate) use markup::{Body, Tag, simple_text};
+pub(crate) use markup::{Body, HTML_ENTITIES, Tag, simple_text};
 pub(crate) use sink::{Checkpoint, Role, Sink};
 const MAX_FORMATTED_BYTES: usize = 16 * 1024 * 1024;
 

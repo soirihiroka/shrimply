@@ -4,21 +4,17 @@ pub(crate) mod presentation;
 use crate::{
     Limits,
     native::{self, Context},
-    prelude::{Builtin, Execution, Parameter},
+    prelude::{Builtin, Execution, Parameter, opt, req},
 };
 use ebi_core::{
+    args::Args,
     plan::{self, Flow, Node, Style, TimeDimension},
     *,
 };
 use std::sync::Arc;
 
 pub(crate) fn duration_type() -> Type {
-    Type::union([
-        Type::Numeric(Unit::Duration),
-        Type::StringLiteral("auto".into()),
-        Type::StringLiteral("match_parent".into()),
-    ])
-    .expect("animation duration sizing")
+    Type::union_of([Type::duration(), Type::string_choices(["auto", "match_parent"])])
 }
 pub(crate) fn dimension(value: Option<&Value>) -> Result<TimeDimension, String> {
     match value {
@@ -42,10 +38,9 @@ pub(crate) fn sized_effect(
     children: imbl::Vector<Arc<plan::Animation>>,
 ) -> Result<Value, String> {
     let requested = dimension(arguments.get("duration"))?;
-    let duration = if let TimeDimension::Fixed(duration) = requested {
-        duration
-    } else {
-        default
+    let duration = match requested {
+        TimeDimension::Fixed(d) => d,
+        _ => default,
     };
     math::temporal::nonnegative("duration", duration)?;
     let mut animation = plan::Animation::new(Node::Effect {
@@ -61,104 +56,70 @@ pub(crate) fn sized_effect(
     Ok(Value::Animation(Arc::new(animation)))
 }
 pub(crate) fn children_type() -> Type {
-    Type::List(
-        Box::new(Type::union([Type::Animation, Type::Element]).expect("animation children")),
-        ListLength::Unknown,
-    )
+    Type::list(Type::union_of([Type::Animation, Type::Element]))
 }
 fn builtin(name: &'static str, documentation: &'static str, parameters: Vec<Parameter>) -> Builtin {
-    Builtin {
-        name,
-        documentation,
-        parameters,
-        result: Type::Animation,
-        state_effect: false,
-        timing: Default::default(),
-        content: Default::default(),
-        execute: Execution::Native(construct),
-        check: crate::native_types::fixed,
-    }
+    Builtin::pure(name, documentation, parameters, Type::Animation, construct)
 }
 pub(crate) fn register(out: &mut Vec<Builtin>) {
-    let p = |name, ty, required| Parameter { name, ty, required };
-    let duration = Type::Numeric(Unit::Duration);
-    let choice = |names: &[&str]| {
-        Type::union(names.iter().map(|name| Type::StringLiteral((*name).into())))
-            .expect("temporal choices")
-    };
-    out.push(builtin(
-        "Animation",
-        "Group actions into a timed plan. Set the flow, spacing, or duration to control how the child actions are scheduled.",
-        vec![
-            p("children", children_type(), false),
-            p(
-                "target",
-                Type::union([
-                    Type::Element,
-                    Type::List(Box::new(Type::Element), ListLength::Unknown),
-                ])
-                .expect("animation targets"),
-                false,
-            ),
-            p(
-                "duration",
-                Type::union([duration.clone(), choice(&["auto", "match_parent"])])
-                    .expect("time dimension"),
-                false,
-            ),
-            p("flow", choice(&["parallel", "sequence"]), false),
-            p(
-                "justify",
-                Type::union([
-                    Justify::ty(),
-                    choice(&["start", "end", "center", "between", "around", "evenly"]),
-                ])
-                .expect("temporal alignment"),
-                false,
-            ),
-            p("gap", duration.clone(), false),
-            p("padding", duration.clone(), false),
-            p("padding_start", duration.clone(), false),
-            p("padding_end", duration.clone(), false),
-            p("margin", duration.clone(), false),
-            p("margin_start", duration.clone(), false),
-            p("margin_end", duration.clone(), false),
-            p("offset", duration.clone(), false),
-            p("position_mode", PositionMode::ty(), false),
-            p("overflow", Overflow::ty(), false),
-        ],
-    ));
-    out.push(builtin(
-        "wait",
-        "Insert a pause of the requested duration into the animation timeline.",
-        vec![p(
-            "duration",
-            Type::union([duration.clone(), Type::Forever]).expect("hold duration"),
-            true,
-        )],
-    ));
-    out.push(builtin(
-        "page",
-        "Create a page boundary in the animation timeline.",
-        vec![],
-    ));
-    out.push(builtin(
-        "animate",
-        "Schedule an element or property transition to a target value with duration, easing, or a curve.",
-        vec![
-            p("target", Type::Unknown, true),
-            p("to", Type::Unknown, false),
-            p("duration", duration, false),
-            p("ease", ebi_core::easing_type(), false),
-            p("curve", ebi_core::curve::native::curve_type(), false),
-        ],
-    ));
-    out.last_mut().expect("animate registration").execute = Execution::CellAnimation;
+    let duration = Type::duration();
+    out.extend([
+        builtin(
+            "Animation",
+            "Group actions into a timed plan. Set the flow, spacing, or duration to control how the child actions are scheduled.",
+            vec![
+                opt("children", children_type()),
+                opt("target", Type::union_of([Type::Element, Type::list(Type::Element)])),
+                opt("duration", duration_type()),
+                opt("flow", Type::string_choices(["parallel", "sequence"])),
+                opt(
+                    "justify",
+                    Type::union_of([
+                        Justify::ty(),
+                        Type::string_choices(["start", "end", "center", "between", "around", "evenly"]),
+                    ]),
+                ),
+                opt("gap", duration.clone()),
+                opt("padding", duration.clone()),
+                opt("padding_start", duration.clone()),
+                opt("padding_end", duration.clone()),
+                opt("margin", duration.clone()),
+                opt("margin_start", duration.clone()),
+                opt("margin_end", duration.clone()),
+                opt("offset", duration.clone()),
+                opt("position_mode", PositionMode::ty()),
+                opt("overflow", Overflow::ty()),
+            ],
+        ),
+        builtin(
+            "wait",
+            "Insert a pause of the requested duration into the animation timeline.",
+            vec![req("duration", Type::union_of([duration.clone(), Type::Forever]))],
+        ),
+        builtin(
+            "page",
+            "Create a page boundary in the animation timeline.",
+            vec![],
+        ),
+        Builtin::new(
+            "animate",
+            "Schedule an element or property transition to a target value with duration, easing, or a curve.",
+            vec![
+                req("target", Type::Unknown),
+                opt("to", Type::Unknown),
+                opt("duration", duration),
+                opt("ease", easing_type()),
+                opt("curve", curve::native::curve_type()),
+            ],
+            Type::Animation,
+            Execution::CellAnimation,
+        ),
+    ]);
     out.extend(crate::animations::wrappers());
 }
 pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
     (*receiver == Type::Animation)
-        .then(|| repeat_builtin())
+        .then(repeat_builtin)
         .into_iter()
 }
 fn repeat_builtin() -> &'static Builtin {
@@ -168,17 +129,8 @@ fn repeat_builtin() -> &'static Builtin {
             "Animation.repeat",
             "Repeat an animation for a count of cycles or use `forever` to keep cycling.",
             vec![
-                Parameter {
-                    name: "animation",
-                    ty: Type::Animation,
-                    required: true,
-                },
-                Parameter {
-                    name: "count",
-                    ty: Type::union([Type::Numeric(Unit::Number), Type::Forever])
-                        .expect("repeat count"),
-                    required: true,
-                },
+                req("animation", Type::Animation),
+                req("count", Type::union_of([Type::number(), Type::Forever])),
             ],
         )
     })
@@ -227,26 +179,22 @@ fn construct(
     args: &imbl::OrdMap<String, Value>,
     _context: Context<'_>,
 ) -> Result<Value, String> {
+    let a = Args::new(args);
     let node = match name {
-        "wait" => Node::Hold(if matches!(args.get("duration"), Some(Value::Forever)) {
+        "wait" => Node::Hold(if matches!(a.get("duration"), Some(Value::Forever)) {
             None
         } else {
-            Some(crate::timing::Timing::default().value(args.get("duration"))?)
+            Some(crate::timing::Timing::default().value(a.get("duration"))?)
         }),
         "page" => Node::Page,
         "Animation.repeat" => {
-            let Some(Value::Animation(animation)) = args.get("animation") else {
+            let Some(Value::Animation(animation)) = a.get("animation") else {
                 return Err("repeat requires an Animation".into());
             };
-            let count = if matches!(args.get("count"), Some(Value::Forever)) {
+            let count = if matches!(a.get("count"), Some(Value::Forever)) {
                 None
             } else {
-                Some(
-                    args.get("count")
-                        .ok_or("repeat requires count")?
-                        .number()?
-                        .usize()?,
-                )
+                Some(a.usize("count")?)
             };
             if count == Some(0) {
                 return Ok(Value::Animation(Arc::new(plan::Animation::new(
@@ -277,47 +225,25 @@ fn construct(
             }
         }
         "animate" => return Err("animate target must name a mutable binding".into()),
-        _ => {
-            if let Some(target) = args.get("target") {
-                let elements = match target {
-                    Value::Element(element) => std::iter::once(element.clone()).collect(),
-                    Value::List(items) => items
-                        .iter()
-                        .map(|item| match item {
-                            Value::Element(element) => Ok(element.clone()),
-                            _ => Err("Animation target list must contain only Elements"),
-                        })
-                        .collect::<Result<_, _>>()?,
-                    _ => return Err("Animation target must be an Element or List<Element>".into()),
-                };
-                Node::Scope {
-                    elements,
-                    children: children(args)?,
-                }
-            } else {
-                Node::Container(children(args)?)
-            }
-        }
+        _ if args.contains_key("target") => Node::Scope {
+            elements: a.elements("target")?.into_iter().collect(),
+            children: children(args)?,
+        },
+        _ => Node::Container(children(args)?),
     };
     let mut animation = plan::Animation::new(node);
     if name == "Animation" {
         let time = |key, default| native::number(args, key, default);
-        let text = |key, default: &str| {
-            args.get(key)
-                .map(Value::string)
-                .transpose()
-                .map(|v| v.unwrap_or(default).to_owned())
-        };
         let padding = time("padding", 0.into())?;
         let margin = time("margin", 0.into())?;
         animation.style = Style {
-            duration: dimension(args.get("duration"))?,
-            flow: match text("flow", "parallel")?.as_str() {
+            duration: dimension(a.get("duration"))?,
+            flow: match a.str_or("flow", "parallel")? {
                 "parallel" => Flow::Parallel,
                 "sequence" => Flow::Sequence,
                 _ => return Err("Animation flow must be parallel or sequence".into()),
             },
-            justify: match args.get("justify") {
+            justify: match a.get("justify") {
                 Some(Value::Variant { tag, .. }) => Justify::from_name(tag)?,
                 Some(value) => match value.string()? {
                     "start" => Justify::Start,
@@ -340,8 +266,8 @@ fn construct(
             margin_start: time("margin_start", margin)?,
             margin_end: time("margin_end", margin)?,
             offset: time("offset", 0.into())?,
-            position_mode: PositionMode::parse(&text("position_mode", "relative")?)?,
-            overflow: Overflow::parse(&text("overflow", "hidden")?)?,
+            position_mode: a.parsed("position_mode", PositionMode::Relative, PositionMode::parse)?,
+            overflow: a.parsed("overflow", Overflow::Hidden, Overflow::parse)?,
         };
     }
     Ok(Value::Animation(Arc::new(animation)))

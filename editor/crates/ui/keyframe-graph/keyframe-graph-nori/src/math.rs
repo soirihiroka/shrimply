@@ -1,3 +1,4 @@
+use panko::DVec2;
 use panko_core::Time;
 
 use crate::{
@@ -10,7 +11,7 @@ fn value_axis(height: f64) -> (f64, f64) {
     (bottom, (bottom - CURSOR_LANE_HEIGHT - GRAPH_PAD).max(1.0))
 }
 
-pub fn value_y(value: f64, height: f64, (minimum, maximum): (f64, f64)) -> f64 {
+pub(crate) fn value_y(value: f64, height: f64, (minimum, maximum): (f64, f64)) -> f64 {
     let (bottom, plot_height) = value_axis(height);
     bottom - (value - minimum) / (maximum - minimum).max(1.0) * plot_height
 }
@@ -35,54 +36,56 @@ pub(crate) fn graph_range(graph: &KeyframeGraph) -> (f64, f64) {
     }
 }
 
-// A speed key can have distinct incoming and outgoing markers at the same time.
-pub(crate) fn graph_points(graph: &KeyframeGraph) -> Vec<KeyframePoint> {
+pub(crate) fn for_each_graph_point(graph: &KeyframeGraph, mut visit: impl FnMut(KeyframePoint)) {
     match graph {
-        KeyframeGraph::Step { points } | KeyframeGraph::RawValue { points, .. } => points.clone(),
+        KeyframeGraph::Step { points } | KeyframeGraph::RawValue { points, .. } => {
+            for &point in points {
+                visit(point);
+            }
+        }
         KeyframeGraph::Speed {
             segments,
             keys,
             static_value,
-        } if segments.is_empty() => keys
-            .iter()
-            .map(|time| KeyframePoint {
-                time: *time,
-                value: *static_value,
-            })
-            .collect(),
-        KeyframeGraph::Speed { segments, .. } => {
-            let mut points = Vec::new();
-            for segment in segments {
-                points.extend([
-                    KeyframePoint {
-                        time: segment.start,
-                        value: segment_speed_at(segment, 0.0).unwrap_or(0.0),
-                    },
-                    KeyframePoint {
-                        time: segment.end,
-                        value: segment_speed_at(segment, 1.0).unwrap_or(0.0),
-                    },
-                ]);
+        } if segments.is_empty() => {
+            for &time in keys {
+                visit(KeyframePoint {
+                    time,
+                    value: *static_value,
+                });
             }
-            points
+        }
+        KeyframeGraph::Speed { segments, .. } => {
+            for segment in segments {
+                visit(KeyframePoint {
+                    time: segment.start,
+                    value: segment_speed_at(segment, 0.0).unwrap_or(0.0),
+                });
+                visit(KeyframePoint {
+                    time: segment.end,
+                    value: segment_speed_at(segment, 1.0).unwrap_or(0.0),
+                });
+            }
         }
     }
 }
 
-pub(crate) fn keyframe_positions(
+pub(crate) fn for_each_keyframe_position(
     graph: &KeyframeGraph,
     domain: GraphDomain,
     width: f64,
     height: f64,
     frame_step: Time,
-) -> impl Iterator<Item = (Time, panko::DVec2)> {
+    mut visit: impl FnMut(Time, DVec2),
+) {
     let range = graph_range(graph);
-    graph_points(graph).into_iter().filter_map(move |point| {
-        let (x, y) = if matches!(graph, KeyframeGraph::Step { .. }) {
+    let is_step = matches!(graph, KeyframeGraph::Step { .. });
+    for_each_graph_point(graph, |point| {
+        let (x, y) = if is_step {
             let x =
                 shrimply_discrete_keyframe_graph_nori::key_x(point.time, width, domain, frame_step);
-            if x < GRAPH_PAD || x > width - GRAPH_PAD {
-                return None;
+            if !(GRAPH_PAD..=width - GRAPH_PAD).contains(&x) {
+                return;
             }
             (
                 x,
@@ -91,6 +94,6 @@ pub(crate) fn keyframe_positions(
         } else {
             raw_point(point, width, height, domain, range)
         };
-        Some((point.time, panko::DVec2::new(x, y)))
-    })
+        visit(point.time, DVec2::new(x, y));
+    });
 }

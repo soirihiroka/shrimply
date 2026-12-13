@@ -6,6 +6,13 @@ pub use raster::{PixelData, Raster, RgbProfile};
 #[cfg(feature = "codecs")]
 pub mod codecs;
 
+pub(crate) fn rgba_len([width, height]: [u32; 2]) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+        .filter(|&len| len > 0)
+}
+
 /// Inspect a PNG header without decoding image pixels.
 pub fn is_animated_png(input: impl std::io::BufRead + std::io::Seek) -> bool {
     let mut decoder = png::Decoder::new(input);
@@ -52,10 +59,7 @@ pub fn decode_png(bytes: &[u8], max_pixels: usize) -> Result<Raster, String> {
 
 /// Encode tightly packed straight-alpha RGBA pixels as an 8-bit PNG.
 pub fn encode_png(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, String> {
-    let bytes = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|size| size.checked_mul(4));
-    if width == 0 || height == 0 || bytes != Some(pixels.len()) {
+    if rgba_len([width, height]) != Some(pixels.len()) {
         return Err("invalid RGBA frame dimensions or length".into());
     }
 

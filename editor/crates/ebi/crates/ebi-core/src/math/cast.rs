@@ -80,20 +80,12 @@ impl Cast {
 
     pub fn function_result(self, fallible: bool) -> Type {
         let result = self.result_type();
-        if fallible {
-            Type::Option(Box::new(result))
-        } else {
-            result
-        }
+        if fallible { Type::opt(result) } else { result }
     }
 
     pub fn call(self, value: &Value, fallible: bool) -> Result<Value, String> {
         let result = self.evaluate(value);
-        if fallible {
-            Ok(result.map_or(Value::None, |value| Value::Some(value.into())))
-        } else {
-            result
-        }
+        if fallible { Ok(Value::opt(result.ok())) } else { result }
     }
 
     fn sources(self) -> &'static [Type] {
@@ -137,8 +129,8 @@ impl Cast {
     pub fn result_type(self) -> Type {
         match self {
             Self::Int => Type::RefinedNumeric(NumericDomain::all(Unit::Number, true)),
-            Self::Float => Type::Numeric(Unit::Number),
-            Self::Duration => Type::Numeric(Unit::Duration),
+            Self::Float => Type::number(),
+            Self::Duration => Type::duration(),
             Self::Bool => Type::Bool,
             Self::Text => Type::String,
         }
@@ -230,18 +222,10 @@ impl Cast {
         Ok(if self == Self::Bool {
             Value::Bool(!value.is_zero())
         } else {
-            Value::Number(crate::Number {
-                value: if self == Self::Int {
-                    value.trunc()
-                } else {
-                    value
-                },
-                unit: if self == Self::Duration {
-                    Unit::Duration
-                } else {
-                    Unit::Number
-                },
-            })
+            Value::num(
+                if self == Self::Int { value.trunc() } else { value },
+                if self == Self::Duration { Unit::Duration } else { Unit::Number },
+            )
         })
     }
 }
@@ -364,10 +348,9 @@ pub fn coerce_value(expected: &Type, value: Value, context: CastContext) -> Resu
 
 pub fn seconds_type(actual: &Type) -> Type {
     if scalar_unit(actual) == Some(Unit::Duration) {
-        Type::Numeric(Unit::Number)
+        Type::number()
     } else if let Type::Union(alternatives) = actual {
-        Type::union(alternatives.iter().map(seconds_type))
-            .expect("converting scalar units preserves the union")
+        Type::union_of(alternatives.iter().map(seconds_type))
     } else {
         actual.clone()
     }

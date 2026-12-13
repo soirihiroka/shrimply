@@ -130,11 +130,15 @@ impl Store {
         Ok(LockedBinding { path, _lock: lock })
     }
 
-    pub fn start_import(&self, id: Uuid, path: &Path, digest: String) -> Result<(), String> {
+    fn lock_with_locations(&self, id: Uuid) -> Result<(PathBuf, File, LockedBinding), String> {
         let root = shrimply_path_core::remote_sessions_directory();
         fs::create_dir_all(&root).map_err(text)?;
-        let _locations = try_lock(&root.join("file-sync-locations.lock"))?;
-        let slot = self.lock(id)?;
+        let locations = try_lock(&root.join("file-sync-locations.lock"))?;
+        Ok((root, locations, self.lock(id)?))
+    }
+
+    pub fn start_import(&self, id: Uuid, path: &Path, digest: String) -> Result<(), String> {
+        let (root, _locations, slot) = self.lock_with_locations(id)?;
         if slot.read()?.is_none() && !self.location_in_use(id, path, &root)? {
             slot.write(&Binding::new(path.to_owned(), Some(digest)))?;
         }
@@ -145,10 +149,7 @@ impl Store {
         let filename = path.file_name().ok_or("Choose a file name")?;
         let parent = path.parent().ok_or("Choose a folder for this file")?;
         let path = parent.canonicalize().map_err(text)?.join(filename);
-        let root = shrimply_path_core::remote_sessions_directory();
-        fs::create_dir_all(&root).map_err(text)?;
-        let _locations = try_lock(&root.join("file-sync-locations.lock"))?;
-        let slot = self.lock(id)?;
+        let (root, _locations, slot) = self.lock_with_locations(id)?;
         // File pickers can return an existing destination. Keep it until it has
         // been compared with the server version or explicitly chosen in a conflict.
         if slot.read()?.is_some_and(|binding| binding.path == path) {

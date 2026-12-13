@@ -77,18 +77,9 @@ impl Gutter {
         let half = self.space * 0.35;
         let geometry = Arc::new(Geometry::Polyline {
             points: Arc::new(vec![
-                Vec2 {
-                    values: [-half, -half * 2.],
-                    unit: Unit::Length,
-                },
-                Vec2 {
-                    values: [half, 0.],
-                    unit: Unit::Length,
-                },
-                Vec2 {
-                    values: [-half, half * 2.],
-                    unit: Unit::Length,
-                },
+                Vec2::length(-half, -half * 2.),
+                Vec2::length(half, 0.),
+                Vec2::length(-half, half * 2.),
             ]),
             width: options.font_size / Fraction::from(16),
         });
@@ -121,10 +112,7 @@ impl Gutter {
                         ..Default::default()
                     }),
                     element: Arc::new(glyph),
-                    position: Vec2 {
-                        values: position,
-                        unit: Unit::Length,
-                    },
+                    position: Vec2::length(position[0], position[1]),
                     line,
                     column: 0,
                 },

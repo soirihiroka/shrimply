@@ -212,11 +212,7 @@ impl Revealer {
         let mut child = clip;
         child.min.y = child.bottom() - height;
         frame.with_clip(clip, |frame| {
-            if open {
-                draw(frame, child)
-            } else {
-                frame.without_input(|frame| draw(frame, child))
-            }
+            frame.with_input(open, |frame| draw(frame, child))
         });
         rest
     }

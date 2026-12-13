@@ -316,65 +316,21 @@ impl crate::Theme for ResolvedTheme {
     }
 
     fn dropdown_style(&self) -> crate::DropdownStyle {
-        let mut style = crate::DropdownStyle::from_palette(self.palette());
-        style.glass = self.glass_style();
+        let mut style = self.style.spec().dropdown;
         style.surface = self.colors.popover_bg;
         style.foreground = self.colors.popover_fg;
         match self.style {
-            Style::Adwaita => {
-                // libadwaita's menu and popover stylesheet metrics.
-                style.radius = 15.0;
-                // widgets/_popovers.scss: y-offset, spread, blur, alpha.
-                style.shadows = &[(2., 3., 14., 0.05), (1., 1., 5., 0.09), (0., 1., 0., 0.05)];
-                style.row_radius = 9.0;
-                style.padding = 6.0;
-                style.border = Color::TRANSPARENT;
-                style.row_height = 34.0;
-                style.gap = 12.0;
-                style.minimum_width = 120.0;
-                style.separator_height = 13.; // _menus.scss: 6px margin either side
-                style.placement = crate::DropdownPlacement::BelowCenter;
-                style.indicator = crate::DropdownIndicator::AfterLabel;
-                style.arrow_width = 24.0;
-                style.trigger_padding = None;
-                style.opening_scale = 1.0;
-                style.motion.duration = std::time::Duration::ZERO;
-                style.exit.duration = std::time::Duration::ZERO;
-            }
+            Style::Adwaita => {}
             Style::MaterialExpressive => {
-                style.trigger_padding = None;
                 if let Some(roles) = self.material {
                     style.surface = roles.surface_container_low;
                     style.foreground = roles.on_surface;
                 }
                 style.border = self.colors.window_fg.alpha_multiply(0.08);
-                style.shadows = &[(1., 0., 2., 0.16), (2., 0., 4., 0.08)];
-                style.radius = 16.;
-                style.row_radius = 12.;
-                style.padding = 4.;
-                style.row_padding = 12.;
-                style.row_gap = 4.;
-                style.separator_height = 5.;
-                style.separator_inset = 8.;
-                style.shortcut_opacity = 0.86;
-                style.row_height = 40.0;
-                style.gap = 0.0;
-                style.placement = crate::DropdownPlacement::BelowStart;
-                style.match_trigger_width = true;
-                style.minimum_width = 112.0;
-                style.opening_scale = 0.8;
                 style.motion = self.button_appearance.spatial_timing;
                 style.exit = self.button_appearance.timing;
             }
             Style::LiquidGlass => {
-                style.radius = 14.;
-                style.shadows = &[(5., 0., 28., 0.18), (1., 0., 4., 0.08)];
-                style.motion.duration = std::time::Duration::ZERO;
-                style.opening_scale = 1.;
-                style.exit.duration = std::time::Duration::from_millis(95);
-                style.trigger_padding = None;
-                style.row_radius = 8.0;
-                style.padding = 6.0;
                 style.surface = self.colors.view_bg;
                 style.glass = Some(crate::GlassStyle {
                     blur: 10.,
@@ -382,17 +338,7 @@ impl crate::Theme for ResolvedTheme {
                     tint: style.surface.alpha_multiply(0.42),
                 });
                 style.border = self.colors.window_fg.alpha_multiply(0.15);
-                style.row_height = 24.0;
-                style.placement = crate::DropdownPlacement::OverSelected;
-                style.indicator = crate::DropdownIndicator::Leading;
-                style.minimum_width = 126.0;
                 style.hover_fill = Some((self.colors.accent_bg, self.colors.accent_fg));
-                style.indicator_size = 12.;
-                style.indicator_gap = 4.;
-                style.separator_align_label = true;
-                style.row_padding = 8.;
-                style.search_minimum = panko::Vec2::new(160., 0.);
-                style.search_height = 28.;
             }
         }
         style
@@ -412,68 +358,40 @@ impl crate::Theme for ResolvedTheme {
     }
 
     fn stepper_style(&self) -> crate::StepperStyle {
-        match self.style {
-            Style::LiquidGlass => crate::StepperStyle::Vertical {
-                size: panko::Vec2::new(20., 28.),
-                spacing: 4.,
-                arrow: 12.,
-            },
-            _ => crate::StepperStyle::STANDARD,
-        }
+        self.style.spec().stepper
     }
 
     fn scrollbar_layout(&self) -> crate::ScrollbarLayout {
-        if self.style == Style::LiquidGlass {
-            crate::ScrollbarLayout {
-                thickness: [6., 10.],
-                edge_inset: [3., 2.],
-                end_inset: 3.,
-                min_thumb: 26.,
-                max_thumb_fraction: 1.,
-                fade: None,
-            }
-        } else if self.style == Style::MaterialExpressive {
-            // AndroidX Compose Material3 InteractiveScrollbarDefaults.
-            crate::ScrollbarLayout {
-                thickness: [8.0; 2],
-                edge_inset: [2.0; 2],
-                end_inset: 2.0,
-                min_thumb: 24.0,
-                max_thumb_fraction: 0.9,
-                fade: None,
-            }
-        } else {
-            crate::ScrollbarLayout::OVERLAY
-        }
+        self.style.spec().scrollbar_layout
     }
 
     fn scrollbar_style(&self, expansion: f32, active: bool) -> crate::ScrollbarStyle {
-        let mut style = crate::ScrollbarStyle::overlay(
-            self.colors.view_fg,
-            self.colors.scrollbar_outline,
-            expansion,
-            active,
-        );
-        if self.style == Style::LiquidGlass {
-            let opacity = if active {
-                0.72
-            } else {
-                0.45 + 0.15 * expansion
-            };
-            style.thumb = self.colors.window_fg.alpha_multiply(opacity);
-            style.outline = self.colors.window_bg.alpha_multiply(0.22);
-            style.track = self.colors.window_fg.alpha_multiply(0.06 * expansion);
-        } else if self.style == Style::MaterialExpressive {
-            style.track = Color::TRANSPARENT;
-            let opacity = if active {
-                0.95
-            } else {
-                0.70 + 0.10 * expansion
-            };
-            style.thumb = self.colors.scrollbar_outline.alpha_multiply(opacity);
-            style.outline = Color::TRANSPARENT;
+        match self.style {
+            Style::Adwaita => crate::ScrollbarStyle::overlay(
+                self.colors.view_fg,
+                self.colors.scrollbar_outline,
+                expansion,
+                active,
+            ),
+            Style::LiquidGlass => crate::ScrollbarStyle {
+                thumb: self.colors.window_fg.alpha_multiply(if active {
+                    0.72
+                } else {
+                    0.45 + 0.15 * expansion
+                }),
+                outline: self.colors.window_bg.alpha_multiply(0.22),
+                track: self.colors.window_fg.alpha_multiply(0.06 * expansion),
+            },
+            Style::MaterialExpressive => crate::ScrollbarStyle {
+                track: Color::TRANSPARENT,
+                thumb: self.colors.scrollbar_outline.alpha_multiply(if active {
+                    0.95
+                } else {
+                    0.70 + 0.10 * expansion
+                }),
+                outline: Color::TRANSPARENT,
+            },
         }
-        style
     }
 
     fn check_timing(&self, radio: bool, selected: bool) -> crate::Timing {

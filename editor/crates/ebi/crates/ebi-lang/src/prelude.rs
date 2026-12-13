@@ -11,16 +11,33 @@ pub struct Parameter {
 pub(crate) fn parameter(name: &'static str, ty: Type, required: bool) -> Parameter {
     Parameter { name, ty, required }
 }
+pub(crate) fn req(name: &'static str, ty: Type) -> Parameter {
+    Parameter {
+        name,
+        ty,
+        required: true,
+    }
+}
+pub(crate) fn opt(name: &'static str, ty: Type) -> Parameter {
+    Parameter {
+        name,
+        ty,
+        required: false,
+    }
+}
 pub(crate) fn corner_radius_parameter() -> Parameter {
-    parameter(
+    opt(
         "radius",
-        Type::union([
-            Type::Numeric(Dimension::Length),
-            Type::StringLiteral("full".into()),
-        ])
-        .expect("corner radius"),
-        false,
+        Type::union_of([Type::length(), Type::StringLiteral("full".into())]),
     )
+}
+pub(crate) fn accepting_methods<'a>(
+    methods: &'a [Builtin],
+    receiver: &'a Type,
+) -> impl Iterator<Item = &'a Builtin> + 'a {
+    methods
+        .iter()
+        .filter(move |method| method.parameters[0].ty.accepts(receiver))
 }
 pub(crate) type Evaluator = for<'a> fn(
     &str,
@@ -80,12 +97,12 @@ pub struct Builtin {
     pub(crate) check: TypeRule,
 }
 impl Builtin {
-    pub(crate) fn pure(
+    pub(crate) fn new(
         name: &'static str,
         documentation: &'static str,
         parameters: Vec<Parameter>,
         result: Type,
-        evaluate: Evaluator,
+        execute: Execution,
     ) -> Self {
         Self {
             name,
@@ -95,9 +112,85 @@ impl Builtin {
             state_effect: false,
             timing: Default::default(),
             content: Default::default(),
-            execute: Execution::Native(evaluate),
+            execute,
             check: native_types::fixed,
         }
+    }
+    pub(crate) fn pure(
+        name: &'static str,
+        documentation: &'static str,
+        parameters: Vec<Parameter>,
+        result: Type,
+        evaluate: Evaluator,
+    ) -> Self {
+        Self::new(
+            name,
+            documentation,
+            parameters,
+            result,
+            Execution::Native(evaluate),
+        )
+    }
+    pub(crate) fn access(
+        name: &'static str,
+        documentation: &'static str,
+        parameters: Vec<Parameter>,
+        result: Type,
+        evaluate: Evaluator,
+    ) -> Self {
+        Self::new(
+            name,
+            documentation,
+            parameters,
+            result,
+            Execution::Access(evaluate),
+        )
+    }
+    pub(crate) fn collection(
+        name: &'static str,
+        documentation: &'static str,
+        parameters: Vec<Parameter>,
+        result: Type,
+        evaluate: Evaluator,
+    ) -> Self {
+        Self::new(
+            name,
+            documentation,
+            parameters,
+            result,
+            Execution::Collection(evaluate),
+        )
+    }
+    pub(crate) fn source(
+        name: &'static str,
+        documentation: &'static str,
+        parameters: Vec<Parameter>,
+        result: Type,
+        evaluate: Evaluator,
+    ) -> Self {
+        Self::new(
+            name,
+            documentation,
+            parameters,
+            result,
+            Execution::Source(evaluate),
+        )
+    }
+    pub(crate) fn state_effect(mut self) -> Self {
+        self.state_effect = true;
+        self
+    }
+    pub(crate) fn with_check(mut self, check: TypeRule) -> Self {
+        self.check = check;
+        self
+    }
+    pub(crate) fn with_timing(mut self, timing: Timing) -> Self {
+        self.timing = timing;
+        self
+    }
+    pub(crate) fn with_content(mut self, content: MarkupContent) -> Self {
+        self.content = content;
+        self
     }
     /// Capabilities arise from the one native execution registration, not a second name list.
     pub fn capabilities(&self) -> ebi_core::FnCapabilities {
@@ -164,182 +257,126 @@ pub fn builtins() -> &'static [Builtin] {
 /// Shared element layout and visual inputs. Specialized arguments declared later
 /// override a shared name (for example Line.width remains stroke thickness).
 pub(crate) fn element_parameters() -> Vec<Parameter> {
-    use Type::*;
-    let p = |name, ty| Parameter {
-        name,
-        ty,
-        required: false,
-    };
     let overflow = ebi_core::Overflow::ty();
     vec![
-        p("id", String),
-        p("position", Type::coordinates()),
-        p("position_mode", ebi_core::PositionMode::ty()),
-        p("x_align", ebi_core::Align::ty()),
-        p("y_align", ebi_core::Align::ty()),
-        p("fill", ebi_core::Paint::ty()),
-        p("opacity", Numeric(Dimension::Number)),
-        p("effects", ebi_core::effect::list_type()),
-        p("rotation", Numeric(Dimension::Angle)),
-        p("scale", Numeric(Dimension::Number)),
-        p("width", ebi_core::Layout::dimension_type()),
-        p("height", ebi_core::Layout::dimension_type()),
-        p("padding", Numeric(Dimension::Length)),
-        p("gap", Numeric(Dimension::Length)),
-        p("justify", ebi_core::Justify::ty()),
-        p("align", ebi_core::Align::ty()),
-        p("wrap", Bool),
-        p("white_space", ebi_core::text::WhiteSpace::ty()),
-        p("overflow_wrap", ebi_core::text::OverflowWrap::ty()),
-        p("flex_direction", Type::string_choices(["row", "column"])),
-        p("flex_grow", Numeric(Dimension::Number)),
-        p("flex_shrink", Numeric(Dimension::Number)),
-        p("flex_basis", ebi_core::Layout::dimension_type()),
-        p("border_color", Color),
-        p("border_width", Numeric(Dimension::Length)),
-        p("overflow", overflow.clone()),
-        p("overflow_x", overflow.clone()),
-        p("overflow_y", overflow),
-        p(
-            "scroll",
-            Type::union([
-                List(
-                    Box::new(Numeric(Dimension::Length)),
-                    ebi_core::ListLength::Exact(2),
-                ),
-                List(
-                    Box::new(Numeric(Dimension::Percent)),
-                    ebi_core::ListLength::Exact(2),
-                ),
-            ])
-            .expect("scroll units"),
-        ),
+        opt("id", Type::String),
+        opt("position", Type::coordinates()),
+        opt("position_mode", ebi_core::PositionMode::ty()),
+        opt("x_align", ebi_core::Align::ty()),
+        opt("y_align", ebi_core::Align::ty()),
+        opt("fill", ebi_core::Paint::ty()),
+        opt("opacity", Type::number()),
+        opt("effects", ebi_core::effect::list_type()),
+        opt("rotation", Type::angle()),
+        opt("scale", Type::number()),
+        opt("width", ebi_core::Layout::dimension_type()),
+        opt("height", ebi_core::Layout::dimension_type()),
+        opt("padding", Type::length()),
+        opt("gap", Type::length()),
+        opt("justify", ebi_core::Justify::ty()),
+        opt("align", ebi_core::Align::ty()),
+        opt("wrap", Type::Bool),
+        opt("white_space", ebi_core::text::WhiteSpace::ty()),
+        opt("overflow_wrap", ebi_core::text::OverflowWrap::ty()),
+        opt("flex_direction", Type::string_choices(["row", "column"])),
+        opt("flex_grow", Type::number()),
+        opt("flex_shrink", Type::number()),
+        opt("flex_basis", ebi_core::Layout::dimension_type()),
+        opt("border_color", Type::Color),
+        opt("border_width", Type::length()),
+        opt("overflow", overflow.clone()),
+        opt("overflow_x", overflow.clone()),
+        opt("overflow_y", overflow),
+        opt("scroll", Type::coordinates()),
     ]
+}
+
+fn color_op_builtin(op: ebi_core::math::color::Op) -> Builtin {
+    let (parameters, result) = op.signature();
+    Builtin::pure(
+        op.name(),
+        op.documentation(),
+        parameters
+            .into_iter()
+            .map(|(name, ty, required)| parameter(name, ty, required))
+            .collect(),
+        result,
+        native::configuration,
+    )
 }
 
 fn build_builtins() -> Vec<Builtin> {
     use Type::*;
-    let num = Numeric(Dimension::Number);
-    let length = Numeric(Dimension::Length);
-    let p = |name, ty, required| Parameter { name, ty, required };
+    let num = Type::number();
+    let length = Type::length();
     let mut out = vec![];
     crate::dataframe::register(&mut out);
     crate::templates::register(&mut out);
     crate::math::random::register(&mut out);
-    crate::curves::register(&mut out);
+    out.extend(
+        ebi_core::curve::native::Op::all()
+            .filter(|op| !op.is_method())
+            .map(|op| native::configuration_builtin(ebi_core::code::values::Native::Curve(op))),
+    );
     crate::textures::register(&mut out);
-    out.extend(ebi_core::effect::Op::ALL.into_iter().map(|operation| {
-        native::configuration_builtin(ebi_core::code::values::Native::Effect(operation))
+    out.extend(ebi_core::effect::Op::ALL.into_iter().map(|op| {
+        native::configuration_builtin(ebi_core::code::values::Native::Effect(op))
     }));
     out.extend(
         ebi_core::material::Op::ALL
             .into_iter()
-            .filter(|operation| *operation != ebi_core::material::Op::Shader)
-            .map(|operation| {
-                native::configuration_builtin(ebi_core::code::values::Native::Material(operation))
-            }),
+            .filter(|op| *op != ebi_core::material::Op::Shader)
+            .map(|op| native::configuration_builtin(ebi_core::code::values::Native::Material(op))),
     );
-    let mut add = |name, documentation, parameters, result, state_effect, execute, check| {
-        out.push(Builtin {
-            name,
-            documentation,
-            parameters,
-            result,
-            state_effect,
-            timing: Default::default(),
-            content: Default::default(),
-            execute,
-            check,
-        })
-    };
-    let color = ebi_core::code::values::Native::Color;
-    let (parameters, result) = color.signature();
-    add(
-        color.name(),
-        color.documentation(),
-        parameters
-            .into_iter()
-            .map(|(name, ty, required)| p(name, ty, required))
-            .collect(),
-        result,
-        false,
-        Execution::Native(native::configuration),
-        native_types::fixed,
-    );
-    add(
+    out.push(native::configuration_builtin(ebi_core::code::values::Native::Color));
+    out.push(Builtin::new(
         "Font",
         "Load a font file or an ordered list of Google/system font families.",
-        vec![p(
-            "source",
-            Type::union([
-                String,
-                Type::List(Box::new(String), ebi_core::ListLength::Unknown),
-            ])
-            .expect("font input union"),
-            true,
-        )],
+        vec![req("source", Type::union_of([String, Type::list(String)]))],
         Font,
-        false,
         Execution::Font,
-        native_types::fixed,
-    );
-    add(
+    ));
+    out.push(Builtin::pure(
         "Fraction",
         "Construct an exact rational number from an integer numerator and a nonzero integer denominator.",
-        vec![
-            p("numerator", num.clone(), false),
-            p("denominator", num.clone(), false),
-        ],
+        vec![opt("numerator", num.clone()), opt("denominator", num.clone())],
         Fraction,
-        false,
-        Execution::Native(native::fraction),
-        native_types::fixed,
-    );
+        native::fraction,
+    ));
     for &(name, function, documentation) in ebi_core::math::linear::LIST_FUNCTIONS {
         let argument = function.argument_type();
         let parameters = ["a", "b"]
             .into_iter()
             .take(function.arity())
-            .map(|name| p(name, argument.clone(), true))
+            .map(|name| req(name, argument.clone()))
             .collect();
         let result = function
             .result_type(&vec![argument; function.arity()])
             .expect("registered numeric List signature");
-        add(
-            name,
-            documentation,
-            parameters,
-            result,
-            false,
-            Execution::Native(native::list_math),
-            native_types::list_math,
+        out.push(
+            Builtin::pure(name, documentation, parameters, result, native::list_math)
+                .with_check(native_types::list_math),
         );
     }
     let common = element_parameters;
     let mut params = common();
     params.extend([
-        p(
-            "children",
-            List(Box::new(Element), ebi_core::ListLength::Unknown),
-            false,
-        ),
+        opt("children", Type::list(Element)),
         corner_radius_parameter(),
-        p("corner_style", ebi_core::CornerStyle::ty(), false),
-        p("material", ebi_core::Material::ty(), false),
+        opt("corner_style", ebi_core::CornerStyle::ty()),
+        opt("material", ebi_core::Material::ty()),
     ]);
-    add(
+    out.push(Builtin::pure(
         "Box",
         "A rectangular element and layout container. Use children to compose horizontal, vertical, or overlaid layouts.",
         params,
         Element,
-        false,
-        Execution::Native(native::element),
-        native_types::fixed,
-    );
+        native::element,
+    ));
     use ebi_core::{math::path, paint::StrokeStyle};
     let mut params = vec![
-        p("start", path::point_type(), true),
-        p("segments", path::segments_type(), true),
+        req("start", path::point_type()),
+        req("segments", path::segments_type()),
     ];
     params.extend(common());
     params
@@ -348,33 +385,25 @@ fn build_builtins() -> Vec<Builtin> {
         .expect("element width")
         .ty = length.clone();
     params.extend([
-        p("closed", Bool, false),
-        p(
-            "cap",
-            Type::string_choices(StrokeStyle::CAPS.map(|(name, _)| name)),
-            false,
-        ),
-        p(
-            "join",
-            Type::string_choices(StrokeStyle::JOINS.map(|(name, _)| name)),
-            false,
-        ),
+        opt("closed", Bool),
+        opt("cap", Type::string_choices(StrokeStyle::CAPS.map(|(n, _)| n))),
+        opt("join", Type::string_choices(StrokeStyle::JOINS.map(|(n, _)| n))),
     ]);
-    add(
+    out.push(Builtin::pure(
         "Path",
         "Draw a continuous stroke of connected straight and circular segments.",
         params,
         Element,
-        false,
-        Execution::Native(native::element),
-        native_types::fixed,
-    );
-    let mut params = vec![p("text", String, true), p("font", Font, false)];
+        native::element,
+    ));
+    let mut params = vec![req("text", String), opt("font", Font)];
     params.extend(common());
-    params.push(p("font_size", length.clone(), false));
-    params.push(p("font_weight", Numeric(Dimension::Number), false));
-    params.push(p("cursors", ebi_core::text::Cursor::list_type(), false));
-    add(
+    params.extend([
+        opt("font_size", length.clone()),
+        opt("font_weight", num.clone()),
+        opt("cursors", ebi_core::text::Cursor::list_type()),
+    ]);
+    out.push(Builtin::pure(
         "Text",
         concat!(
             "Render styled text with font, wrapping, and layout options.\n",
@@ -384,324 +413,75 @@ fn build_builtins() -> Vec<Builtin> {
         ),
         params,
         Element,
-        false,
-        Execution::Native(native::element),
-        native_types::fixed,
-    );
-    add(
-        "bg",
-        "Set the scene background color. Accepts a color signal.",
-        vec![p("color", Color, true)],
-        Unit,
-        true,
-        Execution::Native(native::bg),
-        native_types::fixed,
-    );
-    add(
-        "read",
-        "Read a supported structured data file relative to the Ebi source.",
-        vec![p("path", String, true)],
-        Unknown,
-        false,
-        Execution::Read,
-        native_types::fixed,
-    );
-    add(
-        "Data",
-        "Represent structured data that can be read, decoded, or used for typed conversion.",
-        vec![p("value", Unknown, true)],
-        Data,
-        false,
-        Execution::Native(native::data),
-        native_types::fixed,
-    );
-    add(
-        "decode",
-        "Decode structured data into the expected Ebi type.",
-        vec![p("value", Unknown, true)],
-        Unknown,
-        false,
-        Execution::Decode,
-        native_types::fixed,
-    );
-    add(
-        "query",
-        "Run a SQL query against named in-memory DataFrames.",
-        vec![
-            p(
-                "sql",
-                Type::union([Template, Sql]).expect("distinct query inputs"),
-                true,
-            ),
-            p("tables", Unknown, false),
-        ],
-        Unknown,
-        false,
-        Execution::Query,
-        native_types::fixed,
-    );
-    add(
-        "keys",
-        "Return the string keys of a Dict or object Data. Also available as a receiver method.",
-        vec![p("value", Unknown, true)],
-        List(Box::new(String), ebi_core::ListLength::Unknown),
-        false,
-        Execution::Access(native::keys),
-        native_types::keys,
-    );
-    add(
-        "len",
-        ebi_core::code::values::Native::Len.documentation(),
-        vec![p("items", Unknown, true)],
-        num.clone(),
-        false,
-        Execution::Access(native::configuration),
-        native_types::len,
-    );
-    add(
-        "range",
-        "Generate ascending or descending integer values with an exclusive end and optional start and step.",
-        vec![
-            p("end", num.clone(), true),
-            p("start", num.clone(), false),
-            p("step", num.clone(), false),
-        ],
-        List(Box::new(num.clone()), ebi_core::ListLength::Unknown),
-        false,
-        Execution::Native(native::range),
-        native_types::fixed,
-    );
-    add(
-        "get",
-        "Look up a list or array item by its zero-based index, or a Dict or Data item by its key or index. Returns an Option. Also available as a receiver method.",
-        vec![
-            p("items", Unknown, true),
-            p("index", Type::Union(vec![String, num.clone()]), true),
-        ],
-        Unknown,
-        false,
-        Execution::Access(native::get),
-        native_types::get,
-    );
-    add(
-        "Some",
-        "Wrap a value in a present Option.",
-        vec![p("value", Unknown, true)],
-        Unknown,
-        false,
-        Execution::Access(native::some),
-        native_types::some,
-    );
-    add(
-        "unwrap",
-        "Extract a present Option value, or use the supplied fallback for an absent Option. Also available as a receiver method.",
-        vec![p("option", Unknown, true), p("default", Unknown, true)],
-        Unknown,
-        false,
-        Execution::Access(native::unwrap),
-        native_types::unwrap,
-    );
-    add(
-        "str",
-        "Format a value into text, optionally using an Ebi format specifier. Durations retain units, for example `1s500ms`.",
-        vec![
-            p("value", Unknown, true),
-            p("format", String, false),
-            p(
-                "conversion",
-                Type::string_choices(ebi_core::math::format::CONVERSIONS),
-                false,
-            ),
-        ],
-        String,
-        false,
-        Execution::Native(native::str),
-        native_types::fixed,
-    );
+        native::element,
+    ));
+    out.extend([
+        Builtin::pure("bg", "Set the scene background color. Accepts a color signal.", vec![req("color", Color)], Unit, native::bg).state_effect(),
+        Builtin::new("read", "Read a supported structured data file relative to the Ebi source.", vec![req("path", String)], Unknown, Execution::Read),
+        Builtin::pure("Data", "Represent structured data that can be read, decoded, or used for typed conversion.", vec![req("value", Unknown)], Data, native::data),
+        Builtin::new("decode", "Decode structured data into the expected Ebi type.", vec![req("value", Unknown)], Unknown, Execution::Decode),
+        Builtin::new("query", "Run a SQL query against named in-memory DataFrames.", vec![req("sql", Type::union_of([Template, Sql])), opt("tables", Unknown)], Unknown, Execution::Query),
+        Builtin::access("keys", "Return the string keys of a Dict or object Data. Also available as a receiver method.", vec![req("value", Unknown)], Type::list(String), native::keys).with_check(native_types::keys),
+        Builtin::access("len", ebi_core::code::values::Native::Len.documentation(), vec![req("items", Unknown)], num.clone(), native::configuration).with_check(native_types::len),
+        Builtin::pure("range", "Generate ascending or descending integer values with an exclusive end and optional start and step.", vec![req("end", num.clone()), opt("start", num.clone()), opt("step", num.clone())], Type::list(num.clone()), native::range),
+        Builtin::access("get", "Look up a list or array item by its zero-based index, or a Dict or Data item by its key or index. Returns an Option. Also available as a receiver method.", vec![req("items", Unknown), req("index", Type::Union(vec![String, num.clone()]))], Unknown, native::get).with_check(native_types::get),
+        Builtin::access("Some", "Wrap a value in a present Option.", vec![req("value", Unknown)], Unknown, native::some).with_check(native_types::some),
+        Builtin::access("unwrap", "Extract a present Option value, or use the supplied fallback for an absent Option. Also available as a receiver method.", vec![req("option", Unknown), req("default", Unknown)], Unknown, native::unwrap).with_check(native_types::unwrap),
+        Builtin::pure("str", "Format a value into text, optionally using an Ebi format specifier. Durations retain units, for example `1s500ms`.", vec![req("value", Unknown), opt("format", String), opt("conversion", Type::string_choices(ebi_core::math::format::CONVERSIONS))], String, native::str),
+    ]);
     for (cast, name, fallible, documentation, fallible_docs) in ebi_core::math::cast::Cast::EXPLICIT
     {
         for (name, documentation, fallible) in [
             (name, documentation, false),
             (fallible, fallible_docs, true),
         ] {
-            add(
+            out.push(Builtin::pure(
                 name,
                 documentation,
-                vec![p("value", cast.input_type(), true)],
+                vec![req("value", cast.input_type())],
                 cast.function_result(fallible),
-                false,
-                Execution::Native(native::cast),
-                native_types::fixed,
-            );
+                native::cast,
+            ));
         }
     }
-    add(
-        "assert",
-        "Validate a Boolean condition or scene predicate and report the supplied message when it fails.",
-        vec![
-            p("condition", Unknown, true),
-            p("message", String, false),
-            p("at", Type::Numeric(ebi_core::Unit::Duration), false),
-        ],
-        Unit,
-        false,
-        Execution::Assertion { required: true },
-        native_types::assertion,
-    );
-    add(
-        "check",
-        "Report a nonfatal diagnostic when a Boolean condition or scene predicate fails.",
-        vec![
-            p("condition", Unknown, true),
-            p("message", String, false),
-            p("at", Type::Numeric(ebi_core::Unit::Duration), false),
-        ],
-        Unit,
-        true,
-        Execution::Assertion { required: false },
-        native_types::assertion,
-    );
+    let assert_params = || vec![req("condition", Unknown), opt("message", String), opt("at", Type::duration())];
+    out.push(Builtin::new("assert", "Validate a Boolean condition or scene predicate and report the supplied message when it fails.", assert_params(), Unit, Execution::Assertion { required: true }).with_check(native_types::assertion));
+    out.push(Builtin::new("check", "Report a nonfatal diagnostic when a Boolean condition or scene predicate fails.", assert_params(), Unit, Execution::Assertion { required: false }).state_effect().with_check(native_types::assertion));
     for (name, documentation) in [
-        (
-            "above",
-            "Build a layout predicate requiring one element to lie above another with the optional gap.",
-        ),
-        (
-            "below",
-            "Build a layout predicate requiring one element to lie below another with the optional gap.",
-        ),
-        (
-            "left_of",
-            "Build a layout predicate requiring one element to lie left of another with the optional gap.",
-        ),
-        (
-            "right_of",
-            "Build a layout predicate requiring one element to lie right of another with the optional gap.",
-        ),
-        (
-            "overlaps",
-            "Build a layout predicate requiring two elements' bounds to intersect.",
-        ),
-        (
-            "disjoint",
-            "Build a layout predicate requiring two elements to remain separated.",
-        ),
-        (
-            "contains",
-            "Build a layout predicate requiring the first element to enclose the second with the optional inset.",
-        ),
-        (
-            "touches",
-            "Build a layout predicate requiring two bounds to touch within the specified tolerance.",
-        ),
+        ("above", "Build a layout predicate requiring one element to lie above another with the optional gap."),
+        ("below", "Build a layout predicate requiring one element to lie below another with the optional gap."),
+        ("left_of", "Build a layout predicate requiring one element to lie left of another with the optional gap."),
+        ("right_of", "Build a layout predicate requiring one element to lie right of another with the optional gap."),
+        ("overlaps", "Build a layout predicate requiring two elements' bounds to intersect."),
+        ("disjoint", "Build a layout predicate requiring two elements to remain separated."),
+        ("contains", "Build a layout predicate requiring the first element to enclose the second with the optional inset."),
+        ("touches", "Build a layout predicate requiring two bounds to touch within the specified tolerance."),
     ] {
-        add(
-            name,
-            documentation,
-            vec![
-                p("a", Element, true),
-                p("b", Element, true),
-                p("gap", length.clone(), false),
-            ],
-            Type::Predicate,
-            false,
-            Execution::Native(native::relationship),
-            native_types::fixed,
-        );
+        out.push(Builtin::pure(name, documentation, vec![req("a", Element), req("b", Element), opt("gap", length.clone())], Predicate, native::relationship));
     }
-    add(
-        "always",
-        "Require the scene predicate to hold over the animation interval.",
-        vec![p("condition", Type::Predicate, true)],
-        Type::Predicate,
-        false,
-        Execution::Native(native::always),
-        native_types::fixed,
-    );
-    add(
-        "inside_canvas",
-        "Build a predicate requiring an element to fit within the scene canvas.",
-        vec![p("element", Element, true)],
-        Type::Predicate,
-        false,
-        Execution::Native(native::relationship),
-        native_types::fixed,
-    );
-    let frame_type = Type::RefinedNumeric(ebi_core::math::domain::NumericDomain::all(
-        Dimension::Number,
-        true,
-    ));
-    let rate_type = Type::Numeric(Dimension::Rate);
-    add(
-        "frame_index",
-        "Convert elapsed time at the given frame rate into a zero-based frame index.",
-        vec![
-            p("time", Type::Numeric(Dimension::Duration), true),
-            p("fps", rate_type.clone(), true),
-        ],
-        frame_type.clone(),
-        false,
-        Execution::Native(native::timecode),
-        native_types::fixed,
-    );
+    out.push(Builtin::pure("always", "Require the scene predicate to hold over the animation interval.", vec![req("condition", Predicate)], Predicate, native::always));
+    out.push(Builtin::pure("inside_canvas", "Build a predicate requiring an element to fit within the scene canvas.", vec![req("element", Element)], Predicate, native::relationship));
+    let frame_type = Type::RefinedNumeric(ebi_core::math::domain::NumericDomain::all(Dimension::Number, true));
+    let rate_type = Type::num(Dimension::Rate);
+    out.push(Builtin::pure("frame_index", "Convert elapsed time at the given frame rate into a zero-based frame index.", vec![req("time", Type::duration()), req("fps", rate_type.clone())], frame_type.clone(), native::timecode));
     for (name, documentation, result) in [
-        (
-            "timecode",
-            "Format a frame index as timecode at the given frame rate, with optional drop-frame numbering.",
-            Type::String,
-        ),
-        (
-            "timecode_parts",
-            "Return the hours, minutes, seconds, and frame fields of a timecode.",
-            Type::Record(
-                native::TIMECODE_FIELDS
-                    .into_iter()
-                    .map(|field| (field.into(), frame_type.clone()))
-                    .collect(),
-            ),
-        ),
+        ("timecode", "Format a frame index as timecode at the given frame rate, with optional drop-frame numbering.", String),
+        ("timecode_parts", "Return the hours, minutes, seconds, and frame fields of a timecode.", Type::record(native::TIMECODE_FIELDS.into_iter().map(|f| (f, frame_type.clone())))),
     ] {
-        add(
-            name,
-            documentation,
-            vec![
-                p("frame", num.clone(), true),
-                p("fps", rate_type.clone(), true),
-                p("drop_frame", Type::Bool, false),
-            ],
-            result,
-            false,
-            Execution::Native(native::timecode),
-            native_types::fixed,
-        );
+        out.push(Builtin::pure(name, documentation, vec![req("frame", num.clone()), req("fps", rate_type.clone()), opt("drop_frame", Bool)], result, native::timecode));
     }
-    add(
-        "lerp",
-        "Interpolate from a to b at the requested progress.",
-        vec![
-            p("a", Unknown, true),
-            p("b", Unknown, true),
-            p("progress", num.clone(), true),
-        ],
-        Unknown,
-        false,
-        Execution::Native(native::lerp),
-        native_types::lerp,
-    );
+    out.push(Builtin::pure("lerp", "Interpolate from a to b at the requested progress.", vec![req("a", Unknown), req("b", Unknown), req("progress", num.clone())], Unknown, native::lerp).with_check(native_types::lerp));
     for function in ebi_core::math::functions::functions() {
         let argument = function.argument_type();
-        add(
-            function.name,
-            function.documentation,
-            function
-                .parameters
-                .iter()
-                .map(|(name, required)| p(name, argument.clone(), *required))
-                .collect(),
-            num.clone(),
-            false,
-            Execution::Native(native::math_function),
-            native_types::math,
+        out.push(
+            Builtin::pure(
+                function.name,
+                function.documentation,
+                function.parameters.iter().map(|(n, r)| parameter(n, argument.clone(), *r)).collect(),
+                num.clone(),
+                native::math_function,
+            )
+            .with_check(native_types::math),
         );
     }
     out.extend(crate::charts::builtins(common()));
@@ -709,7 +489,11 @@ fn build_builtins() -> Vec<Builtin> {
     crate::code_view::register(&mut out, common());
     crate::latex::register(&mut out, common());
     crate::media::register(&mut out);
-    crate::colors::register(&mut out);
+    out.extend(
+        ebi_core::math::color::Op::all()
+            .filter(|op| !op.is_method())
+            .map(color_op_builtin),
+    );
     out.extend(crate::utilities::builtins());
     crate::lists::register(&mut out);
     crate::collections::register(&mut out);
@@ -729,25 +513,37 @@ pub(crate) fn finalize(builtin: &mut Builtin) {
     builtin.parameters.reverse();
 }
 
-fn string_methods() -> &'static [Builtin] {
+fn core_methods() -> &'static [Builtin] {
     static METHODS: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
     METHODS.get_or_init(|| {
-        ebi_core::math::string::Op::ALL
-            .into_iter()
-            .map(|operation| {
-                let (parameters, result) = operation.signature();
-                Builtin::pure(
-                    operation.name(),
-                    operation.documentation(),
-                    parameters
-                        .into_iter()
-                        .map(|(name, ty, required)| Parameter { name, ty, required })
-                        .collect(),
-                    result,
-                    native::configuration,
-                )
+        let mut out: Vec<Builtin> = ebi_core::curve::native::Op::all()
+            .filter(|op| op.is_method())
+            .map(|op| {
+                let mut m = native::configuration_builtin(ebi_core::code::values::Native::Curve(op));
+                finalize(&mut m);
+                m
             })
-            .collect()
+            .collect();
+        out.extend(
+            ebi_core::math::color::Op::all()
+                .filter(|op| op.is_method())
+                .map(color_op_builtin),
+        );
+        out.push(Builtin {
+            name: ebi_core::math::color::Op::ALPHA_ALIAS,
+            ..color_op_builtin(ebi_core::math::color::Op::Alpha)
+        });
+        out.extend(ebi_core::math::string::Op::ALL.into_iter().map(|op| {
+            let (parameters, result) = op.signature();
+            Builtin::pure(
+                op.name(),
+                op.documentation(),
+                parameters.into_iter().map(|(n, ty, r)| parameter(n, ty, r)).collect(),
+                result,
+                native::configuration,
+            )
+        }));
+        out
     })
 }
 
@@ -755,26 +551,16 @@ fn string_methods() -> &'static [Builtin] {
 pub fn all_builtins() -> impl Iterator<Item = &'static Builtin> {
     builtins()
         .iter()
-        .chain(
-            crate::animations::definitions()
-                .iter()
-                .map(|definition| &definition.builtin),
-        )
+        .chain(crate::animations::definitions().iter().map(|d| &d.builtin))
         .chain(crate::dataframe::methods())
         .chain(crate::animation_plan::methods())
         .chain(crate::code_view::methods().iter())
         .chain(crate::scrolling::methods().iter())
         .chain(crate::math::random::methods())
-        .chain(crate::curves::methods().iter())
         .chain(crate::charts::methods())
-        .chain(crate::colors::methods().iter())
         .chain(crate::textures::methods().iter())
-        .chain(string_methods())
-        .chain(
-            crate::list_functions::definitions()
-                .iter()
-                .map(|definition| &definition.builtin),
-        )
+        .chain(core_methods())
+        .chain(crate::list_functions::definitions().iter().map(|d| &d.builtin))
 }
 
 pub fn builtin(name: &str) -> Option<&'static Builtin> {
@@ -857,16 +643,10 @@ pub fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
                 .iter()
                 .filter(move |_| Type::Random.accepts(receiver)),
         )
-        .chain(crate::curves::methods_for(receiver))
         .chain(crate::charts::methods_for(receiver))
-        .chain(crate::colors::methods_for(receiver))
         .chain(crate::textures::methods_for(receiver))
         .chain(value_methods_for(receiver))
-        .chain(
-            string_methods()
-                .iter()
-                .filter(move |_| Type::String.accepts(receiver)),
-        )
+        .chain(accepting_methods(core_methods(), receiver))
 }
 
 #[derive(Clone)]

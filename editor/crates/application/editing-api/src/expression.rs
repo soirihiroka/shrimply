@@ -26,7 +26,7 @@ fn collect(value: &Value, address: &ClipAddress, path: &str, output: &mut Vec<Ex
                         enabled: expression.enabled,
                     });
                 } else {
-                    let escaped = key.replace('~', "~0").replace('/', "~1");
+                    let escaped = crate::preview::escape_json_pointer(key);
                     collect(child, address, &format!("{path}/{escaped}"), output);
                 }
             }

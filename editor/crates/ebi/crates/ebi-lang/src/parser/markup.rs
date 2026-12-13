@@ -1,6 +1,6 @@
 //! XML notation parses as a call with named arguments and shorthand attributes.
 use super::*;
-use crate::formatter::{Body, Doc, FormatOptions, Sink, Tag, simple_text};
+use crate::formatter::{Body, Doc, FormatOptions, HTML_ENTITIES, Sink, Tag, simple_text};
 
 enum Embedded {
     Attribute(Option<(usize, usize)>),
@@ -16,23 +16,15 @@ pub(super) fn attribute_len(text: &str) -> usize {
 }
 
 fn call(name: &str, args: Vec<(Option<String>, Expr)>, span: Span) -> Expr {
-    Expr {
-        cache_id: crate::ast::next_expr_identity(),
-        kind: ExprKind::Call {
-            callee: Box::new(Expr {
-                cache_id: crate::ast::next_expr_identity(),
-                kind: ExprKind::Name(name.into()),
-                span: Span {
-                    end: span.start,
-                    ..span
-                },
-            }),
+    Expr::new(
+        ExprKind::Call {
+            callee: Box::new(Expr::name(name, Span { end: span.start, ..span })),
             types: vec![],
             args: args.into(),
             markup: None,
         },
         span,
-    }
+    )
 }
 struct MarkupCall {
     callee: Expr,
@@ -51,13 +43,6 @@ impl MarkupCall {
             },
             span,
         )
-    }
-}
-fn string(value: String, span: Span) -> Expr {
-    Expr {
-        cache_id: crate::ast::next_expr_identity(),
-        kind: ExprKind::String(value),
-        span,
     }
 }
 
@@ -112,12 +97,20 @@ fn dedent_literal(text: &str) -> String {
 }
 
 impl Parser<'_> {
+    fn with_opening<R>(
+        &mut self,
+        opening: Option<usize>,
+        f: impl FnOnce(&mut super::MarkupOpening) -> R,
+    ) -> Option<R> {
+        Some(f(&mut self.meta.markup.as_mut()?[opening?]))
+    }
+
     fn markup_callee(&mut self) -> Result<(String, Expr), Diagnostic> {
         let mut span = self.span();
         let mut tag = self.name()?;
         span.end = span.start + tag.len();
         self.highlight(span.start, span.end, "tag");
-        let mut callee = Expr::new(ExprKind::Name(tag.clone()), span);
+        let mut callee = Expr::name(tag.clone(), span);
         while self.offset == span.end && self.rest().starts_with('.') {
             self.advance(1);
             let start = self.offset;
@@ -137,8 +130,8 @@ impl Parser<'_> {
         let result = self.markup_node(options);
         self.formatting = formatting;
         let (expr, doc) = result?;
-        if let (Some(sink), Some(doc)) = (&mut self.formatting, doc) {
-            sink.markup(doc);
+        if let Some(doc) = doc {
+            self.fmt(|sink| sink.markup(doc));
         }
         Ok(expr)
     }
@@ -153,11 +146,11 @@ impl Parser<'_> {
                 "native markup nesting exceeds 96 elements; split the component into functions",
             ));
         }
-        if let Some(openings) = &self.markup {
+        if let Some(openings) = &self.meta.markup {
             self.markup_stack.push(openings.len());
         }
         let result = self.markup_element(options);
-        if self.markup.is_some() {
+        if self.meta.markup.is_some() {
             self.markup_stack.pop();
         }
         self.depth -= 1;
@@ -169,9 +162,7 @@ impl Parser<'_> {
         embedded: Embedded,
     ) -> Result<(Expr, Option<Doc>), Diagnostic> {
         self.formatting = options.map(Sink::new);
-        if let Some(sink) = &mut self.formatting {
-            sink.interpolation();
-        }
+        self.fmt(Sink::interpolation);
         let result = (|| {
             if !self.eat_token("{") {
                 return Err(self.error("expected markup expression"));
@@ -183,14 +174,15 @@ impl Parser<'_> {
                     .expect("open child interpolation") = b'(';
             }
             self.trivia();
-            if let Embedded::Attribute(Some((opening, attribute))) = embedded
-                && let Some(openings) = &mut self.markup
-            {
-                openings[opening].attributes[attribute]
-                    .value
-                    .as_mut()
-                    .expect("attribute value metadata")
-                    .start = self.offset;
+            if let Embedded::Attribute(Some((opening, attribute))) = embedded {
+                let offset = self.offset;
+                self.with_opening(Some(opening), |o| {
+                    o.attributes[attribute]
+                        .value
+                        .as_mut()
+                        .expect("attribute value metadata")
+                        .start = offset;
+                });
             }
             let expression = self.expr(0)?;
             self.skip_lines();
@@ -214,7 +206,7 @@ impl Parser<'_> {
         let mut tag_span = self.span();
         tag_span.end = tag_span.start;
         let parent = self.markup_stack.iter().rev().nth(1).copied();
-        let opening = self.markup.as_mut().map(|openings| {
+        let opening = self.meta.markup.as_mut().map(|openings| {
             let index = openings.len();
             openings.push(super::MarkupOpening {
                 name: String::new(),
@@ -254,11 +246,11 @@ impl Parser<'_> {
         };
         let constructor = tag.as_str();
         let mut layout = options.map(|_| Tag::new(self.text, &tag, head, head_end));
-        if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
-            openings[index].name = tag.clone();
-            openings[index].name_span = tag_span;
-            openings[index].span.start = head_end;
-        }
+        self.with_opening(opening, |o| {
+            o.name = tag.clone();
+            o.name_span = tag_span;
+            o.span.start = head_end;
+        });
         let mut args: Vec<(Option<String>, Expr)> = Vec::new();
         let opener_end = loop {
             self.trivia();
@@ -266,24 +258,26 @@ impl Parser<'_> {
             if self.rest().starts_with("/>") {
                 self.highlight(self.offset, self.offset + 2, "punctuation");
                 self.advance(2);
-                span.end = self.offset;
-                if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
-                    openings[index].span.end = self.offset - 2;
-                    openings[index].opening_end = Some(self.offset);
-                    openings[index].element_span.end = self.offset;
-                    openings[index].self_closing = true;
-                }
-                let doc = layout.map(|tag| tag.finish(self.offset - 2, None, self.offset));
+                let offset = self.offset;
+                span.end = offset;
+                self.with_opening(opening, |o| {
+                    o.span.end = offset - 2;
+                    o.opening_end = Some(offset);
+                    o.element_span.end = offset;
+                    o.self_closing = true;
+                });
+                let doc = layout.map(|tag| tag.finish(offset - 2, None, offset));
                 return Ok((markup_call.finish(args, span), doc));
             }
             if self.rest().starts_with('>') {
                 self.highlight(self.offset, self.offset + 1, "punctuation");
                 self.advance(1);
-                if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
-                    openings[index].span.end = self.offset - 1;
-                    openings[index].opening_end = Some(self.offset);
-                }
-                break self.offset;
+                let offset = self.offset;
+                self.with_opening(opening, |o| {
+                    o.span.end = offset - 1;
+                    o.opening_end = Some(offset);
+                });
+                break offset;
             }
             if self.eof() {
                 return Err(self.error(format!(
@@ -308,20 +302,16 @@ impl Parser<'_> {
                     parameter.name == attribute && parameter.ty == ebi_core::Type::Bool
                 })
             });
-            let attribute_index = if let (Some(index), Some(openings)) = (opening, &mut self.markup)
-            {
-                let attributes = &mut openings[index].attributes;
-                let attribute_index = attributes.len();
-                attributes.push(super::MarkupAttribute {
+            let attribute_index = self.with_opening(opening, |o| {
+                let index = o.attributes.len();
+                o.attributes.push(super::MarkupAttribute {
                     name: attribute.clone(),
                     span: attribute_span,
                     value: None,
                     utility: !assigned && !boolean,
                 });
-                Some(attribute_index)
-            } else {
-                None
-            };
+                index
+            });
             if !assigned {
                 if let Some(layout) = &mut layout {
                     layout.attribute(attribute_span.start..attribute_span.end, &attribute, None);
@@ -340,16 +330,16 @@ impl Parser<'_> {
             }
             self.expect("=")?;
             let (value, attribute_end, value_doc) = {
-                if let (Some(index), Some(attribute), Some(openings)) =
-                    (opening, attribute_index, &mut self.markup)
-                {
-                    openings[index].attributes[attribute].value = Some(Span {
-                        start: self.offset,
-                        end: usize::MAX,
-                        ..attribute_span
+                let value_start = self.offset;
+                if let Some(attr) = attribute_index {
+                    self.with_opening(opening, |o| {
+                        o.attributes[attr].value = Some(Span {
+                            start: value_start,
+                            end: usize::MAX,
+                            ..attribute_span
+                        });
                     });
                 }
-                let value_start = self.offset;
                 if self.quoted() {
                     let value = self.string_expression()?;
                     let end = value.span.end;
@@ -366,10 +356,8 @@ impl Parser<'_> {
                     return Err(self.error(format!("attribute '{attribute}' requires a quoted string or {{expression}}; write {attribute}={{value}}")));
                 }
             };
-            if let (Some(index), Some(attribute), Some(openings)) =
-                (opening, attribute_index, &mut self.markup)
-            {
-                openings[index].attributes[attribute].value = Some(value.span);
+            if let Some(attr) = attribute_index {
+                self.with_opening(opening, |o| o.attributes[attr].value = Some(value.span));
             }
             if let Some(layout) = &mut layout {
                 layout.attribute(attribute_span.start..attribute_end, &attribute, value_doc);
@@ -388,12 +376,14 @@ impl Parser<'_> {
                     && self.rest()[start + 2..]
                         .chars()
                         .all(|ch| ch.is_alphanumeric() || ch == '_')
-                    && let (Some(index), Some(openings)) = (opening, &mut self.markup)
                 {
-                    openings[index].closing = Some(Span {
-                        start: self.offset + start + 2,
-                        end: self.text.len(),
-                        ..span
+                    let (offset, len) = (self.offset, self.text.len());
+                    self.with_opening(opening, |o| {
+                        o.closing = Some(Span {
+                            start: offset + start + 2,
+                            end: len,
+                            ..span
+                        });
                     });
                 }
                 return Err(
@@ -420,23 +410,24 @@ impl Parser<'_> {
                 )));
             }
             if !body.trim().is_empty() {
-                args.push((Some(parameter.into()), string(body, body_span)));
+                args.push((Some(parameter.into()), Expr::string(body, body_span)));
             }
-            self.highlight(self.offset, self.offset + 2, "punctuation");
-            self.highlight(self.offset + 2, self.offset + 2 + tag.len(), "tag");
+            let offset = self.offset;
+            self.highlight(offset, offset + 2, "punctuation");
+            self.highlight(offset + 2, offset + 2 + tag.len(), "tag");
             self.highlight(
-                self.offset + closing.len() - 1,
-                self.offset + closing.len(),
+                offset + closing.len() - 1,
+                offset + closing.len(),
                 "punctuation",
             );
-            if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
-                openings[index].closing = Some(Span {
-                    start: self.offset + 2,
-                    end: self.offset + 2 + tag.len(),
+            self.with_opening(opening, |o| {
+                o.closing = Some(Span {
+                    start: offset + 2,
+                    end: offset + 2 + tag.len(),
                     ..span
                 });
-                openings[index].element_span.end = self.offset + closing.len();
-            }
+                o.element_span.end = offset + closing.len();
+            });
             self.advance(closing.len());
             span.end = self.offset;
             let doc = layout.map(|tag| {
@@ -466,21 +457,18 @@ impl Parser<'_> {
                 self.highlight(self.offset, self.offset + 2, "punctuation");
                 self.advance(2);
                 let start = self.offset;
-                if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
-                    openings[index].closing = Some(Span {
+                self.with_opening(opening, |o| {
+                    o.closing = Some(Span {
                         start,
                         end: start,
                         ..span
                     });
-                }
+                });
                 let (closing, _) = self.markup_callee()?;
-                if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
-                    openings[index]
-                        .closing
-                        .as_mut()
-                        .expect("closing tag metadata")
-                        .end = self.offset;
-                }
+                let offset = self.offset;
+                self.with_opening(opening, |o| {
+                    o.closing.as_mut().expect("closing tag metadata").end = offset;
+                });
                 self.highlight(start, start + closing.len(), "tag");
                 if closing != tag {
                     return Err(self.error(format!(
@@ -492,9 +480,8 @@ impl Parser<'_> {
                 }
                 self.highlight(self.offset, self.offset + 1, "punctuation");
                 self.advance(1);
-                if let (Some(index), Some(openings)) = (opening, &mut self.markup) {
-                    openings[index].element_span.end = self.offset;
-                }
+                let offset = self.offset;
+                self.with_opening(opening, |o| o.element_span.end = offset);
                 break;
             }
             if self.rest().starts_with('<') {
@@ -552,12 +539,9 @@ impl Parser<'_> {
             }
             literal_span.end = self.offset;
             self.highlight(literal_span.start, literal_span.end, "string");
-            let literal = literal
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&apos;", "'")
-                .replace("&amp;", "&");
+            let literal = HTML_ENTITIES
+                .iter()
+                .fold(literal, |text, (entity, ch)| text.replace(entity, ch));
             if text_element {
                 text.push(ebi_core::TemplatePart::Text(literal.into()));
             } else if !literal.trim().is_empty() {
@@ -565,7 +549,7 @@ impl Parser<'_> {
                     "Text",
                     vec![(
                         Some("text".into()),
-                        string(
+                        Expr::string(
                             literal,
                             Span {
                                 end: literal_span.start,
@@ -586,28 +570,22 @@ impl Parser<'_> {
             }
             if !text.is_empty() {
                 let kind = if let [ebi_core::TemplatePart::Text(body)] = text.as_slice() {
-                    if simple_text(body)
-                        && let (Some(index), Some(openings)) = (opening, &mut self.markup)
-                        && let Some(start) = openings[index].opening_end
-                        && let Some(end) = openings[index]
-                            .closing
-                            .and_then(|span| span.start.checked_sub(2))
-                        && self.text.get(start..end) == Some(body.as_ref())
-                    {
-                        openings[index].text_body = Some(body.clone());
+                    if simple_text(body) {
+                        let source = self.text;
+                        self.with_opening(opening, |o| {
+                            if let Some(start) = o.opening_end
+                                && let Some(end) = o.closing.and_then(|s| s.start.checked_sub(2))
+                                && source.get(start..end) == Some(body.as_ref())
+                            {
+                                o.text_body = Some(body.clone());
+                            }
+                        });
                     }
                     ExprKind::String(body.to_string())
                 } else {
                     ExprKind::Template(text)
                 };
-                args.push((
-                    Some("text".into()),
-                    Expr {
-                        cache_id: crate::ast::next_expr_identity(),
-                        kind,
-                        span: body_span,
-                    },
-                ));
+                args.push((Some("text".into()), Expr::new(kind, body_span)));
             }
         } else if !children.is_empty() {
             if args
@@ -618,14 +596,7 @@ impl Parser<'_> {
                     "<{tag}> cannot specify both children= and nested children"
                 )));
             }
-            args.push((
-                Some("children".into()),
-                Expr {
-                    cache_id: crate::ast::next_expr_identity(),
-                    kind: ExprKind::List(children),
-                    span,
-                },
-            ));
+            args.push((Some("children".into()), Expr::list(children, span)));
         }
         let body = if text_element {
             Body::Text

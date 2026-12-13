@@ -1,7 +1,7 @@
 use crate::{
     Button, ButtonStyle, Frame, Icon, Theme,
     button::Radius,
-    canvas::{Rect, Stroke, StrokeKind},
+    canvas::{Rect, Stroke},
 };
 use ika::layout::flow::Justify;
 use nori::adaptive::{Item, aligned_row, row};
@@ -252,11 +252,6 @@ pub(super) fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
     }
 
     if state.focused {
-        painter.rect_stroke(
-            bounds,
-            bounds.height() * 0.5,
-            Stroke::new(2., ui.colors().primary),
-            StrokeKind::Inside,
-        );
+        painter.focus_ring(bounds, bounds.height() * 0.5, ui.colors().primary);
     }
 }

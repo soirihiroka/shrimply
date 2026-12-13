@@ -1,21 +1,21 @@
 use ika::draw::Corners;
-use panko::{Affine2, Color, IVec2, Vec2, vec2};
-use shrimply_preview_provider_nori::{PreviewCanvas, PreviewViewport, Rect, Stroke, drawing};
-use shrimply_project_document::project::CanvasSize;
-use shrimply_project_document::project::{PreviewGuides, Project};
+use panko::{Affine2, IVec2, Vec2, vec2};
+use shrimply_preview_provider_nori::{
+    Cursor, PreviewCanvas, PreviewViewport, Rect, Stroke, drawing,
+};
+use shrimply_project_document::project::{CanvasSize, PreviewGuides};
 
 const RULER_SIZE_PX: f32 = 24.0;
-pub const MIN_PADDING_PX: u32 = RULER_SIZE_PX as u32;
 const GUIDE_HIT_RADIUS_PX: f32 = 5.0;
 const RULER_DIVISIONS: usize = 20;
-const MAJOR_TICK_INTERVAL: usize = 5;
+const MAJOR_TICK_INTERVAL: i32 = 5;
 
 pub fn padding_px(preview_padding_px: u32, visible: bool, fullscreen: bool) -> u32 {
-    let preview_padding_px = if fullscreen { 0 } else { preview_padding_px };
+    let padding = if fullscreen { 0 } else { preview_padding_px };
     if visible {
-        preview_padding_px.max(MIN_PADDING_PX)
+        padding.max(RULER_SIZE_PX as u32)
     } else {
-        preview_padding_px
+        padding
     }
 }
 
@@ -40,37 +40,150 @@ pub fn viewport(
     )
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum GuideDrag {
-    Vertical { index: usize, original: Option<f32> },
-    Horizontal { index: usize, original: Option<f32> },
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum GuideAxis {
+    Vertical = 0,
+    Horizontal = 1,
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-#[repr(u8)]
-pub enum GuideCursor {
-    #[default]
-    Default,
-    ResizeHorizontal,
-    ResizeVertical,
-}
+impl GuideAxis {
+    const ALL: [Self; 2] = [Self::Vertical, Self::Horizontal];
 
-impl GuideCursor {
-    pub const fn name(self) -> Option<&'static str> {
+    fn list(self, guides: &PreviewGuides) -> &[f32] {
         match self {
-            Self::Default => None,
-            Self::ResizeHorizontal => Some("ew-resize"),
-            Self::ResizeVertical => Some("ns-resize"),
+            Self::Vertical => &guides.vertical,
+            Self::Horizontal => &guides.horizontal,
+        }
+    }
+
+    fn list_mut(self, guides: &mut PreviewGuides) -> &mut Vec<f32> {
+        match self {
+            Self::Vertical => &mut guides.vertical,
+            Self::Horizontal => &mut guides.horizontal,
+        }
+    }
+
+    fn point(self, value: f32) -> Vec2 {
+        match self {
+            Self::Vertical => vec2(value, 0.0),
+            Self::Horizontal => vec2(0.0, value),
+        }
+    }
+
+    const fn cursor(self) -> Cursor {
+        match self {
+            Self::Vertical => Cursor::ResizeHorizontal,
+            Self::Horizontal => Cursor::ResizeVertical,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GuideDrag {
+    axis: GuideAxis,
+    index: usize,
+    original: Option<f32>,
+}
+
+impl GuideDrag {
+    fn begin(
+        guides: &mut PreviewGuides,
+        viewport: PreviewViewport,
+        position: Vec2,
+    ) -> Option<Self> {
+        if let Some(axis) = ruler_axis(position) {
+            let list = axis.list_mut(guides);
+            list.push(0.0);
+            let drag = Self {
+                axis,
+                index: list.len() - 1,
+                original: None,
+            };
+            drag.update(guides, viewport, position);
+            return Some(drag);
+        }
+        Self::existing(guides, viewport, position)
+    }
+
+    fn existing(
+        guides: &PreviewGuides,
+        viewport: PreviewViewport,
+        position: Vec2,
+    ) -> Option<Self> {
+        if position.x < RULER_SIZE_PX || position.y < RULER_SIZE_PX {
+            return None;
+        }
+        GuideAxis::ALL
+            .into_iter()
+            .flat_map(|axis| {
+                axis.list(guides)
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter_map(move |(index, value)| {
+                        let coord = viewport.canvas_point_to_screen(axis.point(value))[axis as usize];
+                        let distance = (position[axis as usize] - coord).abs();
+                        (distance <= GUIDE_HIT_RADIUS_PX).then_some((
+                            distance,
+                            Self {
+                                axis,
+                                index,
+                                original: Some(value),
+                            },
+                        ))
+                    })
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, drag)| drag)
+    }
+
+    fn update(self, guides: &mut PreviewGuides, viewport: PreviewViewport, position: Vec2) {
+        let i = self.axis as usize;
+        let canvas = viewport.screen_point_to_canvas(position);
+        self.axis.list_mut(guides)[self.index] = canvas[i].clamp(0.0, viewport.canvas_size[i]);
+    }
+
+    fn cancel(self, guides: &mut PreviewGuides) {
+        let list = self.axis.list_mut(guides);
+        match self.original {
+            Some(value) => list[self.index] = value,
+            None => {
+                list.remove(self.index);
+            }
+        }
+    }
+
+    fn finish(
+        self,
+        guides: &mut PreviewGuides,
+        viewport: PreviewViewport,
+        position: Vec2,
+        moved: bool,
+    ) -> bool {
+        if position[self.axis as usize] < RULER_SIZE_PX {
+            if self.original.is_none() {
+                self.cancel(guides);
+                false
+            } else {
+                self.axis.list_mut(guides).remove(self.index);
+                true
+            }
+        } else if moved {
+            self.update(guides, viewport, position);
+            true
+        } else {
+            self.cancel(guides);
+            false
         }
     }
 }
 
 #[derive(Default)]
-pub struct GuideInput {
+pub(crate) struct GuideInput {
     drag: Option<GuideDrag>,
     origin: Option<Vec2>,
     moved: bool,
-    cursor: GuideCursor,
+    cursor: Option<Cursor>,
     history_revision: Option<u64>,
 }
 
@@ -97,7 +210,11 @@ impl GuideInput {
             drag.update(guides, viewport, position);
             return;
         }
-        self.cursor = hover_cursor(guides, viewport, visible, position);
+        self.cursor = visible.then(|| {
+            ruler_axis(position)
+                .map(GuideAxis::cursor)
+                .or_else(|| GuideDrag::existing(guides, viewport, position).map(|d| d.axis.cursor()))
+        }).flatten();
     }
 
     pub fn pointer_press(
@@ -118,7 +235,7 @@ impl GuideInput {
         self.history_revision = Some(shrimply_project_document::project::history_revision());
         self.origin = Some(position);
         self.moved = false;
-        self.cursor = drag.cursor();
+        self.cursor = Some(drag.axis.cursor());
         true
     }
 
@@ -147,7 +264,7 @@ impl GuideInput {
 
     pub fn pointer_leave(&mut self) {
         if self.drag.is_none() {
-            self.cursor = GuideCursor::Default;
+            self.cursor = None;
         }
     }
 
@@ -155,7 +272,7 @@ impl GuideInput {
         self.drag.is_some()
     }
 
-    pub const fn cursor(&self) -> GuideCursor {
+    pub const fn cursor(&self) -> Option<Cursor> {
         self.cursor
     }
 
@@ -163,171 +280,8 @@ impl GuideInput {
         self.history_revision = None;
         self.origin = None;
         self.moved = false;
-        self.cursor = GuideCursor::Default;
+        self.cursor = None;
     }
-}
-
-impl GuideDrag {
-    pub(super) fn begin(
-        guides: &mut PreviewGuides,
-        viewport: PreviewViewport,
-        position: Vec2,
-    ) -> Option<Self> {
-        let drag = match ruler_axis(position) {
-            Some(GuideAxis::Vertical) => {
-                guides.vertical.push(0.0);
-                Self::Vertical {
-                    index: guides.vertical.len() - 1,
-                    original: None,
-                }
-            }
-            Some(GuideAxis::Horizontal) => {
-                guides.horizontal.push(0.0);
-                Self::Horizontal {
-                    index: guides.horizontal.len() - 1,
-                    original: None,
-                }
-            }
-            None => return Self::existing(guides, viewport, position),
-        };
-        drag.update(guides, viewport, position);
-        Some(drag)
-    }
-
-    pub(super) fn update(
-        self,
-        guides: &mut PreviewGuides,
-        viewport: PreviewViewport,
-        position: Vec2,
-    ) {
-        let canvas = viewport.screen_point_to_canvas(position);
-        match self {
-            Self::Vertical { index, .. } => {
-                guides.vertical[index] = canvas.x.clamp(0.0, viewport.canvas_size.x);
-            }
-            Self::Horizontal { index, .. } => {
-                guides.horizontal[index] = canvas.y.clamp(0.0, viewport.canvas_size.y);
-            }
-        }
-    }
-
-    pub(super) fn cancel(self, guides: &mut PreviewGuides) {
-        match self {
-            Self::Vertical { index, original } => match original {
-                Some(value) => guides.vertical[index] = value,
-                None => {
-                    guides.vertical.remove(index);
-                }
-            },
-            Self::Horizontal { index, original } => match original {
-                Some(value) => guides.horizontal[index] = value,
-                None => {
-                    guides.horizontal.remove(index);
-                }
-            },
-        }
-    }
-
-    fn remove(self, guides: &mut PreviewGuides) {
-        match self {
-            Self::Vertical { index, .. } => {
-                guides.vertical.remove(index);
-            }
-            Self::Horizontal { index, .. } => {
-                guides.horizontal.remove(index);
-            }
-        }
-    }
-
-    pub(super) const fn cursor(self) -> GuideCursor {
-        match self {
-            Self::Vertical { .. } => GuideCursor::ResizeHorizontal,
-            Self::Horizontal { .. } => GuideCursor::ResizeVertical,
-        }
-    }
-
-    pub(super) fn finish(
-        self,
-        guides: &mut PreviewGuides,
-        viewport: PreviewViewport,
-        position: Vec2,
-        moved: bool,
-    ) -> bool {
-        if self.returned_to_edge(position) {
-            if self.is_new() {
-                self.cancel(guides);
-                false
-            } else {
-                self.remove(guides);
-                true
-            }
-        } else if moved {
-            self.update(guides, viewport, position);
-            true
-        } else {
-            self.cancel(guides);
-            false
-        }
-    }
-
-    const fn is_new(self) -> bool {
-        match self {
-            Self::Vertical { original, .. } | Self::Horizontal { original, .. } => {
-                original.is_none()
-            }
-        }
-    }
-
-    const fn returned_to_edge(self, position: Vec2) -> bool {
-        match self {
-            Self::Vertical { .. } => position.x < RULER_SIZE_PX,
-            Self::Horizontal { .. } => position.y < RULER_SIZE_PX,
-        }
-    }
-
-    pub(super) fn existing(
-        guides: &PreviewGuides,
-        viewport: PreviewViewport,
-        position: Vec2,
-    ) -> Option<Self> {
-        if position.x < RULER_SIZE_PX || position.y < RULER_SIZE_PX {
-            return None;
-        }
-        let mut closest = None;
-        for (index, value) in guides.vertical.iter().copied().enumerate() {
-            let screen = viewport.canvas_point_to_screen(Vec2::new(value, 0.0)).x;
-            let distance = (position.x - screen).abs();
-            if distance <= GUIDE_HIT_RADIUS_PX && closest.is_none_or(|(best, _)| distance < best) {
-                closest = Some((
-                    distance,
-                    Self::Vertical {
-                        index,
-                        original: Some(value),
-                    },
-                ));
-            }
-        }
-        for (index, value) in guides.horizontal.iter().copied().enumerate() {
-            let screen = viewport.canvas_point_to_screen(Vec2::new(0.0, value)).y;
-            let distance = (position.y - screen).abs();
-            if distance <= GUIDE_HIT_RADIUS_PX && closest.is_none_or(|(best, _)| distance < best) {
-                closest = Some((
-                    distance,
-                    Self::Horizontal {
-                        index,
-                        original: Some(value),
-                    },
-                ));
-            }
-        }
-        closest.map(|(_, drag)| drag)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum GuideAxis {
-    Vertical,
-    Horizontal,
 }
 
 fn ruler_axis(position: Vec2) -> Option<GuideAxis> {
@@ -340,51 +294,29 @@ fn ruler_axis(position: Vec2) -> Option<GuideAxis> {
     }
 }
 
-pub(super) fn ruler_cursor(position: Vec2) -> Option<GuideCursor> {
-    match ruler_axis(position)? {
-        GuideAxis::Vertical => Some(GuideCursor::ResizeHorizontal),
-        GuideAxis::Horizontal => Some(GuideCursor::ResizeVertical),
-    }
-}
-
-fn hover_cursor(
-    guides: &PreviewGuides,
-    viewport: PreviewViewport,
-    visible: bool,
-    position: Vec2,
-) -> GuideCursor {
-    if !visible {
-        return GuideCursor::Default;
-    }
-    if let Some(cursor) = ruler_cursor(position) {
-        return cursor;
-    }
-    GuideDrag::existing(guides, viewport, position).map_or(GuideCursor::Default, GuideDrag::cursor)
-}
-
 pub fn draw(
     canvas: &PreviewCanvas,
     guides: &PreviewGuides,
     viewport: PreviewViewport,
     surface_rect: Rect,
 ) {
-    let color = shrimply_preview_provider_nori::selection_color();
-    for guide in &guides.vertical {
-        let x = viewport.canvas_point_to_screen(Vec2::new(*guide, 0.0)).x;
-        line(
+    let stroke = Stroke::new(shrimply_preview_provider_nori::selection_color(), 1.5);
+    for &guide in &guides.vertical {
+        let x = viewport.canvas_point_to_screen(vec2(guide, 0.0)).x;
+        drawing::line(
             canvas,
             vec2(x, surface_rect.top() + RULER_SIZE_PX),
             vec2(x, surface_rect.bottom()),
-            color,
+            stroke,
         );
     }
-    for guide in &guides.horizontal {
-        let y = viewport.canvas_point_to_screen(Vec2::new(0.0, *guide)).y;
-        line(
+    for &guide in &guides.horizontal {
+        let y = viewport.canvas_point_to_screen(vec2(0.0, guide)).y;
+        drawing::line(
             canvas,
             vec2(surface_rect.left() + RULER_SIZE_PX, y),
             vec2(surface_rect.right(), y),
-            color,
+            stroke,
         );
     }
     draw_rulers(canvas, viewport, surface_rect);
@@ -392,103 +324,70 @@ pub fn draw(
 
 fn draw_rulers(canvas: &PreviewCanvas, viewport: PreviewViewport, surface_rect: Rect) {
     let content_rect = viewport.content_rect;
-    let background = shrimply_cross_ui_theme::current().sidebar_bg;
-    let foreground = shrimply_cross_ui_theme::current().sidebar_fg;
-    canvas.rect(
-        drawing::path_rect(Rect::from_min_size(
-            vec2(surface_rect.left(), surface_rect.top()),
-            vec2(surface_rect.width(), RULER_SIZE_PX),
-        )),
-        Corners::Round(0.0),
-        background,
-    );
-    canvas.rect(
-        drawing::path_rect(Rect::from_min_size(
-            vec2(surface_rect.left(), surface_rect.top() + RULER_SIZE_PX),
+    let theme = shrimply_cross_ui_theme::current();
+    let (background, foreground) = (theme.sidebar_bg, theme.sidebar_fg);
+    for strip in [
+        Rect::from_min_size(surface_rect.min, vec2(surface_rect.width(), RULER_SIZE_PX)),
+        Rect::from_min_size(
+            surface_rect.min + Vec2::Y * RULER_SIZE_PX,
             vec2(
                 RULER_SIZE_PX,
                 (surface_rect.height() - RULER_SIZE_PX).max(0.0),
             ),
-        )),
-        Corners::Round(0.0),
-        background,
-    );
-    let step_x = viewport.canvas_size.x / RULER_DIVISIONS as f32;
-    let first_x = viewport
-        .screen_point_to_canvas(Vec2::new(surface_rect.left(), content_rect.top()))
-        .x
-        .div_euclid(step_x) as i32;
-    let last_x = (viewport
-        .screen_point_to_canvas(Vec2::new(surface_rect.right(), content_rect.top()))
-        .x
-        / step_x)
-        .ceil() as i32;
-    for index in first_x..=last_x {
-        let major = index.rem_euclid(MAJOR_TICK_INTERVAL as i32) == 0;
-        let tick = if major { 9.0 } else { 5.0 };
-        let value = index as f32 * step_x;
-        let screen = viewport.canvas_point_to_screen(Vec2::new(value, 0.0));
-        if screen.x <= surface_rect.left() + RULER_SIZE_PX {
-            continue;
-        }
-        drawing::line(
-            canvas,
-            vec2(screen.x, RULER_SIZE_PX - tick),
-            vec2(screen.x, RULER_SIZE_PX),
-            Stroke::new(foreground, 1.0),
-        );
-        if major {
-            drawing::text_at(
-                canvas,
-                vec2(screen.x + 2.0, 2.0),
-                &format!("{value:.0}"),
-                9.0,
-                foreground,
-            );
+        ),
+    ] {
+        canvas.rect(drawing::path_rect(strip), Corners::Round(0.0), background);
+    }
+    let tick_stroke = Stroke::new(foreground, 1.0);
+    let mut label = String::new();
+    for (axis, start_pt, end_pt) in [
+        (
+            GuideAxis::Vertical,
+            vec2(surface_rect.left(), content_rect.top()),
+            vec2(surface_rect.right(), content_rect.top()),
+        ),
+        (
+            GuideAxis::Horizontal,
+            vec2(content_rect.left(), surface_rect.top()),
+            vec2(content_rect.left(), surface_rect.bottom()),
+        ),
+    ] {
+        let i = axis as usize;
+        let step = viewport.canvas_size[i] / RULER_DIVISIONS as f32;
+        let first = viewport.screen_point_to_canvas(start_pt)[i].div_euclid(step) as i32;
+        let last = (viewport.screen_point_to_canvas(end_pt)[i] / step).ceil() as i32;
+        let min_screen = surface_rect.min[i] + RULER_SIZE_PX;
+        for index in first..=last {
+            let major = index.rem_euclid(MAJOR_TICK_INTERVAL) == 0;
+            let tick = if major { 9.0 } else { 5.0 };
+            let value = index as f32 * step;
+            let pos = viewport.canvas_point_to_screen(axis.point(value))[i];
+            if pos <= min_screen {
+                continue;
+            }
+            let (a, b) = if axis == GuideAxis::Vertical {
+                (vec2(pos, RULER_SIZE_PX - tick), vec2(pos, RULER_SIZE_PX))
+            } else {
+                (vec2(RULER_SIZE_PX - tick, pos), vec2(RULER_SIZE_PX, pos))
+            };
+            drawing::line(canvas, a, b, tick_stroke);
+            if major {
+                use std::fmt::Write as _;
+                label.clear();
+                let _ = write!(label, "{value:.0}");
+                if axis == GuideAxis::Vertical {
+                    drawing::text_at(canvas, vec2(pos + 2.0, 2.0), &label, 9.0, foreground);
+                } else {
+                    canvas.save();
+                    canvas.transform(Affine2::from_scale_angle_translation(
+                        Vec2::ONE,
+                        std::f32::consts::FRAC_PI_2,
+                        vec2(RULER_SIZE_PX - 3.0, pos + 2.0),
+                    ));
+                    drawing::text_at(canvas, Vec2::ZERO, &label, 9.0, foreground);
+                    canvas.restore();
+                }
+            }
         }
     }
-
-    let step_y = viewport.canvas_size.y / RULER_DIVISIONS as f32;
-    let first_y = viewport
-        .screen_point_to_canvas(Vec2::new(content_rect.left(), surface_rect.top()))
-        .y
-        .div_euclid(step_y) as i32;
-    let last_y = (viewport
-        .screen_point_to_canvas(Vec2::new(content_rect.left(), surface_rect.bottom()))
-        .y
-        / step_y)
-        .ceil() as i32;
-    for index in first_y..=last_y {
-        let major = index.rem_euclid(MAJOR_TICK_INTERVAL as i32) == 0;
-        let tick = if major { 9.0 } else { 5.0 };
-        let value = index as f32 * step_y;
-        let screen = viewport.canvas_point_to_screen(Vec2::new(0.0, value));
-        if screen.y <= surface_rect.top() + RULER_SIZE_PX {
-            continue;
-        }
-        drawing::line(
-            canvas,
-            vec2(RULER_SIZE_PX - tick, screen.y),
-            vec2(RULER_SIZE_PX, screen.y),
-            Stroke::new(foreground, 1.0),
-        );
-        if major {
-            canvas.save();
-            canvas.transform(Affine2::from_scale_angle_translation(
-                Vec2::ONE,
-                std::f32::consts::FRAC_PI_2,
-                vec2(RULER_SIZE_PX - 3.0, screen.y + 2.0),
-            ));
-            drawing::text_at(canvas, Vec2::ZERO, &format!("{value:.0}"), 9.0, foreground);
-            canvas.restore();
-        }
-    }
-}
-
-pub fn commit_edit(project: &Project) {
-    shrimply_project_document::project::commit_edit(project, "preview-guide");
-}
-
-fn line(canvas: &PreviewCanvas, start: Vec2, end: Vec2, color: Color) {
-    drawing::line(canvas, start, end, Stroke::new(color, 1.5));
 }

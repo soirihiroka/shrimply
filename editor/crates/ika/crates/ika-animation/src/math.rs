@@ -39,3 +39,23 @@ pub fn timeline_end(start: Fraction, duration: Fraction) -> Result<Fraction, Str
     }
     Ok(end)
 }
+
+pub(crate) fn add(a: Fraction, b: Fraction) -> Result<Fraction, String> {
+    arithmetic("+", a, b)
+}
+
+pub(crate) fn sub(a: Fraction, b: Fraction) -> Result<Fraction, String> {
+    arithmetic("-", a, b)
+}
+
+pub(crate) fn mul(a: Fraction, b: Fraction) -> Result<Fraction, String> {
+    arithmetic("*", a, b)
+}
+
+pub(crate) fn div(a: Fraction, b: Fraction) -> Result<Fraction, String> {
+    arithmetic("/", a, b)
+}
+
+pub(crate) fn rem(a: Fraction, b: Fraction) -> Result<Fraction, String> {
+    arithmetic("%", a, b)
+}

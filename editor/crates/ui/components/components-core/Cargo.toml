@@ -17,9 +17,6 @@ panko-core = { workspace = true }
 shrimply-project-types = { workspace = true }
 shrimply-profiling = { workspace = true }
 shrimply-i18n = { workspace = true }
-typos.workspace = true
-typos-dict.workspace = true
-unicase.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_System_Threading"], optional = true }

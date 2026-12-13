@@ -164,7 +164,7 @@ impl Backdrop {
         let origin = if let Ok(pos) = window.inner_position() {
             let display = monitor.position();
             vec2((pos.x - display.x) as f32, (pos.y - display.y) as f32) / scale
-                + Vec2::splat(host.inset())
+                + host.content_origin()
         } else {
             // Wayland withholds the global toplevel position. Preserve the
             // output's crop, using the center of the monitor as the anchor.

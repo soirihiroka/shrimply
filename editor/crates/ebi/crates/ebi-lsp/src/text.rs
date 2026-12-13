@@ -11,14 +11,12 @@ pub struct Document {
 }
 impl Document {
     pub fn new(text: String, version: i64) -> Self {
-        let mut starts = vec![(0, 0)];
-        let mut unicode = Vec::new();
-        let mut adjustment = 0;
-        let mut characters = text.char_indices().peekable();
-        while let Some((offset, ch)) = characters.next() {
+        let (mut starts, mut unicode, mut adjustment) = (vec![(0, 0)], Vec::new(), 0);
+        let mut chars = text.char_indices().peekable();
+        while let Some((offset, ch)) = chars.next() {
             if ch == '\r' || ch == '\n' {
-                let end = if ch == '\r' && characters.peek().is_some_and(|(_, ch)| *ch == '\n') {
-                    characters.next().expect("peeked LF").0 + 1
+                let end = if ch == '\r' && chars.peek().is_some_and(|(_, c)| *c == '\n') {
+                    chars.next().expect("peeked LF").0 + 1
                 } else {
                     offset + 1
                 };
@@ -28,42 +26,30 @@ impl Document {
                 unicode.push((offset + ch.len_utf8(), adjustment));
             }
         }
-        Self {
-            text,
-            version,
-            starts,
-            unicode,
-        }
+        Self { text, version, starts, unicode }
     }
+
     pub fn offset(&self, position: &Value) -> Result<usize, String> {
         let line = position["line"]
             .as_u64()
-            .and_then(|value| usize::try_from(value).ok())
+            .and_then(|v| usize::try_from(v).ok())
             .ok_or("position.line must be a nonnegative integer")?;
         let character = position["character"]
             .as_u64()
             .ok_or("position.character must be a nonnegative UTF-16 offset")?;
-        let start = self
-            .starts
-            .get(line)
-            .ok_or("position.line exceeds document")?
-            .0;
-        let end = self
-            .starts
-            .get(line + 1)
-            .map(|(offset, _)| *offset)
-            .unwrap_or(self.text.len());
+        let (start, line_adj) = *self.starts.get(line).ok_or("position.line exceeds document")?;
+        let end = self.starts.get(line + 1).map_or(self.text.len(), |(o, _)| *o);
         let text = self.text[start..end].trim_end_matches(['\r', '\n']);
         let character = usize::try_from(character)
             .ok()
-            .filter(|&character| character <= text.len())
+            .filter(|&c| c <= text.len())
             .ok_or("position.character exceeds line")?;
-        let absolute = start - self.starts[line].1 + character;
+        let absolute = start - line_adj + character;
         let adjustment = self
             .unicode
-            .partition_point(|(end, adjustment)| end - adjustment <= absolute)
+            .partition_point(|(end, adj)| end - adj <= absolute)
             .checked_sub(1)
-            .map_or(0, |index| self.unicode[index].1);
+            .map_or(0, |i| self.unicode[i].1);
         let offset = absolute + adjustment;
         if offset > start + text.len() {
             Err("position.character exceeds line".into())
@@ -73,70 +59,49 @@ impl Document {
             Ok(offset)
         }
     }
+
     pub fn position(&self, offset: usize) -> Value {
-        let mut offset = offset.min(self.text.len());
-        while !self.text.is_char_boundary(offset) {
+        let mut offset = self.text.floor_char_boundary(offset.min(self.text.len()));
+        if offset > 0 && self.text.as_bytes().get(offset - 1) == Some(&b'\r') && self.text.as_bytes().get(offset) == Some(&b'\n') {
             offset -= 1;
         }
-        // CRLF is one line break. Offsets inside the pair map to the
-        // preceding line's end, matching LSP's UTF-16 line model.
-        if offset > 0
-            && self.text.as_bytes().get(offset - 1) == Some(&b'\r')
-            && self.text.as_bytes().get(offset) == Some(&b'\n')
-        {
-            offset -= 1;
-        }
-        let line = self
-            .starts
-            .partition_point(|(start, _)| *start <= offset)
-            .saturating_sub(1);
+        let line = self.starts.partition_point(|(s, _)| *s <= offset).saturating_sub(1);
         let adjustment = self
             .unicode
             .partition_point(|(end, _)| *end <= offset)
             .checked_sub(1)
-            .map_or(0, |index| self.unicode[index].1);
-        let character = offset - self.starts[line].0 - (adjustment - self.starts[line].1);
-        json!({"line":line,"character":character})
+            .map_or(0, |i| self.unicode[i].1);
+        json!({"line":line,"character":offset - self.starts[line].0 - (adjustment - self.starts[line].1)})
     }
-    /// Split a source span using the canonical document line index, including
-    /// bare CR and CRLF. Semantic tokens cannot cross LSP line boundaries.
+
     pub fn span_lines(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &str)> {
-        let first = self
-            .starts
-            .partition_point(|(offset, _)| *offset <= start)
-            .saturating_sub(1);
+        let first = self.starts.partition_point(|(o, _)| *o <= start).saturating_sub(1);
         self.starts
             .iter()
             .enumerate()
             .skip(first)
-            .take_while(move |(_, (offset, _))| *offset < end)
-            .filter_map(move |(line, (offset, _))| {
-                let begin = start.max(*offset);
-                let finish = end.min(
-                    self.starts
-                        .get(line + 1)
-                        .map_or(self.text.len(), |(offset, _)| *offset),
-                );
+            .take_while(move |(_, (o, _))| *o < end)
+            .filter_map(move |(line, (o, _))| {
+                let begin = start.max(*o);
+                let finish = end.min(self.starts.get(line + 1).map_or(self.text.len(), |(o, _)| *o));
                 let text = self.text[begin..finish].trim_end_matches(['\r', '\n']);
                 (!text.is_empty()).then_some((begin, text))
             })
     }
+
     pub fn range(&self, span: ebi_lang::core::Span) -> Value {
         json!({"start":self.position(span.start),"end":self.position(span.end.max(span.start))})
     }
-    /// All changes in a notification apply in order, atomically, to the previous text.
+
     pub fn changed(&self, version: i64, changes: &[Value]) -> Result<Self, String> {
         if version <= self.version {
             return Err("ignored out-of-order document version".into());
         }
         let mut document = self.clone();
         for change in changes {
-            let replacement = change["text"]
-                .as_str()
-                .ok_or("content change requires text")?;
+            let replacement = change["text"].as_str().ok_or("content change requires text")?;
             if let Some(range) = change.get("range") {
-                let start = document.offset(&range["start"])?;
-                let end = document.offset(&range["end"])?;
+                let (start, end) = (document.offset(&range["start"])?, document.offset(&range["end"])?);
                 if end < start {
                     return Err("change range ends before it starts".into());
                 }
@@ -157,9 +122,7 @@ impl Document {
 }
 
 pub(crate) fn path(uri: &str) -> Result<PathBuf, String> {
-    let encoded = uri
-        .strip_prefix("file://")
-        .ok_or("only file:// document URIs are supported")?;
+    let encoded = uri.strip_prefix("file://").ok_or("only file:// document URIs are supported")?;
     let encoded = if let Some(path) = encoded.strip_prefix("localhost/") {
         format!("/{path}")
     } else if encoded.starts_with('/') {
@@ -167,17 +130,12 @@ pub(crate) fn path(uri: &str) -> Result<PathBuf, String> {
     } else {
         return Err("remote file URI hosts are unsupported".into());
     };
-    let mut bytes = Vec::new();
-    let input = encoded.as_bytes();
-    let mut i = 0;
+    let (mut bytes, input, mut i) = (Vec::new(), encoded.as_bytes(), 0);
     while i < input.len() {
         if input[i] == b'%' {
-            let pair = input
-                .get(i + 1..i + 3)
-                .ok_or("incomplete file URI percent escape")?;
+            let pair = input.get(i + 1..i + 3).ok_or("incomplete file URI percent escape")?;
             let pair = std::str::from_utf8(pair).map_err(|_| "invalid file URI percent escape")?;
-            bytes
-                .push(u8::from_str_radix(pair, 16).map_err(|_| "invalid file URI percent escape")?);
+            bytes.push(u8::from_str_radix(pair, 16).map_err(|_| "invalid file URI percent escape")?);
             i += 3;
         } else {
             bytes.push(input[i]);
@@ -198,16 +156,9 @@ pub(crate) fn path(uri: &str) -> Result<PathBuf, String> {
 }
 
 pub fn uri(path: &Path) -> Result<String, String> {
-    let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
-    let path = absolute
-        .to_str()
-        .ok_or("file path must be UTF-8")?
-        .replace('\\', "/");
-    let mut uri = if path.starts_with('/') {
-        "file://".to_owned()
-    } else {
-        "file:///".to_owned()
-    };
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let path = absolute.to_str().ok_or("file path must be UTF-8")?.replace('\\', "/");
+    let mut uri = if path.starts_with('/') { "file://" } else { "file:///" }.to_owned();
     for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
             uri.push(byte as char);

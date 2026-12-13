@@ -1,10 +1,12 @@
 //! Normalize bundled symbolic artwork once for layout and drawing.
 
-use crate::cache::Cache;
+use crate::cache::SharedCache;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum IconSet {
     #[default]
@@ -50,7 +52,7 @@ impl IconSet {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 struct Key {
     set: IconSet,
     variant: String,
@@ -96,7 +98,7 @@ impl Icon {
 }
 
 pub(super) fn load(set: IconSet, variant: Option<&str>, name: &str) -> Result<Arc<Icon>, String> {
-    static CACHE: OnceLock<Mutex<Cache<Key, Icon>>> = OnceLock::new();
+    static CACHE: SharedCache<Key, Icon> = SharedCache::new(4 * 1024 * 1024, 256);
     let variants = set.variants();
     let variant = variant.unwrap_or(variants[0]);
     if !variants.contains(&variant) {
@@ -116,38 +118,36 @@ pub(super) fn load(set: IconSet, variant: Option<&str>, name: &str) -> Result<Ar
         variant: variant.to_owned(),
         name,
     };
-    let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(4 * 1024 * 1024, 256)));
-    let mut cache = cache.lock().expect("icon cache poisoned");
-    if let Some(icon) = cache.get(&key) {
-        return Ok(icon);
-    }
-    let name = &key.name;
-    let source = match set {
-        IconSet::Adwaita => ika::icons::svg(&format!("{name}-symbolic")),
-        IconSet::Fluent => ika::icons::fluent_svg(name, variant),
-        IconSet::Material => ika::icons::material_svg(name, variant),
-    }
-    .ok_or_else(|| format!("unknown {} {variant} icon '{name}'", set.name()))?;
-    let mut options = usvg::Options::default();
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    let tree = usvg::Tree::from_str(source, &options)
-        .map_err(|error| format!("parse icon '{name}': {error}"))?;
-    let mut points = 0;
-    let layers = inspect(tree.root(), &mut points)
-        .ok_or_else(|| format!("icon '{name}' requires SVG artwork beyond symbolic paths"))?;
-    if points == 0 {
-        return Err(format!("icon '{name}' has no visible vector paths"));
-    }
-    let retained = source.len() + points * 32;
-    let icon = Arc::new(Icon {
-        key: key.clone(),
-        tree: Arc::new(tree),
-        retained,
-        points,
-        layers,
-    });
-    cache.insert(key, icon.clone(), retained);
-    Ok(icon)
+    CACHE.get_or_try_insert_with(key.clone(), || {
+        let name = &key.name;
+        let source = match set {
+            IconSet::Adwaita => ika::icons::svg(&format!("{name}-symbolic")),
+            IconSet::Fluent => ika::icons::fluent_svg(name, variant),
+            IconSet::Material => ika::icons::material_svg(name, variant),
+        }
+        .ok_or_else(|| format!("unknown {} {variant} icon '{name}'", set.name()))?;
+        let mut options = usvg::Options::default();
+        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        let tree = usvg::Tree::from_str(source, &options)
+            .map_err(|error| format!("parse icon '{name}': {error}"))?;
+        let mut points = 0;
+        let layers = inspect(tree.root(), &mut points)
+            .ok_or_else(|| format!("icon '{name}' requires SVG artwork beyond symbolic paths"))?;
+        if points == 0 {
+            return Err(format!("icon '{name}' has no visible vector paths"));
+        }
+        let retained = source.len() + points * 32;
+        Ok((
+            Arc::new(Icon {
+                key,
+                tree: Arc::new(tree),
+                retained,
+                points,
+                layers,
+            }),
+            retained,
+        ))
+    })
 }
 
 fn inspect(group: &usvg::Group, points: &mut usize) -> Option<usize> {

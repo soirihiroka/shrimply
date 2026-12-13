@@ -271,37 +271,6 @@ impl InspectorController {
         changed
     }
 
-    pub fn sam2_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let address = super::video_address(target)?;
-        let item = project
-            .video_item(address)
-            .ok_or_else(|| "SAM2 item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "SAM2 modifier is no longer available".to_string())?;
-        let ModifierEffect::Raster(effect) = &modifier.effect else {
-            return Err("SAM2 modifier is no longer available".to_string());
-        };
-        let RasterModifierEffect::Sam2(value) = &**effect else {
-            return Err("SAM2 modifier is no longer available".to_string());
-        };
-        Ok(presentation(
-            address,
-            value,
-            index,
-            modifier_id,
-            crate::model::target_runtime(&project, &self.player_state, target),
-        ))
-    }
-
     pub fn set_sam2_model(
         &self,
         target: &InspectorTarget,

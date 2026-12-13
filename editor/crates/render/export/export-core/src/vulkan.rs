@@ -42,9 +42,8 @@ pub fn settings_backend() -> &'static settings::Encoders {
                 return false;
             };
             video::hardware_encoder_opens(encoder.format().ffmpeg, format, |context, _| {
-                let frames =
-                    HardwareFrames::new(format, Pixel::NV12, context.width(), context.height())?;
-                frames.configure_encoder(context)
+                HardwareFrames::new(format, Pixel::NV12, context.width(), context.height())?
+                    .configure_encoder(context)
             })
         })
     })
@@ -155,8 +154,7 @@ impl VideoBackend for Backend {
             project.canvas_size.width,
             project.canvas_size.height,
         )?);
-        let name = settings.video_encoder.format().ffmpeg;
-        video::open_video_encoder(name, |encoder, options| {
+        video::open_video_encoder(settings.video_encoder.format().ffmpeg, |encoder, options| {
             video::configure_video_encoder(encoder, project, settings, format, global_header)?;
             frames.configure_encoder(encoder)?;
             encoder.set_max_bit_rate(
@@ -211,9 +209,8 @@ impl VideoBackend for Backend {
             .expect("export compositor")
             .renderer
             .readback(&rendered.buffer)?;
-        let frame = video::rgba_frame(rendered.width, rendered.height, &pixels)?;
         Ok(RenderedFrame {
-            frame,
+            frame: video::rgba_frame(rendered.width, rendered.height, &pixels)?,
             timing: FrameTiming::default(),
         })
     }
@@ -302,98 +299,66 @@ fn encoder_options(
     options: &settings::EncoderOptions,
     format: Pixel,
 ) -> ffmpeg::Dictionary<'static> {
-    use settings::{ExportMultipass, ExportPreset, ExportProfile, ExportTuning};
+    use settings::{ExportMultipass::*, ExportPreset::*, ExportProfile::*, ExportTuning::*};
 
-    let mut dictionary = ffmpeg::Dictionary::new();
+    let mut dict = ffmpeg::Dictionary::new();
     let rate = settings.rate_control;
     let lossless = rate == ExportRateControl::Lossless;
     if format == Pixel::VAAPI {
-        let mode = match rate {
-            ExportRateControl::ConstantQp => "CQP",
-            ExportRateControl::ConstantBitrate => "CBR",
-            _ => "VBR",
-        };
-        dictionary.set("rc_mode", mode);
-    } else {
-        dictionary.set(
-            "preset",
-            match options.preset {
-                ExportPreset::P1 => "p1",
-                ExportPreset::P2 => "p2",
-                ExportPreset::P3 => "p3",
-                ExportPreset::P4 => "p4",
-                ExportPreset::P5 => "p5",
-                ExportPreset::P6 => "p6",
-                ExportPreset::P7 => "p7",
-            },
-        );
-        dictionary.set(
-            "tune",
-            if lossless {
-                "lossless"
-            } else {
-                match options.tuning {
-                    ExportTuning::UltraHighQuality => "uhq",
-                    ExportTuning::HighQuality => "hq",
-                    ExportTuning::LowLatency => "ll",
-                    ExportTuning::UltraLowLatency => "ull",
-                }
-            },
-        );
-        dictionary.set(
-            "multipass",
-            match options.multipass {
-                ExportMultipass::SinglePass => "disabled",
-                ExportMultipass::QuarterResolution => "qres",
-                ExportMultipass::FullResolution => "fullres",
-            },
-        );
-        dictionary.set(
-            "rc",
+        dict.set(
+            "rc_mode",
             match rate {
-                ExportRateControl::ConstantQp | ExportRateControl::Lossless => "constqp",
-                ExportRateControl::ConstantBitrate => "cbr",
-                _ => "vbr",
+                ExportRateControl::ConstantQp => "CQP",
+                ExportRateControl::ConstantBitrate => "CBR",
+                _ => "VBR",
             },
         );
-        dictionary.set(
-            "b_ref_mode",
-            if options.b_frame_as_reference && settings.b_frames > 0 {
-                "middle"
-            } else {
-                "disabled"
-            },
-        );
-        let aq = if options.adaptive_quantization && !lossless {
-            "1"
-        } else {
-            "0"
+    } else {
+        let preset = match options.preset {
+            P1 => "p1", P2 => "p2", P3 => "p3", P4 => "p4", P5 => "p5", P6 => "p6", P7 => "p7",
         };
-        dictionary.set("spatial-aq", aq);
-        dictionary.set("temporal-aq", aq);
-        dictionary.set("rc-lookahead", if options.look_ahead { "8" } else { "0" });
+        let tune = if lossless {
+            "lossless"
+        } else {
+            match options.tuning {
+                UltraHighQuality => "uhq",
+                HighQuality => "hq",
+                LowLatency => "ll",
+                UltraLowLatency => "ull",
+            }
+        };
+        let multipass = match options.multipass {
+            SinglePass => "disabled",
+            QuarterResolution => "qres",
+            FullResolution => "fullres",
+        };
+        let rc = match rate {
+            ExportRateControl::ConstantQp | ExportRateControl::Lossless => "constqp",
+            ExportRateControl::ConstantBitrate => "cbr",
+            _ => "vbr",
+        };
+        let aq = if options.adaptive_quantization && !lossless { "1" } else { "0" };
+        for (k, v) in [
+            ("preset", preset),
+            ("tune", tune),
+            ("multipass", multipass),
+            ("rc", rc),
+            ("b_ref_mode", if options.b_frame_as_reference && settings.b_frames > 0 { "middle" } else { "disabled" }),
+            ("spatial-aq", aq),
+            ("temporal-aq", aq),
+            ("rc-lookahead", if options.look_ahead { "8" } else { "0" }),
+        ] {
+            dict.set(k, v);
+        }
     }
     if settings.video_encoder.codec() != ExportVideoCodec::Av1 {
-        dictionary.set(
-            "profile",
-            if options.profile == ExportProfile::Main10 {
-                "main10"
-            } else {
-                "main"
-            },
-        );
+        dict.set("profile", if options.profile == Main10 { "main10" } else { "main" });
     }
-    if matches!(
-        rate,
-        ExportRateControl::ConstantQp | ExportRateControl::Lossless
-    ) {
-        dictionary.set(
-            "qp",
-            &if lossless { 0 } else { settings.constant_qp }.to_string(),
-        );
+    if matches!(rate, ExportRateControl::ConstantQp | ExportRateControl::Lossless) {
+        dict.set("qp", &if lossless { 0 } else { settings.constant_qp }.to_string());
     }
     if rate == ExportRateControl::VariableBitrateTargetQuality {
-        dictionary.set("cq", &settings.target_quality.to_string());
+        dict.set("cq", &settings.target_quality.to_string());
     }
-    dictionary
+    dict
 }

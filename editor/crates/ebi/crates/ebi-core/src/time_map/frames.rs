@@ -130,16 +130,7 @@ impl Index {
                         .and_modify(|old| *old = (*old).max(key(entry, index)))
                         .or_insert(key(entry, index));
                 } else {
-                    groups[group]
-                        .1
-                        .entry(entry.start)
-                        .or_default()
-                        .push((true, key(entry, index)));
-                    groups[group]
-                        .1
-                        .entry(end)
-                        .or_default()
-                        .push((false, key(entry, index)));
+                    push_span(&mut groups[group].1, entry.start, Some(end), key(entry, index));
                 }
             } else {
                 add(&mut base, entry, rate, index)?;
@@ -157,15 +148,9 @@ impl Index {
                 .map(|end| frame_at(end, rate))
                 .transpose()?
                 .map(|end| end.saturating_add(1));
-            let end = match (end, count) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            let end = end.into_iter().chain(count).min();
             if end.is_none_or(|end| start < end) {
-                active.entry(start).or_default().push((true, index));
-                if let Some(end) = end {
-                    active.entry(end).or_default().push((false, index));
-                }
+                push_span(&mut active, start, end, index);
             }
             charge(
                 &mut budget,
@@ -214,7 +199,6 @@ impl Index {
             }
             index.dense = dense.into();
             index.base = Runs::default();
-            index.clocks.clear();
             index.active = Runs::default();
         }
         Ok(index)
@@ -227,6 +211,12 @@ fn frame_at(time: Fraction, rate: Fraction) -> Result<usize, String> {
     usize::try_from(math::frame_count(time, rate)?)
         .map_err(|_| "time map frame exceeds address space".into())
 }
+fn push_span<T: Copy, P: Ord>(events: &mut Events<T, P>, start: P, end: Option<P>, item: T) {
+    events.entry(start).or_default().push((true, item));
+    if let Some(end) = end {
+        events.entry(end).or_default().push((false, item));
+    }
+}
 fn add(
     events: &mut Events<Key>,
     entry: &TimeMapEntry,
@@ -234,30 +224,23 @@ fn add(
     index: usize,
 ) -> Result<(), String> {
     let start = frame_at(entry.start, rate)?;
-    let Some(end) = entry.end else {
-        events
-            .entry(start)
-            .or_default()
-            .push((true, key(entry, index)));
-        return Ok(());
-    };
-    let mut end_frame = frame_at(end, rate)?;
-    if entry.start == end {
-        if math::arithmetic("/", Fraction::from(start as u64), rate)? != entry.start {
-            return Ok(());
+    let end = match entry.end {
+        None => None,
+        Some(end) if entry.start == end => {
+            if math::arithmetic("/", Fraction::from(start as u64), rate)? != entry.start {
+                return Ok(());
+            }
+            Some(start.checked_add(1).ok_or("time map boundary overflow")?)
         }
-        end_frame = start.checked_add(1).ok_or("time map boundary overflow")?;
-    }
-    if end_frame > start {
-        events
-            .entry(start)
-            .or_default()
-            .push((true, key(entry, index)));
-        events
-            .entry(end_frame)
-            .or_default()
-            .push((false, key(entry, index)));
-    }
+        Some(end) => {
+            let end_frame = frame_at(end, rate)?;
+            if end_frame <= start {
+                return Ok(());
+            }
+            Some(end_frame)
+        }
+    };
+    push_span(events, start, end, key(entry, index));
     Ok(())
 }
 fn winners<P: Ord + Copy>(
@@ -281,10 +264,7 @@ fn sweep<K: Ord + Copy, V: PartialEq, P: Ord + Copy>(
     extra: impl Fn(&imbl::OrdSet<K>) -> usize,
 ) -> Result<Runs<V, P>, String> {
     let mut active = imbl::OrdSet::new();
-    let mut runs = Runs {
-        starts: Vec::new(),
-        values: Vec::new(),
-    };
+    let mut runs = Runs::default();
     for (frame, changes) in events {
         if count.is_some_and(|count| frame >= count) {
             break;

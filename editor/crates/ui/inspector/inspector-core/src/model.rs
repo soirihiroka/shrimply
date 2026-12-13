@@ -14,31 +14,10 @@ use crate::target::InspectorTarget;
 
 mod audio;
 
-thread_local! {
-    static EDIT_POSITION: std::cell::Cell<Option<Time>> = const { std::cell::Cell::new(None) };
-}
-
-/// Inspector edits can retain their evaluation frame without seeking real playback.
 pub(crate) fn player_snapshot(player: &SharedPlayerState) -> player_state::Snapshot {
-    let mut snapshot = player_state::snapshot(player);
-    if let Some(position) = EDIT_POSITION.get() {
-        snapshot.position = position;
-    }
-    snapshot
+    player_state::snapshot(player)
 }
 
-pub(crate) fn with_edit_position<T>(position: Time, edit: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Time>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            EDIT_POSITION.set(self.0);
-        }
-    }
-    let _restore = Restore(EDIT_POSITION.replace(Some(position)));
-    edit()
-}
-
-pub const INSPECTOR_MIN_WIDTH: i32 = shrimply_components_core::layout::INSPECTOR_MIN_WIDTH as i32;
 pub(crate) const INSPECTOR_EDIT_COMMIT: &str = "inspector-edit";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -282,8 +261,6 @@ pub struct InspectorController {
     pub(crate) video_generation_runtime: Rc<RefCell<crate::video_generation::Runtime>>,
     pub(crate) media_metadata: Rc<RefCell<crate::info::metadata::Metadata>>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) preview: Rc<RefCell<crate::preview::State>>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) visual_sources: Rc<RefCell<crate::video::source_images::Sources>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) bin_imports: Rc<RefCell<crate::project::BinImports>>,
@@ -362,8 +339,6 @@ impl InspectorController {
             video_generation_runtime: Rc::new(RefCell::new(Default::default())),
             media_metadata,
             #[cfg(not(target_arch = "wasm32"))]
-            preview: Rc::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             visual_sources: Rc::new(RefCell::new(Default::default())),
             #[cfg(not(target_arch = "wasm32"))]
             bin_imports: Rc::default(),
@@ -418,13 +393,6 @@ impl InspectorController {
         self
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn audio_sampler(
-        &self,
-    ) -> Rc<RefCell<shrimply_audio_engine::streaming::FrameAudioSampler>> {
-        self.audio_sampler.clone()
-    }
-
     #[cfg(target_arch = "wasm32")]
     pub fn with_audio_sampler(
         mut self,
@@ -432,14 +400,6 @@ impl InspectorController {
     ) -> Self {
         self.audio_sampler = Some(Rc::new(sampler));
         self
-    }
-
-    pub fn audio_analysis_at(
-        &self,
-        position: Time,
-    ) -> shrimply_project_evaluation::FrameAudioAnalysis {
-        let revision = crate::model::player_snapshot(&self.player_state).revision;
-        self.sample_audio(&self.project.borrow(), position, revision)
     }
 
     pub(crate) fn sample_audio(
@@ -472,12 +432,6 @@ impl InspectorController {
         self.fixed_target.clone().unwrap_or_else(|| {
             crate::target::resolve(&self.project.borrow(), &self.selection_state)
         })
-    }
-
-    pub fn for_project_dialog(mut self) -> Self {
-        self.fixed_target = Some(InspectorTarget::Project);
-        self.project_settings = Rc::default();
-        self
     }
 
     pub fn for_media_bin(mut self) -> Self {
@@ -789,29 +743,6 @@ impl InspectorController {
         )
     }
 
-    pub fn set_timeline_mode(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        keyframes: bool,
-        enabled: bool,
-        current: Value,
-        default_expression: &str,
-    ) -> Result<(), String> {
-        self.set_timeline_mode_with_kind(
-            target,
-            path,
-            TimelineModeChange {
-                keyframes,
-                enabled,
-                current,
-                default_expression,
-            },
-            EditKind::Structural,
-            InspectorCommit::Immediate(INSPECTOR_EDIT_COMMIT),
-        )
-    }
-
     pub fn set_timeline_mode_with_commit(
         &self,
         target: &InspectorTarget,
@@ -900,21 +831,6 @@ impl InspectorController {
         )
     }
 
-    pub fn set_expression_source(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        source: &str,
-    ) -> Result<(), String> {
-        self.set_expression_source_with_kind(
-            target,
-            path,
-            source,
-            EditKind::Live,
-            InspectorCommit::Coalesced(INSPECTOR_EDIT_COMMIT),
-        )
-    }
-
     pub fn set_expression_source_with_commit(
         &self,
         target: &InspectorTarget,
@@ -953,20 +869,6 @@ impl InspectorController {
                 expression.insert("source".to_string(), Value::String(source.to_string()));
                 Ok(true)
             },
-        )
-    }
-
-    pub fn set_timeline_base(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        replacement: Value,
-    ) -> Result<(), String> {
-        self.set_timeline_base_with_commit(
-            target,
-            path,
-            replacement,
-            InspectorCommit::Coalesced(INSPECTOR_EDIT_COMMIT),
         )
     }
 
@@ -1110,87 +1012,6 @@ impl InspectorController {
             },
         );
         Ok(())
-    }
-
-    pub fn copy_array_item(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        index: usize,
-        clipboard: &shrimply_property_transfer::SharedClipboard,
-    ) -> Result<(), String> {
-        if path != "/modifiers" {
-            return Err("this inspector list does not support copying".to_string());
-        }
-        let project = self.project.borrow();
-        match target {
-            InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
-                let modifier = project
-                    .video_item(address)
-                    .and_then(|item| item.modifiers.get(index))
-                    .ok_or_else(|| "visual modifier is no longer available".to_string())?;
-                clipboard.borrow_mut().copy_visual_modifier(modifier);
-            }
-            InspectorTarget::Item(address @ ItemAddress::Audio { .. }) => {
-                let modifier = project
-                    .audio_item(address)
-                    .and_then(|item| item.modifiers.get(index))
-                    .ok_or_else(|| "audio modifier is no longer available".to_string())?;
-                clipboard.borrow_mut().copy_audio_modifier(modifier);
-            }
-            _ => return Err("only audio and visual modifiers can be copied".to_string()),
-        }
-        Ok(())
-    }
-
-    pub fn move_array_item(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        index: usize,
-        offset: isize,
-    ) -> Result<(), String> {
-        self.edit_array(target, path, |values| {
-            let destination = index.checked_add_signed(offset).ok_or_else(|| {
-                "inspector array item cannot be moved outside the list".to_string()
-            })?;
-            if index >= values.len() || destination >= values.len() {
-                return Err("inspector array item is no longer available".to_string());
-            }
-            values.swap(index, destination);
-            Ok(())
-        })
-    }
-
-    pub fn remove_array_item(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        index: usize,
-    ) -> Result<(), String> {
-        self.edit_array(target, path, |values| {
-            if index >= values.len() {
-                return Err("inspector array item is no longer available".to_string());
-            }
-            values.remove(index);
-            Ok(())
-        })
-    }
-
-    fn edit_array(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        edit: impl FnOnce(&mut Vec<Value>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.edit_value_if_changed(target, EditKind::Structural, false, |root| {
-            let values = root
-                .pointer_mut(path)
-                .and_then(Value::as_array_mut)
-                .ok_or_else(|| "inspector value is not an array".to_string())?;
-            edit(values)?;
-            Ok(true)
-        })
     }
 
     fn edit_value(

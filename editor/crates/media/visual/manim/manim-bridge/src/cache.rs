@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use hashbrown::HashMap;
 use shrimply_asset::{Asset, AssetSnapshot};
@@ -7,8 +7,18 @@ use shrimply_manim_ir::CompiledAnimation;
 use crate::Settings;
 
 type Cache = HashMap<ManimAnimationKey, Arc<CompiledAnimation>>;
-
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+
+fn lock_cache() -> MutexGuard<'static, Cache> {
+    CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("Manim IR cache poisoned")
+}
+
+fn prune_stale(cache: &mut Cache, snapshot: &AssetSnapshot) {
+    cache.retain(|cached, _| cached.source.asset() != snapshot.asset() || &cached.source == snapshot);
+}
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(super) struct ManimAnimationKey {
@@ -20,12 +30,9 @@ pub(super) struct ManimAnimationKey {
     parameters: Vec<u8>,
 }
 
-pub(super) fn key(
-    settings: &Settings,
-    source: &AssetSnapshot,
-) -> Result<ManimAnimationKey, String> {
-    let mut parameters = settings.parameters.iter().collect::<Vec<_>>();
-    parameters.sort_unstable_by_key(|(key, _)| *key);
+pub(super) fn key(settings: &Settings, source: &AssetSnapshot) -> Result<ManimAnimationKey, String> {
+    let mut parameters: Vec<_> = settings.parameters.iter().collect();
+    parameters.sort_unstable_by_key(|(k, _)| *k);
     Ok(ManimAnimationKey {
         source: source.clone(),
         scene: settings.scene.clone(),
@@ -40,27 +47,13 @@ pub(super) fn key(
 pub(super) fn get(key: &ManimAnimationKey) -> Result<Option<Arc<CompiledAnimation>>, String> {
     key.source.verify_current()?;
     let animation = {
-        let mut cache = CACHE
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("Manim IR cache poisoned");
-        cache.retain(|cached, _| {
-            cached.source.asset() != key.source.asset() || cached.source == key.source
-        });
+        let mut cache = lock_cache();
+        prune_stale(&mut cache, &key.source);
         cache.get(key).cloned()
     };
     let Some(animation) = animation else {
         return Ok(None);
     };
-    tracing::info!(
-        source = %key.source.path().display(),
-        source_revision = key.source.revision(),
-        scene = %key.scene,
-        width = key.width,
-        height = key.height,
-        fps = %key.fps,
-        "reusing compiled Manim animation",
-    );
     key.source.verify_current()?;
     Ok(Some(animation))
 }
@@ -72,13 +65,8 @@ pub(super) fn store(
     if !key.source.is_current() {
         return animation;
     }
-    let mut cache = CACHE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .expect("Manim IR cache poisoned");
-    cache.retain(|cached, _| {
-        cached.source.asset() != key.source.asset() || cached.source == key.source
-    });
+    let mut cache = lock_cache();
+    prune_stale(&mut cache, &key.source);
     if key.source.is_current() {
         cache.insert(key, animation.clone());
     }

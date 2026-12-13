@@ -110,15 +110,7 @@ pub(crate) fn evaluate(
     let total_statements = loaded
         .iter()
         .flat_map(|module| &module.ast.statements)
-        .filter(|statement| {
-            !matches!(
-                statement.kind,
-                StatementKind::Function { .. }
-                    | StatementKind::Alias { .. }
-                    | StatementKind::Enum { .. }
-                    | StatementKind::Import { .. }
-            )
-        })
+        .filter(|statement| state::executable(statement))
         .count() as u64;
     let mut runtime = Runtime::new(
         loaded,
@@ -177,7 +169,7 @@ pub(crate) fn evaluate(
             .filter(|statement| state::executable(statement))
             .enumerate()
         {
-            if runtime.entry_returned {
+            if runtime.cp.entry_returned {
                 break;
             }
             if index < restored {
@@ -192,7 +184,7 @@ pub(crate) fn evaluate(
             {
                 if !tail {
                     runtime.collect_output(&value, statement.span)?;
-                    runtime.entry_returned = true;
+                    runtime.cp.entry_returned = true;
                 }
                 (capture_entry_result && !measure_only).then_some(value)
             } else {
@@ -203,7 +195,7 @@ pub(crate) fn evaluate(
             runtime.globals.insert(module.id.clone(), env.clone());
             if runtime.root_active
                 && (!tail || repl)
-                && !(capture_entry_result && runtime.entry_returned)
+                && !(capture_entry_result && runtime.cp.entry_returned)
             {
                 states.save(&runtime, &env, index + 1);
             }
@@ -217,13 +209,14 @@ pub(crate) fn evaluate(
         && !capture_entry_result
         && let Some(key) = overrides
             .keys()
-            .find(|key| !runtime.used_overrides.contains(*key))
+            .find(|key| !runtime.cp.used_overrides.contains(*key))
     {
         return Err(runtime.error(
             "S302",
             format!(
                 "unknown reflected input '{key}'; available inputs: {}",
                 runtime
+                    .cp
                     .reflected
                     .iter()
                     .map(|v| v.key.as_str())
@@ -234,7 +227,7 @@ pub(crate) fn evaluate(
         ));
     }
     let scope = runtime.globals.get(&root.id).cloned().unwrap_or_default();
-    let reactive_revision = runtime.reactive.revision;
+    let reactive_revision = runtime.cp.reactive.revision;
     let bindings = if measure_only {
         Values::new()
     } else if preparation == crate::Preparation::Demand {
@@ -244,9 +237,9 @@ pub(crate) fn evaluate(
     };
     let deferred_bindings = runtime.deferred_bindings(&scope);
     if !measure_only
-        && runtime.reactive.revision != reactive_revision
+        && runtime.cp.reactive.revision != reactive_revision
         && !(capture_entry_result
-            && (runtime.entry_returned || root.checked.result_expression.is_some()))
+            && (runtime.cp.entry_returned || root.checked.result_expression.is_some()))
     {
         states.save(
             &runtime,
@@ -258,15 +251,15 @@ pub(crate) fn evaluate(
                 .count(),
         );
     }
-    let plan = match runtime.outputs.len() {
+    let plan = match runtime.cp.outputs.len() {
         0 if capture_entry_result => Arc::new(ebi_core::plan::Animation::new(
             ebi_core::plan::Node::Hold(Some(Fraction::from(0))),
         )),
         0 => return Err(runtime.error("S134", crate::MISSING_ENTRY_OUTPUT, Span::default())),
-        1 => runtime.outputs[0].clone(),
+        1 => runtime.cp.outputs[0].clone(),
         _ => {
             let mut plan = ebi_core::plan::Animation::new(ebi_core::plan::Node::Container(
-                runtime.outputs.clone(),
+                runtime.cp.outputs.clone(),
             ));
             plan.style.flow = ebi_core::plan::Flow::Sequence;
             Arc::new(plan)
@@ -293,7 +286,7 @@ pub(crate) fn evaluate(
         let mut lower_limits = limits.clone();
         lower_limits.max_native_work = limits
             .max_native_work
-            .saturating_sub(runtime.logical_native_work);
+            .saturating_sub(runtime.cp.logical_native_work);
         let lowered = crate::animation_plan::lower(&plan, &plan_base, available, &lower_limits)
             .map_err(|error| crate::layout_diagnostic(error, &plan, &runtime.module))?;
         runtime.charge_native_work(
@@ -319,13 +312,13 @@ pub(crate) fn evaluate(
         !measure_only,
     )
     .map_err(|message| runtime.error("S303", message, Span::default()))?;
-    let checks = runtime.assertions.len() as u64;
+    let checks = runtime.cp.assertions.len() as u64;
     runtime
         .progress
         .emit(Phase::Verifying, Some(0), Some(checks), None);
-    for (index, assertion) in runtime.assertions.clone().into_iter().enumerate() {
+    for (index, assertion) in runtime.cp.assertions.clone().into_iter().enumerate() {
         let verification = crate::validate_contract(&runtime.animation, &assertion)?;
-        runtime.checks.push_back(verification);
+        runtime.cp.checks.push_back(verification);
         runtime.progress.emit(
             Phase::Verifying,
             Some(index as u64 + 1),
@@ -338,19 +331,17 @@ pub(crate) fn evaluate(
     let types = root.checked.schemas.clone();
     // Determinism makes complete semantic inputs a revision identity. Do not serialize
     // the scene and bindings again: both can reference the same large payloads.
-    let fingerprint = digest(
-        &serde_json::to_vec(&(
-            SEMANTICS_VERSION,
-            &root.id,
-            runtime.snapshot.fingerprints(),
-            overrides,
-            limits,
-            viewport,
-            available,
-            preparation,
-        ))
-        .map_err(|e| runtime.error("S301", e.to_string(), Span::default()))?,
-    );
+    let fingerprint = digest_json(&(
+        SEMANTICS_VERSION,
+        &root.id,
+        runtime.snapshot.fingerprints(),
+        overrides,
+        limits,
+        viewport,
+        available,
+        preparation,
+    ))
+    .map_err(|e| runtime.error("S301", e, Span::default()))?;
     let mut performance = Vec::new();
     for (module, statements) in runtime.hotspots {
         for ((start, line, column), operations) in statements {
@@ -389,11 +380,11 @@ pub(crate) fn evaluate(
         bindings,
         result,
         deferred_bindings,
-        reflected: runtime.reflected,
+        reflected: runtime.cp.reflected,
         types,
         symbols: root.checked.exports.clone(),
-        checks: runtime.checks,
-        contracts: runtime.assertions,
+        checks: runtime.cp.checks,
+        contracts: runtime.cp.assertions,
         dependencies: BTreeMap::new(),
         plan_fingerprint: fingerprint.clone(),
         fingerprint,
@@ -425,7 +416,7 @@ pub(crate) struct Runtime<'a, 's> {
     expression_plans: ebi_core::cache::Cache<u64, plans::Plan>,
     cache_expressions: bool,
     globals: imbl::OrdMap<String, Env>,
-    reactive: reactive::Store,
+    cp: state::CheckpointState,
     signal_frames: Vec<reactive::Frame>,
     signal_observations: Vec<(bool, ObservedSignals)>,
     // Intrinsic work observed during active calls, excluding their argument effects.
@@ -434,16 +425,9 @@ pub(crate) struct Runtime<'a, 's> {
     pub(super) list_edit: Option<crate::lists::EditReceipt>,
     instance_paths: BTreeMap<String, BTreeMap<usize, String>>,
     functions: BTreeMap<String, Arc<FunctionGroup>>,
-    closures: imbl::OrdMap<String, Arc<FunctionGroup>>,
-    anonymous_definitions: imbl::OrdMap<(String, usize, usize), Arc<ClosureDefinition>>,
-    next_closure: u64,
     constructors: BTreeMap<String, Type>,
-    reflected: imbl::Vector<ReflectedInput>,
-    used_overrides: imbl::OrdSet<String>,
     pub(crate) animation: Animation,
     pub(crate) cursor: Fraction,
-    assertions: imbl::Vector<Assertion>,
-    checks: imbl::Vector<Verification>,
     module: String,
     identity: Vec<String>,
     depth: usize,
@@ -452,21 +436,9 @@ pub(crate) struct Runtime<'a, 's> {
     type_bindings: TypeBindings,
     hotspots: BTreeMap<String, BTreeMap<(usize, usize, usize), u64>>,
     performance: Vec<PerformanceWarning>,
-    retained_bytes: usize,
-    retained_items: usize,
-    retained_frames: imbl::OrdSet<String>,
-    retained_resources: ebi_core::value_budget::Budget,
-    logical_operations: u64,
-    logical_native_work: u64,
-    used_functions: imbl::OrdMap<String, (String, usize)>,
-    used_resources: imbl::OrdMap<String, (String, usize)>,
-    input_versions: imbl::OrdMap<String, (Option<Value>, usize)>,
     element_sources: imbl::OrdMap<String, Arc<crate::ElementSource>>,
     source_calls: imbl::Vector<crate::SourceLocation>,
-    source_ids: imbl::OrdMap<String, Arc<str>>,
     root_statement: usize,
-    outputs: imbl::Vector<Arc<ebi_core::plan::Animation>>,
-    entry_returned: bool,
 }
 
 pub(crate) struct ModuleBindings {
@@ -565,9 +537,8 @@ impl ModuleBindings {
         if memoize {
             for group in functions.values_mut() {
                 let group = Arc::make_mut(group);
-                group.fingerprint = digest(
-                    &serde_json::to_vec(&group.clauses).expect("serializable function clauses"),
-                );
+                group.fingerprint =
+                    digest_json(&group.clauses).expect("serializable function clauses");
             }
         }
 
@@ -662,6 +633,35 @@ pub(crate) fn evaluate_expression(
 }
 
 impl<'a, 's> Runtime<'a, 's> {
+    pub(super) fn module_by_id(&self, id: &str) -> Option<&'a Loaded> {
+        self.loaded.iter().find(|module| module.id == id)
+    }
+    pub(super) fn current_module(&self) -> Option<&'a Loaded> {
+        self.module_by_id(&self.module)
+    }
+    pub(super) fn checked_result_type(
+        &self,
+        span: Span,
+        missing: &str,
+    ) -> Result<Type, Diagnostic> {
+        self.current_module()
+            .and_then(|module| module.checked.result_types.get(&(span.start, span.end)))
+            .map(|ty| ty.substitute(&self.type_bindings))
+            .ok_or_else(|| self.error("S301", missing, span))
+    }
+    pub(super) fn with_module_types<T>(
+        &mut self,
+        module: String,
+        type_bindings: TypeBindings,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let prev_module = std::mem::replace(&mut self.module, module);
+        let prev_types = std::mem::replace(&mut self.type_bindings, type_bindings);
+        let result = run(self);
+        self.module = prev_module;
+        self.type_bindings = prev_types;
+        result
+    }
     fn call_arguments<'e>(
         &self,
         module: &str,
@@ -680,12 +680,9 @@ impl<'a, 's> Runtime<'a, 's> {
         ) {
             return original;
         }
-        self.loaded
-            .iter()
-            .find(|loaded| loaded.id == module)
-            .map_or(original, |loaded| {
-                loaded.checked.call_arguments(expr.span, original)
-            })
+        self.module_by_id(module).map_or(original, |loaded| {
+            loaded.checked.call_arguments(expr.span, original)
+        })
     }
 
     fn new(
@@ -738,7 +735,7 @@ impl<'a, 's> Runtime<'a, 's> {
             completed_statements: 0,
             total_statements: 0,
             globals: imbl::OrdMap::new(),
-            reactive: reactive::Store::default(),
+            cp: state::CheckpointState::new(limits),
             signal_frames: Vec::new(),
             signal_observations: Vec::new(),
             active_calls: Vec::new(),
@@ -746,16 +743,9 @@ impl<'a, 's> Runtime<'a, 's> {
             list_edit: None,
             instance_paths,
             functions: BTreeMap::new(),
-            closures: imbl::OrdMap::new(),
-            anonymous_definitions: imbl::OrdMap::new(),
-            next_closure: 0,
             constructors: BTreeMap::new(),
-            reflected: imbl::Vector::new(),
-            used_overrides: imbl::OrdSet::new(),
             animation,
             cursor: Fraction::from(0),
-            assertions: imbl::Vector::new(),
-            checks: imbl::Vector::new(),
             module: String::new(),
             identity: vec![],
             depth: 0,
@@ -766,21 +756,9 @@ impl<'a, 's> Runtime<'a, 's> {
             type_bindings: Arc::default(),
             hotspots: BTreeMap::new(),
             performance: Vec::new(),
-            retained_bytes: limits.data.max_bytes,
-            retained_items: limits.data.max_values,
-            retained_frames: imbl::OrdSet::new(),
-            retained_resources: ebi_core::value_budget::Budget::default(),
-            logical_operations: 0,
-            logical_native_work: 0,
-            used_functions: imbl::OrdMap::new(),
-            used_resources: imbl::OrdMap::new(),
-            input_versions: imbl::OrdMap::new(),
             element_sources: imbl::OrdMap::new(),
             source_calls: imbl::Vector::new(),
-            source_ids: imbl::OrdMap::new(),
             root_statement: 0,
-            outputs: imbl::Vector::new(),
-            entry_returned: false,
         }
     }
     fn install_bindings(&mut self, bindings: ModuleBindings, env: &mut Env) {
@@ -825,7 +803,7 @@ impl<'a, 's> Runtime<'a, 's> {
             .statistics
             .interpreted_operations
             .saturating_add(amount);
-        self.logical_operations = self.logical_operations.saturating_add(amount);
+        self.cp.logical_operations = self.cp.logical_operations.saturating_add(amount);
         const PROGRESS_WORK_INTERVAL: u64 = 256;
         if self.progress.enabled()
             && self
@@ -835,20 +813,21 @@ impl<'a, 's> Runtime<'a, 's> {
         {
             self.report_evaluation(Some(span));
         }
-        if self.logical_operations > self.limits.max_operations {
+        if self.cp.logical_operations > self.limits.max_operations {
             return Err(self.error("S303",format!("preparation exceeded {} operations. All loops are bounded, but their combined work is too large; reduce counts or move invariant work out of loops.",self.limits.max_operations),span));
         }
         Ok(())
     }
     fn charge_native_work(&mut self, amount: u64, span: Span) -> Result<(), Diagnostic> {
-        self.logical_native_work = self
+        self.cp.logical_native_work = self
+            .cp
             .logical_native_work
             .checked_add(amount)
             .ok_or_else(|| self.error("S303", "native work counter overflow", span))?;
         self.statistics.native_work = self.statistics.native_work.saturating_add(amount);
         self.statistics.operations = self.statistics.operations.saturating_add(amount);
-        if self.logical_native_work > self.limits.max_native_work {
-            return Err(self.error("S303", format!("preparation exceeded its native work budget: {} work units, limit {}. Reduce native samples, resolution, or repeated computation; the host can configure max_native_work independently of the DSL operation limit.", self.logical_native_work, self.limits.max_native_work),span));
+        if self.cp.logical_native_work > self.limits.max_native_work {
+            return Err(self.error("S303", format!("preparation exceeded its native work budget: {} work units, limit {}. Reduce native samples, resolution, or repeated computation; the host can configure max_native_work independently of the DSL operation limit.", self.cp.logical_native_work, self.limits.max_native_work),span));
         }
         Ok(())
     }
@@ -858,7 +837,8 @@ impl<'a, 's> Runtime<'a, 's> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         self.retain_binding_value(&Value::Animation(plan.clone()), span)?;
-        self.retained_bytes = self
+        self.cp.retained_bytes = self
+            .cp
             .retained_bytes
             .checked_sub(std::mem::size_of::<Arc<ebi_core::plan::Animation>>())
             .ok_or_else(|| {
@@ -868,7 +848,7 @@ impl<'a, 's> Runtime<'a, 's> {
                     span,
                 )
             })?;
-        self.outputs.push_back(plan);
+        self.cp.outputs.push_back(plan);
         Ok(())
     }
     fn collect_output(&mut self, value: &Value, span: Span) -> Result<(), Diagnostic> {
@@ -910,11 +890,7 @@ impl<'a, 's> Runtime<'a, 's> {
                             self.expression(value, env)
                         };
                         result.and_then(|value| {
-                            let value = self.typed_value(
-                                &value,
-                                &self.binding_type(statement.span)?,
-                                statement.span,
-                            )?;
+                            let value = self.typed_value(&value, &ty, statement.span)?;
                             self.retain_binding_value(&value, statement.span)?;
                             Ok(Binding::Value(value))
                         })
@@ -1104,9 +1080,7 @@ impl<'a, 's> Runtime<'a, 's> {
             && self.limits.max_cache_bytes > 0
             && !plans::cheap_numeric_expression(expr, env)
             && !self
-                .loaded
-                .iter()
-                .find(|module| module.id == self.module)
+                .current_module()
                 .and_then(|module| {
                     module
                         .checked
@@ -1136,33 +1110,32 @@ impl<'a, 's> Runtime<'a, 's> {
                         deps.insert(name, value);
                     }
                 }
-                let key = digest(
-                    &serde_json::to_vec(&(
-                        SEMANTICS_VERSION,
-                        self.measure_only,
-                        &self.type_bindings,
-                        limits,
-                        self.limits.data,
-                        &self.module,
-                        identity,
-                        self.named_constructor
-                            .as_ref()
-                            .filter(|_| identity.is_some()),
-                        fingerprint,
-                        plan.names
-                            .iter()
-                            .any(|name| {
-                                prelude::builtin(name)
-                                    .is_some_and(prelude::Builtin::uses_font_environment)
-                            })
-                            .then(ebi_data::font::system_font_epoch),
-                        deps,
-                    ))
-                    .map_err(|error| self.error("S301", error.to_string(), expr.span))?,
-                );
-                self.statistics.cache_key_micros = self.statistics.cache_key_micros.saturating_add(
-                    cache_started.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
-                );
+                let key = digest_json(&(
+                    SEMANTICS_VERSION,
+                    self.measure_only,
+                    &self.type_bindings,
+                    limits,
+                    self.limits.data,
+                    &self.module,
+                    identity,
+                    self.named_constructor
+                        .as_ref()
+                        .filter(|_| identity.is_some()),
+                    fingerprint,
+                    plan.names
+                        .iter()
+                        .any(|name| {
+                            prelude::builtin(name)
+                                .is_some_and(prelude::Builtin::uses_font_environment)
+                        })
+                        .then(ebi_data::font::system_font_epoch),
+                    deps,
+                ))
+                .map_err(|error| self.error("S301", error, expr.span))?;
+                self.statistics.cache_key_micros = self
+                    .statistics
+                    .cache_key_micros
+                    .saturating_add(crate::elapsed_micros(cache_started));
                 Some(key)
             } else {
                 None
@@ -1217,14 +1190,10 @@ impl<'a, 's> Runtime<'a, 's> {
                 )
             }
             .map_err(|e| self.error("S303", e, expr.span))?;
-            self.statistics.value_validation_micros =
-                self.statistics.value_validation_micros.saturating_add(
-                    validation_started
-                        .elapsed()
-                        .as_micros()
-                        .try_into()
-                        .unwrap_or(u64::MAX),
-                );
+            self.statistics.value_validation_micros = self
+                .statistics
+                .value_validation_micros
+                .saturating_add(crate::elapsed_micros(validation_started));
         }
         if let Some(key) = key.filter(|_| !value.ty().contains_signal()) {
             let sources = previous_sources
@@ -1261,9 +1230,7 @@ impl<'a, 's> Runtime<'a, 's> {
             ExprKind::Reflect { value, .. } => {
                 let default = self.expression(value, env)?;
                 let declaration = self
-                    .loaded
-                    .iter()
-                    .find(|module| module.id == self.module)
+                    .current_module()
                     .and_then(|module| module.checked.reflected.get(&expr.span.start))
                     .cloned()
                     .ok_or_else(|| {
@@ -1280,17 +1247,18 @@ impl<'a, 's> Runtime<'a, 's> {
                 let supplied = self.overrides.get(key);
                 let current = supplied.unwrap_or(&default).clone();
                 if supplied.is_some() {
-                    self.used_overrides.insert(key.clone());
+                    self.cp.used_overrides.insert(key.clone());
                 }
-                self.input_versions
+                self.cp
+                    .input_versions
                     .insert(key.clone(), (supplied.cloned(), self.root_statement));
                 // Inline defaults/current values live in reflection metadata even when the
                 // enclosing expression only retains a small projection of them.
                 for retained in std::iter::once(&default).chain(supplied) {
                     ebi_core::value_budget::charge(
                         retained,
-                        &mut self.retained_bytes,
-                        &mut self.retained_items,
+                        &mut self.cp.retained_bytes,
+                        &mut self.cp.retained_items,
                         self.limits.data.max_depth,
                     )
                     .map_err(|message| {
@@ -1301,7 +1269,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         )
                     })?;
                 }
-                self.reflected.push_back(ReflectedInput {
+                self.cp.reflected.push_back(ReflectedInput {
                     declaration,
                     default,
                     value: current.clone(),
@@ -1452,10 +1420,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         if name == "numerator" && value < Fraction::from(0) {
                             n = -n;
                         }
-                        Ok(Value::Number(Number {
-                            value: n,
-                            unit: Unit::Number,
-                        }))
+                        Ok(Value::scalar(n))
                     }
                     Value::Element(element) => {
                         if name == "id" {
@@ -1491,15 +1456,7 @@ impl<'a, 's> Runtime<'a, 's> {
                             .map_err(|error| self.error("S305", error, expr.span))
                     }
                     Value::Array { shape, .. } if name == "shape" => Ok(Value::List(
-                        shape
-                            .into_iter()
-                            .map(|n| {
-                                Value::Number(Number {
-                                    value: Fraction::from(n as u64),
-                                    unit: Unit::Number,
-                                })
-                            })
-                            .collect(),
+                        shape.into_iter().map(|n| Value::scalar(n as u64)).collect(),
                     )),
                     _ => Err(self.error("S305", format!("value has no field '{name}'"), expr.span)),
                 }
@@ -1548,9 +1505,7 @@ impl<'a, 's> Runtime<'a, 's> {
                 }
                 let direct = crate::list_functions::constant_count(Some(index), None)
                     .and_then(|index| {
-                        self.loaded
-                            .iter()
-                            .find(|module| module.id == self.module)
+                        self.current_module()
                             .and_then(|module| {
                                 module
                                     .checked
@@ -1579,9 +1534,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         )
                     })
                 } else {
-                    Ok(item
-                        .map(|value| Value::Some(Arc::new(value)))
-                        .unwrap_or(Value::None))
+                    Ok(Value::opt(item))
                 }
             }
             ExprKind::Call {
@@ -1695,18 +1648,14 @@ impl<'a, 's> Runtime<'a, 's> {
                     return Err(self.error("S305", "expected callable function", expr.span));
                 };
 
-                let first_signal = self.reactive.next;
+                let first_signal = self.cp.reactive.next;
                 let group = self.function_group(&key).cloned();
-                let partial = self
-                    .loaded
-                    .iter()
-                    .find(|module| module.id == self.module)
-                    .is_some_and(|module| {
-                        module
-                            .checked
-                            .partial_calls
-                            .contains(&(expr.span.start, expr.span.end))
-                    });
+                let partial = self.current_module().is_some_and(|module| {
+                    module
+                        .checked
+                        .partial_calls
+                        .contains(&(expr.span.start, expr.span.end))
+                });
                 if partial && group.is_none() {
                     return Err(self.error(
                         "S124",
@@ -1741,10 +1690,7 @@ impl<'a, 's> Runtime<'a, 's> {
                 if let Some(ty) = self.constructors.get(&key).cloned() {
                     let value = match ty {
                         Type::Record(fields) => {
-                            let ordered = order_values(
-                                &evaluated,
-                                &fields.keys().cloned().collect::<Vec<_>>(),
-                            );
+                            let ordered = order_values(&evaluated, fields.keys());
                             let mut out = BTreeMap::new();
                             for (name, ty) in fields {
                                 out.insert(
@@ -1813,7 +1759,7 @@ impl<'a, 's> Runtime<'a, 's> {
                 } else {
                     self.invoke(&key, &evaluated, expr.span)
                 };
-                self.reactive.remove_since(first_signal);
+                self.cp.reactive.remove_since(first_signal);
                 if matches!(&result, Ok(Value::Element(_)))
                     && let Some((true, scope)) = self.signal_observations.last_mut()
                     && sampled_before == Some(scope.sampled)
@@ -1832,7 +1778,7 @@ impl<'a, 's> Runtime<'a, 's> {
         operation: &str,
         index: usize,
     ) -> Result<Value, Diagnostic> {
-        let first = self.reactive.next;
+        let first = self.cp.reactive.next;
         self.identity
             .push(format!("{operation}{}:{index}", self.instance_site(span)));
         let evaluated = values
@@ -1842,7 +1788,7 @@ impl<'a, 's> Runtime<'a, 's> {
             .collect::<Vec<_>>();
         let result = self.invoke(key, &evaluated, span);
         self.identity.pop();
-        self.reactive.remove_since(first);
+        self.cp.reactive.remove_since(first);
         result
     }
 
@@ -1868,13 +1814,9 @@ impl<'a, 's> Runtime<'a, 's> {
         if self.depth >= self.limits.max_call_depth {
             return Err(self.error("S303", "bounded function call depth exceeded", span));
         }
-        self.depth += 1;
         let mut ordered = order_values(
             evaluated,
-            &group
-                .unbound_parameters()
-                .map(|parameter| parameter.name.clone())
-                .collect::<Vec<_>>(),
+            group.unbound_parameters().map(|p| p.name.as_str()),
         );
         ordered.extend(
             group
@@ -1887,26 +1829,21 @@ impl<'a, 's> Runtime<'a, 's> {
             self.select_function(&group, &ordered, &bindings, span)?;
         self.record_function(key, &group);
         let call_site = self.instance_site(span);
-        let previous_types = std::mem::replace(&mut self.type_bindings, bindings);
         let caller = self.source_location(span);
-        let previous = std::mem::replace(&mut self.module, function.module.clone());
         let mut scope = group.captures.clone().unwrap_or_else(|| {
             self.globals
                 .get(&function.module)
                 .cloned()
                 .unwrap_or_default()
         });
-        self.identity
-            .push(format!("{}@{}", function.name, call_site));
-        self.source_calls.push_back(caller);
-        for parameter in &function.parameters {
-            let name = &parameter.name;
-            let default = &parameter.default;
-            let value = if let Some(value) = ordered.get(name) {
-                value.clone()
-            } else if let Some(default) = default {
-                if parameter.kind == BindingKind::Sig {
-                    let ty = self
+        let result = self.with_module_types(function.module.clone(), bindings, |rt| {
+            rt.depth += 1;
+            rt.identity.push(format!("{}@{}", function.name, call_site));
+            rt.source_calls.push_back(caller);
+            let inner = (|| -> Result<Option<Value>, Diagnostic> {
+                for parameter in &function.parameters {
+                    let name = &parameter.name;
+                    let parameter_type = rt
                         .function_signature(&function)
                         .and_then(|signature| {
                             signature
@@ -1914,125 +1851,120 @@ impl<'a, 's> Runtime<'a, 's> {
                                 .iter()
                                 .find(|parameter| parameter.name == *name)
                         })
-                        .map(|parameter| parameter.ty.substitute(&self.type_bindings))
-                        .ok_or_else(|| self.error("S140", "missing checked sig parameter", span))?;
-                    self.capture_signal(default, &scope, &ty)?
-                } else {
-                    self.expression(default, &scope)?
-                }
-            } else {
-                return Err(self.error("S305", format!("missing argument '{name}'"), span));
-            };
-            let parameter_type = self
-                .function_signature(&function)
-                .and_then(|signature| {
-                    signature
-                        .parameters
-                        .iter()
-                        .find(|parameter| parameter.name == *name)
-                })
-                .map(|parameter| parameter.ty.substitute(&self.type_bindings));
-            if parameter.kind == BindingKind::Sig {
-                let Value::Signal(signal) = value else {
-                    return Err(self.error(
-                        "S140",
-                        "sig parameter requires a captured signal",
-                        span,
-                    ));
-                };
-                scope.insert(name.clone(), Binding::Reactive(signal.id));
-                continue;
-            }
-            let value = self.sample_signal(value, span)?;
-            let converted = implicit_arguments
-                .iter()
-                .find(|(argument, _)| argument == name);
-            let value = if let Some((_, converted)) = converted {
-                converted.clone()
-            } else if let Some(ty) = &parameter_type
-                && group.clauses.len() == 1
-                && ordered.contains_key(name)
-            {
-                math::cast::coerce_value(ty, value, math::cast::CastContext::Argument)
-                    .map_err(|message| self.error("S305", message, span))?
-            } else {
-                value
-            };
-            let value = if let Some(ty) = &parameter_type {
-                self.typed_value(&value, ty, span)?
-            } else {
-                value
-            };
-            if parameter.kind == BindingKind::Mut {
-                let ty = parameter_type.unwrap_or_else(|| value.ty());
-                let id = self.insert_cell(name, &ty, value, span)?;
-                scope.insert(name.clone(), Binding::Reactive(id));
-            } else {
-                scope.insert(name.clone(), value.into());
-            }
-        }
-        let live_return = self.function_signature(&function).and_then(|signature| {
-            if let Type::Signal(inner) = signature.result.as_ref() {
-                Some(inner.substitute(&self.type_bindings))
-            } else {
-                None
-            }
-        });
-        let previous_signal_return = std::mem::replace(&mut self.signal_return, live_return);
-        let memo_scope = self.pure_result_type(&function).then(|| scope.clone());
-        let memo_marker = format!("pure-eligible:{}:{}", group.fingerprint, function.clause);
-        let memo_key = if memo_scope.is_some() && self.values.get(&memo_marker).is_some() {
-            self.pure_call_key(&function, &group, &scope)?
-        } else {
-            None
-        };
-        let memo_hit = memo_key.as_ref().and_then(|key| self.values.get(key));
-        let body_operations = self.statistics.operations;
-        self.active_calls.push(active_key.to_owned());
-        let result = if let Some(value) = memo_hit {
-            self.statistics.reused_expressions += 1;
-            Ok(Some(value))
-        } else {
-            self.scoped_block(&function.body, &mut scope)
-        };
-        self.active_calls.pop();
-        let result = result.and_then(|value| {
-            let ty = self
-                .function_signature(&function)
-                .map(|signature| signature.result.substitute(&self.type_bindings));
-            value
-                .map(|value| {
-                    if let Some(ty) = &ty {
-                        self.typed_value(&value, ty, span)
+                        .map(|parameter| parameter.ty.substitute(&rt.type_bindings));
+                    let value = if let Some(value) = ordered.get(name) {
+                        value.clone()
+                    } else if let Some(default) = &parameter.default {
+                        if parameter.kind == BindingKind::Sig {
+                            let ty = parameter_type.as_ref().ok_or_else(|| {
+                                rt.error("S140", "missing checked sig parameter", span)
+                            })?;
+                            rt.capture_signal(default, &scope, ty)?
+                        } else {
+                            rt.expression(default, &scope)?
+                        }
                     } else {
-                        Ok(value)
+                        return Err(rt.error("S305", format!("missing argument '{name}'"), span));
+                    };
+                    if parameter.kind == BindingKind::Sig {
+                        let Value::Signal(signal) = value else {
+                            return Err(rt.error(
+                                "S140",
+                                "sig parameter requires a captured signal",
+                                span,
+                            ));
+                        };
+                        scope.insert(name.clone(), Binding::Reactive(signal.id));
+                        continue;
                     }
-                })
-                .transpose()
-        });
-        let mut memo_result_nodes = pure::MAX_MEMO_INPUT_NODES;
-        if let (Some(entry_scope), Ok(Some(value))) = (memo_scope.as_ref(), result.as_ref())
-            && self.statistics.operations.saturating_sub(body_operations)
-                >= pure::MIN_MEMO_OPERATIONS
-            && pure::supported(value, &mut memo_result_nodes, self.limits.max_cache_bytes)
-        {
-            let key = if let Some(key) = memo_key {
-                Some(key)
-            } else {
-                self.pure_call_key(&function, &group, entry_scope)?
-            };
-            if let Some(key) = key {
-                self.values.insert(memo_marker, Value::Unit);
-                self.values.insert(key, value.clone());
-            }
-        }
-        self.depth -= 1;
-        self.signal_return = previous_signal_return;
-        self.identity.pop();
-        self.source_calls.pop_back();
-        self.module = previous;
-        self.type_bindings = previous_types;
-        let result = result?;
+                    let value = rt.sample_signal(value, span)?;
+                    let converted = implicit_arguments
+                        .iter()
+                        .find(|(argument, _)| argument == name);
+                    let value = if let Some((_, converted)) = converted {
+                        converted.clone()
+                    } else if let Some(ty) = &parameter_type
+                        && group.clauses.len() == 1
+                        && ordered.contains_key(name)
+                    {
+                        math::cast::coerce_value(ty, value, math::cast::CastContext::Argument)
+                            .map_err(|message| rt.error("S305", message, span))?
+                    } else {
+                        value
+                    };
+                    let value = if let Some(ty) = &parameter_type {
+                        rt.typed_value(&value, ty, span)?
+                    } else {
+                        value
+                    };
+                    if parameter.kind == BindingKind::Mut {
+                        let ty = parameter_type.unwrap_or_else(|| value.ty());
+                        let id = rt.insert_cell(name, &ty, value, span)?;
+                        scope.insert(name.clone(), Binding::Reactive(id));
+                    } else {
+                        scope.insert(name.clone(), value.into());
+                    }
+                }
+                let live_return = rt.function_signature(&function).and_then(|signature| {
+                    if let Type::Signal(inner) = signature.result.as_ref() {
+                        Some(inner.substitute(&rt.type_bindings))
+                    } else {
+                        None
+                    }
+                });
+                let previous_signal_return = std::mem::replace(&mut rt.signal_return, live_return);
+                let memo_scope = rt.pure_result_type(&function).then(|| scope.clone());
+                let memo_marker =
+                    format!("pure-eligible:{}:{}", group.fingerprint, function.clause);
+                let memo_key = if memo_scope.is_some() && rt.values.get(&memo_marker).is_some() {
+                    rt.pure_call_key(&function, &group, &scope)?
+                } else {
+                    None
+                };
+                let memo_hit = memo_key.as_ref().and_then(|key| rt.values.get(key));
+                let body_operations = rt.statistics.operations;
+                rt.active_calls.push(active_key.to_owned());
+                let result = if let Some(value) = memo_hit {
+                    rt.statistics.reused_expressions += 1;
+                    Ok(Some(value))
+                } else {
+                    rt.scoped_block(&function.body, &mut scope)
+                };
+                rt.active_calls.pop();
+                rt.signal_return = previous_signal_return;
+                let result = result.and_then(|value| {
+                    let ty = rt
+                        .function_signature(&function)
+                        .map(|signature| signature.result.substitute(&rt.type_bindings));
+                    value
+                        .map(|value| match &ty {
+                            Some(ty) => rt.typed_value(&value, ty, span),
+                            None => Ok(value),
+                        })
+                        .transpose()
+                })?;
+                let mut memo_result_nodes = pure::MAX_MEMO_INPUT_NODES;
+                if let (Some(entry_scope), Some(value)) = (memo_scope.as_ref(), result.as_ref())
+                    && rt.statistics.operations.saturating_sub(body_operations)
+                        >= pure::MIN_MEMO_OPERATIONS
+                    && pure::supported(value, &mut memo_result_nodes, rt.limits.max_cache_bytes)
+                {
+                    let key = match memo_key {
+                        Some(key) => Some(key),
+                        None => rt.pure_call_key(&function, &group, entry_scope)?,
+                    };
+                    if let Some(key) = key {
+                        rt.values.insert(memo_marker, Value::Unit);
+                        rt.values.insert(key, value.clone());
+                    }
+                }
+                Ok(result)
+            })();
+            rt.depth -= 1;
+            rt.identity.pop();
+            rt.source_calls.pop_back();
+            inner
+        })?;
         Ok(result.unwrap_or(Value::Unit))
     }
     fn check_elements(&self, span: Span) -> Result<(), Diagnostic> {
@@ -2052,15 +1984,17 @@ impl<'a, 's> Runtime<'a, 's> {
     }
 }
 
-fn order_values(args: &[(Option<String>, Value)], parameters: &[String]) -> Values {
+fn order_values<S: AsRef<str>>(
+    args: &[(Option<String>, Value)],
+    parameters: impl IntoIterator<Item = S>,
+) -> Values {
     let mut out = Values::new();
-    let mut positional = 0;
+    let mut positional = parameters.into_iter();
     for (name, value) in args {
         if let Some(name) = name {
             out.insert(name.clone(), value.clone());
-        } else if let Some(name) = parameters.get(positional) {
-            out.insert(name.clone(), value.clone());
-            positional += 1;
+        } else if let Some(name) = positional.next() {
+            out.insert(name.as_ref().to_owned(), value.clone());
         }
     }
     out

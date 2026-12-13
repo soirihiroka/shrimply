@@ -9,6 +9,9 @@ use shrimply_inspector_ffi::{
     InspectorCategory, InspectorHost, properties, property_navigation, property_section,
 };
 
+use shrimply_editor_state::preferences::remote::{
+    SettingsDocument, SettingsGroup, SettingsPage, SettingsRow,
+};
 use shrimply_inspector_core::project as project_model;
 use shrimply_project_types::tags::TagEdit;
 #[derive(Clone)]
@@ -25,7 +28,7 @@ pub(crate) struct Properties {
     pub(super) locked: bool,
     dirty: bool,
     revision: (u64, u64),
-    pub navigation: Value,
+    pub navigation: SettingsDocument,
     target: InspectorTarget,
     #[cfg(target_arch = "wasm32")]
     history: Option<std::convert::Infallible>,
@@ -44,7 +47,7 @@ impl Properties {
         categories: &[InspectorCategory],
         target: &InspectorTarget,
         history: bool,
-    ) -> Value {
+    ) -> SettingsDocument {
         if target == &InspectorTarget::Project {
             let location = &property_section(&categories[1])
                 .controls
@@ -53,7 +56,7 @@ impl Properties {
                 .label;
             shrimply_settings_ffi::project_navigation("", location, history)
         } else {
-            property_navigation(categories, target)
+            navigation_from_value(&property_navigation(categories, target))
         }
     }
 
@@ -186,13 +189,13 @@ impl Dialog {
                 .iter()
                 .map(|c| c.key)
                 .chain(history.as_ref().map(|_| "history"))
-                .zip(model::items(&navigation["controls"]))
+                .zip(&navigation.pages)
                 .map(|(key, page)| Category {
                     page: Page::Properties(key),
                     id: key.into(),
-                    label: model::text(page, "label").into(),
-                    icon: model::text(page, "icon").into(),
-                    color: model::text(page, "color").into(),
+                    label: page.label.clone(),
+                    icon: page.icon.clone(),
+                    color: page.color.clone(),
                 })
                 .collect(),
             properties: Some(Box::new(Properties {
@@ -581,6 +584,41 @@ impl App {
 impl Properties {
     pub(super) fn position(&self, row: usize) -> Option<(usize, Option<usize>)> {
         self.positions.get(row).copied()
+    }
+}
+
+fn navigation_from_value(doc: &Value) -> SettingsDocument {
+    let pages = model::items(&doc["controls"]).iter().map(|page| {
+        let groups = model::items(&page["controls"])
+            .iter()
+            .map(|group| {
+                let rows = model::items(&group["controls"])
+                    .iter()
+                    .map(|row| {
+                        SettingsRow::text(model::text(row, "label"), model::text(row, "display"))
+                            .subtitle(model::text(row, "subtitle"))
+                    })
+                    .collect();
+                SettingsGroup {
+                    id: "",
+                    label: model::text(group, "label").into(),
+                    header_action: None,
+                    rows,
+                }
+            })
+            .collect();
+        SettingsPage {
+            id: model::text(page, "id").into(),
+            label: model::text(page, "label").into(),
+            icon: model::text(page, "icon").into(),
+            color: model::text(page, "color").into(),
+            searchable: true,
+            groups,
+        }
+    });
+    SettingsDocument {
+        pages: pages.collect(),
+        ..Default::default()
     }
 }
 

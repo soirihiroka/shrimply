@@ -5,6 +5,8 @@ from torch.nn import functional as F
 from api.pneuma.inference.models.blocks import RMSNorm
 
 V32_FFN_CHANNELS = 512
+V33_FFN_CHANNELS = 1024
+V33_LAYER_SCALE_INIT = 0.01
 ROPE_BASE = 10000.0
 LOCAL_CONV_KERNEL_SIZE = 7
 
@@ -52,7 +54,7 @@ class RotaryEmbedding(nn.Module):
         return rotated.flatten(-2)
 
 
-class V32Attention(nn.Module):
+class V3Attention(nn.Module):
     def __init__(self, channels: int, n_heads: int) -> None:
         super().__init__()
         if channels % n_heads != 0:
@@ -104,7 +106,7 @@ class V32Attention(nn.Module):
         ).transpose(2, 3)
 
 
-class V32SwiGLUFFN(nn.Module):
+class V3SwiGLUFFN(nn.Module):
     def __init__(
         self,
         channels: int,
@@ -128,16 +130,22 @@ class V32SwiGLUFFN(nn.Module):
             return x
         pad_left = (self.kernel_size - 1) // 2
         pad_right = self.kernel_size // 2
-        return F.pad(x, (pad_left, pad_right, 0, 0, 0, 0))
+        return F.pad(x, (pad_left, pad_right))
 
 
-class V32LocalConvBranch(nn.Module):
+class V3LocalConvBranch(nn.Module):
     def __init__(
-        self, channels: int, kernel_size: int = LOCAL_CONV_KERNEL_SIZE
+        self,
+        channels: int,
+        kernel_size: int = LOCAL_CONV_KERNEL_SIZE,
+        *,
+        expanded: bool = False,
+        layer_scale_init: float = 1e-4,
     ) -> None:
         super().__init__()
         if kernel_size % 2 != 1:
             raise ValueError("Local depthwise conv kernel size must be odd.")
+        self.expanded = expanded
         self.norm = RMSNorm(channels)
         self.depthwise = nn.Conv1d(
             channels,
@@ -146,45 +154,93 @@ class V32LocalConvBranch(nn.Module):
             padding=kernel_size // 2,
             groups=channels,
         )
-        self.pointwise = nn.Conv1d(channels, channels, 1)
-        self.layer_scale = nn.Parameter(torch.full((channels, 1), 1e-4))
+        if expanded:
+            self.pointwise_up = nn.Conv1d(channels, channels * 4, 1)
+            self.pointwise_down = nn.Conv1d(channels * 4, channels, 1)
+        else:
+            self.pointwise = nn.Conv1d(channels, channels, 1)
+        self.layer_scale = nn.Parameter(torch.full((channels, 1), layer_scale_init))
 
     def forward(self, x: torch.Tensor, x_mask: torch.Tensor) -> torch.Tensor:
         y = self.norm(x)
         y = self.depthwise(y * x_mask)
-        y = F.silu(y)
-        y = self.pointwise(y)
+        if self.expanded:
+            y = self.pointwise_down(F.gelu(self.pointwise_up(y)))
+        else:
+            y = self.pointwise(F.silu(y))
         return y * self.layer_scale.unsqueeze(0) * x_mask
 
 
-class V32EncoderLayer(nn.Module):
-    def __init__(self, channels: int, n_heads: int, kernel_size: int) -> None:
+class V3EncoderLayer(nn.Module):
+    def __init__(
+        self,
+        channels: int,
+        n_heads: int,
+        kernel_size: int,
+        *,
+        ffn_channels: int = V32_FFN_CHANNELS,
+        expanded_local: bool = False,
+        layer_scale_init: float = 1e-4,
+        use_residual_scale: bool = False,
+    ) -> None:
         super().__init__()
+        self.use_residual_scale = use_residual_scale
         self.attn_norm = RMSNorm(channels)
-        self.attn = V32Attention(channels, n_heads)
-        self.local = V32LocalConvBranch(channels)
+        self.attn = V3Attention(channels, n_heads)
+        if use_residual_scale:
+            self.attn_scale = nn.Parameter(
+                torch.full((channels, 1), layer_scale_init)
+            )
+        self.local = V3LocalConvBranch(
+            channels,
+            expanded=expanded_local,
+            layer_scale_init=layer_scale_init,
+        )
         self.ffn_norm = RMSNorm(channels)
-        self.ffn = V32SwiGLUFFN(channels, kernel_size)
+        self.ffn = V3SwiGLUFFN(channels, kernel_size, ffn_channels=ffn_channels)
+        if use_residual_scale:
+            self.ffn_scale = nn.Parameter(
+                torch.full((channels, 1), layer_scale_init)
+            )
 
     def forward(self, x: torch.Tensor, x_mask: torch.Tensor) -> torch.Tensor:
-        x = x + self.attn(self.attn_norm(x), x_mask)
+        attn_out = self.attn(self.attn_norm(x), x_mask)
+        if self.use_residual_scale:
+            attn_out = self.attn_scale.unsqueeze(0) * attn_out
+        x = x + attn_out
         x = x + self.local(x, x_mask)
-        x = x + self.ffn(self.ffn_norm(x), x_mask)
+        ffn_out = self.ffn(self.ffn_norm(x), x_mask)
+        if self.use_residual_scale:
+            ffn_out = self.ffn_scale.unsqueeze(0) * ffn_out
+        x = x + ffn_out
         return x * x_mask
 
 
-class V32Encoder(nn.Module):
+class V3Encoder(nn.Module):
     def __init__(
         self,
         hidden_channels: int,
         n_heads: int,
         n_layers: int,
         kernel_size: int,
+        *,
+        ffn_channels: int = V32_FFN_CHANNELS,
+        expanded_local: bool = False,
+        layer_scale_init: float = 1e-4,
+        use_residual_scale: bool = False,
     ) -> None:
         super().__init__()
         self.layers = nn.ModuleList(
             [
-                V32EncoderLayer(hidden_channels, n_heads, kernel_size)
+                V3EncoderLayer(
+                    hidden_channels,
+                    n_heads,
+                    kernel_size,
+                    ffn_channels=ffn_channels,
+                    expanded_local=expanded_local,
+                    layer_scale_init=layer_scale_init,
+                    use_residual_scale=use_residual_scale,
+                )
                 for _ in range(n_layers)
             ]
         )

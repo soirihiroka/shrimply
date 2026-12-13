@@ -1,4 +1,4 @@
-use crate::{Buffer, Renderer, Submission};
+use crate::{Buffer, Renderer, Submission, device::checked_rgba_bytes};
 
 const MAX_PYRAMID_LEVELS: usize = 8;
 const MIN_PYRAMID_EDGE: u32 = 16;
@@ -17,11 +17,8 @@ impl Renderer {
         size: (u32, u32),
         submissions: &mut Vec<Submission>,
     ) -> Result<OpticalFlow, String> {
-        let length = (size.0 as usize)
-            .checked_mul(size.1 as usize)
-            .and_then(|n| n.checked_mul(4));
-        if size.0 < 2 || size.1 < 2 || length != Some(source.len()) || length != Some(target.len())
-        {
+        let length = checked_rgba_bytes(size.0, size.1, "Optical-flow").ok();
+        if size.0 < 2 || size.1 < 2 || length != Some(source.len()) || length != Some(target.len()) {
             return Err("Invalid optical-flow endpoint dimensions".into());
         }
         let mut stages = Vec::new();
@@ -37,70 +34,50 @@ impl Renderer {
                 let count = next_size.0 as usize * next_size.1 as usize;
                 let output = self.allocate(count * 4)?;
                 let mut args = self.arguments("flow_downsample")?;
-                args.set("input", &input.address().to_ne_bytes())?
-                    .set("output", &output.address().to_ne_bytes())?
-                    .set("width", &size.0.to_ne_bytes())?
-                    .set("height", &size.1.to_ne_bytes())?
-                    .set("output_width", &next_size.0.to_ne_bytes())?
-                    .set("output_height", &next_size.1.to_ne_bytes())?;
+                args.set_val("input", input.address())?
+                    .set_val("output", output.address())?
+                    .set_val("width", size.0)?
+                    .set_val("height", size.1)?
+                    .set_val("output_width", next_size.0)?
+                    .set_val("output_height", next_size.1)?;
                 resources.push(output.clone());
                 stages.push((args, [count, 1, 1]));
                 Ok(output)
             };
-            let source = downsample(source)?;
-            let target = downsample(target)?;
-            pyramid.push((source, target, next_size));
+            let (src, dst) = (downsample(source)?, downsample(target)?);
+            pyramid.push((src, dst, next_size));
         }
         let mut previous: Option<OpticalFlow> = None;
         for (source, target, size) in pyramid.into_iter().rev() {
             let grid_size = panko_geometry::optical_flow_grid_size(size.0, size.1)?;
             let grid = (grid_size.x, grid_size.y);
             let count = grid.0 as usize * grid.1 as usize;
-            let mut estimate = |source: &Buffer,
-                                target: &Buffer,
-                                previous_buffer: Option<&Buffer>|
-             -> Result<Buffer, String> {
+            let mut estimate = |src: &Buffer, dst: &Buffer, prev: Option<&Buffer>| -> Result<Buffer, String> {
                 let output = self.allocate(count * size_of::<[f32; 2]>())?;
-                // This address is not dereferenced when has_previous is false.
-                let prior = previous_buffer.unwrap_or(source);
-                let previous_grid = previous.as_ref().map_or((0, 0), |previous| previous.grid);
+                let prior = prev.unwrap_or(src);
+                let prev_grid = previous.as_ref().map_or((0, 0), |p| p.grid);
                 let mut args = self.arguments("estimate_flow")?;
-                args.set("source", &source.address().to_ne_bytes())?
-                    .set("target", &target.address().to_ne_bytes())?
-                    .set("previous", &prior.address().to_ne_bytes())?
-                    .set("output", &output.address().to_ne_bytes())?
-                    .set("width", &size.0.to_ne_bytes())?
-                    .set("height", &size.1.to_ne_bytes())?
-                    .set("grid_width", &grid.0.to_ne_bytes())?
-                    .set("grid_height", &grid.1.to_ne_bytes())?
-                    .set("previous_width", &previous_grid.0.to_ne_bytes())?
-                    .set("previous_height", &previous_grid.1.to_ne_bytes())?
-                    .set("has_previous", &[u8::from(previous_buffer.is_some())])?;
+                args.set_val("source", src.address())?
+                    .set_val("target", dst.address())?
+                    .set_val("previous", prior.address())?
+                    .set_val("output", output.address())?
+                    .set_val("width", size.0)?
+                    .set_val("height", size.1)?
+                    .set_val("grid_width", grid.0)?
+                    .set_val("grid_height", grid.1)?
+                    .set_val("previous_width", prev_grid.0)?
+                    .set_val("previous_height", prev_grid.1)?
+                    .set_val("has_previous", u8::from(prev.is_some()))?;
                 resources.push(output.clone());
                 stages.push((args, [count, 1, 1]));
                 Ok(output)
             };
-            let forward = estimate(
-                &source,
-                &target,
-                previous.as_ref().map(|flow| &flow.forward),
-            )?;
-            let backward = estimate(
-                &target,
-                &source,
-                previous.as_ref().map(|flow| &flow.backward),
-            )?;
-            previous = Some(OpticalFlow {
-                forward,
-                backward,
-                grid,
-            });
+            let forward = estimate(&source, &target, previous.as_ref().map(|f| &f.forward))?;
+            let backward = estimate(&target, &source, previous.as_ref().map(|f| &f.backward))?;
+            previous = Some(OpticalFlow { forward, backward, grid });
         }
         submissions.push(unsafe {
-            self.dispatch_batch_extents(
-                stages.iter().map(|(args, extent)| (args, *extent)),
-                resources,
-            )
+            self.dispatch_batch_extents(stages.iter().map(|(a, e)| (a, *e)), resources)
         }?);
         previous.ok_or_else(|| "Optical-flow pyramid is empty".into())
     }

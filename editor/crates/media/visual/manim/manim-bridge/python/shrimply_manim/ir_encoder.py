@@ -13,11 +13,7 @@ from shrimply_manim.worker_types import Message, MessageValue
 
 SCHEMA_VERSION = 11
 
-type PipelineKey = tuple[
-    str,
-    PreparedPipelineState,
-    tuple[tuple[str, str], ...],
-]
+type PipelineKey = tuple[str, PreparedPipelineState, tuple[tuple[str, str], ...]]
 
 
 def packet(kind: str, payload: MessageValue = None) -> Message:
@@ -32,11 +28,9 @@ def rational(value: Fraction) -> Message:
 
 
 def _numbers(value: MessageValue) -> list[float]:
-    if not isinstance(value, list) or not all(
-        isinstance(component, (int, float)) for component in value
-    ):
+    if not isinstance(value, list) or not all(isinstance(c, (int, float)) for c in value):
         raise TypeError("Manim camera vector must contain only numbers")
-    return [float(component) for component in value]
+    return [float(c) for c in value]
 
 
 def _number(value: MessageValue) -> float:
@@ -60,48 +54,26 @@ class Encoder:
         self.next_resource_id += 1
         return resource_id
 
-    def encode_frame(
-        self,
-        index: int,
-        time: Fraction,
-        prepared: PreparedFrame,
-    ) -> Message:
-        draws: list[MessageValue] = []
-        for draw in prepared.draws:
-            pipeline_id = self._pipeline(draw)
+    def _blob(self, target: list[MessageValue], data: bytes) -> int:
+        resource_id = self._id()
+        target.append({"id": resource_id, "bytes": data})
+        return resource_id
 
-            geometry_id = self._id()
-            self.pending_geometry.append(
-                {
-                    "id": geometry_id,
-                    "bytes": draw.data,
-                }
-            )
-
-            uniform_id = self._id()
-            self.pending_uniforms.append({"id": uniform_id, "bytes": draw.uniforms})
-
-            bindings: list[MessageValue] = []
-            for texture in draw.textures:
-                texture_id = self._texture(texture)
-                bindings.append(
-                    {
-                        "binding": texture.binding,
-                        "name": texture.name,
-                        "texture": texture_id,
-                    }
-                )
-            draws.append(
-                {
-                    "pipeline": pipeline_id,
-                    "geometry": geometry_id,
-                    "uniforms": uniform_id,
-                    "vertex_count": draw.vertices,
-                    "indices": list(draw.indices),
-                    "textures": bindings,
-                }
-            )
-
+    def encode_frame(self, index: int, time: Fraction, prepared: PreparedFrame) -> Message:
+        draws: list[MessageValue] = [
+            {
+                "pipeline": self._pipeline(draw),
+                "geometry": self._blob(self.pending_geometry, draw.data),
+                "uniforms": self._blob(self.pending_uniforms, draw.uniforms),
+                "vertex_count": draw.vertices,
+                "indices": list(draw.indices),
+                "textures": [
+                    {"binding": t.binding, "name": t.name, "texture": self._texture(t)}
+                    for t in draw.textures
+                ],
+            }
+            for draw in prepared.draws
+        ]
         camera = prepared.camera_uniforms
         return {
             "index": index,
@@ -120,14 +92,7 @@ class Encoder:
         }
 
     def resources(self) -> Message | None:
-        if not any(
-            (
-                self.pending_pipelines,
-                self.pending_geometry,
-                self.pending_textures,
-                self.pending_uniforms,
-            )
-        ):
+        if not any((self.pending_pipelines, self.pending_geometry, self.pending_textures, self.pending_uniforms)):
             return None
         result: Message = {
             "pipelines": self.pending_pipelines,
@@ -135,60 +100,55 @@ class Encoder:
             "textures": self.pending_textures,
             "uniforms": self.pending_uniforms,
         }
-        self.pending_pipelines = []
-        self.pending_geometry = []
-        self.pending_textures = []
-        self.pending_uniforms = []
+        self.pending_pipelines, self.pending_geometry, self.pending_textures, self.pending_uniforms = [], [], [], []
         return result
 
-    def _texture(self, texture: PreparedTexture) -> int:
-        key = (
-            texture.kind, texture.filter, texture.width, texture.height,
-            texture.layers, texture.pixels,
-        )
+    def _texture(self, t: PreparedTexture) -> int:
+        key = (t.kind, t.filter, t.width, t.height, t.layers, t.pixels)
         if key in self.texture_ids:
             return self.texture_ids[key]
-        texture_id = self._id()
+        tid = self._id()
         self.pending_textures.append(
             {
-                "id": texture_id,
-                "width": texture.width,
-                "height": texture.height,
-                "layers": texture.layers,
-                "kind": texture.kind,
+                "id": tid,
+                "width": t.width,
+                "height": t.height,
+                "layers": t.layers,
+                "kind": t.kind,
                 "format": "rgba8",
-                "filter": texture.filter,
+                "filter": t.filter,
                 "address": "clamp",
-                "bytes": texture.pixels,
+                "bytes": t.pixels,
             }
         )
-        self.texture_ids[key] = texture_id
-        return texture_id
+        self.texture_ids[key] = tid
+        return tid
 
     def _pipeline(self, draw: PreparedDraw) -> int:
         key: PipelineKey = (
             draw.source,
             draw.state,
-            tuple((texture.name, texture.kind) for texture in draw.textures),
+            tuple((t.name, t.kind) for t in draw.textures),
         )
         if key in self.pipeline_ids:
             return self.pipeline_ids[key]
-        pipeline_id = self._id()
-        self.pipeline_ids[key] = pipeline_id
+        pid = self._id()
+        self.pipeline_ids[key] = pid
+        s = draw.state
         self.pending_pipelines.append(
             {
-                "id": pipeline_id,
+                "id": pid,
                 "source": draw.source,
                 "state": {
-                    "depth_test": draw.state.depth_test,
-                    "depth_write": draw.state.depth_write,
-                    "color_write": draw.state.color_write,
-                    "stencil_compare": draw.state.stencil_compare,
-                    "stencil_front": list(draw.state.stencil_front),
-                    "stencil_back": list(draw.state.stencil_back),
+                    "depth_test": s.depth_test,
+                    "depth_write": s.depth_write,
+                    "color_write": s.color_write,
+                    "stencil_compare": s.stencil_compare,
+                    "stencil_front": list(s.stencil_front),
+                    "stencil_back": list(s.stencil_back),
                 },
-                "texture_names": [texture.name for texture in draw.textures],
-                "texture_kinds": [texture.kind for texture in draw.textures],
+                "texture_names": [t.name for t in draw.textures],
+                "texture_kinds": [t.kind for t in draw.textures],
             }
         )
-        return pipeline_id
+        return pid

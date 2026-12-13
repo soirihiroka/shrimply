@@ -6,8 +6,6 @@ on:
       artifact:
         required: true
         type: string
-      nori-artifact:
-        type: string
 
 jobs:
   publish:
@@ -32,9 +30,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           ARCHIVE: ${{ inputs.artifact }}.zip
-          NORI_ARTIFACT: ${{ inputs.nori-artifact }}
         run: |
-          archives=("$ARCHIVE")
-          if [[ -n "$NORI_ARTIFACT" ]]; then archives+=("$NORI_ARTIFACT.zip"); fi
-          for archive in "${archives[@]}"; do unzip -tq "$archive"; done
-          bash ../.github/scripts/publish-prerelease.sh "${archives[@]}"
+          unzip -tq "$ARCHIVE"
+          bash ../.github/scripts/publish-prerelease.sh "$ARCHIVE"

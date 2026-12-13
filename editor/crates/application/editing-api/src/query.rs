@@ -106,6 +106,27 @@ pub fn list_scopes(snapshot: &LiveSnapshot) -> Result<ListScopesResponse, String
     Ok(ListScopesResponse { scopes })
 }
 
+fn paginate<T>(
+    items: Vec<T>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    default_limit: usize,
+    all: bool,
+) -> Result<(Vec<T>, usize, usize, usize), String> {
+    if all && (offset.is_some() || limit.is_some()) {
+        return Err("all conflicts with pagination offset/limit".into());
+    }
+    let offset = offset.unwrap_or(0);
+    let total = items.len();
+    let limit = if all {
+        total
+    } else {
+        limit.unwrap_or(default_limit).min(MAX_QUERY_LIMIT)
+    };
+    let page = items.into_iter().skip(offset).take(limit).collect();
+    Ok((page, offset, limit, total))
+}
+
 pub fn query_clips(
     snapshot: &LiveSnapshot,
     request: &QueryClipsRequest,
@@ -119,18 +140,6 @@ pub fn query_clips(
     if let Some(scope) = &request.scope {
         scope_tracks(project, scope)?;
     }
-    let offset = request.offset.unwrap_or(0);
-    if request.all && (request.offset.is_some() || request.limit.is_some()) {
-        return Err("all conflicts with pagination offset/limit".into());
-    }
-    let limit = if request.all {
-        usize::MAX
-    } else {
-        request
-            .limit
-            .unwrap_or(DEFAULT_QUERY_LIMIT)
-            .min(MAX_QUERY_LIMIT)
-    };
     let mut clips = presentations(project)?
         .into_iter()
         .filter(|clip| in_requested_scope(&clip.summary.address, request))
@@ -187,17 +196,17 @@ pub fn query_clips(
             clip.summary.address.item_id(),
         )
     });
-    let total = clips.len();
-    let clips = clips
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|clip| clip.summary)
-        .collect();
+    let (clips, offset, limit, total) = paginate(
+        clips.into_iter().map(|clip| clip.summary).collect(),
+        request.offset,
+        request.limit,
+        DEFAULT_QUERY_LIMIT,
+        request.all,
+    )?;
     Ok(QueryClipsResponse {
         clips,
         offset,
-        limit: if request.all { total } else { limit },
+        limit,
         total,
     })
 }
@@ -211,11 +220,6 @@ pub fn query_expressions(
     {
         return Err("clip was not found in the live project".into());
     }
-    let offset = request.offset.unwrap_or(0);
-    let limit = request
-        .limit
-        .unwrap_or(DEFAULT_QUERY_LIMIT)
-        .min(MAX_QUERY_LIMIT);
     let mut seen = HashSet::new();
     let mut expressions = Vec::new();
     for clip in presentations(&snapshot.project)? {
@@ -248,8 +252,13 @@ pub fn query_expressions(
             expression.property_path.clone(),
         )
     });
-    let total = expressions.len();
-    let expressions = expressions.into_iter().skip(offset).take(limit).collect();
+    let (expressions, offset, limit, total) = paginate(
+        expressions,
+        request.offset,
+        request.limit,
+        DEFAULT_QUERY_LIMIT,
+        false,
+    )?;
     Ok(QueryExpressionsResponse {
         expressions,
         offset,
@@ -382,11 +391,6 @@ pub fn get_track(
     request: &GetTrackRequest,
 ) -> Result<TrackMetadata, String> {
     let track = track_summary(&snapshot.project, &request.address)?;
-    let offset = request.offset.unwrap_or(0);
-    let limit = request
-        .limit
-        .unwrap_or(MAX_QUERY_LIMIT)
-        .min(MAX_QUERY_LIMIT);
     let mut clips = presentations(&snapshot.project)?
         .into_iter()
         .filter(|clip| clip.summary.address.track() == request.address)
@@ -397,13 +401,13 @@ pub fn get_track(
             clip.summary.address.item_id(),
         )
     });
-    let total = clips.len();
-    let clips = clips
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|clip| clip.summary)
-        .collect();
+    let (clips, offset, limit, total) = paginate(
+        clips.into_iter().map(|clip| clip.summary).collect(),
+        request.offset,
+        request.limit,
+        MAX_QUERY_LIMIT,
+        false,
+    )?;
     Ok(TrackMetadata {
         track,
         clips,
@@ -625,46 +629,48 @@ fn track_summary(project: &Project, address: &TrackAddress) -> Result<TrackSumma
 }
 
 pub(crate) fn concrete_scope_paths(project: &Project) -> Vec<Vec<Uuid>> {
-    fn video(
+    fn walk(
         project: &Project,
-        tracks: &[shrimply_project_document::project::VisualTrack],
+        kind: ClipKind,
         path: &[Uuid],
         paths: &mut Vec<Vec<Uuid>>,
     ) {
-        for item in tracks.iter().flat_map(|track| &track.items) {
-            let VideoItemContent::FoldedSequence(reference) = item.content else {
-                continue;
-            };
+        let children: Vec<_> = match kind {
+            ClipKind::Video => project
+                .video_tracks_for_path(path)
+                .into_iter()
+                .flatten()
+                .flat_map(|t| &t.items)
+                .filter_map(|i| match i.content {
+                    VideoItemContent::FoldedSequence(r) => Some((i.id, r.sequence_id)),
+                    _ => None,
+                })
+                .collect(),
+            ClipKind::Audio => project
+                .audio_tracks_for_path(path)
+                .into_iter()
+                .flatten()
+                .flat_map(|t| &t.items)
+                .filter_map(|i| match &i.source {
+                    AudioSource::FoldedSequence(r) => Some((i.id, r.sequence_id)),
+                    _ => None,
+                })
+                .collect(),
+            _ => return,
+        };
+        for (item_id, sequence_id) in children {
             let mut child = path.to_vec();
-            child.push(item.id);
+            child.push(item_id);
             paths.push(child.clone());
-            if let Some(sequence) = project.folded_sequence(reference.sequence_id) {
-                video(project, &sequence.video_tracks, &child, paths);
-            }
-        }
-    }
-    fn audio(
-        project: &Project,
-        tracks: &[shrimply_project_document::project::AudioTrack],
-        path: &[Uuid],
-        paths: &mut Vec<Vec<Uuid>>,
-    ) {
-        for item in tracks.iter().flat_map(|track| &track.items) {
-            let AudioSource::FoldedSequence(reference) = &item.source else {
-                continue;
-            };
-            let mut child = path.to_vec();
-            child.push(item.id);
-            paths.push(child.clone());
-            if let Some(sequence) = project.folded_sequence(reference.sequence_id) {
-                audio(project, &sequence.audio_tracks, &child, paths);
+            if project.folded_sequence(sequence_id).is_some() {
+                walk(project, kind, &child, paths);
             }
         }
     }
 
     let mut paths = vec![Vec::new()];
-    video(project, &project.video_tracks, &[], &mut paths);
-    audio(project, &project.audio_tracks, &[], &mut paths);
+    walk(project, ClipKind::Video, &[], &mut paths);
+    walk(project, ClipKind::Audio, &[], &mut paths);
     paths
 }
 

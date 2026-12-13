@@ -1,13 +1,5 @@
-use hashbrown::HashSet;
-
 use serde::{Deserialize, Serialize};
-use shrimply_property_model::{
-    modifier_model::{
-        KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span,
-    },
-    timeline_value::TimelineValue,
-};
-use uuid::Uuid;
+use shrimply_property_model::timeline_value::TimelineValue;
 
 macro_rules! scalar_modifier {
     ($name:ident, $display_name:literal, [$($keyword:literal),* $(,)?] { $($field:ident: $default:expr),+ $(,)? }) => {
@@ -20,33 +12,12 @@ macro_rules! scalar_modifier {
             }
         }
 
-        impl ModifierModel for $name {
-            fn display_name(&self) -> &'static str {
-                $display_name
-            }
-
-            fn keywords(&self) -> &'static [&'static str] {
-                &[$($keyword),*]
-            }
-
-            fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-                $(ensure_timeline_value_ids(&mut self.$field, seen);)+
-            }
-
-            fn keyframe_span(&self) -> KeyframeSpan {
-                combine([$(timeline_value_span(&self.$field)),+])
-            }
-
-            fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-                [$(&self.$field),+].into_iter().find(|value| value.id == id)
-            }
-
-            fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-                [$(&mut self.$field),+]
-                    .into_iter()
-                    .find(|value| value.id == id)
-            }
-        }
+        shrimply_property_model::impl_modifier_model!(
+            $name,
+            $display_name,
+            keywords: [$($keyword),*],
+            number: [$($field),+],
+        );
     };
 }
 

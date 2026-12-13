@@ -14,6 +14,35 @@ pub enum PixelData {
     Rgba32F(Arc<[f32]>),
 }
 
+impl PixelData {
+    fn len(&self) -> usize {
+        match self {
+            Self::Rgba8(p) => p.len(),
+            Self::Rgba16(p) => p.len(),
+            Self::Rgba32F(p) => p.len(),
+        }
+    }
+
+    fn sample_rgba(&self, offset: usize) -> [f32; 4] {
+        match self {
+            Self::Rgba8(p) => p[offset..].first_chunk().unwrap().map(|v| f32::from(v) / 255.),
+            Self::Rgba16(p) => p[offset..]
+                .first_chunk()
+                .unwrap()
+                .map(|v| f32::from(v) / 65535.),
+            Self::Rgba32F(p) => *p[offset..].first_chunk().unwrap(),
+        }
+    }
+
+    fn to_f32_vec(&self) -> Vec<f32> {
+        match self {
+            Self::Rgba8(p) => p.iter().map(|&c| f32::from(c) / 255.).collect(),
+            Self::Rgba16(p) => p.iter().map(|&c| f32::from(c) / 65535.).collect(),
+            Self::Rgba32F(p) => p.to_vec(),
+        }
+    }
+}
+
 pub enum RgbProfile {
     Srgb,
     LinearSrgb,
@@ -90,15 +119,7 @@ pub struct Raster(Arc<Storage>);
 
 impl Raster {
     pub fn new(size: [u32; 2], pixels: PixelData, profile: RgbProfile) -> Result<Self, String> {
-        let samples = match &pixels {
-            PixelData::Rgba8(pixels) => pixels.len(),
-            PixelData::Rgba16(pixels) => pixels.len(),
-            PixelData::Rgba32F(pixels) => pixels.len(),
-        };
-        let expected = (size[0] as usize)
-            .checked_mul(size[1] as usize)
-            .and_then(|pixels| pixels.checked_mul(4));
-        if samples == 0 || expected != Some(samples) {
+        if crate::rgba_len(size) != Some(pixels.len()) {
             return Err("invalid RGBA raster dimensions or length".into());
         }
         Ok(Self(Arc::new(Storage {
@@ -168,13 +189,11 @@ impl Raster {
             .srgb
             .get_or_init(|| {
                 let samples = self.convert(false)?;
-                Ok(samples
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|&sample| Color::<u8>::from_srgba(sample).to_array())
-                    .collect::<Vec<_>>()
-                    .into())
+                let mut out = Vec::with_capacity(samples.len());
+                for &sample in samples.as_chunks::<4>().0 {
+                    out.extend_from_slice(&Color::<u8>::from_srgba(sample).to_array());
+                }
+                Ok(out.into())
             })
             .clone()
     }
@@ -190,43 +209,21 @@ impl Raster {
         if size == source {
             return Ok(self.clone());
         }
-        let count = (size[0] as usize)
-            .checked_mul(size[1] as usize)
-            .and_then(|area| area.checked_mul(4))
-            .filter(|&count| count > 0)
-            .ok_or("invalid resized RGBA dimensions")?;
-        let linear = match &self.0.profile {
-            RgbProfile::Profile(_) => Some(self.linear_rgba()?),
-            _ => None,
-        };
+        let count = crate::rgba_len(size).ok_or("invalid resized RGBA dimensions")?;
+        let linear = matches!(self.0.profile, RgbProfile::Profile(_))
+            .then(|| self.linear_rgba())
+            .transpose()?;
+        let is_srgb = matches!(self.0.profile, RgbProfile::Srgb);
         let at = |x: usize, y: usize| {
             let offset = (y * source[0] as usize + x) * 4;
             let rgba = if let Some(linear) = &linear {
                 *linear[offset..].first_chunk().expect("checked RGBA offset")
             } else {
-                let channels = |sample: [f32; 4]| {
-                    if matches!(self.0.profile, RgbProfile::Srgb) {
-                        Color::from(sample).to_linear().to_array()
-                    } else {
-                        sample
-                    }
-                };
-                match &self.0.pixels {
-                    PixelData::Rgba8(pixels) => channels(
-                        pixels[offset..]
-                            .first_chunk()
-                            .unwrap()
-                            .map(|v| f32::from(v) / 255.),
-                    ),
-                    PixelData::Rgba16(pixels) => channels(
-                        pixels[offset..]
-                            .first_chunk()
-                            .unwrap()
-                            .map(|v| f32::from(v) / 65535.),
-                    ),
-                    PixelData::Rgba32F(pixels) => {
-                        channels(*pixels[offset..].first_chunk().unwrap())
-                    }
+                let sample = self.0.pixels.sample_rgba(offset);
+                if is_srgb {
+                    Color::from(sample).to_linear().to_array()
+                } else {
+                    sample
                 }
             };
             Color::from(rgba).premultiply()
@@ -257,11 +254,7 @@ impl Raster {
     }
 
     fn convert(&self, linear: bool) -> Result<Vec<f32>, String> {
-        let mut samples: Vec<f32> = match &self.0.pixels {
-            PixelData::Rgba8(pixels) => pixels.iter().map(|&c| f32::from(c) / 255.).collect(),
-            PixelData::Rgba16(pixels) => pixels.iter().map(|&c| f32::from(c) / 65535.).collect(),
-            PixelData::Rgba32F(pixels) => pixels.to_vec(),
-        };
+        let mut samples = self.0.pixels.to_f32_vec();
         match &self.0.profile {
             RgbProfile::Srgb if linear => {
                 for rgba in samples.as_chunks_mut::<4>().0 {
@@ -274,27 +267,22 @@ impl Raster {
                 }
             }
             RgbProfile::Profile(source) => {
-                let destination = if linear {
-                    let mut profile = ColorProfile::new_srgb();
-                    set_gamma(&mut profile, 1.);
-                    profile
-                } else {
-                    ColorProfile::new_srgb()
-                };
+                let mut destination = ColorProfile::new_srgb();
+                if linear {
+                    set_gamma(&mut destination, 1.);
+                }
                 let gray = source.color_space == DataColorSpace::Gray;
                 let layout = if gray {
                     Layout::GrayAlpha
                 } else {
                     Layout::Rgba
                 };
-                let gray_samples;
+                let mut gray_samples = Vec::new();
                 let input = if gray {
-                    gray_samples = samples
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .flat_map(|p| [p[0], p[3]])
-                        .collect::<Vec<_>>();
+                    gray_samples.reserve_exact(samples.len() / 2);
+                    for p in samples.as_chunks::<4>().0 {
+                        gray_samples.extend_from_slice(&[p[0], p[3]]);
+                    }
                     gray_samples.as_slice()
                 } else {
                     &samples

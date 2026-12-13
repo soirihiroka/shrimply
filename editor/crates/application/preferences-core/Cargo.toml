@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 shrimply-compute-client.workspace=true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 shrimply-components-core.workspace = true
 libc.workspace = true

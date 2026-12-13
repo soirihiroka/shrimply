@@ -1,6 +1,6 @@
 use crate::{
     Component, Controls, Frame, Theme,
-    canvas::{Rect, Stroke, StrokeKind, Vec2, ika_rect, vec2},
+    canvas::{Rect, Vec2, ika_rect, vec2},
 };
 use nori::split::Axis;
 use nori_theme::ThumbDetail;
@@ -147,12 +147,9 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         self.render(frame, bounds, |scale, frame, bounds, state| {
             paint(frame, bounds, scale.fraction);
             if state.focused {
-                frame.painter.rect_stroke(
-                    bounds,
-                    0.,
-                    Stroke::new(2., frame.theme.scale_style(0., 0.).focus),
-                    StrokeKind::Inside,
-                );
+                frame
+                    .painter
+                    .focus_ring(bounds, 0., frame.theme.scale_style(0., 0.).focus);
             }
             None
         });
@@ -290,12 +287,7 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
             painter.rect_filled(thumb, radius, style.thumb);
         }
         if state.focused {
-            painter.rect_stroke(
-                thumb.outset(Vec2::splat(2.)),
-                radius + 2.,
-                Stroke::new(2., style.focus),
-                StrokeKind::Inside,
-            );
+            painter.focus_ring(thumb.outset(Vec2::splat(2.)), radius + 2., style.focus);
         }
         Some((thumb, style))
     }

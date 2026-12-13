@@ -1,23 +1,26 @@
 use super::{Action, FontId, ICON_SIZE, Rect, Ui, vec2};
 use crate::app::{
-    Appearance, Choice, Dialog, FocusTarget,
-    settings::{RowControl, SettingRow},
+    Appearance, Choice, Dialog, FocusTarget, TextField,
+    settings::{
+        Page, RowControl, SettingRow,
+        model::{Group, PageLayout, Panel},
+    },
 };
 use ika::fonts::typography::HeadingLevel;
 use ika::layout::flow::Justify;
 use nori_ui::{
-    Button, ButtonColor, ButtonStyle, ButtonVariant, Icon, Label, Modal, Pointer, Theme,
+    Button, ButtonColor, ButtonStyle, ButtonVariant, Icon, Label, Modal, Pointer, Theme as _,
     button::Radius,
     canvas::sp,
     layout::{Item, column, row, row_content, stack},
 };
 use panko::Vec2;
 use shrimply_components_core::layout::category_dialog as category;
-use shrimply_components_nori::theme::Style;
+use shrimply_components_nori::theme::{Style, Theme};
+use std::ops::Range;
 
 const NAV_GAP: f32 = 2.0;
 const ROW: f32 = 52.;
-
 const PAGE_SIDE_PADDING: f32 = 12.0;
 const PAGE_VERTICAL_PADDING: f32 = 24.0;
 const GROUP_SPACING: f32 = 24.0;
@@ -25,7 +28,7 @@ const GROUP_TITLE_GAP: f32 = 6.0;
 const ICON_TARGET: f32 = 30.0;
 
 // GTK project creation uses a vertical box of labelled controls, 12px apart.
-fn panel_group(theme: shrimply_components_nori::theme::Theme, form: bool) -> nori_ui::RowGroup {
+fn panel_group(theme: Theme, form: bool) -> nori_ui::RowGroup {
     if form {
         nori_ui::RowGroup::spaced(12.)
     } else {
@@ -37,7 +40,11 @@ fn field_height(control: f32, form: bool) -> f32 {
     if form { control } else { control.max(ROW) }
 }
 
-fn row_height(theme: shrimply_components_nori::theme::Theme, row: &SettingRow, form: bool) -> f32 {
+fn area_for(slot: Rect, form: bool) -> Rect {
+    if form { slot } else { row_content(slot) }
+}
+
+fn row_height(theme: Theme, row: &SettingRow, form: bool) -> f32 {
     let base = field_height(nori_ui::layout::FormRow::control_height(&theme), form);
     match row {
         SettingRow::Entry { height, .. } => height.max(base),
@@ -94,9 +101,7 @@ fn measure_row(
             subtitle,
             controls,
         } => match preference(ui, choices, controls, appearance, title, subtitle) {
-            Some(Preference::Combo(row)) => row.preferred_height(&theme, width),
-            Some(Preference::Color(row)) => row.preferred_height(width),
-            Some(Preference::Font(row)) => row.preferred_height(width),
+            Some(pref) => pref.preferred_height(&theme, width),
             None => {
                 let slots = control_slots(ui, choices, controls, slot);
                 Label::new(title)
@@ -167,11 +172,7 @@ fn item_slots(entry: &SettingRow, slot: Rect, control_height: f32) -> ItemSlots 
     slots
 }
 
-fn group_heading(
-    control_height: f32,
-    group: &crate::app::settings::model::Group,
-    full_height: bool,
-) -> (f32, f32) {
+fn group_heading(control_height: f32, group: &Group, full_height: bool) -> (f32, f32) {
     if group.title.is_empty() && group.header.is_none() {
         return (0., 0.);
     }
@@ -183,52 +184,41 @@ fn group_heading(
     (height, GROUP_TITLE_GAP)
 }
 
-pub(crate) fn draw(
-    dialog: &mut Dialog,
-    ui: &mut Ui<'_>,
+fn modal_size(
+    panel: &Panel,
+    theme: Theme,
     parent: Rect,
-    pointer: Pointer,
     appearance: Appearance,
-) {
-    dialog.focus_order.clear();
-    let standalone = dialog
-        .panel
-        .as_ref()
-        .is_some_and(|panel| panel.pages.is_empty());
-    let config = dialog.panel.as_ref().is_some_and(|p| p.server_config);
-    let style = ui.theme.sheet_style();
-    let export = dialog
-        .panel
-        .as_ref()
-        .filter(|p| p.category == crate::app::settings::Page::Export);
-    let form = dialog.creation.is_some();
-    // When the theme reserves a persistent action bar, move the primary
-    // footer row there. It must not remain in the scroll or tab order.
-    let footer_action = form && matches!(style.dismiss, nori_ui::theme::DismissPlacement::Footer);
-    let size = if let Some(panel) = export.or_else(|| dialog.panel.as_ref().filter(|_| form)) {
+    form: bool,
+    footer_action: bool,
+) -> Vec2 {
+    let style = theme.sheet_style();
+    let export = panel.category == Page::Export;
+    if export || form {
         // AdwPreferencesPage propagates natural height. The modal constrains
         // that request to the space available inside the window margins.
-        let group = panel_group(ui.theme, form);
+        let group = panel_group(theme, form);
         let groups = &panel.groups[..panel.groups.len() - usize::from(footer_action)];
         let rows = groups
             .iter()
             .enumerate()
             .map(|(index, g)| {
                 let (title, gap) =
-                    group_heading(style.control_height, g, ui.theme.style == Style::Adwaita);
-                let extent = if let Some(ranges) = panel
+                    group_heading(style.control_height, g, theme.style == Style::Adwaita);
+                let extent = panel
                     .layout
                     .as_ref()
                     .filter(|layout| layout.appearance == appearance)
                     .and_then(|layout| layout.groups.get(index))
-                {
-                    ranges.last().map_or(0., |range| range.end)
-                } else {
-                    group
-                        .layout(&g.rows, |row| row_height(ui.theme, row, form))
-                        .last()
-                        .map_or(0., |(_, range)| range.end)
-                };
+                    .map_or_else(
+                        || {
+                            group
+                                .layout(&g.rows, |row| row_height(theme, row, form))
+                                .last()
+                                .map_or(0., |(_, range)| range.end)
+                        },
+                        |ranges| ranges.last().map_or(0., |range| range.end),
+                    );
                 title + gap + extent
             })
             .sum::<f32>();
@@ -237,28 +227,43 @@ pub(crate) fn draw(
         } else {
             style.footer.height
         };
-        let height = style.header_height
+        let height = (style.header_height
             + footer
             + 2. * PAGE_VERTICAL_PADDING
             + rows
-            + GROUP_SPACING * groups.len().saturating_sub(1) as f32;
-        let height = height.min(style.form_max_height.unwrap_or(parent.height()));
+            + GROUP_SPACING * groups.len().saturating_sub(1) as f32)
+            .min(style.form_max_height.unwrap_or(parent.height()));
         vec2(if form { sp(520.).max(520.) } else { 640. }, height)
-    } else if config {
+    } else if panel.server_config {
         vec2(540., 550.)
-    } else if dialog
-        .panel
-        .as_ref()
-        .is_some_and(|p| p.category == crate::app::settings::Page::CaptionSpeech)
-    {
+    } else if panel.category == Page::CaptionSpeech {
         // AdwPreferencesDialog size from timeline-gtk/caption_tts.rs.
         vec2(720., 640.)
-    } else if standalone {
+    } else if panel.pages.is_empty() {
         vec2(640., 620.)
     } else {
         vec2(category::WIDTH as f32, category::HEIGHT as f32)
-    };
-    let export = export.is_some();
+    }
+}
+
+pub(crate) fn draw(
+    dialog: &mut Dialog,
+    ui: &mut Ui<'_>,
+    parent: Rect,
+    pointer: Pointer,
+    appearance: Appearance,
+) {
+    dialog.focus_order.clear();
+    let panel = dialog.panel.as_ref().expect("settings modal");
+    let standalone = panel.pages.is_empty();
+    let config = panel.server_config;
+    let export = panel.category == Page::Export;
+    let style = ui.theme.sheet_style();
+    let form = dialog.creation.is_some();
+    // When the theme reserves a persistent action bar, move the primary
+    // footer row there. It must not remain in the scroll or tab order.
+    let footer_action = form && matches!(style.dismiss, nori_ui::theme::DismissPlacement::Footer);
+    let size = modal_size(panel, ui.theme, parent, appearance, form, footer_action);
     Modal::new(size)
         .margin(style.margin)
         .background(ui.colors().background)
@@ -304,9 +309,7 @@ pub(crate) fn draw(
                 dialog.slide = slide;
                 dialog.navigation = page;
                 match page {
-                    nori_ui::NavigationPage::Sidebar => {
-                        dialog.scroll.detach();
-                    }
+                    nori_ui::NavigationPage::Sidebar => dialog.scroll.detach(),
                     nori_ui::NavigationPage::Detail => {
                         dialog.search_scroll.detach();
                         // Unmount persistent search when the sidebar leaves the tree.
@@ -381,21 +384,17 @@ fn draw_sidebar(
     compact: bool,
 ) {
     let panel = dialog.panel.as_ref().expect("settings modal");
-    let properties = matches!(panel.category, crate::app::settings::Page::Properties(_));
     let search_label = panel.search_label();
-    let placeholder = if matches!(panel.category, crate::app::settings::Page::Shortcuts(_)) {
-        search_label
-    } else if properties {
-        "Search properties"
-    } else {
-        "Search settings"
+    let placeholder = match panel.category {
+        Page::Shortcuts(_) => search_label,
+        Page::Properties(_) => "Search properties",
+        _ => "Search settings",
     };
     let input = &mut dialog.input;
     let results = &dialog.search_results;
     let search_query = &dialog.search_query;
     let search_scroll = &mut dialog.search_scroll;
     let search_reveal = &mut dialog.search_reveal;
-    let liquid_glass = ui.theme.style == Style::LiquidGlass;
     let theme = ui.theme;
     let sheet_style = theme.sheet_style();
     let grouped = sheet_style.grouped_sidebar;
@@ -416,11 +415,10 @@ fn draw_sidebar(
     } else {
         header.outset(vec2(-clearance, 0.))
     };
-    let search = Rect::from_min_size(header.min, Vec2::splat(clearance));
-    let search_action = Action::Choice(panel.pages.len());
     if !search_in_sidebar {
+        let search = Rect::from_min_size(header.min, Vec2::splat(clearance));
         ui.draw(
-            Button::new(search_label, search_action)
+            Button::new(search_label, Action::Choice(panel.pages.len()))
                 .selected(input.is_some())
                 .radius(sheet_style.search_radius)
                 .child(Icon::new("system-search-symbolic")),
@@ -435,26 +433,25 @@ fn draw_sidebar(
     } else {
         navigation.outset(vec2(-gutter, 0.0))
     };
-    let show_field = |ui: &mut Ui<'_>, entry: &mut crate::app::TextField, field: Rect| {
-        let component = nori_ui::TextField::new(entry);
-        let component = component.placeholder(if search_in_sidebar && !grouped {
-            "Search"
-        } else {
-            placeholder
-        });
-        let component = if dialog.search_expanded {
-            component.autofocus()
-        } else {
-            component
-        };
+    let show_field = |ui: &mut Ui<'_>, entry: &mut TextField, field: Rect| {
+        let mut component = nori_ui::TextField::new(entry).placeholder(
+            if search_in_sidebar && !grouped {
+                "Search"
+            } else {
+                placeholder
+            },
+        );
+        if dialog.search_expanded {
+            component = component.autofocus();
+        }
         component.show_search(ui, field, Action::Entry, Action::ClearSearch, search_label);
     };
-    let rest = if let Some(height) = sidebar_search {
+    let mut nav = if let Some(height) = sidebar_search {
         let mut passive;
         let entry = if ui.is_interactive() {
-            input.get_or_insert_with(|| crate::app::TextField::new(String::new()))
+            input.get_or_insert_with(|| TextField::new(String::new()))
         } else {
-            passive = crate::app::TextField::new(search_query.clone());
+            passive = TextField::new(search_query.clone());
             &mut passive
         };
         let [field, rest] = column(
@@ -477,7 +474,7 @@ fn draw_sidebar(
                 if let Some(entry) = input {
                     show_field(ui, entry, field);
                 } else {
-                    let mut empty = crate::app::TextField::new(String::new());
+                    let mut empty = TextField::new(String::new());
                     ui.draw(
                         nori_ui::TextField::new(&mut empty)
                             .search()
@@ -488,12 +485,10 @@ fn draw_sidebar(
             },
         )
     };
-    let mut rest = rest;
     if !search_in_sidebar {
-        rest.min.y += gutter * (1. + (rest.min.y - area.min.y) / sheet_style.control_height);
-        rest.max.y = (rest.bottom() - gutter).max(rest.top());
+        nav.min.y += gutter * (1. + (nav.min.y - area.min.y) / sheet_style.control_height);
+        nav.max.y = (nav.bottom() - gutter).max(nav.top());
     }
-    let nav = rest;
     let searching = !search_query.is_empty();
     let count = if searching {
         results.len()
@@ -542,7 +537,7 @@ fn draw_sidebar(
     ui.with_clip(nav, |ui| {
         if searching {
             if results.is_empty() {
-                ui.draw(Label::new("No results found"), rest);
+                ui.draw(Label::new("No results found"), nav);
             }
             for (index, slot) in cells {
                 let item = &results[index];
@@ -566,66 +561,6 @@ fn draw_sidebar(
             }
             return;
         }
-        let draw = |ui: &mut Ui<'_>, index: usize, slot: Rect| {
-            let page = &panel.pages[index];
-            let mut button =
-                Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(if grouped {
-                    0.
-                } else if liquid_glass {
-                    9.
-                } else {
-                    theme.radius.min(8.0)
-                }));
-            if !compact {
-                button = button.selected(page.page == panel.category);
-            }
-            if !compact && liquid_glass && page.page == panel.category {
-                button = button
-                    .variant(ButtonVariant::Contained)
-                    .color(ButtonColor::Primary);
-            }
-            button.draw_with(ui, slot, |painter, bounds, color| {
-                let icon_size = if grouped {
-                    30.
-                } else if liquid_glass {
-                    20.
-                } else {
-                    ICON_SIZE
-                };
-                let bounds = if liquid_glass {
-                    slot.outset(vec2(-7., 0.))
-                } else {
-                    bounds
-                };
-                let [symbol, label] = row(
-                    bounds,
-                    if liquid_glass { 6. } else { PAGE_SIDE_PADDING },
-                    [
-                        Item::square(icon_size),
-                        Item::stretch(vec2(0.0, bounds.height())),
-                    ],
-                );
-                let icon = Icon::new(&page.icon);
-                let icon = match (grouped, liquid_glass, panko::parse_css_color(&page.color)) {
-                    (true, _, Some(base)) => {
-                        let accent = panko::Color::<f32>::from(base);
-                        let (surface, ink) = if theme.colors.dark {
-                            (panko::Color::BLACK, panko::Color::WHITE)
-                        } else {
-                            (panko::Color::WHITE, panko::Color::BLACK)
-                        };
-                        icon.circle(
-                            surface.lerp(accent, if theme.colors.dark { 0.46 } else { 0.21 }),
-                        )
-                        .color(accent.lerp(ink, if theme.colors.dark { 0.68 } else { 0.42 }))
-                    }
-                    (_, true, Some(base)) => icon.tile(base),
-                    _ => icon,
-                };
-                icon.paint(painter, symbol, color);
-                painter.system_text_ellipsized(label, &page.label, FontId::body(), color);
-            });
-        };
         if grouped {
             let mut indices = ui.scratch.vec();
             indices.extend(0..count);
@@ -634,11 +569,11 @@ fn draw_sidebar(
                 list,
                 &indices,
                 |_| height,
-                |ui, &index, slot| draw(ui, index, slot),
+                |ui, &index, slot| draw_sidebar_page(ui, panel, index, slot, compact, true),
             );
         } else {
             for (i, slot) in cells {
-                draw(ui, i, slot);
+                draw_sidebar_page(ui, panel, i, slot, compact, false);
             }
         }
     });
@@ -649,6 +584,76 @@ fn draw_sidebar(
         nav.height(),
     );
     nori_ui::ScrollView::new(viewport).overlay(ui, search_scroll);
+}
+
+fn draw_sidebar_page(
+    ui: &mut Ui<'_>,
+    panel: &Panel,
+    index: usize,
+    slot: Rect,
+    compact: bool,
+    grouped: bool,
+) {
+    let theme = ui.theme;
+    let liquid_glass = theme.style == Style::LiquidGlass;
+    let page = &panel.pages[index];
+    let selected = !compact && page.page == panel.category;
+    let mut button = Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(
+        if grouped {
+            0.
+        } else if liquid_glass {
+            9.
+        } else {
+            theme.radius.min(8.0)
+        },
+    ));
+    if !compact {
+        button = button.selected(page.page == panel.category);
+    }
+    if selected && liquid_glass {
+        button = button
+            .variant(ButtonVariant::Contained)
+            .color(ButtonColor::Primary);
+    }
+    button.draw_with(ui, slot, |painter, bounds, color| {
+        let icon_size = if grouped {
+            30.
+        } else if liquid_glass {
+            20.
+        } else {
+            ICON_SIZE
+        };
+        let bounds = if liquid_glass {
+            slot.outset(vec2(-7., 0.))
+        } else {
+            bounds
+        };
+        let [symbol, label] = row(
+            bounds,
+            if liquid_glass { 6. } else { PAGE_SIDE_PADDING },
+            [
+                Item::square(icon_size),
+                Item::stretch(vec2(0.0, bounds.height())),
+            ],
+        );
+        let icon = Icon::new(&page.icon);
+        let icon = match (grouped, liquid_glass, panko::parse_css_color(&page.color)) {
+            (true, _, Some(base)) => {
+                let accent = panko::Color::<f32>::from(base);
+                let (surface, ink) = if theme.colors.dark {
+                    (panko::Color::BLACK, panko::Color::WHITE)
+                } else {
+                    (panko::Color::WHITE, panko::Color::BLACK)
+                };
+                icon.circle(surface.lerp(accent, if theme.colors.dark { 0.46 } else { 0.21 }))
+                    .color(accent.lerp(ink, if theme.colors.dark { 0.68 } else { 0.42 }))
+            }
+            (_, true, Some(base)) => icon.tile(base),
+            _ => icon,
+        };
+        icon.paint(painter, symbol, color);
+        painter.system_text_ellipsized(label, &page.label, FontId::body(), color);
+    });
 }
 
 fn header_focus(focus_order: &mut Vec<FocusTarget>, ui: &Ui<'_>) {
@@ -665,6 +670,223 @@ fn header_focus(focus_order: &mut Vec<FocusTarget>, ui: &Ui<'_>) {
     );
 }
 
+#[derive(Clone, Copy)]
+struct PageCtx<'a> {
+    choices: &'a [Choice],
+    appearance: Appearance,
+    form: bool,
+    control_height: f32,
+}
+
+fn measure_page(
+    ui: &Ui<'_>,
+    ctx: PageCtx<'_>,
+    body: &mut [Group],
+    fields: &[TextField],
+    row_group: &nori_ui::RowGroup,
+    viewport: Rect,
+) -> Vec<Vec<Range<f32>>> {
+    let base = field_height(ctx.control_height, ctx.form);
+    let folder_space = ctx.control_height + 8.;
+    let row_width = area_for(viewport, ctx.form).width();
+    for entry in body.iter_mut().flat_map(|g| &mut g.rows) {
+        match entry {
+            SettingRow::Dimensions {
+                title,
+                edits,
+                property,
+                split,
+                ..
+            } => {
+                *split = super::controls::number_row(
+                    Rect::from_xywh(0., 0., row_width, ctx.control_height),
+                    title,
+                    edits.len(),
+                    property.control.width_characters,
+                    1,
+                );
+            }
+            SettingRow::Entry {
+                field,
+                title,
+                pills,
+                height,
+                ..
+            } => {
+                *height = base
+                    + if fields[*field].is_multiline() {
+                        2. * FontId::body().line_height()
+                    } else {
+                        0.
+                    }
+                    + nori_ui::layout::FormRow::entry(row_width, title).extra_height;
+                let mut x = 0.;
+                let mut y = *height;
+                for (i, bounds) in pills {
+                    let width = (FontId::body().width(ctx.choices[*i].tag()) + 46.)
+                        .ceil()
+                        .min(row_width);
+                    if x > 0. && x + width > row_width {
+                        x = 0.;
+                        y += 36.;
+                    }
+                    *bounds = Rect::from_xywh(x, y, width, 30.);
+                    *height = y + 38.;
+                    x += width + 6.;
+                }
+            }
+            SettingRow::Detail {
+                label,
+                folder,
+                field,
+                layout,
+            } => {
+                let width = row_width - if folder.is_some() { folder_space } else { 0. };
+                *layout = nori_ui::PropertyLayout::measure(
+                    label,
+                    fields[*field].text(),
+                    width,
+                    if folder.is_some() {
+                        0
+                    } else {
+                        shrimply_components_core::presentation::INLINE_VALUE_MAX_CHARS
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    let width = viewport.width();
+    body.iter()
+        .map(|group| {
+            row_group
+                .layout(&group.rows, |entry| {
+                    measure_row(ui, ctx.choices, entry, ctx.appearance, width, ctx.form)
+                })
+                .map(|(_, range)| range)
+                .collect()
+        })
+        .collect()
+}
+
+fn push_row_focus(
+    focus_order: &mut Vec<FocusTarget>,
+    choices: &[Choice],
+    entry: &SettingRow,
+    start: f32,
+    range: &Range<f32>,
+    tab_stop: Option<usize>,
+) {
+    let full = start + range.start..start + range.end;
+    let mut push = |action: Action, span: Range<f32>, stop: bool| {
+        focus_order.push(FocusTarget {
+            action,
+            range: Some(span),
+            tab_stop: stop,
+        });
+    };
+    let mut add = |choice: usize| {
+        if choices[choice].enabled {
+            let radio = matches!(entry, SettingRow::Item { selection: Some((i, true)), .. } if *i == choice);
+            push(
+                Action::Choice(choice),
+                full.clone(),
+                !radio || Some(choice) == tab_stop,
+            );
+        }
+    };
+    match entry {
+        SettingRow::Dimensions { lock, edits, .. } => {
+            add(*lock);
+            for &i in edits {
+                add(i);
+            }
+        }
+        SettingRow::Fields { cells, remove } => {
+            for (field, _) in cells {
+                push(Action::Field(*field), full.clone(), true);
+            }
+            push(Action::Choice(*remove), full, true);
+        }
+        SettingRow::Entry { field, pills, .. } => {
+            let end = pills
+                .first()
+                .map_or(range.end, |(_, rect)| range.start + rect.top());
+            push(Action::Field(*field), start + range.start..start + end, true);
+            for (i, rect) in pills {
+                push(
+                    Action::Choice(*i),
+                    start + range.start + rect.top()..start + range.start + rect.bottom(),
+                    true,
+                );
+            }
+        }
+        SettingRow::Detail { field, folder, .. } => {
+            if let Some(i) = folder {
+                add(*i);
+            }
+            push(Action::Field(*field), full, true);
+        }
+        SettingRow::Combo { choice, .. }
+        | SettingRow::Action { choice, .. }
+        | SettingRow::Footer(choice)
+        | SettingRow::Add(choice) => add(*choice),
+        SettingRow::Item {
+            selection, menu, ..
+        } => {
+            if let Some((choice, _)) = selection {
+                add(*choice);
+            }
+            if let Some(choice) = menu {
+                add(*choice);
+            }
+        }
+        SettingRow::Spin { edit, steps, .. } => {
+            add(*edit);
+            for &step in steps {
+                add(step);
+            }
+        }
+        SettingRow::Setting { controls, .. } => {
+            for control in controls {
+                if let RowControl::Font { choice, .. }
+                | RowControl::Toggle { choice, .. }
+                | RowControl::Button { choice, .. } = control
+                {
+                    add(*choice);
+                }
+            }
+        }
+        SettingRow::Artwork(_) | SettingRow::Loading(_) => {}
+    }
+}
+
+fn group_draft_revision(
+    rows: &[SettingRow],
+    fields: &[TextField],
+    number_edit: Option<&(usize, TextField)>,
+) -> Option<u64> {
+    number_edit
+        .and_then(|(index, entry)| {
+            rows.iter()
+                .any(|row| {
+                    matches!(row, SettingRow::Spin { edit, .. } if index == edit)
+                        || matches!(row, SettingRow::Dimensions { edits, .. } if edits.contains(index))
+                })
+                .then(|| entry.revision())
+        })
+        .or_else(|| {
+            rows.iter()
+                .filter_map(|row| match row {
+                    SettingRow::Entry { field, .. } | SettingRow::Detail { field, .. } => {
+                        Some(fields[*field].revision())
+                    }
+                    _ => None,
+                })
+                .max()
+        })
+}
+
 fn draw_page(
     dialog: &mut Dialog,
     ui: &mut Ui<'_>,
@@ -674,23 +896,15 @@ fn draw_page(
 ) {
     let theme = ui.theme;
     let control_height = nori_ui::layout::FormRow::control_height(&theme);
-    let folder_space = control_height + 8.;
     let panel = dialog.panel.as_mut().expect("settings modal");
-    let properties = matches!(panel.category, crate::app::settings::Page::Properties(_));
-    let history = panel.category == crate::app::settings::Page::Properties("history");
-    let page_padding = if history {
-        4.
+    let properties = matches!(panel.category, Page::Properties(_));
+    let history = panel.category == Page::Properties("history");
+    let (page_padding, group_gap, bottom_padding) = if history {
+        (4., 12., 16.)
     } else if properties {
-        16.
+        (16., 8., 16.)
     } else {
-        PAGE_VERTICAL_PADDING
-    };
-    let group_gap = if history {
-        12.
-    } else if properties {
-        8.
-    } else {
-        GROUP_SPACING
+        (PAGE_VERTICAL_PADDING, GROUP_SPACING, PAGE_VERTICAL_PADDING)
     };
     let choices = &dialog.choices;
     let elapsed = dialog.opened_at.elapsed();
@@ -698,24 +912,17 @@ fn draw_page(
     let scroll = &mut dialog.scroll;
     let focus_order = &mut dialog.focus_order;
     let reveal = dialog.settings_section.take();
-    let liquid_glass = ui.theme.style == Style::LiquidGlass;
     let form = dialog.creation.is_some();
-    let base = field_height(control_height, form);
-    let area_for = |slot| if form { slot } else { row_content(slot) };
     let adwaita = theme.style == Style::Adwaita;
-    let view = nori_ui::ScrollView::new(content).padding(vec2(
-        if properties {
-            16.
-        } else if adwaita {
-            let width = nori::adaptive::clamp_size(content.width(), sp(400.), sp(600.));
-            (content.width() - width) * 0.5 + 12.
-        } else if liquid_glass {
-            16.
-        } else {
-            PAGE_SIDE_PADDING
-        },
-        0.0,
-    ));
+    let side_padding = if properties || theme.style == Style::LiquidGlass {
+        16.
+    } else if adwaita {
+        let width = nori::adaptive::clamp_size(content.width(), sp(400.), sp(600.));
+        (content.width() - width) * 0.5 + 12.
+    } else {
+        PAGE_SIDE_PADDING
+    };
+    let view = nori_ui::ScrollView::new(content).padding(vec2(side_padding, 0.0));
     let viewport = view.content;
     let heading = FontId::body().semibold();
     let row_group = panel_group(theme, form);
@@ -729,91 +936,20 @@ fn draw_page(
     });
     let body = &mut panel.groups[..count];
     let fields = &mut panel.fields;
+    let ctx = PageCtx {
+        choices,
+        appearance,
+        form,
+        control_height,
+    };
     if remeasure {
         // Natural sheet height depends on wrapping at the allocated content width.
-        if form || panel.category == crate::app::settings::Page::Export {
+        if form || panel.category == Page::Export {
             ui.controls.redraw_at(web_time::Instant::now());
         }
-        let row_width = area_for(viewport).width();
-        for entry in body.iter_mut().flat_map(|g| &mut g.rows) {
-            if let SettingRow::Dimensions {
-                title,
-                edits,
-                property,
-                split,
-                ..
-            } = entry
-            {
-                *split = super::controls::number_row(
-                    Rect::from_xywh(0., 0., row_width, control_height),
-                    title,
-                    edits.len(),
-                    property.control.width_characters,
-                    1,
-                );
-            }
-            if let SettingRow::Entry {
-                field,
-                title,
-                pills,
-                height,
-                ..
-            } = entry
-            {
-                *height = if fields[*field].is_multiline() {
-                    base + 2. * FontId::body().line_height()
-                } else {
-                    base
-                };
-                *height += nori_ui::layout::FormRow::entry(row_width, title).extra_height;
-                let mut x = 0.;
-                let mut y = *height;
-                for (i, bounds) in pills {
-                    let tag = choices[*i].tag();
-                    let width = (FontId::body().width(tag) + 46.).ceil().min(row_width);
-                    if x > 0. && x + width > row_width {
-                        x = 0.;
-                        y += 36.;
-                    }
-                    *bounds = Rect::from_xywh(x, y, width, 30.);
-                    *height = y + 38.;
-                    x += width + 6.;
-                }
-            }
-            if let SettingRow::Detail {
-                label,
-                folder,
-                field,
-                layout,
-            } = entry
-            {
-                let width = row_width - if folder.is_some() { folder_space } else { 0. };
-                *layout = nori_ui::PropertyLayout::measure(
-                    label,
-                    fields[*field].text(),
-                    width,
-                    if folder.is_some() {
-                        0
-                    } else {
-                        shrimply_components_core::presentation::INLINE_VALUE_MAX_CHARS
-                    },
-                );
-            }
-        }
-        let width = viewport.width();
-        let groups = body
-            .iter()
-            .map(|group| {
-                row_group
-                    .layout(&group.rows, |entry| {
-                        measure_row(ui, choices, entry, appearance, width, form)
-                    })
-                    .map(|(_, range)| range)
-                    .collect()
-            })
-            .collect();
-        panel.layout = Some(crate::app::settings::model::PageLayout {
-            width,
+        let groups = measure_page(ui, ctx, body, fields, &row_group, viewport);
+        panel.layout = Some(PageLayout {
+            width: viewport.width(),
             text,
             appearance,
             groups,
@@ -829,18 +965,17 @@ fn draw_page(
         header_focus(focus_order, ui);
     }
     let mut groups = ui.scratch.vec();
-    let bottom_padding = if history { 16. } else { page_padding };
     let mut height = bottom_padding + page_padding;
     for (index, group) in body.iter().enumerate() {
         if index > 0 {
             height += group_gap;
         }
+        let top = height - page_padding;
         if reveal.is_some_and(|(section, _)| section == index) {
-            scroll.offset = height - page_padding;
+            scroll.offset = top;
         }
         let (title, gap) = group_heading(control_height, group, properties || adwaita);
         let heading_height = title + gap;
-        let top = height - page_padding;
         if let Some((i, _)) = group.header
             && choices[i].enabled
         {
@@ -857,108 +992,13 @@ fn draw_page(
             .clone()
             .find(|&i| choices[i].selected)
             .or_else(|| radios.next());
+        let start = top + heading_height;
         let mut group_height = heading_height;
         for (row_index, (entry, range)) in group.rows.iter().zip(&ranges[index]).enumerate() {
-            let start = height - page_padding + heading_height;
             if reveal == Some((index, Some(row_index))) {
                 scroll.offset = start + range.start;
             }
-            let mut add = |choice: usize| {
-                if choices[choice].enabled {
-                    let radio = matches!(entry, SettingRow::Item { selection: Some((i, true)), .. } if *i == choice);
-                    focus_order.push(FocusTarget {
-                        action: Action::Choice(choice),
-                        range: Some(start + range.start..start + range.end),
-                        tab_stop: !radio || Some(choice) == tab_stop,
-                    });
-                }
-            };
-            match entry {
-                SettingRow::Dimensions { lock, edits, .. } => {
-                    add(*lock);
-                    for i in edits {
-                        add(*i);
-                    }
-                }
-                SettingRow::Fields { cells, remove } => {
-                    for action in cells
-                        .iter()
-                        .map(|(field, _)| Action::Field(*field))
-                        .chain([Action::Choice(*remove)])
-                    {
-                        focus_order.push(FocusTarget {
-                            action,
-                            range: Some(start + range.start..start + range.end),
-                            tab_stop: true,
-                        });
-                    }
-                }
-                SettingRow::Entry { field, pills, .. } => {
-                    focus_order.push(FocusTarget {
-                        action: Action::Field(*field),
-                        range: Some(
-                            start + range.start
-                                ..start
-                                    + pills
-                                        .first()
-                                        .map_or(range.end, |(_, rect)| range.start + rect.top()),
-                        ),
-                        tab_stop: true,
-                    });
-                    for (i, rect) in pills {
-                        focus_order.push(FocusTarget {
-                            action: Action::Choice(*i),
-                            range: Some(
-                                start + range.start + rect.top()
-                                    ..start + range.start + rect.bottom(),
-                            ),
-                            tab_stop: true,
-                        });
-                    }
-                }
-                SettingRow::Detail { field, folder, .. } => {
-                    if let Some(i) = folder {
-                        add(*i);
-                    }
-                    focus_order.push(FocusTarget {
-                        action: Action::Field(*field),
-                        range: Some(start + range.start..start + range.end),
-                        tab_stop: true,
-                    });
-                }
-                SettingRow::Combo { choice, .. }
-                | SettingRow::Action { choice, .. }
-                | SettingRow::Footer(choice) => add(*choice),
-                SettingRow::Artwork(_) => {}
-                SettingRow::Add(index) => add(*index),
-                SettingRow::Item {
-                    selection, menu, ..
-                } => {
-                    if let Some((choice, _)) = selection {
-                        add(*choice);
-                    }
-                    if let Some(choice) = menu {
-                        add(*choice);
-                    }
-                }
-                SettingRow::Loading(_) => {}
-                SettingRow::Spin { edit, steps, .. } => {
-                    add(*edit);
-                    for step in steps {
-                        add(*step);
-                    }
-                }
-                SettingRow::Setting { controls, .. } => {
-                    for control in controls {
-                        if let RowControl::Font { choice, .. }
-                        | RowControl::Toggle { choice, .. }
-                        | RowControl::Button { choice, .. } = control
-                        {
-                            add(*choice);
-                        }
-                    }
-                }
-            }
+            push_row_focus(focus_order, choices, entry, start, range, tab_stop);
             group_height = heading_height + range.end;
         }
         groups.push(Item::fixed(vec2(viewport.width(), group_height)));
@@ -973,30 +1013,19 @@ fn draw_page(
         // Keep only visible tiles. During entrance/exit the surface is
         // transformed each frame, so record directly into the modal.
         let stable = ui.surface_transform() == panko::Affine2::IDENTITY;
-        for ((group, ranges), bounds) in body.iter_mut().zip(ranges).zip(stack(list, group_gap, &groups)) {
+        for ((group, ranges), bounds) in body
+            .iter_mut()
+            .zip(ranges)
+            .zip(stack(list, group_gap, &groups))
+        {
             let ink = bounds.outset(Vec2::splat(group_gap / 2.));
             if ink.bottom() <= content.top() || ink.top() >= content.bottom() {
                 group.layer = None;
                 continue;
             }
-            let (heading_height, heading_gap) = group_heading(control_height, group, properties || adwaita);
-            let draft = number_edit.as_ref().and_then(|(index, entry)| {
-                group
-                    .rows
-                    .iter()
-                    .any(|row| matches!(row, SettingRow::Spin {edit, ..} if index == edit)||matches!(row,SettingRow::Dimensions{edits,..} if edits.contains(index)))
-                    .then(|| entry.revision())
-            });
-            let draft = draft.or_else(|| {
-                group
-                    .rows
-                    .iter()
-                    .filter_map(|row| match row {
-                        SettingRow::Entry{field,..}|SettingRow::Detail { field, .. } => Some(fields[*field].revision()),
-                        _ => None,
-                    })
-                    .max()
-            });
+            let (heading_height, heading_gap) =
+                group_heading(control_height, group, properties || adwaita);
+            let draft = group_draft_revision(&group.rows, fields, number_edit.as_ref());
             let mut paint = |ui: &mut Ui<'_>| {
                 let [title, card] = column(
                     bounds,
@@ -1019,7 +1048,10 @@ fn draw_page(
                     let [text, action] = row(
                         title,
                         6.,
-                        [Item::stretch(vec2(0.,title.height())), Item::fixed(vec2(width, control_height))],
+                        [
+                            Item::stretch(vec2(0., title.height())),
+                            Item::fixed(vec2(width, control_height)),
+                        ],
                     );
                     if icon.is_empty() {
                         ui.draw(button, action);
@@ -1036,12 +1068,16 @@ fn draw_page(
                 match group.rows.as_slice() {
                     [SettingRow::Footer(index)] => {
                         let choice = &choices[*index];
-                        let button = Button::new(&choice.label,Action::Choice(*index)).disabled(!choice.enabled);
+                        let button = Button::new(&choice.label, Action::Choice(*index))
+                            .disabled(!choice.enabled);
                         if choice.primary {
                             ui.draw(button.style(ButtonStyle::PRIMARY), card);
                         } else {
                             let width = button.preferred_width().min(card.width());
-                            ui.draw(button,Rect::from_center_size(card.center(),vec2(width,card.height())));
+                            ui.draw(
+                                button,
+                                Rect::from_center_size(card.center(), vec2(width, card.height())),
+                            );
                         }
                         return;
                     }
@@ -1051,77 +1087,14 @@ fn draw_page(
                     }
                     _ => {}
                 }
-                row_group.show_layout(ui, card, group.rows.iter().zip(ranges.iter().cloned()), |ui, entry, slot| {
-                    if let SettingRow::Fields { cells, remove } = entry {
-                        let mut items = ui.scratch.vec();
-                        for _ in cells { items.push(Item::stretch(vec2(0.,control_height))); }
-                        items.push(Item::square(ICON_TARGET));
-                        let slots = nori_ui::layout::aligned_row(row_content(slot), 6., Justify::Start, &items);
-                        for ((field, label), bounds) in cells.iter().zip(&slots) {
-                            nori_ui::TextField::new(&mut fields[*field])
-                                .placeholder(label)
-                                .show(ui, *bounds, Action::Field(*field), label, nori_ui::Role::TextInput);
-                        }
-                        let label = &choices[*remove].label;
-                        ui.draw(Button::new(label, Action::Choice(*remove))
-                            .tooltip(label)
-                            .radius(Radius::Full)
-                            .child(Icon::new("list-remove-symbolic")), slots[cells.len()]);
-                        return;
-                    }
-                    if let SettingRow::Combo { title, choice } = entry {
-                        ui.draw(form_combo(title, &choices[*choice].label, *choice, form), slot);
-                        return;
-                    }
-                    if matches!(entry,SettingRow::Dimensions{..}| SettingRow::Entry{..}){
-                        draw_form_field(ui,choices,entry,area_for(slot),form,fields,number_edit.as_mut());
-                        return;
-                    }
-                    if let SettingRow::Detail {
-                        label,
-                        field,
-                        folder,
-                        layout,
-                    } = entry
-                    {
-                        let mut area = row_content(slot);
-                        if let Some(i) = folder {
-                            let action = Action::Choice(*i);
-                            let button = Rect::from_center_size(
-                                vec2(area.right() - control_height * 0.5, area.center().y),
-                                Vec2::splat(control_height),
-                            );
-                            area.max.x -= folder_space;
-                            ui.with_activation_area(action, slot, |ui| {
-                                ui.draw(
-                                    Button::new(&choices[*i].label, action)
-                                        .disabled(!choices[*i].enabled)
-                                        .child(Icon::new("folder-open-symbolic")),
-                                    button,
-                                )
-                            });
-                        }
-                        ui.draw(
-                            nori_ui::PropertyRow {
-                                label,
-                                value: &mut fields[*field],
-                                select: Action::Field(*field),
-                                layout: *layout,
-                            },
-                            area,
-                        );
-                        return;
-                    }
-                    draw_row(
-                        ui,
-                        choices,
-                        entry,
-                        slot,
-                        appearance,
-                        number_edit.as_mut(),
-                        elapsed,
-                    )
-                });
+                row_group.show_layout(
+                    ui,
+                    card,
+                    group.rows.iter().zip(ranges.iter().cloned()),
+                    |ui, entry, slot| {
+                        draw_row(ui, ctx, entry, slot, fields, number_edit.as_mut(), elapsed)
+                    },
+                );
             };
             if stable && let Some(mount) = ui.controls.mount() {
                 group.layer.get_or_insert_with(|| mount.layer()).draw(
@@ -1148,18 +1121,55 @@ fn draw_page(
     view.overlay(ui, scroll);
 }
 
-fn draw_form_field(
+fn form_label<'a>(ui: &Ui<'_>, title: &'a str, form: bool) -> Label<'a> {
+    let label = Label::new(title);
+    if form {
+        label.color(ui.foreground().alpha_multiply(0.65))
+    } else {
+        label
+    }
+}
+
+fn draw_row(
     ui: &mut Ui<'_>,
-    choices: &[Choice],
+    ctx: PageCtx<'_>,
     entry: &SettingRow,
-    area: Rect,
-    form: bool,
-    fields: &mut [crate::app::TextField],
-    number_edit: Option<&mut (usize, crate::app::TextField)>,
+    slot: Rect,
+    fields: &mut [TextField],
+    number_edit: Option<&mut (usize, TextField)>,
+    elapsed: std::time::Duration,
 ) {
-    let control_height = nori_ui::layout::FormRow::control_height(&ui.theme);
-    let base = field_height(control_height, form);
+    let PageCtx {
+        choices,
+        appearance,
+        form,
+        control_height,
+    } = ctx;
     match entry {
+        SettingRow::Fields { cells, remove } => {
+            let mut items = ui.scratch.vec();
+            for _ in cells {
+                items.push(Item::stretch(vec2(0., control_height)));
+            }
+            items.push(Item::square(ICON_TARGET));
+            let slots = nori_ui::layout::aligned_row(row_content(slot), 6., Justify::Start, &items);
+            for ((field, label), bounds) in cells.iter().zip(&slots) {
+                nori_ui::TextField::new(&mut fields[*field])
+                    .placeholder(label)
+                    .show(ui, *bounds, Action::Field(*field), label, nori_ui::Role::TextInput);
+            }
+            let label = &choices[*remove].label;
+            ui.draw(
+                Button::new(label, Action::Choice(*remove))
+                    .tooltip(label)
+                    .radius(Radius::Full)
+                    .child(Icon::new("list-remove-symbolic")),
+                slots[cells.len()],
+            );
+        }
+        SettingRow::Combo { title, choice } => {
+            ui.draw(form_combo(title, &choices[*choice].label, *choice, form), slot);
+        }
         SettingRow::Entry {
             field,
             title,
@@ -1167,6 +1177,8 @@ fn draw_form_field(
             pills,
             ..
         } => {
+            let area = area_for(slot, form);
+            let base = field_height(control_height, form);
             let inset = (base - control_height) * 0.5;
             let split = nori_ui::layout::FormRow::entry(area.width(), title);
             let height = if fields[*field].is_multiline() {
@@ -1217,13 +1229,14 @@ fn draw_form_field(
             split,
             property,
         } => {
+            let area = area_for(slot, form);
             let locked = choices[*lock].selected;
             let [label, field] = split.slots(Rect::from_center_size(
                 area.center(),
                 vec2(area.width(), control_height + split.extra_height),
             ));
             ui.draw(form_label(ui, title, form), label);
-            let fields = super::controls::number_fields(
+            let targets = super::controls::number_fields(
                 ui,
                 field,
                 edits.len(),
@@ -1231,7 +1244,7 @@ fn draw_form_field(
                 true,
             );
             let mut draft = number_edit;
-            for ((axis, &i), target) in edits.iter().enumerate().zip(fields) {
+            for ((axis, &i), target) in edits.iter().enumerate().zip(targets) {
                 let action = Action::Choice(i);
                 let name = ["Width", "Height"][axis];
                 ui.draw(
@@ -1253,37 +1266,38 @@ fn draw_form_field(
                 );
             }
         }
-        _ => unreachable!("expected form field"),
-    }
-}
-
-fn form_label<'a>(ui: &Ui<'_>, title: &'a str, form: bool) -> Label<'a> {
-    let label = Label::new(title);
-    if form {
-        label.color(ui.foreground().alpha_multiply(0.65))
-    } else {
-        label
-    }
-}
-
-fn draw_row(
-    ui: &mut Ui<'_>,
-    choices: &[Choice],
-    entry: &SettingRow,
-    slot: Rect,
-    appearance: Appearance,
-    number_edit: Option<&mut (usize, crate::app::TextField)>,
-    elapsed: std::time::Duration,
-) {
-    let (title, subtitle, controls) = match entry {
-        SettingRow::Fields { .. } => unreachable!("form row in preferences"),
-        SettingRow::Combo { .. }
-        | SettingRow::Dimensions { .. }
-        | SettingRow::Entry { .. }
-        | SettingRow::Detail { .. }
-        | SettingRow::Footer(_)
-        | SettingRow::Artwork(_) => {
-            unreachable!("property row in preferences")
+        SettingRow::Detail {
+            label,
+            field,
+            folder,
+            layout,
+        } => {
+            let mut area = row_content(slot);
+            if let Some(i) = folder {
+                let action = Action::Choice(*i);
+                let button = Rect::from_center_size(
+                    vec2(area.right() - control_height * 0.5, area.center().y),
+                    Vec2::splat(control_height),
+                );
+                area.max.x -= control_height + 8.;
+                ui.with_activation_area(action, slot, |ui| {
+                    ui.draw(
+                        Button::new(&choices[*i].label, action)
+                            .disabled(!choices[*i].enabled)
+                            .child(Icon::new("folder-open-symbolic")),
+                        button,
+                    )
+                });
+            }
+            ui.draw(
+                nori_ui::PropertyRow {
+                    label,
+                    value: &mut fields[*field],
+                    select: Action::Field(*field),
+                    layout: *layout,
+                },
+                area,
+            );
         }
         SettingRow::Action {
             choice,
@@ -1310,7 +1324,6 @@ fn draw_row(
                     }),
                 slot,
             );
-            return;
         }
         SettingRow::Loading(title) => {
             let [label, indicator] = row(
@@ -1320,7 +1333,6 @@ fn draw_row(
             );
             ui.draw(Label::new(title), label);
             ui.draw(nori_ui::Spinner(elapsed), indicator);
-            return;
         }
         SettingRow::Item {
             title,
@@ -1367,7 +1379,6 @@ fn draw_row(
                     slots.menu,
                 );
             }
-            return;
         }
         SettingRow::Spin {
             title,
@@ -1397,7 +1408,6 @@ fn draw_row(
                 },
                 slot,
             );
-            return;
         }
         SettingRow::Add(index) => {
             let choice = &choices[*index];
@@ -1409,35 +1419,34 @@ fn draw_row(
                     .leading(Icon::new("list-add-symbolic")),
                 slot,
             );
-            return;
         }
         SettingRow::Setting {
             title,
             subtitle,
             controls,
-        } => (title, subtitle, controls),
-    };
-    if let Some(row) = preference(ui, choices, controls, appearance, title, subtitle) {
-        match row {
-            Preference::Font(row) => ui.draw(row, slot),
-            Preference::Color(row) => ui.draw(row, slot),
-            Preference::Combo(row) => ui.draw(row, slot),
-        }
-        return;
-    }
-    let draw = |ui: &mut Ui<'_>| {
-        draw_controls(ui, choices, controls, slot, title, subtitle);
-    };
-    match controls.as_slice() {
-        [RowControl::Button { choice, .. } | RowControl::Toggle { choice, .. }] => {
-            let option = &choices[*choice];
-            let action = Action::Choice(*choice);
-            if matches!(controls[0], RowControl::Toggle { .. }) {
-                ui.row_feedback(action, &option.label, slot, !option.enabled);
+        } => {
+            if let Some(pref) = preference(ui, choices, controls, appearance, title, subtitle) {
+                pref.draw(ui, slot);
+                return;
             }
-            ui.with_activation_area(action, slot, draw);
+            let draw = |ui: &mut Ui<'_>| {
+                draw_controls(ui, choices, controls, slot, title, subtitle);
+            };
+            match controls.as_slice() {
+                [RowControl::Button { choice, .. } | RowControl::Toggle { choice, .. }] => {
+                    let option = &choices[*choice];
+                    let action = Action::Choice(*choice);
+                    if matches!(controls[0], RowControl::Toggle { .. }) {
+                        ui.row_feedback(action, &option.label, slot, !option.enabled);
+                    }
+                    ui.with_activation_area(action, slot, draw);
+                }
+                _ => draw(ui),
+            }
         }
-        _ => draw(ui),
+        SettingRow::Footer(_) | SettingRow::Artwork(_) => {
+            unreachable!("standalone group row")
+        }
     }
 }
 
@@ -1445,6 +1454,24 @@ enum Preference<'a> {
     Font(nori_ui::ValueRow<'a, Action, Icon<'a>>),
     Color(nori_ui::ValueRow<'a, Action, shrimply_components_nori::color_picker::Swatch>),
     Combo(nori_ui::ComboRow<'a, Action>),
+}
+
+impl Preference<'_> {
+    fn preferred_height(self, theme: &Theme, width: f32) -> f32 {
+        match self {
+            Self::Combo(row) => row.preferred_height(theme, width),
+            Self::Color(row) => row.preferred_height(width),
+            Self::Font(row) => row.preferred_height(width),
+        }
+    }
+
+    fn draw(self, ui: &mut Ui<'_>, slot: Rect) {
+        match self {
+            Self::Font(row) => ui.draw(row, slot),
+            Self::Color(row) => ui.draw(row, slot),
+            Self::Combo(row) => ui.draw(row, slot),
+        }
+    }
 }
 
 fn preference<'a>(
@@ -1555,7 +1582,6 @@ fn draw_controls(
         .subtitle(subtitle)
         .paint_row(&ui.painter, slots[0], ui.foreground());
     for (control, bounds) in controls.iter().zip(slots[1..].iter().copied()) {
-        let target = bounds;
         match control {
             RowControl::Font { .. } => unreachable!("standalone font selector"),
             RowControl::Value(value) => ui.draw(Label::new(value), bounds),
@@ -1565,13 +1591,12 @@ fn draw_controls(
                     nori_ui::Switch::new(&option.label, Action::Choice(*choice))
                         .checked(*checked)
                         .disabled(!option.enabled),
-                    target,
+                    bounds,
                 );
             }
             RowControl::Button { choice, icon, .. } => {
                 let option = &choices[*choice];
-                let action = Action::Choice(*choice);
-                let button = Button::new(&option.label, action)
+                let button = Button::new(&option.label, Action::Choice(*choice))
                     .style(if option.primary {
                         ButtonStyle::PRIMARY
                     } else {
@@ -1579,11 +1604,11 @@ fn draw_controls(
                     })
                     .disabled(!option.enabled);
                 if bounds.width() <= ICON_TARGET && !icon.is_empty() {
-                    ui.draw(button.radius(Radius::Full).child(Icon::new(icon)), target);
+                    ui.draw(button.radius(Radius::Full).child(Icon::new(icon)), bounds);
                 } else if icon.is_empty() {
-                    ui.draw(button, target);
+                    ui.draw(button, bounds);
                 } else {
-                    ui.draw(button.trailing(Icon::new(icon)), target);
+                    ui.draw(button.trailing(Icon::new(icon)), bounds);
                 }
             }
         }

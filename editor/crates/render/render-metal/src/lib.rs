@@ -17,8 +17,7 @@ use objc2_metal::{
 use shrimply_render_core::{Nv12LayerParams, Region};
 use std::collections::HashMap;
 
-const MESH_FLOW_THREAD_WIDTH: usize = 16;
-const MESH_FLOW_THREAD_HEIGHT: usize = 16;
+const MESH_FLOW_THREAD_SIZE: [usize; 3] = [16, 16, 1];
 
 struct Field {
     name: &'static str,
@@ -103,6 +102,7 @@ pub struct Frame {
     submission: Submission,
     output: Buffer,
 }
+
 impl Frame {
     pub fn into_parts(self) -> (Buffer, Submission) {
         (self.output, self.submission)
@@ -126,7 +126,88 @@ impl Frame {
     }
 }
 
+fn mtl_size([width, height, depth]: [usize; 3]) -> MTLSize {
+    MTLSize {
+        width,
+        height,
+        depth,
+    }
+}
+
+fn use_buffers(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    buffers: &[Buffer],
+    usage: MTLResourceUsage,
+) {
+    for buffer in buffers {
+        encoder.useResource_usage(ProtocolObject::from_ref(&**buffer.metal()), usage);
+    }
+}
+
+pub(crate) fn checked_rgba_bytes(width: u32, height: u32, label: &str) -> Result<(usize, usize), String> {
+    let count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| format!("{label} pixel count overflow"))?;
+    let bytes = count
+        .checked_mul(size_of::<u32>())
+        .ok_or_else(|| format!("{label} buffer size overflow"))?;
+    Ok((count, bytes))
+}
+
+/// Metal resource management and dispatch for the shared Slang rendering modules.
+pub struct Renderer {
+    compositor: Option<webgpu::Compositor>,
+    video_cache: Option<Retained<objc2_core_video::CVMetalTextureCache>>,
+    context: shrimply_gpu_metal::Context,
+    libraries: HashMap<&'static str, Retained<ProtocolObject<dyn MTLLibrary>>>,
+    kernels: HashMap<&'static str, Kernel>,
+    direct_kernels: HashMap<&'static str, Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
+}
+
 impl Renderer {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            compositor: None,
+            video_cache: None,
+            context: shrimply_gpu_metal::Context::new()?,
+            libraries: HashMap::new(),
+            kernels: HashMap::new(),
+            direct_kernels: HashMap::new(),
+        })
+    }
+
+    pub fn device(&self) -> &Retained<ProtocolObject<dyn MTLDevice>> {
+        &self.context.device
+    }
+
+    pub fn queue(&self) -> &Retained<ProtocolObject<dyn MTLCommandQueue>> {
+        &self.context.queue
+    }
+
+    pub fn supports_ray_tracing(&self) -> bool {
+        self.context.device.supportsRaytracing()
+    }
+
+    pub fn upload(&self, bytes: &[u8]) -> Result<Buffer, String> {
+        self.context.upload(bytes)
+    }
+
+    pub fn allocate(&self, length: usize) -> Result<Buffer, String> {
+        self.context.allocate(length)
+    }
+
+    /// Compile the common playback kernels on the renderer's owning worker.
+    pub fn warmup(&mut self) -> Result<(), String> {
+        for kernel in [
+            "video_texture_to_rgba",
+            "composite_normal_rgba",
+            "composite_nv12_layers",
+        ] {
+            self.kernel(kernel)?;
+        }
+        Ok(())
+    }
+
     /// Queue a GPU-only copy of a straight RGBA buffer and optionally generate mipmaps.
     /// This renderer's queue orders both operations after the frame's compute work.
     pub fn presentation_texture(
@@ -138,9 +219,7 @@ impl Renderer {
         let row_bytes = (size.0 as usize)
             .checked_mul(size_of::<u32>())
             .ok_or("Presentation row size overflow")?;
-        let length = row_bytes
-            .checked_mul(size.1 as usize)
-            .ok_or("Presentation image size overflow")?;
+        let (_, length) = checked_rgba_bytes(size.0, size.1, "Presentation image")?;
         if size.0 == 0 || size.1 == 0 || length != buffer.metal().length() {
             return Err("Presentation dimensions do not match the composite buffer".into());
         }
@@ -175,7 +254,7 @@ impl Renderer {
                 0,
                 row_bytes,
                 length,
-                MTLSize { width: size.0 as usize, height: size.1 as usize, depth: 1 },
+                mtl_size([size.0 as usize, size.1 as usize, 1]),
                 &texture,
                 0,
                 0,
@@ -189,22 +268,6 @@ impl Renderer {
         command.commit();
         Ok((texture, Submission::new(command, vec![buffer.clone()])))
     }
-}
-
-/// Metal resource management and dispatch for the shared Slang rendering modules.
-pub struct Renderer {
-    compositor: Option<webgpu::Compositor>,
-    video_cache: Option<Retained<objc2_core_video::CVMetalTextureCache>>,
-    context: shrimply_gpu_metal::Context,
-    libraries: HashMap<&'static str, Retained<ProtocolObject<dyn MTLLibrary>>>,
-    kernels: HashMap<&'static str, Kernel>,
-    direct_kernels: HashMap<&'static str, Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
-}
-
-impl Renderer {
-    pub fn supports_ray_tracing(&self) -> bool {
-        self.context.device.supportsRaytracing()
-    }
 
     pub fn mesh_flow(
         &mut self,
@@ -215,13 +278,9 @@ impl Renderer {
         grid_height: u32,
         offsets: &[[f32; 2]],
     ) -> Result<(Buffer, Submission), String> {
-        let pixel_count = width
-            .checked_mul(height)
-            .and_then(|count| usize::try_from(count).ok())
-            .ok_or("MeshFlow image size overflow")?;
-        let grid_count = grid_width
-            .checked_mul(grid_height)
-            .and_then(|count| usize::try_from(count).ok())
+        let (_, output_bytes) = checked_rgba_bytes(width, height, "MeshFlow")?;
+        let grid_count = (grid_width as usize)
+            .checked_mul(grid_height as usize)
             .ok_or("MeshFlow grid size overflow")?;
         if width < 2
             || height < 2
@@ -232,21 +291,18 @@ impl Renderer {
         {
             return Err("Invalid Metal MeshFlow field".into());
         }
-        let offset_bytes = offsets
+        let offset_bytes: Vec<_> = offsets
             .iter()
-            .flat_map(|offset| offset.iter().flat_map(|value| value.to_ne_bytes()))
-            .collect::<Vec<_>>();
+            .flatten()
+            .flat_map(|value| value.to_ne_bytes())
+            .collect();
         let offsets = self.upload(&offset_bytes)?;
-        let output = self.allocate(
-            pixel_count
-                .checked_mul(size_of::<u32>())
-                .ok_or("MeshFlow output size overflow")?,
+        let output = self.allocate(output_bytes)?;
+        let uniforms = self.upload(
+            [width, height, grid_width, grid_height]
+                .map(u32::to_ne_bytes)
+                .as_flattened(),
         )?;
-        let mut uniform_bytes = Vec::with_capacity(4 * size_of::<u32>());
-        for value in [width, height, grid_width, grid_height] {
-            uniform_bytes.extend(value.to_ne_bytes());
-        }
-        let uniforms = self.upload(&uniform_bytes)?;
         self.mesh_flow_pipeline()?;
         let command = self
             .context
@@ -257,44 +313,53 @@ impl Renderer {
             .computeCommandEncoder()
             .ok_or("Could not create Metal MeshFlow encoder")?;
         encoder.setComputePipelineState(&self.direct_kernels["mesh_flow"]);
-        unsafe {
-            encoder.setBuffer_offset_atIndex(Some(input.metal()), 0, 0);
-            encoder.setBuffer_offset_atIndex(Some(offsets.metal()), 0, 1);
-            encoder.setBuffer_offset_atIndex(Some(output.metal()), 0, 2);
-            encoder.setBuffer_offset_atIndex(Some(uniforms.metal()), 0, 3);
-        }
         let resources = vec![input, offsets, output.clone(), uniforms];
-        for buffer in &resources {
-            let resource: &ProtocolObject<dyn MTLResource> =
-                ProtocolObject::from_ref(&**buffer.metal());
-            encoder.useResource_usage(resource, MTLResourceUsage::Read | MTLResourceUsage::Write);
+        for (index, buffer) in resources.iter().enumerate() {
+            unsafe { encoder.setBuffer_offset_atIndex(Some(buffer.metal()), 0, index) };
         }
+        use_buffers(
+            &encoder,
+            &resources,
+            MTLResourceUsage::Read | MTLResourceUsage::Write,
+        );
         encoder.dispatchThreads_threadsPerThreadgroup(
-            MTLSize {
-                width: width as usize,
-                height: height as usize,
-                depth: 1,
-            },
-            MTLSize {
-                width: MESH_FLOW_THREAD_WIDTH,
-                height: MESH_FLOW_THREAD_HEIGHT,
-                depth: 1,
-            },
+            mtl_size([width as usize, height as usize, 1]),
+            mtl_size(MESH_FLOW_THREAD_SIZE),
         );
         encoder.endEncoding();
         command.commit();
-        let submission = Submission::new(command, resources);
-        Ok((output, submission))
+        Ok((output, Submission::new(command, resources)))
     }
 
-    /// Compile the common playback kernels on the renderer's owning worker.
-    pub fn warmup(&mut self) -> Result<(), String> {
-        for kernel in [
-            "video_texture_to_rgba",
-            "composite_normal_rgba",
-            "composite_nv12_layers",
-        ] {
-            self.kernel(kernel)?;
+    fn compile_library(&mut self, module: &Module, kernel_name: Option<&str>) -> Result<(), String> {
+        if self.libraries.contains_key(module.name) {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        if let Some(kernel) = kernel_name {
+            tracing::info!(module = module.name, kernel, "Compiling shared Slang Metal module");
+        }
+        let options = (module.name == "tracking").then(|| {
+            let options = MTLCompileOptions::new();
+            options.setMathMode(MTLMathMode::Safe);
+            options.setMathFloatingPointFunctions(MTLMathFloatingPointFunctions::Precise);
+            options
+        });
+        let library = self
+            .context
+            .device
+            .newLibraryWithSource_options_error(
+                &NSString::from_str(module.source),
+                options.as_deref(),
+            )
+            .map_err(|error| format!("Compile Metal module {}: {error}", module.name))?;
+        self.libraries.insert(module.name, library);
+        if kernel_name.is_some() {
+            tracing::info!(
+                module = module.name,
+                elapsed_ms = started.elapsed().as_millis(),
+                "Compiled shared Slang Metal module"
+            );
         }
         Ok(())
     }
@@ -304,14 +369,7 @@ impl Renderer {
             .iter()
             .find(|module| module.name == "mesh_flow")
             .ok_or("Shared MeshFlow Metal module is missing")?;
-        if !self.libraries.contains_key(module.name) {
-            let library = self
-                .context
-                .device
-                .newLibraryWithSource_options_error(&NSString::from_str(module.source), None)
-                .map_err(|error| format!("Compile Metal module mesh_flow: {error}"))?;
-            self.libraries.insert(module.name, library);
-        }
+        self.compile_library(module, None)?;
         if !self.direct_kernels.contains_key("mesh_flow") {
             let function = self.libraries[module.name]
                 .newFunctionWithName(&NSString::from_str("main_0"))
@@ -330,12 +388,8 @@ impl Renderer {
         &mut self,
         uniforms: &shrimply_render_core::background_spirv::BackgroundUniforms,
     ) -> Result<(Buffer, Submission), String> {
-        let width = uniforms.common.width as usize;
-        let height = uniforms.common.height as usize;
-        let length = width
-            .checked_mul(height)
-            .and_then(|count| count.checked_mul(size_of::<u32>()))
-            .ok_or("Background image size overflow")?;
+        let (width, height) = (uniforms.common.width, uniforms.common.height);
+        let (_, length) = checked_rgba_bytes(width, height, "Background image")?;
         let output = self.allocate(length)?;
         let mut arguments = self.arguments("render_background")?;
         arguments.set("output", &output.address().to_ne_bytes())?;
@@ -343,28 +397,14 @@ impl Renderer {
             arguments.set(name, bytes).map(|_| ())
         })?;
         // Output allocation matches the kernel bounds and is retained until completion.
-        let submission =
-            unsafe { self.dispatch(arguments, vec![output.clone()], [width, height, 1]) }?;
+        let submission = unsafe {
+            self.dispatch(
+                arguments,
+                vec![output.clone()],
+                [width as usize, height as usize, 1],
+            )
+        }?;
         Ok((output, submission))
-    }
-
-    pub fn new() -> Result<Self, String> {
-        Ok(Self {
-            compositor: None,
-            video_cache: None,
-            context: shrimply_gpu_metal::Context::new()?,
-            libraries: HashMap::new(),
-            kernels: HashMap::new(),
-            direct_kernels: HashMap::new(),
-        })
-    }
-
-    pub fn device(&self) -> &Retained<ProtocolObject<dyn MTLDevice>> {
-        &self.context.device
-    }
-
-    pub fn queue(&self) -> &Retained<ProtocolObject<dyn MTLCommandQueue>> {
-        &self.context.queue
     }
 
     fn kernel(&mut self, name: &str) -> Result<&Kernel, String> {
@@ -379,40 +419,11 @@ impl Renderer {
                         .map(|kernel| (module, kernel))
                 })
                 .ok_or_else(|| format!("Unknown shared Slang kernel {name}"))?;
-            if !self.libraries.contains_key(module.name) {
-                let started = std::time::Instant::now();
-                tracing::info!(
-                    module = module.name,
-                    kernel = name,
-                    "Compiling shared Slang Metal module"
-                );
-                let options = (module.name == "tracking").then(|| {
-                    let options = MTLCompileOptions::new();
-                    options.setMathMode(MTLMathMode::Safe);
-                    options.setMathFloatingPointFunctions(MTLMathFloatingPointFunctions::Precise);
-                    options
-                });
-                let library = self
-                    .context
-                    .device
-                    .newLibraryWithSource_options_error(
-                        &NSString::from_str(module.source),
-                        options.as_deref(),
-                    )
-                    .map_err(|error| format!("Compile Metal module {}: {error}", module.name))?;
-                self.libraries.insert(module.name, library);
-                tracing::info!(
-                    module = module.name,
-                    elapsed_ms = started.elapsed().as_millis(),
-                    "Compiled shared Slang Metal module"
-                );
-            }
-            let library = &self.libraries[module.name];
-            let function = library
+            self.compile_library(module, Some(name))?;
+            let function = self.libraries[module.name]
                 .newFunctionWithName(&NSString::from_str(name))
                 .ok_or_else(|| format!("Metal module {} has no kernel {name}", module.name))?;
             let mut reflection = None;
-            // The entry was generated and validated by Slang and Metal at build time.
             let pipeline_started = std::time::Instant::now();
             tracing::info!(kernel = name, "Creating shared Slang Metal pipeline");
             let pipeline = unsafe {
@@ -514,14 +525,6 @@ impl Renderer {
         })
     }
 
-    pub fn upload(&self, bytes: &[u8]) -> Result<Buffer, String> {
-        self.context.upload(bytes)
-    }
-
-    pub fn allocate(&self, length: usize) -> Result<Buffer, String> {
-        self.context.allocate(length)
-    }
-
     /// # Safety
     /// Every GPU pointer in `arguments` must refer to a retained entry in
     /// `resources`, with enough initialized storage for the kernel's accesses.
@@ -555,10 +558,29 @@ impl Renderer {
     pub unsafe fn dispatch_batch_extents<'a>(
         &mut self,
         stages: impl IntoIterator<Item = (&'a Arguments, [usize; 3])>,
-        mut resources: Vec<Buffer>,
+        resources: Vec<Buffer>,
     ) -> Result<Submission, String> {
-        // Prepare all argument buffers and pipelines before opening the encoder
-        // so an early `?` can never drop an unended MTLComputeCommandEncoder.
+        unsafe { self.dispatch_stages(stages, resources, &[]) }
+    }
+
+    unsafe fn dispatch_with_textures(
+        &mut self,
+        arguments: Arguments,
+        resources: Vec<Buffer>,
+        extent: [usize; 3],
+        textures: &[(&str, &ProtocolObject<dyn MTLTexture>)],
+    ) -> Result<Submission, String> {
+        unsafe { self.dispatch_stages([(&arguments, extent)], resources, textures) }
+    }
+
+    unsafe fn dispatch_stages<'a>(
+        &mut self,
+        stages: impl IntoIterator<Item = (&'a Arguments, [usize; 3])>,
+        mut resources: Vec<Buffer>,
+        textures: &[(&str, &ProtocolObject<dyn MTLTexture>)],
+    ) -> Result<Submission, String> {
+        // Prepare all argument buffers, pipelines, and texture indices before opening
+        // the encoder so an early `?` can never drop an unended MTLComputeCommandEncoder.
         let stages = stages.into_iter();
         let mut prepared = Vec::with_capacity(stages.size_hint().0);
         for (stage, extent) in stages {
@@ -567,12 +589,24 @@ impl Renderer {
             }
             let argument_buffer = self.upload(&stage.bytes)?;
             let kernel = self.kernel(stage.layout.name)?;
+            let texture_bindings = textures
+                .iter()
+                .map(|(name, texture)| {
+                    kernel
+                        .textures
+                        .iter()
+                        .find(|(field, _)| field == name)
+                        .map(|(_, index)| (*index, *texture))
+                        .ok_or_else(|| format!("Metal shader has no {name} texture binding"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             prepared.push((
                 argument_buffer,
                 kernel.pipeline.clone(),
                 kernel.binding,
                 kernel.layout.group,
                 extent,
+                texture_bindings,
             ));
         }
         if prepared.is_empty() {
@@ -586,12 +620,12 @@ impl Renderer {
         let encoder = command
             .computeCommandEncoder()
             .ok_or("Could not create Metal compute encoder")?;
-        for buffer in &resources {
-            let resource: &ProtocolObject<dyn MTLResource> =
-                ProtocolObject::from_ref(&**buffer.metal());
-            encoder.useResource_usage(resource, MTLResourceUsage::Read | MTLResourceUsage::Write);
-        }
-        for (index, (argument_buffer, pipeline, binding, [x, y, z], extent)) in
+        use_buffers(
+            &encoder,
+            &resources,
+            MTLResourceUsage::Read | MTLResourceUsage::Write,
+        );
+        for (index, (argument_buffer, pipeline, binding, group, extent, texture_bindings)) in
             prepared.into_iter().enumerate()
         {
             if index > 0 {
@@ -602,81 +636,17 @@ impl Renderer {
             encoder.setComputePipelineState(&pipeline);
             unsafe {
                 encoder.setBuffer_offset_atIndex(Some(argument_buffer.metal()), 0, binding);
+                for (slot, texture) in texture_bindings {
+                    encoder.setTexture_atIndex(Some(texture), slot);
+                }
             }
-            let arg_resource: &ProtocolObject<dyn MTLResource> =
-                ProtocolObject::from_ref(&**argument_buffer.metal());
-            encoder.useResource_usage(arg_resource, MTLResourceUsage::Read);
-            encoder.dispatchThreads_threadsPerThreadgroup(
-                MTLSize {
-                    width: extent[0],
-                    height: extent[1],
-                    depth: extent[2],
-                },
-                MTLSize {
-                    width: x,
-                    height: y,
-                    depth: z,
-                },
+            encoder.useResource_usage(
+                ProtocolObject::from_ref(&**argument_buffer.metal()),
+                MTLResourceUsage::Read,
             );
+            encoder.dispatchThreads_threadsPerThreadgroup(mtl_size(extent), mtl_size(group));
             resources.push(argument_buffer);
         }
-        encoder.endEncoding();
-        command.commit();
-        Ok(Submission::new(command, resources))
-    }
-
-    unsafe fn dispatch_with_textures(
-        &mut self,
-        arguments: Arguments,
-        resources: Vec<Buffer>,
-        extent: [usize; 3],
-        textures: &[(&str, &ProtocolObject<dyn MTLTexture>)],
-    ) -> Result<Submission, String> {
-        if extent.contains(&0) {
-            return Err("Metal dispatch dimensions must be nonzero".into());
-        }
-        let argument_buffer = self.upload(&arguments.bytes)?;
-        let command = self
-            .context
-            .queue
-            .commandBuffer()
-            .ok_or("Could not create Metal compute command")?;
-        let encoder = command
-            .computeCommandEncoder()
-            .ok_or("Could not create Metal compute encoder")?;
-        let kernel = self.kernel(arguments.layout.name)?;
-        encoder.setComputePipelineState(&kernel.pipeline);
-        unsafe {
-            encoder.setBuffer_offset_atIndex(Some(argument_buffer.metal()), 0, kernel.binding);
-        }
-        for (name, texture) in textures {
-            let (_, index) = kernel
-                .textures
-                .iter()
-                .find(|(field, _)| field == name)
-                .ok_or_else(|| format!("Metal shader has no {name} texture binding"))?;
-            unsafe { encoder.setTexture_atIndex(Some(texture), *index) };
-        }
-        let mut resources = resources;
-        resources.push(argument_buffer);
-        for buffer in &resources {
-            let resource: &ProtocolObject<dyn MTLResource> =
-                ProtocolObject::from_ref(&**buffer.metal());
-            encoder.useResource_usage(resource, MTLResourceUsage::Read | MTLResourceUsage::Write);
-        }
-        let [x, y, z] = kernel.layout.group;
-        encoder.dispatchThreads_threadsPerThreadgroup(
-            MTLSize {
-                width: extent[0],
-                height: extent[1],
-                depth: extent[2],
-            },
-            MTLSize {
-                width: x,
-                height: y,
-                depth: z,
-            },
-        );
         encoder.endEncoding();
         command.commit();
         Ok(Submission::new(command, resources))
@@ -740,6 +710,23 @@ impl Renderer {
         self.composite_region_with_transforms(layers, region, background, &[])
     }
 
+    unsafe fn upload_pod_slice<T>(
+        &self,
+        slice: &[T],
+        resources: &mut Vec<Buffer>,
+    ) -> Result<u64, String> {
+        if slice.is_empty() {
+            return Ok(0);
+        }
+        let bytes = unsafe {
+            std::slice::from_raw_parts(slice.as_ptr().cast(), std::mem::size_of_val(slice))
+        };
+        let buffer = self.upload(bytes)?;
+        let address = buffer.address();
+        resources.push(buffer);
+        Ok(address)
+    }
+
     fn composite_region_with_transforms(
         &mut self,
         layers: &[(Nv12LayerParams, Buffer)],
@@ -753,22 +740,15 @@ impl Renderer {
         if transforms.iter().any(|transform| !transform.is_finite()) {
             return Err("Motion transforms must be finite".into());
         }
-        let count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or("Canvas size overflow")?;
+        let (count, output_bytes) = checked_rgba_bytes(width, height, "Canvas")?;
         u32::try_from(count).map_err(|_| "Canvas exceeds the shared kernels' pixel index range")?;
-        let output = self.allocate(
-            count
-                .checked_mul(size_of::<u32>())
-                .ok_or("Canvas byte size overflow")?,
-        )?;
+        let output = self.allocate(output_bytes)?;
         let mut resources = vec![output.clone()];
         let mut parameters = Vec::with_capacity(layers.len());
         for (params, buffer) in layers {
-            if params.opacity.clamp(0.0, 1.0) <= 0.0 {
-                continue;
-            }
-            if params.motion_sample_count > 0 && params.motion_transform_count == 0 {
+            if params.opacity.clamp(0.0, 1.0) <= 0.0
+                || (params.motion_sample_count > 0 && params.motion_transform_count == 0)
+            {
                 continue;
             }
             // Reject only when sampling is actually used. Earlier ordered
@@ -809,21 +789,8 @@ impl Renderer {
             parameters.push(params);
             resources.push(buffer.clone());
         }
-        let layers_address = if parameters.is_empty() {
-            0
-        } else {
-            // The shared ABI generator emits explicit padding, initialized by the caller.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    parameters.as_ptr().cast(),
-                    std::mem::size_of_val(parameters.as_slice()),
-                )
-            };
-            let buffer = self.upload(bytes)?;
-            let address = buffer.address();
-            resources.push(buffer);
-            address
-        };
+        // The shared ABI generator emits explicit padding, initialized by the caller.
+        let layers_address = unsafe { self.upload_pod_slice(&parameters, &mut resources) }?;
         let normal = !parameters.is_empty()
             && parameters
                 .iter()
@@ -831,21 +798,12 @@ impl Renderer {
         if !normal && region.origin != [0; 2] {
             return Err("Offset composition requires normal RGBA sampling".into());
         }
-        let transforms_address = if normal || transforms.is_empty() {
+        // Slang's pointer-pointee Mat3 is three packed_float3 columns on Metal,
+        // matching the 36-byte column-major host representation.
+        let transforms_address = if normal {
             0
         } else {
-            // Slang's pointer-pointee Mat3 is three packed_float3 columns on Metal,
-            // matching the 36-byte column-major host representation.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    transforms.as_ptr().cast(),
-                    std::mem::size_of_val(transforms),
-                )
-            };
-            let buffer = self.upload(bytes)?;
-            let address = buffer.address();
-            resources.push(buffer);
-            address
+            unsafe { self.upload_pod_slice(transforms, &mut resources) }?
         };
         let mut arguments = self.arguments(if normal {
             "composite_normal_rgba"

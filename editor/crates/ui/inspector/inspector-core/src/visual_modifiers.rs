@@ -1,9 +1,9 @@
 use shrimply_editor_state::player_state::{self, ProjectChange};
 use shrimply_project_document::project::{ItemAddress, Time, VideoItem, VisualModifier};
 use shrimply_property_model::modifier_model::ModifierModel;
+use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_visual_modifiers::{
     ModifierEffect, RasterModifierEffect, VectorModifierEffect, VisualKind,
-    scene_3d::Scene3dModifierEffect,
 };
 
 use crate::{
@@ -12,103 +12,27 @@ use crate::{
     NumberSpec, TextKeyframeCommits,
 };
 
-mod alpha_outline;
-mod bulge_pinch;
 mod cache;
 pub(crate) use cache::ActiveVisualCaches;
-mod channel_mixer;
-mod chroma_key;
-mod chromatic_aberration;
-mod color_correction;
 mod color_grading;
-mod colorize_duotone;
-mod corner_pin;
-mod crop;
-mod directional_blur;
-mod displacement_map;
 mod dithering;
-mod drop_shadow;
-mod edge_detection;
-mod emboss;
-mod erode_dilate;
-mod film_grain;
-mod fisheye;
-mod gaussian_blur;
-mod glow_bloom;
-mod ground;
-mod halftone;
-mod hsv;
-mod invert;
-mod kaleidoscope;
-mod kuwahara;
-mod lens_distortion;
-mod luma_key;
 mod mask;
-mod mirror;
 mod object_3d;
-mod opacity;
-mod path_offset;
-mod pixelate_mosaic;
-mod point_light;
-mod posterize;
-mod radial_blur;
-mod rasterize;
-mod repeat;
+mod present;
 mod sam2;
 #[cfg(not(target_arch = "wasm32"))]
 pub use sam2::sam2_analysis_control;
-mod sampling;
-mod scanlines_crt;
-mod section;
-mod shaky_path;
 mod shape_3d;
-mod sharpen;
-mod sun_light;
 mod text_3d;
-mod text_mask;
-mod texture_bounds;
-mod threshold;
-mod transform;
 mod transparent_fill;
-mod twirl;
 mod vectorize;
-mod vignette;
-mod wave_ripple;
-mod zoom_blur;
 
 pub use crate::alpha_mask::AlphaMaskPresentation as VisualModifierAlphaMaskPresentation;
 #[cfg(not(target_arch = "wasm32"))]
 pub use cache::visual_cache_status;
-pub use kuwahara::{
-    VERSION_COMMIT as KUWAHARA_VERSION_COMMIT, version as kuwahara_version,
-    version_mut as kuwahara_version_mut,
-};
-pub use mask::{
-    MODE_COMMIT as MASK_MODE_COMMIT, mode_value as mask_mode_value,
-    mode_value_mut as mask_mode_value_mut, source_label as mask_source_label,
-};
-pub use opacity::OpacityModifierPresentation;
-pub use rasterize::{
-    SAMPLE_METHOD_COMMIT as RASTERIZE_SAMPLE_METHOD_COMMIT,
-    sample_method as rasterize_sample_method, sample_method_mut as rasterize_sample_method_mut,
-};
-pub use repeat::{
-    OFFSET_AXIS_COMMIT as REPEAT_OFFSET_AXIS_COMMIT, offset_axis as repeat_offset_axis,
-    offset_axis_mut as repeat_offset_axis_mut,
-};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use sam2::ActiveAnalyses as ActiveSam2Analyses;
 pub use sam2::{ANALYZE_TOOLTIP as SAM2_ANALYZE_TOOLTIP, EDIT_COMMIT as SAM2_EDIT_COMMIT};
-pub use sampling::{
-    METHOD_COMMIT as SAMPLING_METHOD_COMMIT, method as sampling_method,
-    method_mut as sampling_method_mut,
-};
-pub use texture_bounds::{
-    ADDRESS_MODE_COMMIT as TEXTURE_BOUNDS_ADDRESS_MODE_COMMIT,
-    address_mode as texture_bounds_address_mode,
-    address_mode_mut as texture_bounds_address_mode_mut,
-};
-pub use transform::TransformModifierPresentation;
 pub use transparent_fill::EDIT_COMMIT as TRANSPARENT_FILL_EDIT_COMMIT;
 
 const TEXT_3D_KEYFRAME_COMMITS: TextKeyframeCommits = TextKeyframeCommits {
@@ -138,71 +62,8 @@ pub struct VisualModifierPresentation {
     pub can_move_up: bool,
     pub can_move_down: bool,
     pub can_remove: bool,
-    pub body: Option<VisualModifierBodyPresentation>,
+    pub body: Option<InspectorSection>,
     pub alpha_mask: Option<VisualModifierAlphaMaskPresentation>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum VisualModifierBodyPresentation {
-    AlphaOutline(InspectorSection),
-    BulgePinch(InspectorSection),
-    Cache(InspectorSection),
-    ChannelMixer(InspectorSection),
-    ChromaKey(InspectorSection),
-    ChromaticAberration(InspectorSection),
-    ColorCorrection(InspectorSection),
-    ColorGrading(InspectorSection),
-    ColorizeDuotone(InspectorSection),
-    CornerPin(InspectorSection),
-    Crop(InspectorSection),
-    DirectionalBlur(InspectorSection),
-    DisplacementMap(InspectorSection),
-    Dithering(InspectorSection),
-    DropShadow(InspectorSection),
-    EdgeDetection(InspectorSection),
-    Emboss(InspectorSection),
-    ErodeDilate(InspectorSection),
-    FilmGrain(InspectorSection),
-    Fisheye(InspectorSection),
-    GaussianBlur(InspectorSection),
-    GlowBloom(InspectorSection),
-    Ground(InspectorSection),
-    Halftone(InspectorSection),
-    Hsv(InspectorSection),
-    Invert(InspectorSection),
-    Kaleidoscope(InspectorSection),
-    Kuwahara(InspectorSection),
-    LensDistortion(InspectorSection),
-    LumaKey(InspectorSection),
-    Mask(InspectorSection),
-    Mirror(InspectorSection),
-    Object3d(InspectorSection),
-    PointLight(InspectorSection),
-    Opacity(Box<OpacityModifierPresentation>),
-    PathOffset(InspectorSection),
-    PixelateMosaic(InspectorSection),
-    Posterize(InspectorSection),
-    RadialBlur(InspectorSection),
-    Rasterize(InspectorSection),
-    Sam2(InspectorSection),
-    Repeat(InspectorSection),
-    Sampling(InspectorSection),
-    ScanlinesCrt(InspectorSection),
-    Shape3d(InspectorSection),
-    ShakyPath(InspectorSection),
-    Sharpen(InspectorSection),
-    SunLight(InspectorSection),
-    TextMask(InspectorSection),
-    Text3d(InspectorSection),
-    TextureBounds(InspectorSection),
-    Threshold(InspectorSection),
-    TransparentFill(InspectorSection),
-    Transform(Box<TransformModifierPresentation>),
-    Twirl(InspectorSection),
-    Vectorize(InspectorSection),
-    Vignette(InspectorSection),
-    WaveRipple(InspectorSection),
-    ZoomBlur(InspectorSection),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -243,351 +104,15 @@ pub fn visual_modifier_presentations(
                 modifier.id,
                 VisualModifierChainAction::Remove,
             ),
-            body: match &modifier.effect {
-                ModifierEffect::Vector(effect) => match &**effect {
-                    VectorModifierEffect::Transform(value) => {
-                        Some(VisualModifierBodyPresentation::Transform(Box::new(
-                            transform::presentation(value, index, runtime),
-                        )))
-                    }
-                    VectorModifierEffect::Opacity(value) => {
-                        Some(VisualModifierBodyPresentation::Opacity(Box::new(
-                            opacity::presentation(value, index, runtime),
-                        )))
-                    }
-                    VectorModifierEffect::PathOffset(value) => {
-                        Some(VisualModifierBodyPresentation::PathOffset(
-                            path_offset::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    VectorModifierEffect::Repeat(value) => {
-                        Some(VisualModifierBodyPresentation::Repeat(
-                            repeat::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    VectorModifierEffect::ShakyPath(value) => {
-                        Some(VisualModifierBodyPresentation::ShakyPath(
-                            shaky_path::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    VectorModifierEffect::Hsv(value) => Some(VisualModifierBodyPresentation::Hsv(
-                        hsv::presentation(value, index, runtime),
-                    )),
-                    VectorModifierEffect::TextMask(value) => {
-                        Some(VisualModifierBodyPresentation::TextMask(
-                            text_mask::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                },
-                ModifierEffect::Vectorize(value) => {
-                    Some(VisualModifierBodyPresentation::Vectorize(
-                        vectorize::presentation(value, index, modifier.id, runtime),
-                    ))
-                }
-                ModifierEffect::Rasterize(value) => {
-                    Some(VisualModifierBodyPresentation::Rasterize(
-                        rasterize::presentation(value, index, modifier.id, runtime),
-                    ))
-                }
-                ModifierEffect::Raster(effect) => match &**effect {
-                    RasterModifierEffect::AlphaOutline(value) => {
-                        Some(VisualModifierBodyPresentation::AlphaOutline(
-                            alpha_outline::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::BulgePinch(value) => {
-                        Some(VisualModifierBodyPresentation::BulgePinch(
-                            bulge_pinch::presentation(value, index, runtime),
-                        ))
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    RasterModifierEffect::Cache(_) => None,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    RasterModifierEffect::Cache(value) => {
-                        Some(VisualModifierBodyPresentation::Cache(cache::presentation(
-                            value,
-                            index,
-                            modifier.id,
-                            address,
-                            runtime,
-                        )))
-                    }
-                    RasterModifierEffect::ChannelMixer(value) => {
-                        Some(VisualModifierBodyPresentation::ChannelMixer(
-                            channel_mixer::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::ChromaKey(value) => {
-                        Some(VisualModifierBodyPresentation::ChromaKey(
-                            chroma_key::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::ChromaticAberration(value) => {
-                        Some(VisualModifierBodyPresentation::ChromaticAberration(
-                            chromatic_aberration::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::ColorCorrection(value) => {
-                        Some(VisualModifierBodyPresentation::ColorCorrection(
-                            color_correction::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::ColorGrading(value) => Some(
-                        VisualModifierBodyPresentation::ColorGrading(color_grading::presentation(
-                            value,
-                            &item.file,
-                            index,
-                            modifier.id,
-                            runtime,
-                        )),
-                    ),
-                    RasterModifierEffect::ColorizeDuotone(value) => {
-                        Some(VisualModifierBodyPresentation::ColorizeDuotone(
-                            colorize_duotone::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::CornerPin(value) => {
-                        Some(VisualModifierBodyPresentation::CornerPin(
-                            corner_pin::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Crop(value) => {
-                        Some(VisualModifierBodyPresentation::Crop(crop::presentation(
-                            value,
-                            index,
-                            modifier.id,
-                            runtime,
-                        )))
-                    }
-                    RasterModifierEffect::DirectionalBlur(value) => {
-                        Some(VisualModifierBodyPresentation::DirectionalBlur(
-                            directional_blur::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::DisplacementMap(value) => {
-                        Some(VisualModifierBodyPresentation::DisplacementMap(
-                            displacement_map::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Dithering(value) => {
-                        Some(VisualModifierBodyPresentation::Dithering(
-                            dithering::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::DropShadow(value) => {
-                        Some(VisualModifierBodyPresentation::DropShadow(
-                            drop_shadow::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::EdgeDetection(value) => {
-                        Some(VisualModifierBodyPresentation::EdgeDetection(
-                            edge_detection::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Emboss(value) => {
-                        Some(VisualModifierBodyPresentation::Emboss(
-                            emboss::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::ErodeDilate(value) => {
-                        Some(VisualModifierBodyPresentation::ErodeDilate(
-                            erode_dilate::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::FilmGrain(value) => {
-                        Some(VisualModifierBodyPresentation::FilmGrain(
-                            film_grain::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Fisheye(value) => {
-                        Some(VisualModifierBodyPresentation::Fisheye(
-                            fisheye::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::GaussianBlur(value) => {
-                        Some(VisualModifierBodyPresentation::GaussianBlur(
-                            gaussian_blur::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::GlowBloom(value) => {
-                        Some(VisualModifierBodyPresentation::GlowBloom(
-                            glow_bloom::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Halftone(value) => {
-                        Some(VisualModifierBodyPresentation::Halftone(
-                            halftone::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Invert(value) => {
-                        Some(VisualModifierBodyPresentation::Invert(
-                            invert::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Kaleidoscope(value) => {
-                        Some(VisualModifierBodyPresentation::Kaleidoscope(
-                            kaleidoscope::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Kuwahara(value) => {
-                        Some(VisualModifierBodyPresentation::Kuwahara(
-                            kuwahara::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::LensDistortion(value) => {
-                        Some(VisualModifierBodyPresentation::LensDistortion(
-                            lens_distortion::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::LumaKey(value) => {
-                        Some(VisualModifierBodyPresentation::LumaKey(
-                            luma_key::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Mask(value) => {
-                        Some(VisualModifierBodyPresentation::Mask(mask::presentation(
-                            project,
-                            address,
-                            value,
-                            index,
-                            modifier.id,
-                            runtime,
-                        )))
-                    }
-                    RasterModifierEffect::Mirror(value) => {
-                        Some(VisualModifierBodyPresentation::Mirror(
-                            mirror::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Transform(value) => {
-                        Some(VisualModifierBodyPresentation::Transform(Box::new(
-                            transform::presentation(value, index, runtime),
-                        )))
-                    }
-                    RasterModifierEffect::Opacity(value) => {
-                        Some(VisualModifierBodyPresentation::Opacity(Box::new(
-                            opacity::presentation(value, index, runtime),
-                        )))
-                    }
-                    RasterModifierEffect::PixelateMosaic(value) => {
-                        Some(VisualModifierBodyPresentation::PixelateMosaic(
-                            pixelate_mosaic::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Posterize(value) => {
-                        Some(VisualModifierBodyPresentation::Posterize(
-                            posterize::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::RadialBlur(value) => {
-                        Some(VisualModifierBodyPresentation::RadialBlur(
-                            radial_blur::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Sampling(value) => {
-                        Some(VisualModifierBodyPresentation::Sampling(
-                            sampling::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::ScanlinesCrt(value) => {
-                        Some(VisualModifierBodyPresentation::ScanlinesCrt(
-                            scanlines_crt::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Sharpen(value) => {
-                        Some(VisualModifierBodyPresentation::Sharpen(
-                            sharpen::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Sam2(value) => {
-                        Some(VisualModifierBodyPresentation::Sam2(sam2::presentation(
-                            address,
-                            value,
-                            index,
-                            modifier.id,
-                            runtime,
-                        )))
-                    }
-                    RasterModifierEffect::Threshold(value) => {
-                        Some(VisualModifierBodyPresentation::Threshold(
-                            threshold::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::TransparentFill(value) => {
-                        Some(VisualModifierBodyPresentation::TransparentFill(
-                            transparent_fill::presentation(
-                                value,
-                                index,
-                                modifier.id,
-                                #[cfg(not(target_arch = "wasm32"))]
-                                shrimply_visual_core::transparent_fill::analysis::status(
-                                    project,
-                                    address,
-                                    modifier.id,
-                                ),
-                                runtime,
-                            ),
-                        ))
-                    }
-                    RasterModifierEffect::TextureBounds(value) => {
-                        Some(VisualModifierBodyPresentation::TextureBounds(
-                            texture_bounds::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::Twirl(value) => {
-                        Some(VisualModifierBodyPresentation::Twirl(twirl::presentation(
-                            value, index, runtime,
-                        )))
-                    }
-                    RasterModifierEffect::Vignette(value) => {
-                        Some(VisualModifierBodyPresentation::Vignette(
-                            vignette::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::WaveRipple(value) => {
-                        Some(VisualModifierBodyPresentation::WaveRipple(
-                            wave_ripple::presentation(value, index, runtime),
-                        ))
-                    }
-                    RasterModifierEffect::ZoomBlur(value) => {
-                        Some(VisualModifierBodyPresentation::ZoomBlur(
-                            zoom_blur::presentation(value, index, runtime),
-                        ))
-                    }
-                },
-                ModifierEffect::Scene3d(effect) => match &**effect {
-                    Scene3dModifierEffect::Object(value) => {
-                        Some(VisualModifierBodyPresentation::Object3d(
-                            object_3d::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    Scene3dModifierEffect::Ground(value) => {
-                        Some(VisualModifierBodyPresentation::Ground(
-                            ground::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    Scene3dModifierEffect::PointLight(value) => {
-                        Some(VisualModifierBodyPresentation::PointLight(
-                            point_light::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    Scene3dModifierEffect::Shape(value) => {
-                        Some(VisualModifierBodyPresentation::Shape3d(
-                            shape_3d::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    Scene3dModifierEffect::Text(value) => {
-                        Some(VisualModifierBodyPresentation::Text3d(
-                            text_3d::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                    Scene3dModifierEffect::SunLight(value) => {
-                        Some(VisualModifierBodyPresentation::SunLight(
-                            sun_light::presentation(value, index, modifier.id, runtime),
-                        ))
-                    }
-                },
-            },
+            body: present::effect_body(
+                project,
+                address,
+                item,
+                &modifier.effect,
+                index,
+                modifier.id,
+                runtime,
+            ),
             alpha_mask: matches!(
                 modifier.effect,
                 ModifierEffect::Raster(ref effect)
@@ -616,152 +141,25 @@ pub(crate) fn visual_modifier_color<'a>(
     item: &'a VideoItem,
     path: &str,
     timeline_id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<shrimply_property_model::Color<u8>>,
-> {
-    let (modifier, field) = visual_modifier_at_path(item, path)?;
-    match &modifier.effect {
-        ModifierEffect::Scene3d(effect) => match &**effect {
-            Scene3dModifierEffect::Object(value) => object_3d::color(value, field, timeline_id),
-            Scene3dModifierEffect::PointLight(value) => {
-                point_light::color(value, field, timeline_id)
-            }
-            Scene3dModifierEffect::Shape(value) => shape_3d::color(value, field, timeline_id),
-            Scene3dModifierEffect::Text(value) => text_3d::color(value, field, timeline_id),
-            Scene3dModifierEffect::SunLight(value) => sun_light::color(value, field, timeline_id),
-            _ => None,
-        },
-        ModifierEffect::Raster(effect) => {
-            let timeline = match (&**effect, field) {
-                (RasterModifierEffect::AlphaOutline(value), "effect/effect/config/color") => {
-                    &value.color
-                }
-                (RasterModifierEffect::ChromaKey(value), "effect/effect/config/key_color") => {
-                    &value.key_color
-                }
-                (RasterModifierEffect::EdgeDetection(value), "effect/effect/config/edge_color") => {
-                    &value.edge_color
-                }
-                (
-                    RasterModifierEffect::EdgeDetection(value),
-                    "effect/effect/config/background_color",
-                ) => &value.background_color,
-                (
-                    RasterModifierEffect::ColorizeDuotone(value),
-                    "effect/effect/config/shadow_color",
-                ) => &value.shadow_color,
-                (
-                    RasterModifierEffect::ColorizeDuotone(value),
-                    "effect/effect/config/highlight_color",
-                ) => &value.highlight_color,
-                (RasterModifierEffect::DropShadow(value), "effect/effect/config/color") => {
-                    &value.color
-                }
-                (RasterModifierEffect::Dithering(value), field) => {
-                    return dithering::palette_color(value, field, timeline_id);
-                }
-                (RasterModifierEffect::Threshold(value), "effect/effect/config/low_color") => {
-                    &value.low_color
-                }
-                (RasterModifierEffect::Threshold(value), "effect/effect/config/high_color") => {
-                    &value.high_color
-                }
-                _ => return None,
-            };
-            (timeline.id == timeline_id).then_some(timeline)
-        }
-        _ => None,
-    }
+) -> Option<&'a TimelineValue<shrimply_property_model::Color<u8>>> {
+    visual_modifier_at_path(item, path)?.0.effect.color(timeline_id)
 }
 
 pub(crate) fn visual_modifier_color_by_id(
     item: &VideoItem,
     timeline_id: uuid::Uuid,
-) -> Option<
-    &shrimply_property_model::timeline_value::TimelineValue<shrimply_property_model::Color<u8>>,
-> {
+) -> Option<&TimelineValue<shrimply_property_model::Color<u8>>> {
     item.modifiers
         .iter()
-        .find_map(|modifier| match &modifier.effect {
-            ModifierEffect::Scene3d(effect) => match &**effect {
-                Scene3dModifierEffect::Object(value) => {
-                    Some(&value.material.base_color).filter(|value| value.id == timeline_id)
-                }
-                Scene3dModifierEffect::PointLight(value) => {
-                    Some(&value.color).filter(|value| value.id == timeline_id)
-                }
-                Scene3dModifierEffect::Shape(value) => {
-                    Some(&value.material.base_color).filter(|value| value.id == timeline_id)
-                }
-                Scene3dModifierEffect::Text(value) => {
-                    Some(&value.material.base_color).filter(|value| value.id == timeline_id)
-                }
-                Scene3dModifierEffect::SunLight(value) => {
-                    Some(&value.color).filter(|value| value.id == timeline_id)
-                }
-                _ => None,
-            },
-            ModifierEffect::Raster(effect) => match &**effect {
-                RasterModifierEffect::AlphaOutline(value) => {
-                    Some(&value.color).filter(|value| value.id == timeline_id)
-                }
-                RasterModifierEffect::ChromaKey(value) => {
-                    Some(&value.key_color).filter(|value| value.id == timeline_id)
-                }
-                RasterModifierEffect::ColorizeDuotone(value) => {
-                    [&value.shadow_color, &value.highlight_color]
-                        .into_iter()
-                        .find(|value| value.id == timeline_id)
-                }
-                RasterModifierEffect::Dithering(value) => {
-                    value.palette.iter().find(|value| value.id == timeline_id)
-                }
-                RasterModifierEffect::DropShadow(value) => {
-                    Some(&value.color).filter(|value| value.id == timeline_id)
-                }
-                RasterModifierEffect::EdgeDetection(value) => {
-                    [&value.edge_color, &value.background_color]
-                        .into_iter()
-                        .find(|value| value.id == timeline_id)
-                }
-                RasterModifierEffect::Threshold(value) => [&value.low_color, &value.high_color]
-                    .into_iter()
-                    .find(|value| value.id == timeline_id),
-                _ => None,
-            },
-            _ => None,
-        })
+        .find_map(|modifier| modifier.effect.color(timeline_id))
 }
 
 pub(crate) fn visual_modifier_number<'a>(
     item: &'a VideoItem,
     path: &str,
     id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<f32>> {
-    let (modifier, field) = visual_modifier_at_path(item, path)?;
-    match &modifier.effect {
-        ModifierEffect::Vector(effect) => match &**effect {
-            VectorModifierEffect::PathOffset(value) => path_offset::number(value, field, id),
-            VectorModifierEffect::Repeat(value) => repeat::number(value, field, id),
-            VectorModifierEffect::ShakyPath(value) => shaky_path::number(value, field, id),
-            _ => modifier.number(id),
-        },
-        ModifierEffect::Raster(effect) => match &**effect {
-            RasterModifierEffect::ScanlinesCrt(value) => scanlines_crt::number(value, field, id),
-            RasterModifierEffect::TextureBounds(value) => texture_bounds::number(value, field, id),
-            RasterModifierEffect::TransparentFill(value) => {
-                transparent_fill::number(value, field, id)
-            }
-            _ => modifier.number(id),
-        },
-        ModifierEffect::Scene3d(effect) => match &**effect {
-            Scene3dModifierEffect::Shape(value) => shape_3d::number(value, field, id),
-            Scene3dModifierEffect::Text(value) => text_3d::number(value, field, id),
-            Scene3dModifierEffect::SunLight(value) => sun_light::number(value, field, id),
-            _ => modifier.number(id),
-        },
-        _ => modifier.number(id),
-    }
+) -> Option<&'a TimelineValue<f32>> {
+    visual_modifier_at_path(item, path)?.0.number(id)
 }
 
 pub(crate) fn visual_modifier_matches(item: &VideoItem, path: &str, id: uuid::Uuid) -> bool {
@@ -772,38 +170,16 @@ pub(crate) fn visual_modifier_vector2<'a>(
     item: &'a VideoItem,
     path: &str,
     id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<panko::Vec2>> {
-    let (modifier, field) = visual_modifier_at_path(item, path)?;
-    match &modifier.effect {
-        ModifierEffect::Vector(effect) => match &**effect {
-            VectorModifierEffect::Repeat(value) => repeat::vector2(value, field, id),
-            _ => modifier.number2(id),
-        },
-        ModifierEffect::Raster(effect) => match &**effect {
-            RasterModifierEffect::TransparentFill(value) => {
-                transparent_fill::vector2(value, field, id)
-            }
-            _ => modifier.number2(id),
-        },
-        _ => modifier.number2(id),
-    }
+) -> Option<&'a TimelineValue<panko::Vec2>> {
+    visual_modifier_at_path(item, path)?.0.number2(id)
 }
 
 pub(crate) fn visual_modifier_vector3<'a>(
     item: &'a VideoItem,
     path: &str,
     id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<panko::Vec3>> {
-    let (modifier, field) = visual_modifier_at_path(item, path)?;
-    match &modifier.effect {
-        ModifierEffect::Scene3d(effect) => match &**effect {
-            Scene3dModifierEffect::Shape(value) => shape_3d::vector3(value, field, id),
-            Scene3dModifierEffect::Text(value) => text_3d::vector3(value, field, id),
-            Scene3dModifierEffect::SunLight(value) => sun_light::vector3(value, field, id),
-            _ => modifier.effect.number3(id),
-        },
-        _ => modifier.effect.number3(id),
-    }
+) -> Option<&'a TimelineValue<panko::Vec3>> {
+    visual_modifier_at_path(item, path)?.0.effect.number3(id)
 }
 
 pub(crate) fn set_visual_modifier_field(
@@ -821,153 +197,158 @@ pub(crate) fn visual_modifier_text<'a>(
     item: &'a VideoItem,
     path: &str,
     id: uuid::Uuid,
-) -> Option<&'a shrimply_property_model::timeline_value::TimelineValue<String>> {
-    let (modifier, field) = visual_modifier_at_path(item, path)?;
-    let ModifierEffect::Scene3d(effect) = &modifier.effect else {
-        return None;
-    };
-    let Scene3dModifierEffect::Text(value) = &**effect else {
-        return None;
-    };
-    text_3d::text(value, field, id)
+) -> Option<&'a TimelineValue<String>> {
+    visual_modifier_at_path(item, path)?.0.effect.text(id)
 }
 
-pub(crate) fn erode_dilate_operation<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_visual_modifiers::erode_dilate::ErodeDilateOperation,
-    >,
-> {
-    let (modifier, field) = visual_modifier_at_path(item, path)?;
-    if field != "effect/effect/config/operation" {
-        return None;
+macro_rules! step_timeline_lookup {
+    ($fn_name:ident, $ty:ty, $field:literal, |$effect:ident| $extract:expr) => {
+        pub(crate) fn $fn_name<'a>(
+            item: &'a VideoItem,
+            path: &str,
+            id: uuid::Uuid,
+        ) -> Option<&'a TimelineValue<$ty>> {
+            let (modifier, field) = visual_modifier_at_path(item, path)?;
+            if field != $field {
+                return None;
+            }
+            let $effect = &modifier.effect;
+            let timeline: &TimelineValue<$ty> = $extract?;
+            (timeline.id == id).then_some(timeline)
+        }
+    };
+}
+
+step_timeline_lookup!(
+    erode_dilate_operation,
+    shrimply_visual_modifiers::erode_dilate::ErodeDilateOperation,
+    "effect/effect/config/operation",
+    |effect| match effect {
+        ModifierEffect::Raster(e) => match &**e {
+            RasterModifierEffect::ErodeDilate(v) => Some(&v.operation),
+            _ => None,
+        },
+        _ => None,
     }
-    let ModifierEffect::Raster(effect) = &modifier.effect else {
-        return None;
-    };
-    let RasterModifierEffect::ErodeDilate(value) = &**effect else {
-        return None;
-    };
-    (value.operation.id == id).then_some(&value.operation)
-}
-
-pub(crate) fn halftone_mode<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_visual_modifiers::halftone::HalftoneMode,
-    >,
-> {
-    halftone::mode(item, path, id)
-}
-
-pub(crate) fn kuwahara_version_timeline<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_visual_modifiers::kuwahara::KuwaharaVersion,
-    >,
-> {
-    kuwahara::version_at_path(item, path, id)
-}
-
-pub(crate) fn rasterize_sample_method_timeline<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_property_model::VideoSampleMethod,
-    >,
-> {
-    rasterize::sample_method_at_path(item, path, id)
-}
-
-pub(crate) fn repeat_offset_axis_timeline<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_visual_modifiers::repeat::RepeatOffsetAxis,
-    >,
-> {
-    repeat::offset_axis_at_path(item, path, id)
-}
-
-pub(crate) fn sampling_method_timeline<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_property_model::VideoSampleMethod,
-    >,
-> {
-    sampling::method_at_path(item, path, id)
-}
-
-pub(crate) fn texture_bounds_address_mode_timeline<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_property_model::TextureAddressMode,
-    >,
-> {
-    texture_bounds::address_mode_at_path(item, path, id)
-}
+);
+step_timeline_lookup!(
+    halftone_mode,
+    shrimply_visual_modifiers::halftone::HalftoneMode,
+    "effect/effect/config/mode",
+    |effect| match effect {
+        ModifierEffect::Raster(e) => match &**e {
+            RasterModifierEffect::Halftone(v) => Some(&v.mode),
+            _ => None,
+        },
+        _ => None,
+    }
+);
+step_timeline_lookup!(
+    kuwahara_version_timeline,
+    shrimply_visual_modifiers::kuwahara::KuwaharaVersion,
+    "effect/effect/config/version",
+    |effect| match effect {
+        ModifierEffect::Raster(e) => match &**e {
+            RasterModifierEffect::Kuwahara(v) => Some(&v.version),
+            _ => None,
+        },
+        _ => None,
+    }
+);
+step_timeline_lookup!(
+    rasterize_sample_method_timeline,
+    shrimply_property_model::VideoSampleMethod,
+    "effect/effect/sample_method",
+    |effect| match effect {
+        ModifierEffect::Rasterize(v) => Some(&v.sample_method),
+        _ => None,
+    }
+);
+step_timeline_lookup!(
+    repeat_offset_axis_timeline,
+    shrimply_visual_modifiers::repeat::RepeatOffsetAxis,
+    "effect/effect/config/row_offset_axis",
+    |effect| match effect {
+        ModifierEffect::Vector(e) => match &**e {
+            VectorModifierEffect::Repeat(v) => Some(&v.row_offset_axis),
+            _ => None,
+        },
+        _ => None,
+    }
+);
+step_timeline_lookup!(
+    sampling_method_timeline,
+    shrimply_property_model::VideoSampleMethod,
+    "effect/effect/config/method",
+    |effect| match effect {
+        ModifierEffect::Raster(e) => match &**e {
+            RasterModifierEffect::Sampling(v) => Some(&v.method),
+            _ => None,
+        },
+        _ => None,
+    }
+);
+step_timeline_lookup!(
+    texture_bounds_address_mode_timeline,
+    shrimply_property_model::TextureAddressMode,
+    "effect/effect/config/address_mode",
+    |effect| match effect {
+        ModifierEffect::Raster(e) => match &**e {
+            RasterModifierEffect::TextureBounds(v) => Some(&v.address_mode),
+            _ => None,
+        },
+        _ => None,
+    }
+);
+step_timeline_lookup!(
+    dithering_pattern,
+    shrimply_visual_modifiers::dithering::DitheringPattern,
+    "effect/effect/config/pattern",
+    |effect| match effect {
+        ModifierEffect::Raster(e) => match &**e {
+            RasterModifierEffect::Dithering(v) => Some(&v.pattern),
+            _ => None,
+        },
+        _ => None,
+    }
+);
+step_timeline_lookup!(
+    dithering_color_mode,
+    shrimply_visual_modifiers::dithering::DitheringColorMode,
+    "effect/effect/config/color_mode",
+    |effect| match effect {
+        ModifierEffect::Raster(e) => match &**e {
+            RasterModifierEffect::Dithering(v) => Some(&v.color_mode),
+            _ => None,
+        },
+        _ => None,
+    }
+);
+step_timeline_lookup!(
+    mask_mode,
+    shrimply_visual_modifiers::mask::MaskMode,
+    "effect/effect/config/mode",
+    |effect| match effect {
+        ModifierEffect::Raster(e) => match &**e {
+            RasterModifierEffect::Mask(v) => Some(&v.mode),
+            _ => None,
+        },
+        _ => None,
+    }
+);
 
 pub(crate) fn is_sampling_method(item: &VideoItem, path: &str) -> bool {
-    sampling::is_method(item, path)
-}
-
-pub(crate) fn dithering_pattern<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_visual_modifiers::dithering::DitheringPattern,
-    >,
-> {
-    dithering::pattern(item, path, id)
-}
-
-pub(crate) fn dithering_color_mode<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_visual_modifiers::dithering::DitheringColorMode,
-    >,
-> {
-    dithering::color_mode(item, path, id)
-}
-
-pub(crate) fn mask_mode<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<
-    &'a shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_visual_modifiers::mask::MaskMode,
-    >,
-> {
-    mask::mode(item, path, id)
+    visual_modifier_at_path(item, path).is_some_and(|(m, field)| {
+        field == "effect/effect/config/method"
+            && matches!(&m.effect, ModifierEffect::Raster(e) if matches!(&**e, RasterModifierEffect::Sampling(_)))
+    })
 }
 
 pub(crate) fn is_mask_mode(item: &VideoItem, path: &str) -> bool {
-    mask::is_mode(item, path)
+    visual_modifier_at_path(item, path).is_some_and(|(m, field)| {
+        field == "effect/effect/config/mode"
+            && matches!(&m.effect, ModifierEffect::Raster(e) if matches!(&**e, RasterModifierEffect::Mask(_)))
+    })
 }
 
 pub(crate) fn visual_modifier_at_path<'a, 'b>(
@@ -999,7 +380,7 @@ pub fn default_visual_modifier_effect(effect: &ModifierEffect) -> ModifierEffect
 pub(super) fn modifier_scalar_control(
     path: String,
     label: impl Into<String>,
-    timeline: &shrimply_property_model::timeline_value::TimelineValue<f32>,
+    timeline: &TimelineValue<f32>,
     runtime: InspectorRuntime,
     number: NumberSpec,
     rotating: bool,
@@ -1025,7 +406,7 @@ pub(super) fn modifier_scalar_control(
 pub(super) fn modifier_vector2_control(
     path: String,
     label: impl Into<String>,
-    timeline: &shrimply_property_model::timeline_value::TimelineValue<panko::Vec2>,
+    timeline: &TimelineValue<panko::Vec2>,
     runtime: InspectorRuntime,
     number: NumberSpec,
     lock: bool,
@@ -1048,7 +429,7 @@ pub(super) fn modifier_vector2_control(
 pub(super) fn modifier_vector3_control(
     path: String,
     label: impl Into<String>,
-    timeline: &shrimply_property_model::timeline_value::TimelineValue<panko::Vec3>,
+    timeline: &TimelineValue<panko::Vec3>,
     runtime: InspectorRuntime,
     number: NumberSpec,
     lock: bool,
@@ -1078,9 +459,7 @@ pub(super) fn modifier_vector3_control(
 pub(super) fn modifier_color_control(
     path: String,
     label: impl Into<String>,
-    timeline: &shrimply_property_model::timeline_value::TimelineValue<
-        shrimply_property_model::Color<u8>,
-    >,
+    timeline: &TimelineValue<shrimply_property_model::Color<u8>>,
     runtime: InspectorRuntime,
 ) -> InspectorControl {
     let value = timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO));
@@ -1134,7 +513,7 @@ pub(super) fn modifier_analysis_control(
 pub(super) fn modifier_text_control(
     path: String,
     label: impl Into<String>,
-    timeline: &shrimply_property_model::timeline_value::TimelineValue<String>,
+    timeline: &TimelineValue<String>,
     runtime: InspectorRuntime,
 ) -> InspectorControl {
     let value = crate::timeline_text::value_at(timeline, runtime.local_time.unwrap_or(Time::ZERO));
@@ -1151,7 +530,7 @@ pub(super) fn modifier_text_control(
 }
 
 pub(crate) fn vector3_speed_graph(
-    timeline: &shrimply_property_model::timeline_value::TimelineValue<panko::Vec3>,
+    timeline: &TimelineValue<panko::Vec3>,
     runtime: InspectorRuntime,
 ) -> Option<crate::ScalarGraph> {
     crate::timeline_value::vector::scalar_speed_graph(timeline, runtime)
@@ -1194,293 +573,6 @@ pub fn visual_modifier_catalog(item: &VideoItem) -> Vec<VisualModifierChoice> {
 }
 
 impl InspectorController {
-    pub fn text_3d_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "3D text modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "3D text modifier is no longer available".to_string())?;
-        let ModifierEffect::Scene3d(effect) = &modifier.effect else {
-            return Err("3D text modifier is no longer available".to_string());
-        };
-        let Scene3dModifierEffect::Text(value) = &**effect else {
-            return Err("3D text modifier is no longer available".to_string());
-        };
-        Ok(text_3d::presentation(value, index, modifier_id, runtime))
-    }
-
-    pub fn sun_light_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "Sun Light modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Sun Light modifier is no longer available".to_string())?;
-        let ModifierEffect::Scene3d(effect) = &modifier.effect else {
-            return Err("Sun Light modifier is no longer available".to_string());
-        };
-        let Scene3dModifierEffect::SunLight(value) = &**effect else {
-            return Err("Sun Light modifier is no longer available".to_string());
-        };
-        Ok(sun_light::presentation(value, index, modifier_id, runtime))
-    }
-
-    pub fn shape_3d_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "3D shape modifier is no longer available".to_string())?;
-        let ModifierEffect::Scene3d(effect) = &modifier.effect else {
-            return Err("3D shape modifier is no longer available".to_string());
-        };
-        let Scene3dModifierEffect::Shape(value) = &**effect else {
-            return Err("3D shape modifier is no longer available".to_string());
-        };
-        Ok(shape_3d::presentation(value, index, modifier_id, runtime))
-    }
-
-    pub fn repeat_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Repeat modifier is no longer available".to_string())?;
-        let ModifierEffect::Vector(effect) = &modifier.effect else {
-            return Err("Repeat modifier is no longer available".to_string());
-        };
-        let VectorModifierEffect::Repeat(value) = &**effect else {
-            return Err("Repeat modifier is no longer available".to_string());
-        };
-        Ok(repeat::presentation(value, index, modifier_id, runtime))
-    }
-
-    pub fn sampling_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Sampling modifier is no longer available".to_string())?;
-        let ModifierEffect::Raster(effect) = &modifier.effect else {
-            return Err("Sampling modifier is no longer available".to_string());
-        };
-        let RasterModifierEffect::Sampling(value) = &**effect else {
-            return Err("Sampling modifier is no longer available".to_string());
-        };
-        Ok(sampling::presentation(value, index, modifier_id, runtime))
-    }
-
-    pub fn texture_bounds_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Texture bounds modifier is no longer available".to_string())?;
-        let ModifierEffect::Raster(effect) = &modifier.effect else {
-            return Err("Texture bounds modifier is no longer available".to_string());
-        };
-        let RasterModifierEffect::TextureBounds(value) = &**effect else {
-            return Err("Texture bounds modifier is no longer available".to_string());
-        };
-        Ok(texture_bounds::presentation(
-            value,
-            index,
-            modifier_id,
-            runtime,
-        ))
-    }
-
-    pub fn scanlines_crt_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Scanlines/CRT modifier is no longer available".to_string())?;
-        let ModifierEffect::Raster(effect) = &modifier.effect else {
-            return Err("Scanlines/CRT modifier is no longer available".to_string());
-        };
-        let RasterModifierEffect::ScanlinesCrt(value) = &**effect else {
-            return Err("Scanlines/CRT modifier is no longer available".to_string());
-        };
-        Ok(scanlines_crt::presentation(
-            value,
-            index,
-            modifier_id,
-            runtime,
-        ))
-    }
-
-    pub fn path_offset_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Path offset modifier is no longer available".to_string())?;
-        let ModifierEffect::Vector(effect) = &modifier.effect else {
-            return Err("Path offset modifier is no longer available".to_string());
-        };
-        let VectorModifierEffect::PathOffset(value) = &**effect else {
-            return Err("Path offset modifier is no longer available".to_string());
-        };
-        Ok(path_offset::presentation(
-            value,
-            index,
-            modifier_id,
-            runtime,
-        ))
-    }
-
-    pub fn shaky_path_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "Shaky path modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Shaky path modifier is no longer available".to_string())?;
-        let ModifierEffect::Vector(effect) = &modifier.effect else {
-            return Err("Shaky path modifier is no longer available".to_string());
-        };
-        let VectorModifierEffect::ShakyPath(value) = &**effect else {
-            return Err("Shaky path modifier is no longer available".to_string());
-        };
-        Ok(shaky_path::presentation(value, index, modifier_id, runtime))
-    }
-
-    pub fn rasterize_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Rasterize modifier is no longer available".to_string())?;
-        let ModifierEffect::Rasterize(value) = &modifier.effect else {
-            return Err("Rasterize modifier is no longer available".to_string());
-        };
-        Ok(rasterize::presentation(value, index, modifier_id, runtime))
-    }
-
-    pub fn kuwahara_presentation(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-    ) -> Result<InspectorSection, String> {
-        let project = self.project.borrow();
-        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        let (index, modifier) = item
-            .modifiers
-            .iter()
-            .enumerate()
-            .find(|(_, modifier)| modifier.id == modifier_id)
-            .ok_or_else(|| "Kuwahara modifier is no longer available".to_string())?;
-        let ModifierEffect::Raster(effect) = &modifier.effect else {
-            return Err("Kuwahara modifier is no longer available".to_string());
-        };
-        let RasterModifierEffect::Kuwahara(value) = &**effect else {
-            return Err("Kuwahara modifier is no longer available".to_string());
-        };
-        Ok(kuwahara::presentation(value, index, modifier_id, runtime))
-    }
-
     pub fn set_visual_modifier_enabled(
         &self,
         target: &InspectorTarget,

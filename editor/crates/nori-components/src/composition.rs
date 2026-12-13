@@ -8,7 +8,7 @@ pub use layer::{Layer, Surface};
 use crate::{
     ControlEvent, Dispatch, Pointer,
     button::{Button, Click},
-    canvas::{FontId, Rect, Stroke, StrokeKind, TimelinePainter as Painter, Vec2, ika_rect, vec2},
+    canvas::{FontId, Rect, TimelinePainter as Painter, Vec2, ika_rect, vec2},
     frame::FrameScratch,
 };
 use nori::{
@@ -538,10 +538,35 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub fn without_input(&mut self, draw: impl FnOnce(&mut Self)) {
+        self.with_input(false, draw);
+    }
+
+    pub(crate) fn with_input(&mut self, interactive: bool, draw: impl FnOnce(&mut Self)) {
         let passive = self.controls.passive;
-        self.controls.passive = true;
+        self.controls.passive |= !interactive;
         draw(self);
         self.controls.passive = passive;
+    }
+
+    pub(crate) fn with_opacity_layer(
+        &mut self,
+        clip: Option<Rect>,
+        opacity: f32,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        let canvas = self.painter.canvas();
+        canvas.save();
+        if let Some(clip) = clip {
+            canvas.clip_rect(ika_rect(clip), ika::draw::Corners::Round(0.0));
+        }
+        if opacity < 1.0 {
+            canvas.save_layer(opacity);
+        }
+        draw(self);
+        if opacity < 1.0 {
+            canvas.restore();
+        }
+        canvas.restore();
     }
 
     /// Clip a mounted vertical list while preserving keyboard and accessibility
@@ -960,7 +985,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let (content, foreground) = self.button_surface(&button, bounds, state, 1.);
         self.register_control(action, button.label, bounds, state, button.role);
         if let Some(target) = self.last_target(action) {
-            target.on_middle = button.on_middle;
             target.on_activate = match button.on_click {
                 Some(Click::Sync(handler)) => Some(handler),
                 // Cached hit targets must not retain removed controls.
@@ -1003,15 +1027,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
 
     pub fn panel(&self, bounds: Rect) {
         let colors = self.theme.palette();
-        self.painter
-            .rect_filled(bounds, colors.corner_radius, colors.panel);
         if colors.bordered_surfaces {
-            self.painter.rect_stroke(
-                bounds,
-                colors.corner_radius,
-                Stroke::new(1.0, colors.border),
-                StrokeKind::Inside,
-            );
+            self.painter
+                .rect_bordered(bounds, colors.corner_radius, colors.panel, colors.border);
+        } else {
+            self.painter
+                .rect_filled(bounds, colors.corner_radius, colors.panel);
         }
     }
 

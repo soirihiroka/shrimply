@@ -15,16 +15,10 @@ pub struct SyntaxArtifact {
 }
 impl SyntaxArtifact {
     pub fn new<T: std::any::Any + Send + Sync>(tree: T, retained_bytes: usize) -> Self {
-        Self {
-            tree: Some(Arc::new(tree)),
-            retained_bytes,
-        }
+        Self::shared(Arc::new(tree), retained_bytes)
     }
     pub fn shared<T: std::any::Any + Send + Sync>(tree: Arc<T>, retained_bytes: usize) -> Self {
-        Self {
-            tree: Some(tree),
-            retained_bytes,
-        }
+        Self { tree: Some(tree), retained_bytes }
     }
     pub fn get<T: std::any::Any>(&self) -> Option<&T> {
         self.tree.as_ref()?.downcast_ref()
@@ -48,9 +42,7 @@ impl std::fmt::Debug for SyntaxArtifact {
     }
 }
 impl PartialEq for SyntaxArtifact {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
+    fn eq(&self, _: &Self) -> bool { true }
 }
 impl Eq for SyntaxArtifact {}
 
@@ -93,21 +85,6 @@ impl Language {
         ("text", Self::Plain),
     ];
 
-    pub fn ty() -> crate::Type {
-        crate::Type::string_choices(
-            Self::ALL
-                .iter()
-                .flat_map(|(name, _)| [name.to_ascii_lowercase(), (*name).into()])
-                .chain(Self::ALIASES.map(|(alias, _)| alias.to_owned())),
-        )
-    }
-
-    pub fn parse(name: &str) -> Result<Self, String> {
-        Self::ALL.iter().chain(&Self::ALIASES)
-            .find(|(registered, _)| registered.eq_ignore_ascii_case(name.trim()))
-            .map(|(_, language)| *language)
-            .ok_or_else(|| format!("unknown code language '{name}'; use auto, python, ebi, rust, javascript, typescript, tsx, c, cpp, json, yaml, toml, bash, sql, or plain"))
-    }
     pub const ALL: &'static [(&'static str, Self)] = &[
         ("Auto", Self::Auto),
         ("Plain", Self::Plain),
@@ -125,6 +102,25 @@ impl Language {
         ("Json", Self::Json),
         ("Sql", Self::Sql),
     ];
+
+    pub fn ty() -> crate::Type {
+        crate::Type::string_choices(
+            Self::ALL
+                .iter()
+                .flat_map(|(name, _)| [name.to_ascii_lowercase(), (*name).into()])
+                .chain(Self::ALIASES.map(|(alias, _)| alias.to_owned())),
+        )
+    }
+
+    pub fn parse(name: &str) -> Result<Self, String> {
+        Self::ALL
+            .iter()
+            .chain(&Self::ALIASES)
+            .find(|(registered, _)| registered.eq_ignore_ascii_case(name.trim()))
+            .map(|(_, language)| *language)
+            .ok_or_else(|| format!("unknown code language '{name}'; use auto, python, ebi, rust, javascript, typescript, tsx, c, cpp, json, yaml, toml, bash, sql, or plain"))
+    }
+
     pub fn name(self) -> &'static str {
         Self::ALL
             .iter()
@@ -132,14 +128,12 @@ impl Language {
             .expect("registered code language")
             .0
     }
+
     pub fn detect(path: &str) -> Self {
-        let path = path
-            .strip_suffix(".patch")
-            .or_else(|| path.strip_suffix(".diff"))
-            .unwrap_or(path);
+        let path = path.strip_suffix(".patch").or_else(|| path.strip_suffix(".diff")).unwrap_or(path);
         match Path::new(path)
             .extension()
-            .and_then(|value| value.to_str())
+            .and_then(|v| v.to_str())
             .unwrap_or("")
             .to_ascii_lowercase()
             .as_str()

@@ -1,8 +1,6 @@
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::thread;
+use std::sync::LazyLock;
 
 use ffmpeg_next as ffmpeg;
 use libc::EAGAIN;
@@ -13,9 +11,9 @@ use shrimply_project_document::project::{
     AudioItem, AudioSource, AudioTrack, ItemAddress, Project, RepeatStrategy, Time,
     default_playback_speed,
 };
-use shrimply_resource_pipeline::{
-    Event, JobContext, Pipeline, Processor, RequestDisposition, Subscription, TryNext,
-};
+use shrimply_resource_pipeline::JobContext;
+use shrimply_resource_pipeline::baked_cache::{BakeProgress as Progress, BakedCache};
+pub use shrimply_resource_pipeline::baked_cache::BakeStatus as Status;
 use uuid::Uuid;
 
 const MANIFEST_NAME: &str = "manifest.json";
@@ -23,39 +21,10 @@ const CACHE_VERSION: u32 = 1;
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Status {
-    Missing,
-    Baking { completed: u64, total: u64 },
-    Ready,
-    Failed(String),
-}
-
-struct Job {
-    status: Status,
-    subscription: Option<Subscription<Uuid, Progress, ()>>,
-}
-
-#[derive(Clone, Copy)]
-struct Progress {
-    completed: u64,
-    total: u64,
-}
-
 struct BakeInput {
     project: Project,
-    modifier_id: Uuid,
     settings: CacheModifier,
     duration: Time,
-}
-
-struct BakeProcessor {
-    inputs: Arc<Mutex<HashMap<Uuid, BakeInput>>>,
-}
-
-struct Runtime {
-    pipeline: Pipeline<Uuid, BakeProcessor>,
-    inputs: Arc<Mutex<HashMap<Uuid, BakeInput>>>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -80,188 +49,44 @@ struct ReadyEntry {
     duration: Time,
 }
 
-static JOBS: LazyLock<Mutex<HashMap<Uuid, Job>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static CACHE_OPERATIONS: Mutex<()> = Mutex::new(());
-static RUNTIME: LazyLock<Runtime> = LazyLock::new(Runtime::new);
-
-impl Job {
-    fn refresh(&mut self) -> bool {
-        let Some(subscription) = self.subscription.as_mut() else {
-            return false;
-        };
-        let terminal = loop {
-            match subscription.try_next() {
-                TryNext::Event(Event::Progress(progress)) => {
-                    self.status = Status::Baking {
-                        completed: progress.completed,
-                        total: progress.total,
-                    };
-                }
-                TryNext::Event(Event::Finished(_)) => break Some(Status::Ready),
-                TryNext::Event(Event::Failed(error)) => {
-                    break Some(Status::Failed(error.to_string()));
-                }
-                TryNext::Event(Event::Cancelled) => break Some(Status::Missing),
-                TryNext::Empty => break None,
-                TryNext::Closed => {
-                    break Some(Status::Failed(
-                        "audio cache job closed without a terminal event".to_string(),
-                    ));
-                }
-            }
-        };
-        let Some(status) = terminal else {
-            return false;
-        };
-        self.status = status;
-        self.subscription = None;
-        true
-    }
-}
-
-impl Runtime {
-    fn new() -> Self {
-        let inputs = Arc::new(Mutex::new(HashMap::new()));
-        Self {
-            pipeline: Pipeline::new(
-                BakeProcessor {
-                    inputs: inputs.clone(),
-                },
-                |job| {
-                    let _ = thread::spawn(job);
-                },
-            ),
-            inputs,
-        }
-    }
-
-    fn request(&self, input: BakeInput) -> (RequestDisposition, Subscription<Uuid, Progress, ()>) {
-        let modifier_id = input.modifier_id;
-        let mut inputs = self.inputs.lock().expect("audio cache input lock poisoned");
-        assert!(
-            !inputs.contains_key(&modifier_id),
-            "audio cache input already exists"
-        );
-        inputs.insert(modifier_id, input);
-        drop(inputs);
-        let request = self.pipeline.request(modifier_id);
-        if request.0 == RequestDisposition::Joined {
-            self.discard_input(modifier_id);
-        }
-        request
-    }
-
-    fn cancel(&self, modifier_id: Uuid) {
-        self.pipeline.cancel(&modifier_id);
-        self.discard_input(modifier_id);
-    }
-
-    fn discard_input(&self, modifier_id: Uuid) {
-        self.inputs
-            .lock()
-            .expect("audio cache input lock poisoned")
-            .remove(&modifier_id);
-    }
-}
-
-impl Processor<Uuid> for BakeProcessor {
-    type Progress = Progress;
-    type Output = ();
-
-    fn process(
-        &self,
-        modifier_id: Uuid,
-        context: &JobContext<Self::Progress>,
-    ) -> Result<Self::Output, String> {
-        let input = self
-            .inputs
-            .lock()
-            .expect("audio cache input lock poisoned")
-            .remove(&modifier_id)
-            .ok_or_else(|| "audio cache bake input disappeared".to_string())?;
-        bake_inner(
-            input.project,
-            modifier_id,
-            &input.settings,
-            input.duration,
-            context,
-        )
-    }
-}
+static CACHE: LazyLock<BakedCache<Uuid, BakeInput>> = LazyLock::new(|| {
+    BakedCache::builder(
+        "audio",
+        |modifier_id| cache_directory(*modifier_id),
+        |modifier_id, input, context| {
+            bake_inner(
+                input.project,
+                modifier_id,
+                &input.settings,
+                input.duration,
+                context,
+            )
+        },
+    )
+    .build()
+});
 
 pub fn status(modifier_id: Uuid) -> Status {
-    let job = {
-        let mut jobs = JOBS.lock().expect("audio modifier cache job lock poisoned");
-        jobs.get_mut(&modifier_id).map(|job| {
-            let terminal = job.refresh();
-            (job.status.clone(), terminal)
-        })
-    };
-    if let Some((status, terminal)) = job {
-        if terminal {
-            RUNTIME.discard_input(modifier_id);
-        }
-        return status;
-    }
-    match ready_entry(modifier_id) {
-        Ok(_) => Status::Ready,
-        Err(error) if cache_directory(modifier_id).exists() => Status::Failed(error),
-        Err(_) => Status::Missing,
-    }
+    CACHE.status(&modifier_id, |id| ready_entry(*id).map(|_| ()))
 }
 
 pub fn bake(project: Project, address: ItemAddress, modifier_id: Uuid) -> Result<(), String> {
-    let _operation = CACHE_OPERATIONS
-        .lock()
-        .expect("audio cache operation lock poisoned");
-    if matches!(status(modifier_id), Status::Baking { .. }) {
-        return Err("this cache is already baking".to_string());
-    }
-    let (project, settings, duration) = bake_project(project, &address, modifier_id)?;
-    invalidate_inner(modifier_id)?;
-    let total = duration.as_sample_frame(SAMPLE_RATE);
-    let (disposition, subscription) = RUNTIME.request(BakeInput {
-        project,
-        modifier_id,
-        settings,
-        duration,
-    });
-    if disposition == RequestDisposition::Joined {
-        subscription.cancel();
-        return Err("this cache is already baking".to_string());
-    }
-    JOBS.lock()
-        .expect("audio modifier cache job lock poisoned")
-        .insert(
-            modifier_id,
-            Job {
-                status: Status::Baking {
-                    completed: 0,
-                    total,
-                },
-                subscription: Some(subscription),
+    CACHE.bake(modifier_id, || {
+        let (project, settings, duration) = bake_project(project, &address, modifier_id)?;
+        let total = duration.as_sample_frame(SAMPLE_RATE);
+        Ok((
+            BakeInput {
+                project,
+                settings,
+                duration,
             },
-        );
-    Ok(())
+            total,
+        ))
+    })
 }
 
 pub fn invalidate(modifier_id: Uuid) -> Result<(), String> {
-    let _operation = CACHE_OPERATIONS
-        .lock()
-        .expect("audio cache operation lock poisoned");
-    invalidate_inner(modifier_id)
-}
-
-fn invalidate_inner(modifier_id: Uuid) -> Result<(), String> {
-    RUNTIME.cancel(modifier_id);
-    JOBS.lock()
-        .expect("audio modifier cache job lock poisoned")
-        .remove(&modifier_id);
-    match fs::remove_dir_all(cache_directory(modifier_id)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("could not invalidate audio cache: {error}")),
-    }
+    CACHE.invalidate(&modifier_id)
 }
 
 pub(crate) fn effective_item(item: &AudioItem) -> Result<Option<AudioItem>, String> {
@@ -377,16 +202,7 @@ fn bake_inner(
                 .map_err(|error| format!("could not encode audio cache manifest: {error}"))?,
         )
         .map_err(|error| format!("could not write audio cache manifest: {error}"))?;
-        let destination = cache_directory(modifier_id);
-        let _operation = CACHE_OPERATIONS
-            .lock()
-            .expect("audio cache operation lock poisoned");
-        if context.is_cancelled() {
-            return Err("audio cache bake cancelled".to_string());
-        }
-        fs::rename(&temporary, &destination)
-            .map_err(|error| format!("could not finish audio cache: {error}"))?;
-        Ok(())
+        CACHE.commit(&modifier_id, context, &temporary)
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&temporary);

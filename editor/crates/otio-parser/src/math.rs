@@ -52,10 +52,6 @@ pub(super) fn range_field(node: &Value, field: &str) -> Result<Option<Range<Time
     Ok(Some(start..end))
 }
 
-pub(super) fn duration(range: &Range<Time>) -> Time {
-    range.end.saturating_sub(range.start)
-}
-
 pub(super) fn frame_time(time: Time, fps: Fraction) -> Result<Time, String> {
     let frame = frame_index(time, fps).ok_or("OTIO time is outside the frame grid")?;
     let snapped =

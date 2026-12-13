@@ -1,10 +1,6 @@
-use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
-use strum::{Display, EnumIter};
-use uuid::Uuid;
-
-use super::{KeyframeSpan, ModifierModel, ensure_timeline_value_ids, timeline_value_span};
 use shrimply_property_model::timeline_value::TimelineValue;
+use strum::{Display, EnumIter};
 
 pub const SNAP_THRESHOLD: f32 = 0.5;
 
@@ -48,28 +44,9 @@ impl Default for TextMaskModifier {
     }
 }
 
-impl ModifierModel for TextMaskModifier {
-    fn display_name(&self) -> &'static str {
-        "Text mask"
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        &["text", "reveal", "typewriter", "alpha", "clip"]
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        ensure_timeline_value_ids(&mut self.amount, seen);
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        timeline_value_span(&self.amount)
-    }
-
-    fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        (self.amount.id == id).then_some(&self.amount)
-    }
-
-    fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        (self.amount.id == id).then_some(&mut self.amount)
-    }
-}
+shrimply_property_model::impl_modifier_model!(
+    TextMaskModifier,
+    "Text mask",
+    keywords: ["text", "reveal", "typewriter", "alpha", "clip"],
+    number: [amount],
+);

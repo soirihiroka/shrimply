@@ -6,7 +6,6 @@ use crate::{
 use hashbrown::HashMap;
 use std::borrow::Cow;
 use std::cell::RefCell;
-
 use std::future::{Future, poll_fn};
 use std::os::fd::OwnedFd;
 use std::pin::pin;
@@ -25,19 +24,19 @@ use gio::prelude::{DBusProxyExt, UnixFDListExtManual};
 use glib::variant::{Handle, ObjectPath, ToVariant};
 use panko_core::Fraction;
 use pipewire as pw;
-use pw::spa;
-use pw::spa::buffer::meta::{MetaHeader, MetaHeaderFlags};
-use pw::spa::param::format::{MediaSubtype, MediaType};
-use pw::spa::pod::Pod;
+use pw::spa::{
+    self,
+    buffer::meta::{MetaHeader, MetaHeaderFlags},
+    param::format::{MediaSubtype, MediaType},
+    pod::Pod,
+};
 
 const PORTAL_DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREENCAST_INTERFACE: &str = "org.freedesktop.portal.ScreenCast";
 const REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
 const SESSION_INTERFACE: &str = "org.freedesktop.portal.Session";
-const MONITOR_SOURCE: u32 = 1;
-const WINDOW_SOURCE: u32 = 2;
-const RECORDING_SOURCES: u32 = MONITOR_SOURCE | WINDOW_SOURCE;
+const RECORDING_SOURCES: u32 = 1 | 2; // MONITOR | WINDOW
 const CURSOR_HIDDEN: u32 = 1;
 const CURSOR_EMBEDDED: u32 = 2;
 static PORTAL_TOKEN: AtomicU32 = AtomicU32::new(1);
@@ -54,9 +53,32 @@ struct PortalFailure {
     cancelled: bool,
 }
 
+impl PortalFailure {
+    fn err(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            cancelled: false,
+        }
+    }
+
+    fn cancelled() -> Self {
+        Self {
+            message: "Screen or application selection was cancelled".into(),
+            cancelled: true,
+        }
+    }
+}
+
 struct PipeWireTarget {
     node_id: u32,
     serial: Option<u64>,
+}
+
+fn request_options() -> (String, glib::VariantDict) {
+    let tok = token("request");
+    let options = glib::VariantDict::new(None);
+    options.insert_value("handle_token", &tok.to_variant());
+    (tok, options)
 }
 
 async fn open_portal_stream_with_cursor(
@@ -77,27 +99,24 @@ async fn open_portal_stream_with_cursor(
         cancelled,
     )
     .await
-    .ok_or_else(portal_cancelled)?
+    .ok_or_else(PortalFailure::cancelled)?
     .map_err(portal_error)?;
-    let connection = proxy.connection();
-    state.borrow_mut().connection = Some(connection);
+    state.borrow_mut().connection = Some(proxy.connection());
 
-    let available_sources = proxy
-        .cached_property("AvailableSourceTypes")
-        .and_then(|value| value.get::<u32>())
-        .unwrap_or_default();
-    let recording_sources = available_sources & RECORDING_SOURCES;
+    let cached_u32 = |name| {
+        proxy
+            .cached_property(name)
+            .and_then(|value| value.get::<u32>())
+            .unwrap_or_default()
+    };
+    let recording_sources = cached_u32("AvailableSourceTypes") & RECORDING_SOURCES;
     if recording_sources == 0 {
-        return Err(PortalFailure {
-            message: "The desktop portal does not support screen or application capture"
-                .to_string(),
-            cancelled: false,
-        });
+        return Err(PortalFailure::err(
+            "The desktop portal does not support screen or application capture",
+        ));
     }
 
-    let create_token = token("request");
-    let create_options = glib::VariantDict::new(None);
-    create_options.insert_value("handle_token", &create_token.to_variant());
+    let (create_token, create_options) = request_options();
     create_options.insert_value("session_handle_token", &token("session").to_variant());
     let create_response = portal_request(
         &proxy,
@@ -108,38 +127,24 @@ async fn open_portal_stream_with_cursor(
         glib::Variant::tuple_from_iter([create_options.end()]),
     )
     .await?;
-    let create_results = response_results(&create_response)?;
-    let session_path = create_results
+    let session_path = response_results(&create_response)?
         .get("session_handle")
         .and_then(|value| value.get::<String>())
-        .ok_or_else(|| PortalFailure {
-            message: "The portal did not return a screen-cast session".to_string(),
-            cancelled: false,
-        })?;
+        .ok_or_else(|| PortalFailure::err("The portal did not return a screen-cast session"))?;
     state.borrow_mut().session_path = Some(session_path.clone());
-    let session = ObjectPath::try_from(session_path.as_str()).map_err(|error| PortalFailure {
-        message: error.to_string(),
-        cancelled: false,
-    })?;
+    let session = ObjectPath::try_from(session_path.as_str())
+        .map_err(|error| PortalFailure::err(error.to_string()))?;
 
-    let cursor_modes = proxy
-        .cached_property("AvailableCursorModes")
-        .and_then(|value| value.get::<u32>())
-        .unwrap_or_default();
+    let cursor_modes = cached_u32("AvailableCursorModes");
     let cursor_mode = if show_cursor && cursor_modes & CURSOR_EMBEDDED != 0 {
         CURSOR_EMBEDDED
     } else {
         CURSOR_HIDDEN
     };
-    let select_token = token("request");
-    let select_options = glib::VariantDict::new(None);
-    select_options.insert_value("handle_token", &select_token.to_variant());
+    let (select_token, select_options) = request_options();
     select_options.insert_value("types", &recording_sources.to_variant());
     select_options.insert_value("multiple", &false.to_variant());
-    let version = proxy
-        .cached_property("version")
-        .and_then(|value| value.get::<u32>())
-        .unwrap_or_default();
+    let version = cached_u32("version");
     if version >= 2 && cursor_modes & cursor_mode != 0 {
         select_options.insert_value("cursor_mode", &cursor_mode.to_variant());
     }
@@ -159,9 +164,7 @@ async fn open_portal_stream_with_cursor(
     )
     .await?;
 
-    let start_token = token("request");
-    let start_options = glib::VariantDict::new(None);
-    start_options.insert_value("handle_token", &start_token.to_variant());
+    let (start_token, start_options) = request_options();
     let start_response = portal_request(
         &proxy,
         &state,
@@ -179,25 +182,16 @@ async fn open_portal_stream_with_cursor(
     let streams = start_results
         .get("streams")
         .and_then(streams_from_variant)
-        .ok_or_else(|| PortalFailure {
-            message: "The portal did not return a PipeWire stream".to_string(),
-            cancelled: false,
-        })?;
-    let (node_id, properties) = streams.last().ok_or_else(|| PortalFailure {
-        message: "The portal returned an empty PipeWire stream list".to_string(),
-        cancelled: false,
-    })?;
+        .ok_or_else(|| PortalFailure::err("The portal did not return a PipeWire stream"))?;
+    let (node_id, properties) = streams
+        .last()
+        .ok_or_else(|| PortalFailure::err("The portal returned an empty PipeWire stream list"))?;
     if streams.len() != 1 {
-        tracing::warn!(
-            streams = streams.len(),
-            "portal returned multiple streams; using the last"
-        );
+        tracing::warn!(streams = streams.len(), "portal returned multiple streams; using the last");
     }
     let target = PipeWireTarget {
         node_id: *node_id,
-        serial: properties
-            .get("pipewire-serial")
-            .and_then(|value| value.get::<u64>()),
+        serial: properties.get("pipewire-serial").and_then(|v| v.get::<u64>()),
     };
 
     let (result, fd_list) = until_cancelled(
@@ -214,22 +208,16 @@ async fn open_portal_stream_with_cursor(
         cancelled,
     )
     .await
-    .ok_or_else(portal_cancelled)?
+    .ok_or_else(PortalFailure::cancelled)?
     .map_err(portal_error)?;
-    let (handle,) = result.get::<(Handle,)>().ok_or_else(|| PortalFailure {
-        message: "The portal returned an invalid PipeWire file descriptor".to_string(),
-        cancelled: false,
-    })?;
+    let (handle,) = result
+        .get::<(Handle,)>()
+        .ok_or_else(|| PortalFailure::err("The portal returned an invalid PipeWire file descriptor"))?;
     let fd = fd_list
-        .ok_or_else(|| PortalFailure {
-            message: "The portal returned no PipeWire file descriptor list".to_string(),
-            cancelled: false,
-        })?
+        .ok_or_else(|| PortalFailure::err("The portal returned no PipeWire file descriptor list"))?
         .get(handle.0)
         .map_err(portal_error)?;
-    let restore_token = start_results
-        .get("restore_token")
-        .and_then(|value| value.get::<String>());
+    let restore_token = start_results.get("restore_token").and_then(|v| v.get::<String>());
     Ok((fd, target, restore_token))
 }
 
@@ -244,13 +232,10 @@ async fn portal_request(
     let connection = proxy.connection();
     let sender = connection
         .unique_name()
-        .ok_or_else(|| PortalFailure {
-            message: "The D-Bus connection has no unique name".to_string(),
-            cancelled: false,
-        })?
+        .ok_or_else(|| PortalFailure::err("The D-Bus connection has no unique name"))?
         .trim_start_matches(':')
         .replace('.', "_");
-    let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{request_token}");
+    let path = format!("{PORTAL_PATH}/request/{sender}/{request_token}");
     state.borrow_mut().request_path = Some(path.clone());
     let (tx, rx) = async_channel::bounded(1);
     let subscription = connection.subscribe_to_signal(
@@ -270,15 +255,12 @@ async fn portal_request(
             cancelled,
         )
         .await
-        .ok_or_else(portal_cancelled)?
+        .ok_or_else(PortalFailure::cancelled)?
         .map_err(portal_error)?;
         until_cancelled(rx.recv(), cancelled)
             .await
-            .ok_or_else(portal_cancelled)?
-            .map_err(|error| PortalFailure {
-                message: error.to_string(),
-                cancelled: false,
-            })
+            .ok_or_else(PortalFailure::cancelled)?
+            .map_err(|error| PortalFailure::err(error.to_string()))
     }
     .await;
     drop(subscription);
@@ -286,23 +268,14 @@ async fn portal_request(
     if state.borrow().request_path.as_deref() == Some(path.as_str()) {
         state.borrow_mut().request_path = None;
     }
-    let code = response
+    match response
         .child_value(0)
         .get::<u32>()
-        .ok_or_else(|| PortalFailure {
-            message: "The portal returned an invalid response".to_string(),
-            cancelled: false,
-        })?;
-    match code {
+        .ok_or_else(|| PortalFailure::err("The portal returned an invalid response"))?
+    {
         0 => Ok(response),
-        1 => Err(PortalFailure {
-            message: "Screen or application selection was cancelled".to_string(),
-            cancelled: true,
-        }),
-        _ => Err(PortalFailure {
-            message: format!("The screen-cast portal rejected {method}"),
-            cancelled: false,
-        }),
+        1 => Err(PortalFailure::cancelled()),
+        _ => Err(PortalFailure::err(format!("The screen-cast portal rejected {method}"))),
     }
 }
 
@@ -314,69 +287,45 @@ async fn until_cancelled<F: Future>(
     let mut cancellation = pin!(cancelled.recv());
     poll_fn(|context| {
         if let Poll::Ready(value) = future.as_mut().poll(context) {
-            return Poll::Ready(Some(value));
+            Poll::Ready(Some(value))
+        } else if cancellation.as_mut().poll(context).is_ready() {
+            Poll::Ready(None)
+        } else {
+            Poll::Pending
         }
-        if cancellation.as_mut().poll(context).is_ready() {
-            return Poll::Ready(None);
-        }
-        Poll::Pending
     })
     .await
-}
-
-fn portal_cancelled() -> PortalFailure {
-    PortalFailure {
-        message: "Screen or application selection was cancelled".into(),
-        cancelled: true,
-    }
 }
 
 fn response_results(
     response: &glib::Variant,
 ) -> Result<HashMap<String, glib::Variant>, PortalFailure> {
-    variant_map(&response.child_value(1)).ok_or_else(|| PortalFailure {
-        message: "The portal returned invalid response data".to_string(),
-        cancelled: false,
-    })
+    variant_map(&response.child_value(1))
+        .ok_or_else(|| PortalFailure::err("The portal returned invalid response data"))
 }
 
 fn variant_map(variant: &glib::Variant) -> Option<HashMap<String, glib::Variant>> {
-    if !variant.is_type(glib::VariantTy::VARDICT) {
-        return None;
-    }
-    variant
-        .iter()
-        .map(|entry| {
-            Some((
-                entry.child_value(0).get::<String>()?,
-                entry.child_value(1).get::<glib::Variant>()?,
-            ))
-        })
-        .collect()
+    variant.is_type(glib::VariantTy::VARDICT).then(|| {
+        variant
+            .iter()
+            .map(|e| Some((e.child_value(0).get::<String>()?, e.child_value(1).get::<glib::Variant>()?)))
+            .collect()
+    })?
 }
 
 fn streams_from_variant(
     variant: &glib::Variant,
 ) -> Option<Vec<(u32, HashMap<String, glib::Variant>)>> {
-    if !variant.is_container() {
-        return None;
-    }
-    variant
-        .iter()
-        .map(|stream| {
-            Some((
-                stream.child_value(0).get::<u32>()?,
-                variant_map(&stream.child_value(1))?,
-            ))
-        })
-        .collect()
+    variant.is_container().then(|| {
+        variant
+            .iter()
+            .map(|s| Some((s.child_value(0).get::<u32>()?, variant_map(&s.child_value(1))?)))
+            .collect()
+    })?
 }
 
 fn token(prefix: &str) -> String {
-    format!(
-        "shrimply_{prefix}_{}",
-        PORTAL_TOKEN.fetch_add(1, Ordering::Relaxed)
-    )
+    format!("shrimply_{prefix}_{}", PORTAL_TOKEN.fetch_add(1, Ordering::Relaxed))
 }
 
 fn portal_error(error: glib::Error) -> PortalFailure {
@@ -443,7 +392,6 @@ struct PortalCapture {
 
 struct ScreenRestore {
     closed: async_channel::Receiver<()>,
-    // Keep the previous D-Bus sender alive while opening the replacement session.
     _connection: gio::DBusConnection,
     token: Option<String>,
 }
@@ -469,8 +417,7 @@ impl LiveScreenSession {
         let worker_portal = portal.clone();
         let preview = config.preview();
         thread::spawn(move || {
-            let context = glib::MainContext::new();
-            context.block_on(run_live_portal(
+            glib::MainContext::new().block_on(run_live_portal(
                 cancelled,
                 worker_portal,
                 event_tx,
@@ -549,10 +496,7 @@ async fn run_live_portal(
     mut restore: Option<ScreenRestore>,
 ) {
     let restore_token = if let Some(previous) = &mut restore {
-        if until_cancelled(previous.closed.recv(), &cancelled)
-            .await
-            .is_none()
-        {
+        if until_cancelled(previous.closed.recv(), &cancelled).await.is_none() {
             return;
         }
         previous.token.take()
@@ -560,22 +504,18 @@ async fn run_live_portal(
         None
     };
     let state = Rc::new(RefCell::new(PortalState::default()));
-    let result = open_portal_stream_with_cursor(
-        state.clone(),
-        &cancelled,
-        config.show_cursor,
-        restore_token,
-    )
-    .await;
+    let result =
+        open_portal_stream_with_cursor(state.clone(), &cancelled, config.show_cursor, restore_token)
+            .await;
     drop(restore);
     match result {
         Ok((fd, target, restore_token)) => {
             let (command_tx, command_rx) = pw::channel::channel();
             let (connection, session_path) = {
-                let state = state.borrow();
+                let s = state.borrow();
                 (
-                    state.connection.clone().expect("open portal connection"),
-                    state.session_path.clone().expect("open portal session"),
+                    s.connection.clone().expect("open portal connection"),
+                    s.session_path.clone().expect("open portal session"),
                 )
             };
             let on_closed = command_tx.clone();
@@ -645,13 +585,10 @@ fn run_live_pipewire(
     preview: live_preview::ItemCapture,
 ) -> Result<(), String> {
     pw::init();
-    ffmpeg::init().map_err(|error| error.to_string())?;
-    let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(|error| error.to_string())?;
-    let context =
-        pw::context::ContextRc::new(&mainloop, None).map_err(|error| error.to_string())?;
-    let core = context
-        .connect_fd_rc(fd, None)
-        .map_err(|error| error.to_string())?;
+    ffmpeg::init().map_err(|e| e.to_string())?;
+    let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(|e| e.to_string())?;
+    let context = pw::context::ContextRc::new(&mainloop, None).map_err(|e| e.to_string())?;
+    let core = context.connect_fd_rc(fd, None).map_err(|e| e.to_string())?;
     let mut properties = pw::properties::properties! {
         *pw::keys::MEDIA_TYPE => "Video",
         *pw::keys::MEDIA_CATEGORY => "Capture",
@@ -664,33 +601,30 @@ fn run_live_pipewire(
         Some(target.node_id)
     };
     let stream = pw::stream::StreamBox::new(&core, "Shrimply live screen", properties)
-        .map_err(|error| error.to_string())?;
+        .map_err(|e| e.to_string())?;
     let state = Rc::new(RefCell::new(LivePipeWireState {
         format: None,
         recorder: ScreenRecorder::new(preview, events),
         error: None,
     }));
 
-    let command_mainloop = mainloop.clone();
-    let command_state = state.clone();
+    let (cmd_loop, cmd_state) = (mainloop.clone(), state.clone());
     let _commands = command_rx.attach(mainloop.loop_(), move |command| match command {
         LiveScreenCommand::StartRecording(fps) => {
-            let mut state = command_state.borrow_mut();
-            if state.error.is_none() {
-                state.recorder.begin(fps);
+            let mut st = cmd_state.borrow_mut();
+            if st.error.is_none() {
+                st.recorder.begin(fps);
             }
         }
-        LiveScreenCommand::StopRecording => command_state.borrow_mut().recorder.finish(),
+        LiveScreenCommand::StopRecording => cmd_state.borrow_mut().recorder.finish(),
         LiveScreenCommand::SourceClosed => {
-            command_state.borrow_mut().error = Some("The screen-sharing session ended".into());
-            command_mainloop.quit();
+            cmd_state.borrow_mut().error = Some("The screen-sharing session ended".into());
+            cmd_loop.quit();
         }
-        LiveScreenCommand::Stop => command_mainloop.quit(),
+        LiveScreenCommand::Stop => cmd_loop.quit(),
     });
 
-    let error_mainloop = mainloop.clone();
-    let format_mainloop = mainloop.clone();
-    let process_mainloop = mainloop.clone();
+    let (err_loop, fmt_loop, proc_loop) = (mainloop.clone(), mainloop.clone(), mainloop.clone());
     let _listener = stream
         .add_local_listener_with_user_data(state.clone())
         .state_changed(move |_, state, old, new| {
@@ -703,28 +637,27 @@ fn run_live_pipewire(
                 _ => return,
             };
             state.borrow_mut().error = Some(error);
-            error_mainloop.quit();
+            err_loop.quit();
         })
         .param_changed(move |_, state, id, parameter| {
-            if id != spa::param::ParamType::Format.as_raw() {
+            let Some(parameter) = parameter.filter(|_| id == spa::param::ParamType::Format.as_raw())
+            else {
                 return;
-            }
-            let Some(parameter) = parameter else { return };
+            };
             let mut st = state.borrow_mut();
             let result = (|| -> Result<(), String> {
-                let (media_type, media_subtype) = spa::param::format_utils::parse_format(parameter)
-                    .map_err(|error| error.to_string())?;
-                if media_type != MediaType::Video || media_subtype != MediaSubtype::Raw {
-                    return Err("PipeWire negotiated a non-video stream".to_string());
+                let (mt, ms) = spa::param::format_utils::parse_format(parameter)
+                    .map_err(|e| e.to_string())?;
+                if mt != MediaType::Video || ms != MediaSubtype::Raw {
+                    return Err("PipeWire negotiated a non-video stream".into());
                 }
                 let mut info = spa::param::video::VideoInfoRaw::new();
-                info.parse(parameter).map_err(|error| error.to_string())?;
-                let width = info.size().width;
-                let height = info.size().height;
-                if width < 2 || height < 2 {
-                    return Err(format!("PipeWire negotiated invalid size {width}x{height}"));
+                info.parse(parameter).map_err(|e| e.to_string())?;
+                let (w, h) = (info.size().width, info.size().height);
+                if w < 2 || h < 2 {
+                    return Err(format!("PipeWire negotiated invalid size {w}x{h}"));
                 }
-                let mut input = capture_format(info.format(), width, height)?;
+                let mut input = capture_format(info.format(), w, h)?;
                 if !config.capture_alpha {
                     input.alpha = None;
                 }
@@ -733,34 +666,29 @@ fn run_live_pipewire(
             })();
             if let Err(error) = result {
                 st.error = Some(error);
-                format_mainloop.quit();
+                fmt_loop.quit();
             }
         })
         .process(move |stream, state| {
             let mut st = state.borrow_mut();
-            let result = process_live_frame(stream, &mut st);
-            if let Err(error) = result {
+            if let Err(error) = process_live_frame(stream, &mut st) {
                 st.error = Some(error);
-                process_mainloop.quit();
+                proc_loop.quit();
             }
         })
         .register()
-        .map_err(|error| error.to_string())?;
+        .map_err(|e| e.to_string())?;
 
     let fraction = fps_parts(valid_fps(config.fps));
+    let rate = spa::utils::Fraction {
+        num: fraction.0,
+        denom: fraction.1,
+    };
     let format = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,
-        spa::pod::property!(
-            spa::param::format::FormatProperties::MediaType,
-            Id,
-            MediaType::Video
-        ),
-        spa::pod::property!(
-            spa::param::format::FormatProperties::MediaSubtype,
-            Id,
-            MediaSubtype::Raw
-        ),
+        spa::pod::property!(spa::param::format::FormatProperties::MediaType, Id, MediaType::Video),
+        spa::pod::property!(spa::param::format::FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoFormat,
             Choice,
@@ -777,22 +705,16 @@ fn run_live_pipewire(
             Choice,
             Range,
             Fraction,
-            spa::utils::Fraction {
-                num: fraction.0,
-                denom: fraction.1
-            },
+            rate,
             spa::utils::Fraction { num: 0, denom: 1 },
-            spa::utils::Fraction {
-                num: fraction.0,
-                denom: fraction.1
-            }
+            rate
         )
     );
     let bytes = spa::pod::serialize::PodSerializer::serialize(
         std::io::Cursor::new(Vec::new()),
         &spa::pod::Value::Object(format),
     )
-    .map_err(|error| error.to_string())?
+    .map_err(|e| e.to_string())?
     .0
     .into_inner();
     let mut parameters = [Pod::from_bytes(&bytes).ok_or("Could not build PipeWire video format")?];
@@ -803,60 +725,49 @@ fn run_live_pipewire(
             pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
             &mut parameters,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|e| e.to_string())?;
     mainloop.run();
 
     let mut st = state.borrow_mut();
     st.recorder.finish();
-    if let Some(error) = st.error.take() {
-        return Err(error);
-    }
-    Ok(())
+    st.error.take().map_or(Ok(()), Err)
 }
 
 fn process_live_frame(
     stream: &pw::stream::Stream,
     state: &mut LivePipeWireState,
 ) -> Result<(), String> {
-    let Some(format) = state.format else {
-        return Ok(());
-    };
-    let Some(mut buffer) = stream.dequeue_buffer() else {
+    let (Some(format), Some(mut buffer)) = (state.format, stream.dequeue_buffer()) else {
         return Ok(());
     };
     let header = buffer.find_meta::<MetaHeader>();
-    if header.is_some_and(|header| header.flags().contains(MetaHeaderFlags::CORRUPTED)) {
+    if header.is_some_and(|h| h.flags().contains(MetaHeaderFlags::CORRUPTED)) {
         return Ok(());
     }
-    let timestamp = header.map(MetaHeader::pts).filter(|value| *value >= 0);
+    let timestamp = header.map(MetaHeader::pts).filter(|&v| v >= 0);
     let data = buffer
         .datas_mut()
         .first_mut()
-        .ok_or_else(|| "PipeWire returned a video buffer without data".to_string())?;
-    if data
-        .chunk()
-        .flags()
-        .contains(spa::buffer::ChunkFlags::CORRUPTED)
-        || data.chunk().size() == 0
+        .ok_or("PipeWire returned a video buffer without data")?;
+    if data.chunk().flags().contains(spa::buffer::ChunkFlags::CORRUPTED) || data.chunk().size() == 0
     {
         return Ok(());
     }
-    let offset = data.chunk().offset() as usize;
-    let size = data.chunk().size() as usize;
-    let stride = data.chunk().stride();
-    let data_type = data.type_();
+    let (offset, size, stride, data_type) = (
+        data.chunk().offset() as usize,
+        data.chunk().size() as usize,
+        data.chunk().stride(),
+        data.type_(),
+    );
     let bytes = data
         .data()
         .ok_or_else(|| format!("PipeWire returned an unmapped {data_type:?} video buffer"))?;
     let end = offset
         .checked_add(size)
-        .filter(|end| *end <= bytes.len())
-        .ok_or_else(|| "PipeWire returned video data outside its mapped buffer".to_string())?;
-    state.recorder.push_frame(
-        format,
-        stride,
-        Cow::Borrowed(&bytes[offset..end]),
-        timestamp,
-    );
+        .filter(|&end| end <= bytes.len())
+        .ok_or("PipeWire returned video data outside its mapped buffer")?;
+    state
+        .recorder
+        .push_frame(format, stride, Cow::Borrowed(&bytes[offset..end]), timestamp);
     Ok(())
 }

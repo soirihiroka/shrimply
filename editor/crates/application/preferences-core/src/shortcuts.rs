@@ -398,7 +398,7 @@ impl Keymap {
 }
 
 pub fn keymap(store: &SharedPreferences) -> Keymap {
-    store.borrow().shortcuts.clone()
+    store.borrow().snapshot.shortcuts.clone()
 }
 
 pub fn resolve(
@@ -407,7 +407,7 @@ pub fn resolve(
     platform: Platform,
     chord: Chord,
 ) -> Option<Command> {
-    store.borrow().shortcuts.find(scope, platform, chord)
+    store.borrow().snapshot.shortcuts.find(scope, platform, chord)
 }
 
 pub fn resolve_in_focus(
@@ -418,6 +418,7 @@ pub fn resolve_in_focus(
 ) -> Option<Command> {
     store
         .borrow()
+        .snapshot
         .shortcuts
         .find_in_focus(focus, platform, chord)
 }
@@ -476,10 +477,10 @@ pub fn change(store: &SharedPreferences, change: Change) -> Result<(), String> {
     .map_err(save_error)?;
     #[cfg(not(target_arch = "wasm32"))]
     transaction.commit().map_err(save_error)?;
-    if next == state.shortcuts {
+    if next == state.snapshot.shortcuts {
         return Ok(());
     }
-    state.shortcuts = next;
+    state.snapshot.shortcuts = next;
     crate::notify_listeners(state);
     Ok(())
 }

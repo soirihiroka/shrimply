@@ -1,6 +1,6 @@
 //! Typed, immutable relational plans. Rows stay in the existing persistent List.
 //! This module builds plans; all row computation is performed by SQLite.
-use crate::{List, Type, Unit, Value, digest, math::operations};
+use crate::{List, Type, Value, digest, digest_json, math::operations};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -127,29 +127,26 @@ impl<'de> Deserialize<'de> for Frame {
     }
 }
 
-pub fn scalar_type(ty: &Type) -> bool {
-    if Type::String.accepts(ty) {
-        return true;
-    }
-    match ty {
-        Type::Bool
-        | Type::String
-        | Type::StringLiteral(_)
-        | Type::Numeric(_)
-        | Type::RefinedNumeric(_) => true,
-        Type::Option(inner) => {
-            matches!(
-                inner.as_ref(),
-                Type::Bool
-                    | Type::String
-                    | Type::StringLiteral(_)
-                    | Type::Numeric(_)
-                    | Type::RefinedNumeric(_)
-            )
-        }
-        _ => false,
+fn nonnullable(ty: &Type) -> &Type {
+    if let Type::Option(inner) = ty {
+        inner
+    } else {
+        ty
     }
 }
+
+pub fn scalar_type(ty: &Type) -> bool {
+    Type::String.accepts(ty)
+        || matches!(
+            nonnullable(ty),
+            Type::Bool
+                | Type::String
+                | Type::StringLiteral(_)
+                | Type::Numeric(_)
+                | Type::RefinedNumeric(_)
+        )
+}
+
 pub fn validate_schema(schema: &BTreeMap<String, Type>) -> Result<(), String> {
     if schema.is_empty() || schema.len() > MAX_COLUMNS {
         return Err(format!(
@@ -181,6 +178,19 @@ pub fn unknown_column(schema: &BTreeMap<String, Type>, name: &str) -> String {
         schema.keys().cloned().collect::<Vec<_>>().join(", ")
     )
 }
+
+fn require_columns<'a>(
+    schema: &BTreeMap<String, Type>,
+    names: impl IntoIterator<Item = &'a String>,
+) -> Result<(), String> {
+    for name in names {
+        if !schema.contains_key(name) {
+            return Err(unknown_column(schema, name));
+        }
+    }
+    Ok(())
+}
+
 pub fn selected_schema(
     schema: &BTreeMap<String, Type>,
     names: &[String],
@@ -201,11 +211,7 @@ pub fn renamed_schema(
     schema: &BTreeMap<String, Type>,
     names: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, Type>, String> {
-    for name in names.keys() {
-        if !schema.contains_key(name) {
-            return Err(unknown_column(schema, name));
-        }
-    }
+    require_columns(schema, names.keys())?;
     let mut output = BTreeMap::new();
     for (name, ty) in schema {
         let name = names.get(name).unwrap_or(name).clone();
@@ -298,7 +304,7 @@ pub fn merged_schema(
                     name.clone()
                 };
             let ty = if side == "r" && how == "left" && !matches!(ty, Type::Option(_)) {
-                Type::Option(Box::new(ty.clone()))
+                Type::opt(ty.clone())
             } else {
                 ty.clone()
             };
@@ -325,17 +331,11 @@ impl Frame {
         validate_schema(schema)?;
         let schema = Arc::new(schema.clone());
         let value = Value::List(rows.clone());
-        let mut bytes = usize::MAX;
-        let mut items = usize::MAX;
-        crate::value_budget::charge(&value, &mut bytes, &mut items, MAX_PLAN_DEPTH)?;
-        let source_bytes = usize::MAX - bytes;
-        let source_items = usize::MAX - items;
-        let fingerprint = digest(
-            &serde_json::to_vec(&crate::value_key::ValueKey(&value))
-                .map_err(|error| error.to_string())?,
-        );
+        let (source_bytes, source_items) = value_cost(&value)?;
+        let fingerprint = digest_json(&crate::value_key::ValueKey(&value))?;
         let metadata_bytes = schema_bytes(&schema)?
             .saturating_add(std::mem::size_of::<Self>() + std::mem::size_of::<Plan>());
+        let own_bytes = metadata_bytes.saturating_add(source_bytes);
         Ok(Self {
             plan: Arc::new(Plan::Source(rows)),
             schema,
@@ -344,9 +344,9 @@ impl Frame {
             depth: 1,
             nodes: 1,
             metadata_bytes,
-            own_bytes: metadata_bytes.saturating_add(source_bytes),
+            own_bytes,
             own_items: source_items + 1,
-            retained_bytes: metadata_bytes.saturating_add(source_bytes),
+            retained_bytes: own_bytes,
             retained_items: source_items + 1,
         })
     }
@@ -379,12 +379,12 @@ impl Frame {
         let metadata_bytes = schema_bytes(&schema)?.saturating_add(
             std::mem::size_of::<Self>() + std::mem::size_of::<Plan>() + encoded.len(),
         );
-        let fingerprint = digest(&encoded);
+        let distinct = extra.filter(|frame| frame.fingerprint != self.fingerprint);
         Ok(Self {
             plan: Arc::new(plan),
             schema: Arc::new(schema),
             groups: Arc::new([]),
-            fingerprint: fingerprint.into(),
+            fingerprint: digest(&encoded).into(),
             depth,
             nodes,
             metadata_bytes,
@@ -392,19 +392,11 @@ impl Frame {
             own_items: 1 + expression_nodes,
             retained_bytes: self
                 .retained_bytes
-                .saturating_add(
-                    extra
-                        .filter(|frame| frame.fingerprint != self.fingerprint)
-                        .map_or(0, |frame| frame.retained_bytes),
-                )
+                .saturating_add(distinct.map_or(0, |frame| frame.retained_bytes))
                 .saturating_add(metadata_bytes),
             retained_items: self
                 .retained_items
-                .saturating_add(
-                    extra
-                        .filter(|frame| frame.fingerprint != self.fingerprint)
-                        .map_or(0, |frame| frame.retained_items),
-                )
+                .saturating_add(distinct.map_or(0, |frame| frame.retained_items))
                 .saturating_add(1 + expression_nodes),
         })
     }
@@ -490,11 +482,7 @@ impl Frame {
         if columns.is_empty() {
             return Err("sort_values requires at least one column".into());
         }
-        for name in &columns {
-            if !self.schema.contains_key(name) {
-                return Err(self.unknown_column(name));
-            }
-        }
+        require_columns(&self.schema, &columns)?;
         self.derived(
             Plan::Sort {
                 input: self.clone(),
@@ -507,11 +495,7 @@ impl Frame {
         )
     }
     pub fn drop_columns(&self, columns: &[String]) -> Result<Self, String> {
-        for name in columns {
-            if !self.schema.contains_key(name) {
-                return Err(self.unknown_column(name));
-            }
-        }
+        require_columns(&self.schema, columns)?;
         self.select(
             &self
                 .schema
@@ -602,11 +586,7 @@ impl Frame {
         if keys.is_empty() {
             return Err("groupby requires at least one column".into());
         }
-        for key in &keys {
-            if !self.schema.contains_key(key) {
-                return Err(self.unknown_column(key));
-            }
-        }
+        require_columns(&self.schema, &keys)?;
         let mut grouped = self.derived(
             Plan::Group {
                 input: self.clone(),
@@ -659,21 +639,12 @@ impl Frame {
 }
 
 pub fn aggregate_type(operation: &str, ty: &Type) -> Result<Type, String> {
-    let inner = if let Type::Option(inner) = ty {
-        inner.as_ref()
-    } else {
-        ty
-    };
-    match operation {
-        "count" | "size" => Ok(Type::Numeric(Unit::Number)),
-        "mean" | "sum" if inner.numeric_unit().is_some() => Ok(if operation == "sum" {
-            Type::Numeric(inner.numeric_unit().expect("numeric aggregate"))
-        } else {
-            Type::Option(Box::new(Type::Numeric(
-                inner.numeric_unit().expect("numeric aggregate"),
-            )))
-        }),
-        "min" | "max" if scalar_type(inner) => Ok(Type::Option(Box::new(inner.clone()))),
+    let inner = nonnullable(ty);
+    match (operation, inner.numeric_unit()) {
+        ("count" | "size", _) => Ok(Type::number()),
+        ("sum", Some(unit)) => Ok(Type::Numeric(unit)),
+        ("mean", Some(unit)) => Ok(Type::opt(Type::Numeric(unit))),
+        ("min" | "max", _) if scalar_type(inner) => Ok(Type::opt(inner.clone())),
         _ => Err(format!(
             "aggregation '{operation}' is not supported for {ty}; use count/size, mean/sum for numeric columns, or min/max for scalar columns"
         )),
@@ -697,90 +668,82 @@ pub fn default_aggregations(
 }
 
 impl Series {
+    fn derived(
+        frame: Frame,
+        inputs: &[&Value],
+        extra_bytes: usize,
+        build: impl FnOnce(&Frame) -> Result<(Expression, Type), String>,
+    ) -> Result<Self, String> {
+        let (depth, nodes) = expression_size(inputs)?;
+        let expression_bytes = expression_bytes(inputs)?.saturating_add(extra_bytes);
+        let (expression, ty) = build(&frame)?;
+        Ok(Self {
+            frame,
+            expression: Arc::new(expression),
+            ty: Arc::new(ty),
+            depth,
+            nodes,
+            expression_bytes,
+        })
+    }
     pub fn binary(op: &str, left: Value, right: Value) -> Result<Self, String> {
         let frame = match (&left, &right) {
             (Value::Series(series), _) | (_, Value::Series(series)) => series.frame.clone(),
             _ => return Err("a Series expression needs at least one column".into()),
         };
-        let (depth, nodes) = expression_size(&[&left, &right])?;
-        let expression_bytes = expression_bytes(&[&left, &right])?.saturating_add(op.len());
-        let (left, a) = frame.expression(&left)?;
-        let (right, b) = frame.expression(&right)?;
-        let ty = binary_type(op, &a, &b)?;
-        let op = if op == "+" && Type::String.accepts(nonnullable(&a)) {
-            "concat"
-        } else {
-            op
-        };
-        Ok(Self {
-            frame,
-            expression: Arc::new(Expression::Binary {
-                op: op.into(),
-                left: Arc::new(left),
-                right: Arc::new(right),
-            }),
-            ty: Arc::new(ty),
-            depth,
-            nodes,
-            expression_bytes,
+        Self::derived(frame, &[&left, &right], op.len(), |frame| {
+            let (left, a) = frame.expression(&left)?;
+            let (right, b) = frame.expression(&right)?;
+            let ty = binary_type(op, &a, &b)?;
+            let op = if op == "+" && Type::String.accepts(nonnullable(&a)) {
+                "concat"
+            } else {
+                op
+            };
+            Ok((
+                Expression::Binary {
+                    op: op.into(),
+                    left: Arc::new(left),
+                    right: Arc::new(right),
+                },
+                ty,
+            ))
         })
     }
     pub fn unary(&self, op: &str) -> Result<Self, String> {
         let ty = unary_type(op, &self.ty)?;
-        let (depth, nodes) = expression_size(&[&Value::Series(Arc::new(self.clone()))])?;
-        let expression_bytes = self
-            .expression_bytes
-            .saturating_add(std::mem::size_of::<Expression>());
-        Ok(Self {
-            frame: self.frame.clone(),
-            expression: Arc::new(Expression::Unary {
-                op: op.into(),
-                value: self.expression.clone(),
-            }),
-            ty: Arc::new(ty),
-            depth,
-            nodes,
-            expression_bytes,
+        let this = Value::Series(Arc::new(self.clone()));
+        Self::derived(self.frame.clone(), &[&this], 0, |_| {
+            Ok((
+                Expression::Unary {
+                    op: op.into(),
+                    value: self.expression.clone(),
+                },
+                ty,
+            ))
         })
     }
     pub fn isna(&self) -> Result<Self, String> {
-        let (depth, nodes) = expression_size(&[&Value::Series(Arc::new(self.clone()))])?;
-        let expression_bytes = self
-            .expression_bytes
-            .saturating_add(std::mem::size_of::<Expression>());
-        Ok(Self {
-            frame: self.frame.clone(),
-            expression: Arc::new(Expression::IsNull(self.expression.clone())),
-            ty: Arc::new(Type::Bool),
-            depth,
-            nodes,
-            expression_bytes,
+        let this = Value::Series(Arc::new(self.clone()));
+        Self::derived(self.frame.clone(), &[&this], 0, |_| {
+            Ok((Expression::IsNull(self.expression.clone()), Type::Bool))
         })
     }
     pub fn fillna(&self, replacement: &Value) -> Result<Self, String> {
-        let inner = if let Type::Option(inner) = self.ty.as_ref() {
-            inner.as_ref()
-        } else {
-            self.ty.as_ref()
-        };
-        let (depth, nodes) =
-            expression_size(&[&Value::Series(Arc::new(self.clone())), replacement])?;
-        let expression_bytes =
-            expression_bytes(&[&Value::Series(Arc::new(self.clone())), replacement])?;
-        let (replacement, ty) = self.frame.expression(replacement)?;
-        if !inner.accepts(&ty) {
-            return Err(format!("fillna replacement must be {inner}, found {ty}"));
-        }
-        Ok(Self {
-            frame: self.frame.clone(),
-            expression: Arc::new(Expression::FillNull {
-                value: self.expression.clone(),
-                replacement: Arc::new(replacement),
-            }),
-            ty: Arc::new(inner.clone()),
-            depth,
-            nodes,
-            expression_bytes,
+        let inner = nonnullable(&self.ty);
+        let this = Value::Series(Arc::new(self.clone()));
+        Self::derived(self.frame.clone(), &[&this, replacement], 0, |frame| {
+            let (replacement, ty) = frame.expression(replacement)?;
+            if !inner.accepts(&ty) {
+                return Err(format!("fillna replacement must be {inner}, found {ty}"));
+            }
+            Ok((
+                Expression::FillNull {
+                    value: self.expression.clone(),
+                    replacement: Arc::new(replacement),
+                },
+                inner.clone(),
+            ))
         })
     }
 }
@@ -795,28 +758,27 @@ fn schema_bytes(schema: &BTreeMap<String, Type>) -> Result<usize, String> {
     }
     Ok(usize::MAX - remaining)
 }
+fn value_cost(value: &Value) -> Result<(usize, usize), String> {
+    let (mut bytes, mut items) = (usize::MAX, usize::MAX);
+    crate::value_budget::charge(value, &mut bytes, &mut items, MAX_PLAN_DEPTH)?;
+    Ok((usize::MAX - bytes, usize::MAX - items))
+}
 fn expression_size(values: &[&Value]) -> Result<(usize, usize), String> {
-    let depth = values
+    let (depth, nodes) = values
         .iter()
-        .map(|value| {
-            if let Value::Series(series) = value {
-                series.depth
-            } else {
-                1
-            }
-        })
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let nodes = values.iter().try_fold(1usize, |nodes, value| {
-        nodes
-            .checked_add(if let Value::Series(series) = value {
-                series.nodes
-            } else {
-                1
-            })
-            .ok_or("Series expression size overflow")
-    })?;
+        .try_fold((0usize, 1usize), |(depth, nodes), value| {
+            let (d, n) = match value {
+                Value::Series(series) => (series.depth, series.nodes),
+                _ => (1, 1),
+            };
+            Ok::<_, String>((
+                depth.max(d),
+                nodes
+                    .checked_add(n)
+                    .ok_or("Series expression size overflow")?,
+            ))
+        })?;
+    let depth = depth + 1;
     if depth > MAX_PLAN_DEPTH || nodes > MAX_PLAN_NODES {
         return Err(format!(
             "Series expression exceeds {MAX_PLAN_DEPTH} levels or {MAX_PLAN_NODES} nodes; materialize an intermediate DataFrame"
@@ -825,13 +787,6 @@ fn expression_size(values: &[&Value]) -> Result<(usize, usize), String> {
     Ok((depth, nodes))
 }
 
-fn nonnullable(ty: &Type) -> &Type {
-    if let Type::Option(inner) = ty {
-        inner
-    } else {
-        ty
-    }
-}
 /// Null arithmetic stays nullable; comparisons use false for missing values,
 /// making row masks total. Missingness itself is tested explicitly with isna().
 pub fn binary_type(op: &str, left: &Type, right: &Type) -> Result<Type, String> {
@@ -847,7 +802,7 @@ pub fn binary_type(op: &str, left: &Type, right: &Type) -> Result<Type, String> 
     if matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=" | "and" | "or") {
         Ok(Type::Bool)
     } else if matches!(left, Type::Option(_)) || matches!(right, Type::Option(_)) {
-        Ok(Type::Option(Box::new(ty)))
+        Ok(Type::opt(ty))
     } else {
         Ok(ty)
     }
@@ -857,7 +812,7 @@ pub fn unary_type(op: &str, ty: &Type) -> Result<Type, String> {
     if matches!(op, "not" | "!") {
         Ok(Type::Bool)
     } else if matches!(ty, Type::Option(_)) {
-        Ok(Type::Option(Box::new(result)))
+        Ok(Type::opt(result))
     } else {
         Ok(result)
     }
@@ -865,13 +820,9 @@ pub fn unary_type(op: &str, ty: &Type) -> Result<Type, String> {
 fn expression_bytes(values: &[&Value]) -> Result<usize, String> {
     let mut bytes = std::mem::size_of::<Expression>();
     for value in values {
-        let size = if let Value::Series(series) = value {
-            series.expression_bytes
-        } else {
-            let mut remaining = usize::MAX;
-            let mut items = usize::MAX;
-            crate::value_budget::charge(value, &mut remaining, &mut items, MAX_PLAN_DEPTH)?;
-            usize::MAX - remaining
+        let size = match value {
+            Value::Series(series) => series.expression_bytes,
+            _ => value_cost(value)?.0,
         };
         bytes = bytes
             .checked_add(size)
@@ -893,7 +844,14 @@ impl Plan {
                     .ok_or("DataFrame expression size overflow")?,
                 Expression::Unary { value, .. } | Expression::IsNull(value) => count(value)?,
             };
-            children.checked_add(1).filter(|size|*size<=MAX_PLAN_NODES).ok_or_else(||format!("DataFrame expression exceeds {MAX_PLAN_NODES} nodes; materialize an intermediate result"))
+            children
+                .checked_add(1)
+                .filter(|size| *size <= MAX_PLAN_NODES)
+                .ok_or_else(|| {
+                    format!(
+                        "DataFrame expression exceeds {MAX_PLAN_NODES} nodes; materialize an intermediate result"
+                    )
+                })
         }
         let result = match self {
             Self::Project { columns, .. } => {

@@ -12,7 +12,6 @@ pub struct TextField<'a> {
     focused: bool,
     autofocus: bool,
     search: bool,
-    start_icon: Option<&'a str>,
     font: FontId,
     alignment: f32,
     trailing: f32,
@@ -29,7 +28,6 @@ impl<'a> TextField<'a> {
             placeholder: "",
             focused: false,
             autofocus: false,
-            start_icon: None,
             search: false,
             inline: false,
             background: None,
@@ -61,11 +59,6 @@ impl<'a> TextField<'a> {
         self
     }
 
-    pub fn start_icon(mut self, icon: &'a str) -> Self {
-        self.start_icon = Some(icon);
-        self
-    }
-
     pub fn foreground(mut self, color: Color) -> Self {
         self.foreground = Some(color);
         self
@@ -76,14 +69,8 @@ impl<'a> TextField<'a> {
         self
     }
 
-    pub fn trailing_space(mut self, width: f32) -> Self {
-        self.trailing = width.max(0.);
-        self
-    }
-
     pub fn search(mut self) -> Self {
         self.search = true;
-        self.start_icon = Some("system-search-symbolic");
         self
     }
 
@@ -279,9 +266,9 @@ impl<'a> TextField<'a> {
         }
         content.min.x += self.leading;
         content.max.x = (content.max.x - self.trailing).max(content.min.x);
-        let Some(_) = self.start_icon else {
+        if !self.search {
             return [Rect::default(), content];
-        };
+        }
         row(
             content,
             gap,
@@ -311,8 +298,8 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
                     1.,
                 );
             }
-            if let Some(icon) = self.start_icon {
-                crate::icon(&frame.painter, icon, symbol, style.icon);
+            if self.search {
+                crate::icon(&frame.painter, "system-search-symbolic", symbol, style.icon);
             }
             let (cursor_alpha, next) = self.entry.cursor_alpha(
                 self.focused && frame.controls.window_active,

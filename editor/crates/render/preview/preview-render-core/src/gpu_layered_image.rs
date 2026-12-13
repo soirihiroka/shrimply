@@ -6,7 +6,7 @@ use shrimply_visual_core::{
 };
 use std::collections::{HashMap, HashSet};
 
-pub type SourceCache = HashMap<(String, usize), (Buffer, u64)>;
+pub type SourceCache = HashMap<String, HashMap<usize, (Buffer, u64)>>;
 
 pub fn composite(
     renderer: &mut Renderer,
@@ -22,32 +22,31 @@ pub fn composite(
 ) -> Result<Buffer, String> {
     let width = plan.document.width.max(1);
     let height = plan.document.height.max(1);
-    let pixel_count = usize::try_from(width)
-        .ok()
-        .and_then(|width| {
-            usize::try_from(height)
-                .ok()
-                .and_then(|height| width.checked_mul(height))
-        })
-        .ok_or("Layered image dimensions overflow GPU address space")?;
+    let pixel_count = usize::try_from(u64::from(width) * u64::from(height))
+        .map_err(|_| "Layered image dimensions overflow GPU address space")?;
     let byte_count = pixel_count
         .checked_mul(size_of::<u32>())
         .ok_or("Layered image byte size overflow")?;
-    let pitch = usize::try_from(width)
-        .ok()
-        .and_then(|width| width.checked_mul(size_of::<u32>()))
-        .and_then(|pitch| u64::try_from(pitch).ok())
+    let pitch = u64::from(width)
+        .checked_mul(size_of::<u32>() as u64)
         .ok_or("Layered image row pitch overflow")?;
     let output_count = u64::try_from(pixel_count)
         .map_err(|_| "Layered image pixel count exceeds the shared Slang ABI")?;
 
-    used_sources.insert(plan.source_key.clone());
-    let indices = plan.layers.iter().flat_map(|layer| {
-        std::iter::once(layer.source).chain(layer.clipping_base.map(|(index, _)| index))
-    });
+    if !used_sources.contains(&plan.source_key) {
+        used_sources.insert(plan.source_key.clone());
+    }
+    let cache = if let Some(existing) = sources.get_mut(&plan.source_key) {
+        existing
+    } else {
+        sources.entry(plan.source_key.clone()).or_default()
+    };
+    let indices = plan
+        .layers
+        .iter()
+        .flat_map(|layer| std::iter::once(layer.source).chain(layer.clipping_base.map(|(i, _)| i)));
     for index in indices {
-        let key = (plan.source_key.clone(), index);
-        if let std::collections::hash_map::Entry::Vacant(entry) = sources.entry(key) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(index) {
             let layer = plan
                 .document
                 .layers
@@ -74,60 +73,49 @@ pub fn composite(
         }
     }
 
-    // Initialize the blend destination on the GPU; no canvas-sized CPU upload.
     let (output, clear) = renderer
         .composite_buffers(&[], width, height, 0)?
         .into_parts();
     submissions.push(clear);
     for layer in &plan.layers {
-        let (source, source_pitch) = sources
-            .get(&(plan.source_key.clone(), layer.source))
+        let (source, source_pitch) = cache
+            .get(&layer.source)
             .cloned()
             .ok_or("Shared LayeredImage plan references a missing source layer")?;
         let clipping = layer
             .clipping_base
             .map(|(index, opacity)| {
-                sources
-                    .get(&(plan.source_key.clone(), index))
+                cache
+                    .get(&index)
                     .cloned()
                     .map(|(buffer, pitch)| (buffer, pitch, opacity))
                     .ok_or("Shared LayeredImage plan references a missing clipping base")
             })
             .transpose()?;
-        let mut arguments = renderer.arguments("composite_layered_image_layer")?;
-        arguments
-            .set("params.source", &source.address().to_ne_bytes())?
+        let mut args = renderer.arguments("composite_layered_image_layer")?;
+        args.set("params.source", &source.address().to_ne_bytes())?
             .set(
                 "params.clipping_base",
-                &clipping
-                    .as_ref()
-                    .map_or(0, |(buffer, _, _)| buffer.address())
-                    .to_ne_bytes(),
+                &clipping.as_ref().map_or(0, |(b, _, _)| b.address()).to_ne_bytes(),
             )?
             .set("params.source_pitch", &source_pitch.to_ne_bytes())?
             .set(
                 "params.clipping_base_pitch",
-                &clipping
-                    .as_ref()
-                    .map_or(0, |(_, pitch, _)| *pitch)
-                    .to_ne_bytes(),
+                &clipping.as_ref().map_or(0, |(_, p, _)| *p).to_ne_bytes(),
             )?
             .set("params.width", &width.to_ne_bytes())?
             .set("params.opacity", &layer.opacity.to_ne_bytes())?
             .set(
                 "params.clipping_base_opacity",
-                &clipping
-                    .as_ref()
-                    .map_or(1.0, |(_, _, opacity)| *opacity)
-                    .to_ne_bytes(),
+                &clipping.as_ref().map_or(1.0, |(_, _, o)| *o).to_ne_bytes(),
             )?
             .set("params.noise_seed", &layer.noise_seed.to_ne_bytes())?
             .set("params.mode", &[layer.mode as u8])?
             .set("output", &output.address().to_ne_bytes())?
             .set("output_count", &output_count.to_ne_bytes())?;
         let mut resources = vec![source, output.clone()];
-        resources.extend(clipping.map(|(buffer, _, _)| buffer));
-        submissions.push(unsafe { renderer.dispatch(arguments, resources, [pixel_count, 1, 1]) }?);
+        resources.extend(clipping.map(|(b, _, _)| b));
+        submissions.push(unsafe { renderer.dispatch(args, resources, [pixel_count, 1, 1]) }?);
     }
     Ok(output)
 }

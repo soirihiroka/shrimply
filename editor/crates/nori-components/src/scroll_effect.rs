@@ -3,10 +3,8 @@ use crate::{
     canvas::{Rect, Stroke, TimelinePainter, ika_rect, vec2},
     icon,
 };
-use nori::animation::Instant;
 use nori_theme::{RefreshGlyph, RefreshIndicator, ScrollEffect, ScrollEffectPainter};
-use panko::{Affine2, Color, Vec2};
-use std::sync::LazyLock;
+use panko::{Color, Vec2};
 
 pub use nori_theme::{OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, overshoot_distance};
 
@@ -122,8 +120,7 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
         } else {
             diameter * 0.5
         };
-        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-        let elapsed = START.elapsed();
+        let elapsed = crate::math::activity_elapsed();
         if matches!(glyph, RefreshGlyph::RadialBars) {
             const BARS: u32 = 8;
             const BAR_STEP_MS: u128 = 100;
@@ -148,18 +145,7 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
         }
         let glyph = Rect::from_center_size(center, Vec2::splat(size));
         if refreshing {
-            if let Some(circle) = ika::draw::LoadingCircle::sample(ika_rect(glyph), elapsed) {
-                let [track, sweep] = circle.paths();
-                self.painter.path_stroke(
-                    &track,
-                    Stroke::new(
-                        circle.stroke_width,
-                        foreground.alpha_multiply(ika::draw::LoadingCircle::TRACK_OPACITY),
-                    ),
-                );
-                self.painter
-                    .path_stroke(&sweep, Stroke::new(circle.stroke_width, foreground));
-            }
+            crate::spinner::draw(self.painter.canvas(), glyph, foreground, elapsed);
         } else {
             icon(self.painter, "view-refresh-symbolic", glyph, foreground);
         }
@@ -170,23 +156,12 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
 pub struct Undershoot(pub Color);
 impl<A, T: Theme> Component<A, T> for Undershoot {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        use ika::gpu::scene::Brush;
         let shade = self.0.alpha_multiply(0.75);
-        let [r, g, b, a] = shade.to_array();
-        let strip = Rect::from_min_size(bounds.min, vec2(bounds.width(), 4.));
-        let axis = Brush::linear_axis(
-            strip.min,
-            strip.min + Vec2::Y * strip.height(),
-            Affine2::IDENTITY,
-        );
-        frame.painter.canvas().rect_brush(
-            ika_rect(strip),
+        frame.painter.linear_gradient(
+            Rect::from_min_size(bounds.min, vec2(bounds.width(), 4.)),
+            true,
             ika::draw::Corners::Round(0.),
-            Brush::linear(
-                vec![[r, g, b, a, 0.], [r, g, b, 0., 1.]],
-                axis,
-                Default::default(),
-            ),
+            [(0., shade), (1., shade.with_alpha(0.))],
         );
         frame.painter.rect_filled(
             Rect::from_min_size(bounds.min, vec2(bounds.width(), 1.)),

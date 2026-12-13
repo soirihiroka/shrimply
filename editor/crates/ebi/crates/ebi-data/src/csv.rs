@@ -1,4 +1,4 @@
-use crate::{Limits, validate};
+use crate::{Limits, consume, validate};
 use ebi_core::{Type, Value};
 use serde_json::Value as Json;
 
@@ -78,7 +78,7 @@ fn parse(text: &str, limit: usize) -> Result<Vec<Vec<String>>, String> {
     let mut chars = text.chars().peekable();
     let mut quoted = false;
     let mut closed = false;
-    let mut count = 0usize;
+    let mut remaining = limit;
     while let Some(c) = chars.next() {
         if quoted {
             if c == '"' {
@@ -99,10 +99,7 @@ fn parse(text: &str, limit: usize) -> Result<Vec<Vec<String>>, String> {
             ',' | '\n' | '\r' => {
                 row.push(std::mem::take(&mut field));
                 closed = false;
-                count += 1;
-                if count > limit {
-                    return Err("CSV field limit exceeded".into());
-                }
+                consume(&mut remaining, 1, "CSV field limit exceeded")?;
                 if c != ',' {
                     if c == '\r' && chars.peek() == Some(&'\n') {
                         chars.next();

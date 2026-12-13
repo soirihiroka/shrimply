@@ -1,5 +1,5 @@
 use super::*;
-use crate::ocr::{Frame, Selection, Status};
+use crate::ocr::{Frame, Selection};
 
 impl Surface {
     pub fn reset_text(&mut self) {
@@ -24,11 +24,7 @@ impl Surface {
         self.suppress_text_press();
     }
 
-    pub fn text_status(&self) -> Status<'_> {
-        self.text.status()
-    }
-
-    pub fn text_selection_blocked(&self) -> bool {
+    fn text_selection_blocked(&self) -> bool {
         self.selection_state
             .upgrade()
             .is_some_and(|state| selection_state::has_selected_items(&state))
@@ -41,10 +37,9 @@ impl Surface {
     }
 
     pub fn recognized_text(&self, clock: Clock) -> Option<&Selection> {
-        if self.text_selection_blocked() {
-            return None;
-        }
-        self.text.selection(clock)
+        (!self.text_selection_blocked())
+            .then(|| self.text.selection(clock))
+            .flatten()
     }
 
     pub(super) fn text_at(&self, clock: Clock, layout: Layout, point: Vec2) -> bool {
@@ -54,91 +49,8 @@ impl Surface {
                 .is_some_and(|selection| selection.hit(layout.viewport, point))
     }
 
-    pub fn select_text_context(&mut self, clock: Clock, layout: Layout, point: Vec2) -> bool {
-        if self.text_selection_blocked()
-            || !inside_text_preview(layout, point)
-            || (self.active() && !self.selecting_text())
-        {
-            return false;
-        }
-        let selected = self
-            .text
-            .selection_mut(clock)
-            .is_some_and(|selection| selection.context_at(layout.viewport, point, false));
-        if selected {
-            self.finish_text_press();
-            self.core.frame_pending = true;
-        }
-        selected
-    }
-
-    pub fn poll_touch_text(
-        &mut self,
-        project: &Project,
-        clock: Clock,
-        configuration: Configuration,
-    ) -> Option<(Vec2, bool)> {
-        self.synchronize_history();
-        let layout = self.layout(project, configuration);
-        let can_select = !self.text_selection_blocked() && self.is_idle();
-        let mut selected = false;
-        let point = self.touch.poll_long_press_with(|point| {
-            selected = can_select
-                && self.text.selection_mut(clock).is_some_and(|selection| {
-                    selection.grab_handle(layout, point)
-                        || inside_text_preview(layout, point)
-                            && selection.context_at(layout.viewport, point, true)
-                });
-            selected
-        })?;
-        if selected {
-            self.core.sequence = PointerSequence::Text;
-            self.core.frame_pending = true;
-        }
-        Some((point, selected))
-    }
-
-    pub fn touch_text_bounds(&self, clock: Clock, layout: Layout) -> Option<Rect> {
-        self.recognized_text(clock)?.touch_bounds(layout)
-    }
-
-    pub fn touch_active(&self) -> bool {
-        self.touch.active()
-    }
-
-    pub fn touch_waiting_long_press(&self) -> bool {
-        self.touch.waiting_long_press()
-    }
-
-    pub(super) fn begin_text_handle(
-        &mut self,
-        clock: Clock,
-        layout: Layout,
-        input: PointerInput,
-    ) -> bool {
-        if input.tool != PointerTool::Touch || !self.is_idle() || self.text_selection_blocked() {
-            return false;
-        }
-        let grabbed = self
-            .text
-            .selection_mut(clock)
-            .is_some_and(|selection| selection.grab_handle(layout, input.sample.position));
-        if grabbed {
-            self.core.sequence = PointerSequence::Text;
-        }
-        grabbed
-    }
-
-    pub fn selecting_text(&self) -> bool {
+    pub(super) fn selecting_text(&self) -> bool {
         self.core.sequence == PointerSequence::Text
-    }
-
-    pub fn finish_text_press(&mut self) -> bool {
-        if !self.selecting_text() {
-            return false;
-        }
-        self.core.sequence = PointerSequence::Idle;
-        true
     }
 
     pub fn clear_text_selection(&mut self) -> bool {
@@ -168,21 +80,16 @@ impl Surface {
                 && matches!(input.tool, PointerTool::Mouse | PointerTool::Touch)
         };
         let selection = self.text.selection_mut(clock);
-        if self.core.sequence == PointerSequence::Text {
+        if self.selecting_text() {
             let redraw = match event {
                 PointerEvent::Samples { input, .. } | PointerEvent::End(input)
                     if text_input(input) =>
                 {
-                    let end = matches!(event, PointerEvent::End(_));
-                    if end {
+                    if matches!(event, PointerEvent::End(_)) {
                         self.core.sequence = PointerSequence::Idle;
                     }
                     selection.is_some_and(|selection| {
-                        let redraw = selection.extend(layout.viewport, input.sample.position);
-                        if end {
-                            selection.finish_handle_drag();
-                        }
-                        redraw
+                        selection.extend(layout.viewport, input.sample.position)
                     })
                 }
                 PointerEvent::Cancel => {
@@ -215,19 +122,14 @@ impl Surface {
             }
             PointerEvent::Begin(input)
                 if text_input(input)
-                    && (input.modifiers == Modifiers::NONE
-                        || input.modifiers == Modifiers::SHIFT) =>
+                    && matches!(input.modifiers, Modifiers::NONE | Modifiers::SHIFT) =>
             {
                 let extend = input.modifiers == Modifiers::SHIFT;
-                if input.tool == PointerTool::Touch {
-                    if selection.has_touch_handles() {
-                        self.core.frame_pending |= selection.clear();
-                        return None;
-                    }
-                    if selection.contains_selection(layout.viewport, input.sample.position) {
-                        self.core.sequence = PointerSequence::Text;
-                        return Some(PreviewResponse::handled());
-                    }
+                if input.tool == PointerTool::Touch
+                    && selection.contains_selection(layout.viewport, input.sample.position)
+                {
+                    self.core.sequence = PointerSequence::Text;
+                    return Some(PreviewResponse::handled());
                 }
                 let had_selection = !extend && selection.clear();
                 self.core.frame_pending |= had_selection;

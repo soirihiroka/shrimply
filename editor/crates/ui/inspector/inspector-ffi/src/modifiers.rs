@@ -6,10 +6,7 @@ use shrimply_inspector_core::{
 
 pub(super) fn visual(modifier: &VisualModifierPresentation) -> InspectorListItem {
     let id = modifier.id;
-    let mut section = modifier
-        .body
-        .as_ref()
-        .map_or_else(InspectorSection::default, |body| body.section());
+    let mut section = modifier.body.clone().unwrap_or_default();
     for control in &mut section.controls {
         control.target_id.get_or_insert(id);
     }

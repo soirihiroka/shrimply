@@ -1,21 +1,19 @@
 //! Resolve changed code descriptors; timeline sampling never interprets Ebi source.
-use super::{prepare_with_cursors, transition};
+use super::{MAX_CACHE_BYTES, length_f64, prepare_with_cursors, retained_bytes, transition};
+use crate::font::portable::FontKey;
 use ebi_core::{
-    Element, Font, Fraction, Geometry, List, Number, Type, Unit, Value,
-    cache::Cache,
+    Element, Fraction, Geometry, Value,
+    cache::SharedCache,
     code::{
         Document,
         view::{Options, PatchAnimation, Snapshot, Token},
     },
-    math,
+    digest_json, math,
 };
 use serde::Serialize;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
-pub(super) const MAX_LAYOUT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LAYOUT_ENTRIES: usize = 256;
-pub(super) const MAX_LAYOUT_ITEMS: usize = 1_000_000;
-pub(super) const MAX_LAYOUT_DEPTH: usize = 256;
 const MAX_LAYOUT_HINT_BYTES: usize = 256 * 1024;
 
 struct Endpoint {
@@ -39,30 +37,20 @@ struct Hint {
     snapshot: Weak<Snapshot>,
     key: String,
 }
-struct Layouts {
-    content: Cache<String, Artifact>,
-    identities: Cache<Identity, Hint>,
-}
-
 enum Artifact {
     Endpoint(Arc<Endpoint>),
     Flow(Arc<super::Flow>),
 }
-fn layouts() -> &'static Mutex<Layouts> {
-    static CACHE: OnceLock<Mutex<Layouts>> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        Mutex::new(Layouts {
-            content: Cache::new(MAX_LAYOUT_BYTES, MAX_LAYOUT_ENTRIES),
-            identities: Cache::new(MAX_LAYOUT_HINT_BYTES, MAX_LAYOUT_ENTRIES),
-        })
-    })
-}
+static CONTENT: SharedCache<String, Artifact> = SharedCache::new(MAX_CACHE_BYTES, MAX_LAYOUT_ENTRIES);
+static IDENTITIES: SharedCache<Identity, Hint> =
+    SharedCache::new(MAX_LAYOUT_HINT_BYTES, MAX_LAYOUT_ENTRIES);
+
 pub(super) fn flow(
     key: &str,
     value: Option<super::Flow>,
 ) -> Result<Option<Arc<super::Flow>>, String> {
-    let mut cache = layouts().lock().expect("code layout cache poisoned");
-    if let Some(artifact) = cache.content.get(&key.to_owned())
+    let key = key.to_owned();
+    if let Some(artifact) = CONTENT.get(&key)
         && let Artifact::Flow(flow) = artifact.as_ref()
     {
         return Ok(Some(flow.clone()));
@@ -70,19 +58,11 @@ pub(super) fn flow(
     let Some(value) = value else {
         return Ok(None);
     };
-    let bytes = value
-        .retained_bytes()?
-        .saturating_add(key.len())
-        .saturating_add(std::mem::size_of::<Artifact>());
-    if bytes > MAX_LAYOUT_BYTES {
-        return Err("code source flow exceeds its retained byte budget".into());
-    }
+    let bytes = value.retained_bytes(key.len() + std::mem::size_of::<Artifact>())?;
     let flow = Arc::new(value);
-    cache.content.insert(
-        key.to_owned(),
-        Arc::new(Artifact::Flow(flow.clone())),
-        bytes,
-    );
+    CONTENT
+        .lock()
+        .insert(key, Arc::new(Artifact::Flow(flow.clone())), bytes);
     Ok(Some(flow))
 }
 
@@ -101,18 +81,13 @@ pub(super) fn document_identity(document: &Document) -> impl Serialize {
     )
 }
 
-#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum FontKey<'a> {
-    // The cached endpoint retains the asset, preventing address reuse under a hit.
-    Asset(usize),
-    Family(&'a Arc<[String]>),
-}
-
-pub(super) fn font_identity(font: &Font) -> FontKey<'_> {
-    match font {
-        Font::Asset(bytes) => FontKey::Asset(Arc::as_ptr(bytes) as usize),
-        Font::Family(names) => FontKey::Family(names),
-    }
+fn plain_snapshot(document: &Arc<Document>, options: &Arc<Options>) -> Arc<Snapshot> {
+    Arc::new(Snapshot {
+        document: document.clone(),
+        options: options.clone(),
+        folded: imbl::OrdSet::new(),
+        selection: Arc::from([]),
+    })
 }
 
 fn endpoint(
@@ -121,57 +96,45 @@ fn endpoint(
     recipe: ebi_core::text::Recipe,
     cursors: &[ebi_core::text::Cursor],
 ) -> Result<Arc<Endpoint>, String> {
-    let cache = layouts();
     let epoch = crate::font::system_font_epoch();
     let layout_id = if cursors.is_empty() {
         id.to_owned()
     } else {
-        let key = serde_json::to_vec(cursors).map_err(|error| error.to_string())?;
-        format!("{id}/{}", ebi_core::digest(&key))
+        format!("{id}/{}", digest_json(&cursors)?)
     };
     let identity = (layout_id, Arc::as_ptr(snapshot) as usize, epoch, recipe);
+    if let Some(hint) = IDENTITIES.get(&identity)
+        && hint
+            .snapshot
+            .upgrade()
+            .is_some_and(|root| Arc::ptr_eq(&root, snapshot))
+        && let Some(artifact) = CONTENT.get(&hint.key)
+        && let Artifact::Endpoint(endpoint) = artifact.as_ref()
     {
-        let mut cache = cache.lock().expect("code layout cache poisoned");
-        if let Some(hint) = cache.identities.get(&identity)
-            && hint
-                .snapshot
-                .upgrade()
-                .is_some_and(|root| Arc::ptr_eq(&root, snapshot))
-            && let Some(artifact) = cache.content.get(&hint.key)
-            && let Artifact::Endpoint(endpoint) = artifact.as_ref()
-        {
-            return Ok(endpoint.clone());
-        }
+        return Ok(endpoint.clone());
     }
     let options = &snapshot.options;
-    let font = font_identity(&options.font);
-    let key = ebi_core::digest(
-        &serde_json::to_vec(&(
-            &identity.0,
-            document_identity(&snapshot.document),
-            &snapshot.document.path,
-            options.visual_recipe(font),
-            recipe,
-            epoch,
-            &snapshot.folded,
-            &snapshot.selection,
-        ))
-        .map_err(|error| error.to_string())?,
-    );
+    let key = digest_json(&(
+        &identity.0,
+        document_identity(&snapshot.document),
+        &snapshot.document.path,
+        options.visual_recipe(FontKey::of(&options.font)),
+        recipe,
+        epoch,
+        &snapshot.folded,
+        &snapshot.selection,
+    ))?;
     let hint = Arc::new(Hint {
         snapshot: Arc::downgrade(snapshot),
         key: key.clone(),
     });
     let hint_bytes =
         std::mem::size_of::<Hint>() + std::mem::size_of::<Identity>() + 2 * id.len() + key.len();
+    if let Some(artifact) = CONTENT.get(&key)
+        && let Artifact::Endpoint(endpoint) = artifact.as_ref()
     {
-        let mut cache = cache.lock().expect("code layout cache poisoned");
-        if let Some(artifact) = cache.content.get(&key)
-            && let Artifact::Endpoint(endpoint) = artifact.as_ref()
-        {
-            cache.identities.insert(identity, hint, hint_bytes);
-            return Ok(endpoint.clone());
-        }
+        IDENTITIES.lock().insert(identity, hint, hint_bytes);
+        return Ok(endpoint.clone());
     }
     let document = Arc::new(crate::code::parse(snapshot.document.as_ref().clone())?);
     let prepared = prepare_with_cursors(
@@ -184,57 +147,20 @@ fn endpoint(
         cursors,
     )?;
     let tokens = prepared.tokens;
-    // Shared value-budget traversal counts font assets once across the whole glyph list.
-    let empty = tokens.is_empty();
-    let children = List::typed(
-        Type::Element,
-        tokens
-            .iter()
-            .map(|token| Value::Element(token.element.clone()))
-            .chain(
-                prepared
-                    .cursors
-                    .iter()
-                    .cloned()
-                    .map(|element| Value::Element(Arc::new(element))),
-            )
-            .collect(),
-    );
-    let mut bytes = MAX_LAYOUT_BYTES;
-    let mut items = MAX_LAYOUT_ITEMS
-        .checked_sub(prepared.rows.len())
-        .ok_or("code layout visual rows exceed their item budget")?;
-    ebi_core::value_budget::charge(
-        &Value::List(children),
-        &mut bytes,
-        &mut items,
-        MAX_LAYOUT_DEPTH,
-    )?;
-    ebi_core::value_budget::charge(
-        &Value::Code(document.clone()),
-        &mut bytes,
-        &mut items,
-        MAX_LAYOUT_DEPTH,
-    )?;
-    if empty {
-        ebi_core::value_budget::charge(
-            &Value::Font(options.font.clone()),
-            &mut bytes,
-            &mut items,
-            MAX_LAYOUT_DEPTH,
-        )?;
-    }
-    let metadata = std::mem::size_of::<Endpoint>()
+    let extra_values = prepared
+        .cursors
+        .iter()
+        .cloned()
+        .map(|cursor| Value::Element(Arc::new(cursor)))
+        .chain([
+            Value::Code(document.clone()),
+            Value::Code(snapshot.document.clone()),
+            Value::Font(options.font.clone()),
+        ]);
+    let extra_bytes = std::mem::size_of::<Endpoint>()
+        + std::mem::size_of::<Artifact>()
         + prepared.rows.capacity() * std::mem::size_of::<super::SourceRow>()
         + key.len()
-        + tokens
-            .iter()
-            .map(|token| {
-                std::mem::size_of::<Token>()
-                    + token.key.len()
-                    + std::mem::size_of_val(token.style.as_ref())
-            })
-            .sum::<usize>()
         + options.spans.len() * std::mem::size_of::<ebi_core::code::view::Override>()
         + options
             .theme
@@ -242,14 +168,12 @@ fn endpoint(
             .iter()
             .map(|(name, style)| name.len() + std::mem::size_of_val(style))
             .sum::<usize>();
-    bytes = bytes
-        .checked_sub(metadata)
-        .ok_or("code layout exceeds its retained byte budget")?;
-    ebi_core::value_budget::charge(
-        &Value::Code(snapshot.document.clone()),
-        &mut bytes,
-        &mut items,
-        MAX_LAYOUT_DEPTH,
+    let bytes = retained_bytes(
+        tokens.iter(),
+        extra_values,
+        prepared.rows.len(),
+        extra_bytes,
+        "code layout",
     )?;
     let endpoint = Arc::new(Endpoint {
         _source: snapshot.document.clone(),
@@ -260,13 +184,10 @@ fn endpoint(
         size: prepared.size,
         rows: prepared.rows,
     });
-    let mut cache = cache.lock().expect("code layout cache poisoned");
-    cache.content.insert(
-        key,
-        Arc::new(Artifact::Endpoint(endpoint.clone())),
-        MAX_LAYOUT_BYTES - bytes + std::mem::size_of::<Artifact>(),
-    );
-    cache.identities.insert(identity, hint, hint_bytes);
+    CONTENT
+        .lock()
+        .insert(key, Arc::new(Artifact::Endpoint(endpoint.clone())), bytes);
+    IDENTITIES.lock().insert(identity, hint, hint_bytes);
     Ok(endpoint)
 }
 
@@ -285,14 +206,7 @@ pub fn range_bounds(
         return Err("source range scrolling requires Code".into());
     };
     let snapshot = presentation.as_ref().map_or_else(
-        || {
-            Arc::new(Snapshot {
-                document: document.clone(),
-                options: options.clone(),
-                folded: imbl::OrdSet::new(),
-                selection: Arc::from([]),
-            })
-        },
+        || plain_snapshot(document, options),
         |event| event.to.clone(),
     );
     let recipe = element
@@ -432,12 +346,7 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
                 presentation.animation,
             )
         } else {
-            let snapshot = Arc::new(Snapshot {
-                document: document.clone(),
-                options: options.clone(),
-                folded: imbl::OrdSet::new(),
-                selection: Arc::from([]),
-            });
+            let snapshot = plain_snapshot(document, options);
             (
                 snapshot.clone(),
                 snapshot,
@@ -451,15 +360,7 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
     {
         let snapshot = if raw_progress == 0.into() { &from } else { &to };
         let resolved = endpoint(&element.id, snapshot, recipe, &element.layout.text.cursors)?;
-        let children = resolved
-            .tokens
-            .iter()
-            .map(|token| {
-                let mut element = token.element.as_ref().clone();
-                element.position = token.position;
-                element
-            })
-            .collect();
+        let children = resolved.tokens.iter().map(transition::at).collect();
         let size = resolved.size;
         (resolved, children, size)
     } else {
@@ -516,10 +417,7 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
         (&mut element.layout.height, size[1]),
     ] {
         if target.is_none() {
-            *target = Some(Number {
-                value: math::from_f64(size + padding)?,
-                unit: Unit::Length,
-            });
+            *target = Some(length_f64(size + padding)?);
         }
     }
     let Geometry::Code {

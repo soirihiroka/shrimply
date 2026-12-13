@@ -1,3 +1,8 @@
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{LazyLock, RwLock};
+
 use shrimply_asset::AssetSnapshot;
 use shrimply_audio_modifiers::{
     AudioModifierEffect, PNEUMA_MAX_PITCH_OFFSET, PNEUMA_MAX_SPEED, PNEUMA_MIN_PITCH_OFFSET,
@@ -5,13 +10,10 @@ use shrimply_audio_modifiers::{
 };
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::AudioItem;
-use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, RwLock};
 
 const CACHE_VERSION: u32 = 1;
+const PNEUMA_OPUS_RATE: u32 = 48_000;
+const PNEUMA_OPUS_BIT_RATE: usize = 192_000;
 const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:8787";
 
 static SERVER_URL: LazyLock<RwLock<String>> =
@@ -37,27 +39,35 @@ pub(crate) fn source(
     original: &AssetSnapshot,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Option<PathBuf>, String> {
-    let voice_changes = item
+    let voice_changes: Vec<_> = item
         .modifiers
         .iter()
-        .filter(|modifier| modifier.enabled)
-        .filter_map(|modifier| match &modifier.effect {
-            AudioModifierEffect::VoiceChange(value) => Some(value.as_ref()),
+        .filter(|m| m.enabled)
+        .filter_map(|m| match &m.effect {
+            AudioModifierEffect::VoiceChange(v) => Some(v.as_ref()),
             _ => None,
         })
-        .collect::<Vec<_>>();
+        .collect();
     if voice_changes.is_empty() {
         return Ok(None);
     }
 
-    fs::create_dir_all(project_cache_directory().join("pneuma"))
-        .map_err(|error| format!("Could not create Pneuma cache: {error}"))?;
+    let cache_dir = project_cache_directory().join("pneuma");
+    fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("Could not create Pneuma cache: {e}"))?;
     let server_url = server_url();
     let mut input = original.path().to_path_buf();
-    let mut cumulative = Vec::new();
+    let mut cumulative = Vec::with_capacity(voice_changes.len());
     for voice_change in voice_changes {
         cumulative.push(voice_change);
-        let output = cache_path(original, item.track_id, &server_url, &cumulative)?;
+        let hash = super::json_hash(&(
+            CACHE_VERSION,
+            original.cache_key(),
+            item.track_id,
+            &server_url,
+            &cumulative,
+        ));
+        let output = cache_dir.join(format!("{hash:016x}.opus"));
         if output.is_file() {
             shrimply_profiling::increment("Pneuma cache / Hit");
             input = output;
@@ -66,13 +76,13 @@ pub(crate) fn source(
         shrimply_profiling::increment("Pneuma cache / Miss");
         let materialized;
         let upload = if cumulative.len() == 1 && original.bound_reader_identity().is_some() {
-            materialized = tempfile::tempdir().map_err(|error| error.to_string())?;
+            materialized = tempfile::tempdir().map_err(|e| e.to_string())?;
             let filename = original
                 .path()
                 .file_name()
                 .ok_or("Missing voice source filename")?;
             let path = materialized.path().join(filename);
-            original.copy_verified(fs::File::create(&path).map_err(|error| error.to_string())?)?;
+            original.copy_verified(fs::File::create(&path).map_err(|e| e.to_string())?)?;
             path
         } else {
             input.clone()
@@ -100,51 +110,28 @@ pub(crate) fn source(
             .prefix("shrimply-pneuma-")
             .suffix(".audio")
             .tempfile()
-            .map_err(|error| format!("Could not create Pneuma download: {error}"))?;
+            .map_err(|e| format!("Could not create Pneuma download: {e}"))?;
         downloaded
             .write_all(&converted)
-            .map_err(|error| format!("Could not store Pneuma download: {error}"))?;
+            .map_err(|e| format!("Could not store Pneuma download: {e}"))?;
         original.ensure_current()?;
-        let temporary = temporary_cache_path(&output);
-        let result = super::opus_cache::transcode(downloaded.path(), &temporary);
-        if let Err(error) = result {
+        let temporary = cache_dir.join(format!(
+            ".{hash:016x}.{}.opus",
+            uuid::Uuid::new_v4().simple()
+        ));
+        if let Err(error) = super::codec::transcode_to_opus(
+            downloaded.path(),
+            &temporary,
+            Some(PNEUMA_OPUS_RATE),
+            PNEUMA_OPUS_BIT_RATE,
+        ) {
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
         original.ensure_current()?;
         fs::rename(&temporary, &output)
-            .map_err(|error| format!("Could not finish Pneuma cache file: {error}"))?;
+            .map_err(|e| format!("Could not finish Pneuma cache file: {e}"))?;
         input = output;
     }
     Ok(Some(input))
-}
-
-fn cache_path(
-    original: &AssetSnapshot,
-    track_id: u32,
-    server_url: &str,
-    voice_changes: &[&shrimply_audio_modifiers::VoiceChangeModifier],
-) -> Result<PathBuf, String> {
-    let settings = serde_json::to_vec(voice_changes)
-        .map_err(|error| format!("Could not serialize Pneuma settings: {error}"))?;
-    let mut hasher = DefaultHasher::new();
-    CACHE_VERSION.hash(&mut hasher);
-    original.cache_key().hash(&mut hasher);
-    track_id.hash(&mut hasher);
-    server_url.hash(&mut hasher);
-    settings.hash(&mut hasher);
-    Ok(project_cache_directory()
-        .join("pneuma")
-        .join(format!("{:016x}.opus", hasher.finish())))
-}
-
-fn temporary_cache_path(output: &Path) -> PathBuf {
-    output.with_file_name(format!(
-        ".{}.{}.opus",
-        output
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .unwrap_or("pneuma"),
-        uuid::Uuid::new_v4().simple()
-    ))
 }

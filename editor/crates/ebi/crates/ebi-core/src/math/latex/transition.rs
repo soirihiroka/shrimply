@@ -1,12 +1,12 @@
 //! Keep unchanged formula fragments together while their layout changes.
 use crate::{
-    Element, Fraction, Geometry, Number, Paint, TextSegment, Unit, cache::Cache, math,
+    Element, Fraction, Geometry, Number, Paint, TextSegment, Unit, cache::SharedCache, math,
     verify::Bounds,
 };
 use imbl::Vector;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Weak},
 };
 
 fn identity(shape: &Element) -> &str {
@@ -103,13 +103,11 @@ fn correspondence(
     old: &Vector<Element>,
     new: &Vector<Element>,
 ) -> Arc<Correspondence> {
-    type Plans = Cache<(usize, usize), Correspondence>;
-    static CACHE: OnceLock<Mutex<Plans>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(2 * 1024 * 1024, 128)));
+    static CACHE: SharedCache<(usize, usize), Correspondence> =
+        SharedCache::new(2 * 1024 * 1024, 128);
     let key = (Arc::as_ptr(from) as usize, Arc::as_ptr(to) as usize);
-    let before = Arc::downgrade(from);
-    let after = Arc::downgrade(to);
-    if let Some(plan) = cache.lock().expect("Tex transition cache").get(&key)
+    let (before, after) = (Arc::downgrade(from), Arc::downgrade(to));
+    if let Some(plan) = CACHE.get(&key)
         && Weak::ptr_eq(&plan.from, &before)
         && Weak::ptr_eq(&plan.to, &after)
     {
@@ -124,10 +122,7 @@ fn correspondence(
     });
     let bytes =
         std::mem::size_of::<Correspondence>() + std::mem::size_of_val(plan.pairs.as_slice());
-    cache
-        .lock()
-        .expect("Tex transition cache")
-        .insert(key, plan.clone(), bytes);
+    CACHE.lock().insert(key, plan.clone(), bytes);
     plan
 }
 
@@ -230,10 +225,7 @@ fn outline(from: &Arc<Geometry>, to: &Arc<Geometry>, progress: f64) -> Arc<Geome
         outline: Arc::new(points),
         bounds: Bounds {
             min: before.min,
-            max: crate::Vec2 {
-                values: size,
-                unit: Unit::Length,
-            },
+            max: crate::Vec2::length(size[0], size[1]),
         },
     })
 }

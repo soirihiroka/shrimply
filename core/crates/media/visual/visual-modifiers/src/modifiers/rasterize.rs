@@ -1,9 +1,4 @@
-use hashbrown::HashSet;
-
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
-
-use super::{KeyframeSpan, ModifierModel, ensure_timeline_value_ids, timeline_value_span};
 use shrimply_property_model::{VideoSampleMethod, timeline_value::TimelineValue};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,28 +34,9 @@ impl RasterizeModifier {
     }
 }
 
-impl ModifierModel for RasterizeModifier {
-    fn display_name(&self) -> &'static str {
-        "Rasterize"
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        ensure_timeline_value_ids(&mut self.sample_method, seen);
-        ensure_timeline_value_ids(&mut self.size, seen);
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        super::combine([
-            timeline_value_span(&self.sample_method),
-            timeline_value_span(&self.size),
-        ])
-    }
-
-    fn number2(&self, id: Uuid) -> Option<&TimelineValue<panko::Vec2>> {
-        (self.size.id == id).then_some(&self.size)
-    }
-
-    fn number2_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<panko::Vec2>> {
-        (self.size.id == id).then_some(&mut self.size)
-    }
-}
+shrimply_property_model::impl_modifier_model!(
+    RasterizeModifier,
+    "Rasterize",
+    number2: [size],
+    sample_method: [sample_method],
+);

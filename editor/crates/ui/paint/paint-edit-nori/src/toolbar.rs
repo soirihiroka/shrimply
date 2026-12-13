@@ -43,25 +43,6 @@ impl Action {
             Self::Next => "next".into(),
         }
     }
-
-    pub fn parse(id: &str) -> Result<Self, String> {
-        Ok(match id {
-            "pen" => Self::Pen,
-            "fill" => Self::Fill,
-            "stroke_transform" => Self::StrokeTransform,
-            "eraser" => Self::Eraser,
-            "adjust" => Self::Adjust,
-            "size" => Self::Size,
-            "previous" => Self::Previous,
-            "next" => Self::Next,
-            _ => Self::Palette(
-                id.strip_prefix("palette:")
-                    .ok_or("Unknown paint tool")?
-                    .parse()
-                    .map_err(|_| "Invalid paint palette entry")?,
-            ),
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

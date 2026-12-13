@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{ItemAddress, ItemMut, TrackAddress, TrackMut};
+use crate::project::{ItemAddress, ItemMut, TrackAddress};
 use crate::timeline_operation::TimelineOperationContext;
 
 pub struct AddressRippleResult {
@@ -37,86 +37,16 @@ pub fn ripple_delete_item_addresses(
             .map(ItemAddress::item_id)
             .collect::<HashSet<_>>();
         let selected_indices = selected_indices(project, &track, &selected_ids)?;
-        let changed = match project.track_mut(&track)? {
-            TrackMut::Comment(track) => {
-                let shift = ripple_track_shift_limit(
-                    &track.items,
-                    &selected_indices,
-                    &local_intervals,
-                    ripple_total_shift(&local_intervals),
-                );
-                ripple_track_items(
-                    &mut track.items,
-                    &selected_indices,
-                    &local_intervals,
-                    shift,
-                    |item, start, end| {
-                        item.start = start;
-                        item.end = end;
-                    },
-                )
-            }
-            TrackMut::Caption(track) => {
-                let shift = ripple_track_shift_limit(
-                    &track.items,
-                    &selected_indices,
-                    &local_intervals,
-                    ripple_total_shift(&local_intervals),
-                );
-                ripple_track_items(
-                    &mut track.items,
-                    &selected_indices,
-                    &local_intervals,
-                    shift,
-                    |item, start, end| {
-                        item.start = start;
-                        item.end = end;
-                    },
-                )
-            }
-            TrackMut::Video(track) => {
-                let shift = ripple_track_shift_limit(
-                    &track.items,
-                    &selected_indices,
-                    &local_intervals,
-                    ripple_total_shift(&local_intervals),
-                );
-                ripple_track_items(
-                    &mut track.items,
-                    &selected_indices,
-                    &local_intervals,
-                    shift,
-                    |item, start, end| {
-                        item.start = start;
-                        item.end = end;
-                    },
-                )
-            }
-            TrackMut::Audio(track) => {
-                let shift = ripple_track_shift_limit(
-                    &track.items,
-                    &selected_indices,
-                    &local_intervals,
-                    ripple_total_shift(&local_intervals),
-                );
-                ripple_track_items(
-                    &mut track.items,
-                    &selected_indices,
-                    &local_intervals,
-                    shift,
-                    |item, start, end| {
-                        item.start = start;
-                        item.end = end;
-                    },
-                )
-            }
-        };
-        match track.kind() {
-            ItemKind::Comment => {}
-            ItemKind::Caption => captions |= changed,
-            ItemKind::Video => video |= changed,
-            ItemKind::Audio => audio |= changed,
-        }
+        let changed = dispatch_track_mut!(project.track_mut(&track)?, |items| {
+            let shift = ripple_track_shift_limit(
+                items,
+                &selected_indices,
+                &local_intervals,
+                ripple_total_shift(&local_intervals),
+            );
+            ripple_track_items(items, &selected_indices, &local_intervals, shift)
+        });
+        record_track_change(track.kind(), changed, &mut captions, &mut video, &mut audio);
     }
 
     let shift = ripple_position_shift(&intervals, position);
@@ -164,76 +94,22 @@ pub fn ripple_trim_item_addresses(
             .timeline_time_to_sequence(&address.track(), cut)?
             .snapped(frame_step);
         match project.item_mut(address)? {
-            ItemMut::Comment(item) => {
-                item.trim_start(local_cut);
-            }
-            ItemMut::Caption(item) => {
-                item.trim_start(local_cut);
-                captions = true;
-            }
-            ItemMut::Video(item) => {
-                item.trim_start(local_cut);
-                video = true;
-            }
-            ItemMut::Audio(item) => {
-                item.trim_start(local_cut);
-                audio = true;
-            }
+            ItemMut::Comment(item) => item.trim_start(local_cut),
+            ItemMut::Caption(item) => item.trim_start(local_cut),
+            ItemMut::Video(item) => item.trim_start(local_cut),
+            ItemMut::Audio(item) => item.trim_start(local_cut),
         }
+        record_track_change(address.kind(), true, &mut captions, &mut video, &mut audio);
     }
 
     for track in context.tracks(project) {
         let local_intervals = local_intervals(project, &track, &intervals)?;
         let selected_indices = HashSet::new();
         let shift = ripple_total_shift(&local_intervals);
-        let changed = match project.track_mut(&track)? {
-            TrackMut::Comment(track) => ripple_track_items(
-                &mut track.items,
-                &selected_indices,
-                &local_intervals,
-                shift,
-                |item, start, end| {
-                    item.start = start;
-                    item.end = end;
-                },
-            ),
-            TrackMut::Caption(track) => ripple_track_items(
-                &mut track.items,
-                &selected_indices,
-                &local_intervals,
-                shift,
-                |item, start, end| {
-                    item.start = start;
-                    item.end = end;
-                },
-            ),
-            TrackMut::Video(track) => ripple_track_items(
-                &mut track.items,
-                &selected_indices,
-                &local_intervals,
-                shift,
-                |item, start, end| {
-                    item.start = start;
-                    item.end = end;
-                },
-            ),
-            TrackMut::Audio(track) => ripple_track_items(
-                &mut track.items,
-                &selected_indices,
-                &local_intervals,
-                shift,
-                |item, start, end| {
-                    item.start = start;
-                    item.end = end;
-                },
-            ),
-        };
-        match track.kind() {
-            ItemKind::Comment => {}
-            ItemKind::Caption => captions |= changed,
-            ItemKind::Video => video |= changed,
-            ItemKind::Audio => audio |= changed,
-        }
+        let changed = dispatch_track_mut!(project.track_mut(&track)?, |items| {
+            ripple_track_items(items, &selected_indices, &local_intervals, shift)
+        });
+        record_track_change(track.kind(), changed, &mut captions, &mut video, &mut audio);
     }
 
     Some(AddressRippleResult {
@@ -243,6 +119,21 @@ pub fn ripple_trim_item_addresses(
         video,
         audio,
     })
+}
+
+fn record_track_change(
+    kind: ItemKind,
+    changed: bool,
+    captions: &mut bool,
+    video: &mut bool,
+    audio: &mut bool,
+) {
+    match kind {
+        ItemKind::Comment => {}
+        ItemKind::Caption => *captions |= changed,
+        ItemKind::Video => *video |= changed,
+        ItemKind::Audio => *audio |= changed,
+    }
 }
 
 fn local_intervals(
@@ -269,34 +160,16 @@ fn local_intervals(
 fn selected_indices(
     project: &Project,
     track: &TrackAddress,
-    selected_ids: &HashSet<uuid::Uuid>,
+    selected_ids: &HashSet<Uuid>,
 ) -> Option<HashSet<usize>> {
-    Some(match project.track(track)? {
-        crate::project::TrackRef::Comment(track) => track
-            .items
-            .iter()
+    Some(
+        project
+            .track(track)?
+            .items()
             .enumerate()
-            .filter_map(|(index, item)| selected_ids.contains(&item.id).then_some(index))
+            .filter_map(|(index, item)| selected_ids.contains(&item.id()).then_some(index))
             .collect(),
-        crate::project::TrackRef::Caption(track) => track
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| selected_ids.contains(&item.id).then_some(index))
-            .collect(),
-        crate::project::TrackRef::Video(track) => track
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| selected_ids.contains(&item.id).then_some(index))
-            .collect(),
-        crate::project::TrackRef::Audio(track) => track
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| selected_ids.contains(&item.id).then_some(index))
-            .collect(),
-    })
+    )
 }
 
 pub fn ripple_remove_time_ranges(
@@ -311,9 +184,9 @@ pub fn ripple_remove_time_ranges(
     let mut group_map = HashMap::new();
 
     Some((
-        remove_ranges_from_caption_tracks(project, &intervals, &mut next_group, &mut group_map),
-        remove_ranges_from_video_tracks(project, &intervals, &mut next_group, &mut group_map),
-        remove_ranges_from_audio_tracks(project, &intervals, &mut next_group, &mut group_map),
+        remove_ranges_from_tracks::<CaptionTrack>(project, &intervals, &mut next_group, &mut group_map),
+        remove_ranges_from_tracks::<VisualTrack>(project, &intervals, &mut next_group, &mut group_map),
+        remove_ranges_from_tracks::<AudioTrack>(project, &intervals, &mut next_group, &mut group_map),
     ))
 }
 
@@ -328,48 +201,16 @@ pub fn delete_track_gap(
     let intervals = ripple_intervals_from_ranges(&[(gap.start, gap.end)]);
     let shift = gap.end.saturating_sub(gap.start);
     let selected = HashSet::new();
-    let changed = match gap.track.kind {
-        TrackKind::Comment => ripple_track_items(
-            &mut project.comment_tracks.get_mut(gap.track.track_index)?.items,
+    let changed = dispatch_track_kind!(gap.track.kind, |T| {
+        ripple_track_items(
+            T::tracks_mut(project)
+                .get_mut(gap.track.track_index)?
+                .items_mut(),
             &selected,
             &intervals,
             shift,
-            |item, start, end| {
-                item.start = start;
-                item.end = end;
-            },
-        ),
-        TrackKind::Caption => ripple_track_items(
-            &mut project.caption_tracks.get_mut(gap.track.track_index)?.items,
-            &selected,
-            &intervals,
-            shift,
-            |item, start, end| {
-                item.start = start;
-                item.end = end;
-            },
-        ),
-        TrackKind::Video => ripple_track_items(
-            &mut project.video_tracks.get_mut(gap.track.track_index)?.items,
-            &selected,
-            &intervals,
-            shift,
-            |item, start, end| {
-                item.start = start;
-                item.end = end;
-            },
-        ),
-        TrackKind::Audio => ripple_track_items(
-            &mut project.audio_tracks.get_mut(gap.track.track_index)?.items,
-            &selected,
-            &intervals,
-            shift,
-            |item, start, end| {
-                item.start = start;
-                item.end = end;
-            },
-        ),
-    };
+        )
+    });
     changed.then_some((
         gap.track.kind == TrackKind::Caption,
         gap.track.kind == TrackKind::Video,
@@ -407,78 +248,24 @@ pub fn ripple_intervals_from_ranges(ranges: &[(Time, Time)]) -> Vec<RippleInterv
     merged
 }
 
-pub fn remove_ranges_from_caption_tracks(
+fn remove_ranges_from_tracks<T: TimelineTrack>(
     project: &mut Project,
     intervals: &[RippleInterval],
     next_group_id: &mut u64,
     group_map: &mut HashMap<(u64, usize), u64>,
 ) -> bool {
     let mut changed = false;
-    for track in &mut project.caption_tracks {
-        changed |= remove_ranges_from_items(
-            &mut track.items,
-            intervals,
-            next_group_id,
-            group_map,
-            |item, start, end| {
-                item.start = start;
-                item.end = end;
-            },
-        );
+    for track in T::tracks_mut(project) {
+        changed |= remove_ranges_from_items(track.items_mut(), intervals, next_group_id, group_map);
     }
     changed
 }
 
-pub fn remove_ranges_from_video_tracks(
-    project: &mut Project,
-    intervals: &[RippleInterval],
-    next_group_id: &mut u64,
-    group_map: &mut HashMap<(u64, usize), u64>,
-) -> bool {
-    let mut changed = false;
-    for track in &mut project.video_tracks {
-        changed |= remove_ranges_from_items(
-            &mut track.items,
-            intervals,
-            next_group_id,
-            group_map,
-            |item, start, end| {
-                item.start = start;
-                item.end = end;
-            },
-        );
-    }
-    changed
-}
-
-pub fn remove_ranges_from_audio_tracks(
-    project: &mut Project,
-    intervals: &[RippleInterval],
-    next_group_id: &mut u64,
-    group_map: &mut HashMap<(u64, usize), u64>,
-) -> bool {
-    let mut changed = false;
-    for track in &mut project.audio_tracks {
-        changed |= remove_ranges_from_items(
-            &mut track.items,
-            intervals,
-            next_group_id,
-            group_map,
-            |item, start, end| {
-                item.start = start;
-                item.end = end;
-            },
-        );
-    }
-    changed
-}
-
-pub fn remove_ranges_from_items<T: OverwriteItem>(
+fn remove_ranges_from_items<T: TimelineItem>(
     items: &mut Vec<T>,
     intervals: &[RippleInterval],
     next_group_id: &mut u64,
     group_map: &mut HashMap<(u64, usize), u64>,
-    set_times: impl Fn(&mut T, Time, Time),
 ) -> bool {
     let original = items.clone();
     for interval in intervals {
@@ -500,7 +287,7 @@ pub fn remove_ranges_from_items<T: OverwriteItem>(
         if shift > Time::ZERO {
             let start = item.start().saturating_sub(shift);
             let end = item.end().saturating_sub(shift);
-            set_times(&mut item, start, end);
+            item.set_times(start, end);
         }
         insert_sorted(items, item);
     }
@@ -526,7 +313,7 @@ pub fn ripple_total_shift(intervals: &[RippleInterval]) -> Time {
     })
 }
 
-pub fn ripple_track_shift_limit<T: TimeSlice>(
+fn ripple_track_shift_limit<T: TimeSlice>(
     items: &[T],
     selected_indices: &HashSet<usize>,
     intervals: &[RippleInterval],
@@ -556,26 +343,23 @@ pub fn ripple_track_shift_limit<T: TimeSlice>(
     shift
 }
 
-pub fn ripple_track_ranges<T: TimeSlice>(
+fn ripple_track_ranges<T: TimeSlice>(
     items: &[T],
     selected_indices: &HashSet<usize>,
 ) -> Vec<(Time, Time)> {
-    let mut ranges = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        if selected_indices.contains(&index) {
-            continue;
-        }
-        ranges.push((item.start(), item.end()));
-    }
-    ranges
+    items
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !selected_indices.contains(index))
+        .map(|(_, item)| (item.start(), item.end()))
+        .collect()
 }
 
-pub fn ripple_track_items<T: TimeSlice>(
+fn ripple_track_items<T: TimelineItem>(
     items: &mut Vec<T>,
     selected_indices: &HashSet<usize>,
     intervals: &[RippleInterval],
     shift_limit: Time,
-    set_times: impl Fn(&mut T, Time, Time),
 ) -> bool {
     let original = std::mem::take(items);
     let mut changed = !selected_indices.is_empty();
@@ -623,7 +407,7 @@ pub fn ripple_track_items<T: TimeSlice>(
             let target_start = original_start.saturating_sub(shift);
             let target_end = target_start.saturating_add(duration);
             if target_start != original_start || target_end != original_end {
-                set_times(&mut item, target_start, target_end);
+                item.set_times(target_start, target_end);
                 changed = true;
             }
         }

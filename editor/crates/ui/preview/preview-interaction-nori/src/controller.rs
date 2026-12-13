@@ -11,7 +11,7 @@ use shrimply_project_document::project::{ItemAddress, PreviewGuides, Project, Ti
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, VisualEvaluation};
 use std::{any::Any, cell::RefCell, collections::HashMap};
 
-pub struct PreparedProvider {
+pub(crate) struct PreparedProvider {
     pub item: ItemAddress,
     pub target: PreviewTarget,
     pub project_revision: u64,
@@ -22,7 +22,7 @@ pub struct PreparedProvider {
     audio_analysis: FrameAudioAnalysis,
 }
 
-pub struct PreparedContext {
+pub(crate) struct PreparedContext {
     pub evaluation: VisualEvaluation,
     pub timeline_position: Time,
     pub keyframe_time: Time,
@@ -35,7 +35,7 @@ pub struct PreparedContext {
 }
 
 impl PreparedContext {
-    pub fn context<'a>(
+    fn context<'a>(
         &'a self,
         expression_cache: &'a RefCell<TransformExpressionCache>,
         extensions: Option<&'a HashMap<PreviewExtensionKey, Box<dyn Any>>>,
@@ -55,12 +55,12 @@ impl PreparedContext {
     }
 }
 
-pub struct Edits<'a> {
-    pub project: &'a mut Project,
-    pub extensions: &'a mut HashMap<PreviewExtensionKey, Box<dyn Any>>,
-    pub item: &'a ItemAddress,
-    pub keyframe_time: Time,
-    pub context: BuildContext<'a>,
+struct Edits<'a> {
+    project: &'a mut Project,
+    extensions: &'a mut HashMap<PreviewExtensionKey, Box<dyn Any>>,
+    item: &'a ItemAddress,
+    keyframe_time: Time,
+    context: BuildContext<'a>,
 }
 
 impl PreviewEditSink for Edits<'_> {
@@ -96,7 +96,7 @@ impl PreviewEditSink for Edits<'_> {
 }
 
 #[derive(Clone, Copy)]
-pub struct Preparation<'a> {
+pub(crate) struct Preparation<'a> {
     pub project_revision: u64,
     pub viewport: PreviewViewport,
     pub audio_analysis: &'a FrameAudioAnalysis,
@@ -106,7 +106,7 @@ pub struct Preparation<'a> {
     pub guides: Option<&'a PreviewGuides>,
 }
 
-pub fn prepare_target(
+fn prepare_target(
     project: &Project,
     key: &ItemAddress,
     target: PreviewTarget,
@@ -169,15 +169,49 @@ pub fn prepare_target(
 }
 
 impl PreparedProvider {
-    pub fn pointer(
+    fn invoke(
+        &mut self,
+        project: &mut Project,
+        extensions: &mut HashMap<PreviewExtensionKey, Box<dyn Any>>,
+        expression_cache: &RefCell<TransformExpressionCache>,
+        invalidate_sam2: bool,
+        run: impl FnOnce(
+            &mut dyn PreviewProvider,
+            &BuildContext<'_>,
+            &mut Edits<'_>,
+        ) -> PreviewResponse,
+    ) -> PreviewResponse {
+        let context = self.context.context(expression_cache, None);
+        let mut edits = Edits {
+            project,
+            extensions,
+            item: &self.item,
+            keyframe_time: self.context.keyframe_time,
+            context,
+        };
+        let response = run(&mut *self.provider, &context, &mut edits);
+        let _ = invalidate_sam2;
+        #[cfg(not(target_arch = "wasm32"))]
+        if invalidate_sam2
+            && response.edit.changed()
+            && let Some(item) = edits.project.video_item(&self.item)
+        {
+            shrimply_visual_core::sam2::invalidate_item_analysis(
+                &self.item,
+                item,
+                self.target.owner_id(),
+            );
+        }
+        response
+    }
+
+    fn pointer(
         &mut self,
         project: &mut Project,
         extensions: &mut HashMap<PreviewExtensionKey, Box<dyn Any>>,
         expression_cache: &RefCell<TransformExpressionCache>,
         event: PointerEvent<'_>,
     ) -> PreviewResponse {
-        // Snapping is consumed at gesture start, never by painting. Do not scan
-        // and evaluate every visual peer just because playback changed frames.
         if matches!(event, PointerEvent::Begin(_)) && self.snap_configuration.enabled {
             let _timing = shrimply_process_reporting::diagnostics::timing(
                 "Selected visual / gesture snapping preparation",
@@ -197,18 +231,9 @@ impl PreparedProvider {
                 },
             ));
         }
-        let context = self.context.context(expression_cache, None);
-        let mut response = self.provider.on_pointer(
-            event,
-            &context,
-            &mut Edits {
-                project,
-                extensions,
-                item: &self.item,
-                keyframe_time: self.context.keyframe_time,
-                context,
-            },
-        );
+        let mut response = self.invoke(project, extensions, expression_cache, true, |p, ctx, e| {
+            p.on_pointer(event, ctx, e)
+        });
         if matches!(event, PointerEvent::Cancel) {
             response.edit = response.edit.canceled();
         }
@@ -219,75 +244,38 @@ impl PreparedProvider {
             response.edit.refresh |= self.deferred_refresh;
             self.deferred_refresh = PreviewRefresh::NONE;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if response.edit.changed()
-            && let Some(item) = project.video_item(&self.item)
-        {
-            shrimply_visual_core::sam2::invalidate_item_analysis(
-                &self.item,
-                item,
-                self.target.owner_id(),
-            );
-        }
         response
     }
 
-    pub fn keyboard(
+    fn keyboard(
         &mut self,
         project: &mut Project,
         extensions: &mut HashMap<PreviewExtensionKey, Box<dyn Any>>,
         expression_cache: &RefCell<TransformExpressionCache>,
         event: KeyboardEvent,
     ) -> PreviewResponse {
-        let context = self.context.context(expression_cache, None);
-        let response = self.provider.on_keyboard(
-            event,
-            &context,
-            &mut Edits {
-                project,
-                extensions,
-                item: &self.item,
-                keyframe_time: self.context.keyframe_time,
-                context,
-            },
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        if response.edit.changed()
-            && let Some(item) = project.video_item(&self.item)
-        {
-            shrimply_visual_core::sam2::invalidate_item_analysis(
-                &self.item,
-                item,
-                self.target.owner_id(),
-            );
-        }
-        response
+        self.invoke(project, extensions, expression_cache, true, |p, ctx, e| {
+            p.on_keyboard(event, ctx, e)
+        })
     }
 
-    pub fn cancel(
+    fn cancel(
         &mut self,
         project: &mut Project,
         extensions: &mut HashMap<PreviewExtensionKey, Box<dyn Any>>,
         expression_cache: &RefCell<TransformExpressionCache>,
     ) -> PreviewResponse {
-        let context = self.context.context(expression_cache, None);
-        let mut response = self.provider.on_cancel(
-            &context,
-            &mut Edits {
-                project,
-                extensions,
-                item: &self.item,
-                keyframe_time: self.context.keyframe_time,
-                context,
-            },
-        );
+        let mut response =
+            self.invoke(project, extensions, expression_cache, false, |p, ctx, e| {
+                p.on_cancel(ctx, e)
+            });
         response.edit.refresh |= self.deferred_refresh;
         self.deferred_refresh = PreviewRefresh::NONE;
         response.edit = response.edit.canceled();
         response
     }
 
-    pub fn project_committed(&mut self, revision: u64) -> bool {
+    fn project_committed(&mut self, revision: u64) -> bool {
         self.project_revision = revision;
         self.provider.on_project_committed(revision);
         !self.provider.keeps_frame_until_base()
@@ -295,7 +283,7 @@ impl PreparedProvider {
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub enum PointerSequence {
+pub(crate) enum PointerSequence {
     #[default]
     Idle,
     Active,
@@ -304,7 +292,7 @@ pub enum PointerSequence {
     Suppressed,
 }
 
-pub struct Controller {
+pub(crate) struct Controller {
     pub provider: Option<PreparedProvider>,
     pub retiring_provider: Option<PreparedProvider>,
     pub extensions: HashMap<PreviewExtensionKey, Box<dyn Any>>,
@@ -368,8 +356,12 @@ impl SnapConfiguration {
 }
 
 impl Controller {
-    /// Foreign durable edits invalidate drafts without restoring their obsolete snapshots.
-    /// Live preview refreshes and autosave receipts do not advance history.
+    fn reset_pointer(&mut self) {
+        self.sequence = PointerSequence::Idle;
+        self.pointer_input = None;
+        self.pointer_moved = false;
+    }
+
     pub fn synchronize_history(&mut self) -> bool {
         let revision = shrimply_project_document::project::history_revision();
         let changed = self
@@ -379,7 +371,6 @@ impl Controller {
         if changed {
             self.provider = None;
             self.retiring_provider = None;
-            // Preserve registered tools/settings; discard only selection tied to old paint data.
             use shrimply_project_document::project::{PAINT_PREVIEW_STATE, PaintPreviewState};
             if let Some(state) = self
                 .extensions
@@ -390,9 +381,7 @@ impl Controller {
                 state.selected.clear();
                 state.adjusting = false;
             }
-            self.sequence = PointerSequence::Idle;
-            self.pointer_input = None;
-            self.pointer_moved = false;
+            self.reset_pointer();
             self.context_invalidated = true;
             self.frame_pending = true;
             self.live_base_pending = false;
@@ -455,7 +444,6 @@ impl Controller {
                 && provider.provider.base_frame_exclusion().is_some()
                 && provider.provider.base_frame_exclusion() == self.presented_base_exclusion
             {
-                // The displayed base still excludes this item until its replacement arrives.
                 self.retiring_provider = Some(provider);
             }
             self.context_invalidated = false;
@@ -487,7 +475,7 @@ impl Controller {
         Ok(self.provider.is_some())
     }
 
-    pub fn accepts_pointer(&mut self, event: PointerEvent<'_>) -> bool {
+    fn accepts_pointer(&mut self, event: PointerEvent<'_>) -> bool {
         if self.synchronize_history() {
             return false;
         }
@@ -522,7 +510,6 @@ impl Controller {
             PointerEvent::Begin(mut input)
             | PointerEvent::Samples { mut input, .. }
             | PointerEvent::End(mut input) => {
-                // Time passing alone must never turn a click into a paint drag.
                 input.sample.time_millis = 0;
                 Some(input)
             }
@@ -579,11 +566,8 @@ impl Controller {
             self.live_base_pending = false;
         }
         self.frame_pending |= response.redraw;
-        // An ignored press bubbles to the host and may never send us a release.
         if terminal || matches!(event, PointerEvent::Begin(_)) && !response.handled {
-            self.sequence = PointerSequence::Idle;
-            self.pointer_input = None;
-            self.pointer_moved = false;
+            self.reset_pointer();
         }
         response
     }
@@ -613,14 +597,8 @@ impl Controller {
         if self.synchronize_history() {
             return PreviewResponse::IGNORED.redraw();
         }
-        self.sequence = if self.sequence == PointerSequence::Active {
-            PointerSequence::Suppressed
-        } else {
-            PointerSequence::Idle
-        };
+        self.reset_pointer();
         self.context_invalidated = false;
-        self.pointer_input = None;
-        self.pointer_moved = false;
         self.live_base_pending = false;
         let Some(mut prepared) = self.provider.take() else {
             return PreviewResponse::IGNORED;
@@ -632,16 +610,6 @@ impl Controller {
             .is_some()
             .then_some(prepared);
         self.frame_pending |= response.redraw;
-        response
-    }
-
-    pub fn teardown(
-        &mut self,
-        project: &mut Project,
-        expression_cache: &RefCell<TransformExpressionCache>,
-    ) -> PreviewResponse {
-        let response = self.cancel(project, expression_cache);
-        self.sequence = PointerSequence::Idle;
         response
     }
 
@@ -711,8 +679,6 @@ impl Controller {
         expression_cache: &RefCell<TransformExpressionCache>,
     ) {
         self.synchronize_history();
-        // Prefer the current overlay; retain the previous one only until its
-        // replacement's matching base frame arrives.
         let prepared = self
             .provider
             .iter_mut()
@@ -735,8 +701,7 @@ impl Controller {
     }
 }
 
-/// Resolve the focused facet against the same selected item on every host.
-pub fn selection<'a>(
+pub(crate) fn selection<'a>(
     project: &Project,
     selected: Option<&'a ItemAddress>,
     focused: Option<(&ItemAddress, PreviewTarget)>,
@@ -747,10 +712,4 @@ pub fn selection<'a>(
         .filter(|(owner, target)| *owner == address && item.owns_preview_target(*target))
         .map_or_else(|| item.default_preview_target(), |(_, target)| target);
     Some((address, target))
-}
-
-pub fn commit_response(project: &Project, response: PreviewResponse, commit_name: &'static str) {
-    if response.edit.commits() {
-        shrimply_project_document::project::commit_edit(project, commit_name);
-    }
 }

@@ -98,39 +98,6 @@ pub(super) fn presentation(
     section
 }
 
-pub(super) fn pattern<'a>(
-    item: &'a shrimply_project_document::project::VideoItem,
-    path: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<shrimply_visual_modifiers::dithering::DitheringPattern>> {
-    let value = modifier(item, path, "effect/effect/config/pattern")?;
-    (value.pattern.id == timeline_id).then_some(&value.pattern)
-}
-
-pub(super) fn color_mode<'a>(
-    item: &'a shrimply_project_document::project::VideoItem,
-    path: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<DitheringColorMode>> {
-    let value = modifier(item, path, "effect/effect/config/color_mode")?;
-    (value.color_mode.id == timeline_id).then_some(&value.color_mode)
-}
-
-pub(super) fn palette_color<'a>(
-    value: &'a DitheringModifier,
-    field: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<Color<u8>>> {
-    let index = field
-        .strip_prefix("effect/effect/config/palette/")?
-        .parse::<usize>()
-        .ok()?;
-    value
-        .palette
-        .get(index)
-        .filter(|color| color.id == timeline_id)
-}
-
 impl InspectorController {
     pub fn add_dithering_palette_color(
         &self,
@@ -188,22 +155,4 @@ fn dithering_modifier_mut<'a>(
             _ => None,
         })
         .ok_or_else(|| "dithering modifier is no longer available".to_string())
-}
-
-fn modifier<'a>(
-    item: &'a shrimply_project_document::project::VideoItem,
-    path: &str,
-    expected_field: &str,
-) -> Option<&'a DitheringModifier> {
-    let (modifier, field) = super::visual_modifier_at_path(item, path)?;
-    if field != expected_field {
-        return None;
-    }
-    let ModifierEffect::Raster(effect) = &modifier.effect else {
-        return None;
-    };
-    let RasterModifierEffect::Dithering(value) = &**effect else {
-        return None;
-    };
-    Some(value)
 }

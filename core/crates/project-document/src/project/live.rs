@@ -13,11 +13,9 @@ use shrimply_property_model::timeline_value::{
 use uuid::Uuid;
 
 use super::{
-    AudioItem, AudioSource, CanvasSize, ItemAddress, ItemKind, ItemRef, Project, Transform,
-    VideoItemContent, VisualItem, VisualSource, playback_speed_or_default,
+    AudioItem, AudioSource, CanvasSize, ItemAddress, ItemKind, ItemRef, Project, VideoItemContent,
+    VisualItem, VisualSource, playback_speed_or_default,
 };
-
-pub const DEFAULT_LIVE_CLIP_DURATION_SECONDS: i64 = 5;
 
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct LiveDeviceRef {
@@ -377,6 +375,96 @@ impl LiveClip {
     }
 }
 
+macro_rules! impl_live_media_item {
+    ($ty:ty, $field:ident, $variant:path, $anim_offset:expr, $on_clear:expr) => {
+        impl $ty {
+            pub fn is_live(&self) -> bool {
+                matches!(self.$field, $variant(_))
+            }
+
+            pub fn live_item(&self) -> Option<&LiveClip> {
+                match &self.$field {
+                    $variant(live) => Some(live),
+                    _ => None,
+                }
+            }
+
+            pub fn live_item_mut(&mut self) -> Option<&mut LiveClip> {
+                match &mut self.$field {
+                    $variant(live) => Some(live),
+                    _ => None,
+                }
+            }
+
+            pub fn has_recorded_live_media(&self) -> bool {
+                self.is_live() && !self.file.as_os_str().is_empty()
+            }
+
+            pub fn live_state(&self) -> Option<LiveClipState> {
+                Some(self.live_item()?.state(
+                    !self.file.as_os_str().is_empty(),
+                    self.playback_speed,
+                    self.end.saturating_sub(self.start),
+                ))
+            }
+
+            pub fn clear_live_recording(&mut self) -> bool {
+                let $variant(live) = &mut self.$field else {
+                    return false;
+                };
+                let had_file =
+                    !self.file.as_os_str().is_empty() || live.recorded_settings_hash.is_some();
+                self.file = Default::default();
+                self.source_duration = Time::ZERO;
+                self.time_offset = Time::ZERO;
+                live.clear_recording();
+                ($on_clear)(self);
+                had_file
+            }
+
+            pub fn mark_live_recorded(
+                &mut self,
+                telemetry: RecordedFeatureTelemetry,
+                features: &[DeviceFeatureDescriptor],
+            ) {
+                let (duration, speed) = (self.end.saturating_sub(self.start), self.playback_speed);
+                if let Some(live) = self.live_item_mut() {
+                    live.mark_recorded(speed, duration, telemetry);
+                }
+                self.convert_recorded_controls(features);
+            }
+
+            fn convert_recorded_controls(&mut self, features: &[DeviceFeatureDescriptor]) {
+                let (id, speed, offset, animation) = (
+                    self.id,
+                    self.playback_speed,
+                    self.time_offset,
+                    ($anim_offset)(self),
+                );
+                if let Some(live) = self.live_item_mut() {
+                    live.convert_recorded_controls(id, speed, offset, animation, features);
+                }
+            }
+        }
+    };
+}
+
+impl_live_media_item!(
+    VisualItem,
+    content,
+    VisualSource::Live,
+    |item: &VisualItem| item.animation_time_offset,
+    |item: &mut VisualItem| item.alpha_mask_video = None
+);
+
+impl_live_media_item!(
+    AudioItem,
+    source,
+    AudioSource::Live,
+    |_: &AudioItem| Time::ZERO,
+    |_: &mut AudioItem| {}
+);
+
 impl VisualItem {
     pub fn live_video_item(
         canvas_size: CanvasSize,
@@ -384,84 +472,15 @@ impl VisualItem {
         end: Time,
         source: LiveInput,
     ) -> Self {
-        let mut item = Self::shape_item(canvas_size, start, end);
-        item.transform = Transform::fill(canvas_size);
-        item.modifiers.clear();
-        item.source_width = canvas_size.width.max(1);
-        item.source_height = canvas_size.height.max(1);
-        item.content = VisualSource::Live(Box::new(LiveClip {
-            source,
-            ..LiveClip::default()
-        }));
-        item
-    }
-
-    pub fn is_live(&self) -> bool {
-        matches!(self.content, VisualSource::Live(_))
-    }
-
-    pub fn live_item(&self) -> Option<&LiveClip> {
-        match &self.content {
-            VisualSource::Live(live) => Some(live),
-            _ => None,
-        }
-    }
-
-    pub fn live_item_mut(&mut self) -> Option<&mut LiveClip> {
-        match &mut self.content {
-            VisualSource::Live(live) => Some(live),
-            _ => None,
-        }
-    }
-
-    pub fn has_recorded_live_media(&self) -> bool {
-        self.is_live() && !self.file.as_os_str().is_empty()
-    }
-
-    pub fn live_state(&self) -> Option<LiveClipState> {
-        Some(self.live_item()?.state(
-            !self.file.as_os_str().is_empty(),
-            self.playback_speed,
-            self.end.saturating_sub(self.start),
-        ))
-    }
-
-    pub fn clear_live_recording(&mut self) -> bool {
-        let VisualSource::Live(live) = &mut self.content else {
-            return false;
-        };
-        let had_file = !self.file.as_os_str().is_empty() || live.recorded_settings_hash.is_some();
-        self.file = Default::default();
-        self.source_duration = Time::ZERO;
-        self.time_offset = Time::ZERO;
-        self.alpha_mask_video = None;
-        live.clear_recording();
-        had_file
-    }
-
-    pub fn mark_live_recorded(
-        &mut self,
-        telemetry: RecordedFeatureTelemetry,
-        features: &[DeviceFeatureDescriptor],
-    ) {
-        let duration = self.end.saturating_sub(self.start);
-        let speed = self.playback_speed;
-        if let Some(live) = self.live_item_mut() {
-            live.mark_recorded(speed, duration, telemetry);
-        }
-        self.convert_recorded_controls(features);
-    }
-
-    fn convert_recorded_controls(&mut self, features: &[DeviceFeatureDescriptor]) {
-        let (id, speed, offset, animation) = (
-            self.id,
-            self.playback_speed,
-            self.time_offset,
-            self.animation_time_offset,
-        );
-        if let Some(live) = self.live_item_mut() {
-            live.convert_recorded_controls(id, speed, offset, animation, features);
-        }
+        Self::canvas_item(
+            canvas_size,
+            start,
+            end,
+            VisualSource::Live(Box::new(LiveClip {
+                source,
+                ..LiveClip::default()
+            })),
+        )
     }
 }
 
@@ -473,68 +492,6 @@ impl AudioItem {
                 ..LiveClip::default()
             })))
             .build()
-    }
-
-    pub fn is_live(&self) -> bool {
-        matches!(self.source, AudioSource::Live(_))
-    }
-
-    pub fn live_item(&self) -> Option<&LiveClip> {
-        match &self.source {
-            AudioSource::Live(live) => Some(live),
-            _ => None,
-        }
-    }
-
-    pub fn live_item_mut(&mut self) -> Option<&mut LiveClip> {
-        match &mut self.source {
-            AudioSource::Live(live) => Some(live),
-            _ => None,
-        }
-    }
-
-    pub fn has_recorded_live_media(&self) -> bool {
-        self.is_live() && !self.file.as_os_str().is_empty()
-    }
-
-    pub fn live_state(&self) -> Option<LiveClipState> {
-        Some(self.live_item()?.state(
-            !self.file.as_os_str().is_empty(),
-            self.playback_speed,
-            self.end.saturating_sub(self.start),
-        ))
-    }
-
-    pub fn clear_live_recording(&mut self) -> bool {
-        let AudioSource::Live(live) = &mut self.source else {
-            return false;
-        };
-        let had_file = !self.file.as_os_str().is_empty() || live.recorded_settings_hash.is_some();
-        self.file = Default::default();
-        self.source_duration = Time::ZERO;
-        self.time_offset = Time::ZERO;
-        live.clear_recording();
-        had_file
-    }
-
-    pub fn mark_live_recorded(
-        &mut self,
-        telemetry: RecordedFeatureTelemetry,
-        features: &[DeviceFeatureDescriptor],
-    ) {
-        let duration = self.end.saturating_sub(self.start);
-        let speed = self.playback_speed;
-        if let Some(live) = self.live_item_mut() {
-            live.mark_recorded(speed, duration, telemetry);
-        }
-        self.convert_recorded_controls(features);
-    }
-
-    fn convert_recorded_controls(&mut self, features: &[DeviceFeatureDescriptor]) {
-        let (id, speed, offset) = (self.id, self.playback_speed, self.time_offset);
-        if let Some(live) = self.live_item_mut() {
-            live.convert_recorded_controls(id, speed, offset, Time::ZERO, features);
-        }
     }
 }
 
@@ -555,14 +512,8 @@ impl Project {
         for item in self.video_items_mut() {
             item.convert_recorded_controls(&[]);
         }
-        for track in self.audio_tracks.iter_mut().chain(
-            self.folded_sequences
-                .iter_mut()
-                .flat_map(|sequence| &mut sequence.audio_tracks),
-        ) {
-            for item in &mut track.items {
-                item.convert_recorded_controls(&[]);
-            }
+        for item in self.audio_items_mut() {
+            item.convert_recorded_controls(&[]);
         }
         self
     }

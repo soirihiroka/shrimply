@@ -130,24 +130,16 @@ fn tag_name(tag: &str) -> Option<&str> {
         .next()
 }
 
-fn rewrite_attr(
-    tag: &str,
-    attr: &'static str,
-    kind: SvgPaintKind,
-    overrides: &[SvgColorOverride],
-) -> String {
+fn rewrite_attr_value(tag: &str, attr: &str, mut replace: impl FnMut(&str) -> Option<String>) -> String {
     let mut output = String::with_capacity(tag.len());
     let mut rest = tag;
     while let Some((prefix_len, value, next)) = find_attr(rest, attr) {
         output.push_str(&rest[..prefix_len]);
         let quote = rest[prefix_len..].chars().next().unwrap_or('"');
         output.push(quote);
-        if let Some(color) =
-            parse_svg_color(value).and_then(|color| override_color(overrides, kind, color))
-        {
-            output.push_str(&svg_color_string(color));
-        } else {
-            output.push_str(value);
+        match replace(value) {
+            Some(replaced) => output.push_str(&replaced),
+            None => output.push_str(value),
         }
         output.push(quote);
         rest = next;
@@ -156,19 +148,21 @@ fn rewrite_attr(
     output
 }
 
+fn rewrite_attr(
+    tag: &str,
+    attr: &'static str,
+    kind: SvgPaintKind,
+    overrides: &[SvgColorOverride],
+) -> String {
+    rewrite_attr_value(tag, attr, |value| {
+        parse_svg_color(value)
+            .and_then(|color| override_color(overrides, kind, color))
+            .map(svg_color_string)
+    })
+}
+
 fn rewrite_style_attr(tag: &str, overrides: &[SvgColorOverride]) -> String {
-    let mut output = String::with_capacity(tag.len());
-    let mut rest = tag;
-    while let Some((prefix_len, value, next)) = find_attr(rest, "style") {
-        output.push_str(&rest[..prefix_len]);
-        let quote = rest[prefix_len..].chars().next().unwrap_or('"');
-        output.push(quote);
-        output.push_str(&rewrite_style(value, overrides));
-        output.push(quote);
-        rest = next;
-    }
-    output.push_str(rest);
-    output
+    rewrite_attr_value(tag, "style", |value| Some(rewrite_style(value, overrides)))
 }
 
 fn rewrite_style(style: &str, overrides: &[SvgColorOverride]) -> String {
@@ -279,37 +273,17 @@ fn parse_svg_color(value: &str) -> Option<Color<u8>> {
 }
 
 fn parse_hex_color(hex: &str) -> Option<Color<u8>> {
-    match hex.len() {
-        3 => Some(Color::<u8>::from_rgb(
-            repeated_hex(hex, 0)?,
-            repeated_hex(hex, 1)?,
-            repeated_hex(hex, 2)?,
-        )),
-        4 => Some(Color::<u8>::from_rgba(
-            repeated_hex(hex, 0)?,
-            repeated_hex(hex, 1)?,
-            repeated_hex(hex, 2)?,
-            repeated_hex(hex, 3)?,
-        )),
-        6 => Some(Color::<u8>::from_rgb(
-            u8::from_str_radix(&hex[0..2], 16).ok()?,
-            u8::from_str_radix(&hex[2..4], 16).ok()?,
-            u8::from_str_radix(&hex[4..6], 16).ok()?,
-        )),
-        8 => Some(Color::<u8>::from_rgba(
-            u8::from_str_radix(&hex[0..2], 16).ok()?,
-            u8::from_str_radix(&hex[2..4], 16).ok()?,
-            u8::from_str_radix(&hex[4..6], 16).ok()?,
-            u8::from_str_radix(&hex[6..8], 16).ok()?,
-        )),
+    let byte = |i: usize| match hex.len() {
+        3 | 4 => Some((hex.as_bytes().get(i).copied()? as char).to_digit(16)? as u8 * 17),
+        6 | 8 => u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok(),
         _ => None,
-    }
-}
-
-fn repeated_hex(hex: &str, index: usize) -> Option<u8> {
-    let digit = hex.as_bytes().get(index).copied()? as char;
-    let value = digit.to_digit(16)? as u8;
-    Some(value * 17)
+    };
+    let a = match hex.len() {
+        3 | 6 => u8::MAX,
+        4 | 8 => byte(3)?,
+        _ => return None,
+    };
+    Some(Color::<u8>::from_rgba(byte(0)?, byte(1)?, byte(2)?, a))
 }
 
 fn parse_rgb_function(value: &str) -> Option<Color<u8>> {
@@ -331,33 +305,27 @@ fn parse_rgb_function(value: &str) -> Option<Color<u8>> {
         return None;
     }
     Some(Color::<u8>::from_rgba(
-        parse_color_channel(parts[0])?,
-        parse_color_channel(parts[1])?,
-        parse_color_channel(parts[2])?,
+        parse_channel(parts[0], false)?,
+        parse_channel(parts[1], false)?,
+        parse_channel(parts[2], false)?,
         if alpha {
-            parse_alpha_channel(parts[3])?
+            parse_channel(parts[3], true)?
         } else {
             u8::MAX
         },
     ))
 }
 
-fn parse_color_channel(value: &str) -> Option<u8> {
+fn parse_channel(value: &str, normalized_alpha: bool) -> Option<u8> {
     if let Some(percent) = value.strip_suffix('%') {
-        let percent: f32 = percent.parse().ok()?;
-        return Some((percent.clamp(0.0, 100.0) * 2.55).round() as u8);
+        return Some((percent.parse::<f32>().ok()?.clamp(0.0, 100.0) * 2.55).round() as u8);
     }
-    let value: f32 = value.parse().ok()?;
-    Some(value.round().clamp(0.0, 255.0) as u8)
-}
-
-fn parse_alpha_channel(value: &str) -> Option<u8> {
-    if let Some(percent) = value.strip_suffix('%') {
-        let percent: f32 = percent.parse().ok()?;
-        return Some((percent.clamp(0.0, 100.0) * 2.55).round() as u8);
-    }
-    let value: f32 = value.parse().ok()?;
-    Some((value.clamp(0.0, 1.0) * 255.0).round() as u8)
+    let value = value.parse::<f32>().ok()?;
+    Some(if normalized_alpha {
+        (value.clamp(0.0, 1.0) * 255.0).round() as u8
+    } else {
+        value.round().clamp(0.0, 255.0) as u8
+    })
 }
 
 fn svg_color_string(color: Color<u8>) -> String {

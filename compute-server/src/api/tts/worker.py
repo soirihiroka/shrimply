@@ -26,12 +26,6 @@ from api.tts.index_tts_2_0.model_loader import (
     download_model_paths,
     load_models,
 )
-from api.tts.index_tts_2_5.inference import synthesize as synthesize_index_2_5
-from api.tts.index_tts_2_5.model_loader import (
-    IndexTts25Models,
-    download_model_paths as download_model_paths_2_5,
-    load_models as load_models_2_5,
-)
 
 from api.tts.qwen import Qwen3TTSModel, VoiceClonePromptItem, prepare_qwen_model
 from api.tts.protocol import (
@@ -159,30 +153,6 @@ def synthesize_indextts(models: IndexModels, request: IndexTts2Request) -> Speec
     )
 
 
-def synthesize_indextts_2_5(
-    models: IndexTts25Models, request: IndexTts2Request
-) -> Speech:
-    def report(value: float, message: str) -> None:
-        del value
-        send_worker_event(
-            ProgressEvent(
-                message=message,
-                model="IndexTeam/IndexTTS-2.5",
-                state="generating",
-            )
-        )
-
-    output = synthesize_index_2_5(models, request, report)
-    return speech_from_samples(
-        output.waveform.squeeze(0).contiguous().float().numpy(),
-        output.sample_rate,
-        speed_factor=Rational(
-            numerator=output.speed_factor.numerator,
-            denominator=output.speed_factor.denominator,
-        ),
-    )
-
-
 def speech_from_samples(
     samples: NDArray[np.float32],
     sample_rate: int,
@@ -223,7 +193,6 @@ def run(
         qwen_model: Qwen3TTSModel | None = None
         voice_clone_prompts: VoiceClonePromptCache = OrderedDict()
         index_models: IndexModels | None = None
-        index_2_5_models: IndexTts25Models | None = None
         dtype = gpu.inference_dtype(device, precision)
         def model_progress(message: str) -> None:
             send_worker_event(
@@ -231,14 +200,11 @@ def run(
             )
 
         with stream_model_progress(model_progress):
-            if model_id == "IndexTeam/IndexTTS-2":
-                paths = download_model_paths(Path(HF_HUB_CACHE))
+            if model_id in ("IndexTeam/IndexTTS-2", "IndexTeam/IndexTTS-2.5"):
+                version = "2.5" if model_id == "IndexTeam/IndexTTS-2.5" else "2.0"
+                paths = download_model_paths(Path(HF_HUB_CACHE), version)
                 model_progress("Loading weights...")
                 index_models = load_models(paths, device, dtype)
-            elif model_id == "IndexTeam/IndexTTS-2.5":
-                paths_2_5 = download_model_paths_2_5(Path(HF_HUB_CACHE))
-                model_progress("Loading weights...")
-                index_2_5_models = load_models_2_5(paths_2_5, device, dtype)
             else:
                 model_path = snapshot_download(
                     model_id,
@@ -302,14 +268,9 @@ def run(
                 "Generating speech model=%s text_length=%d", model_id, len(request.text)
             )
             if isinstance(request, IndexTts2Request):
-                if request.model == "IndexTeam/IndexTTS-2.5":
-                    if index_2_5_models is None:
-                        raise RuntimeError("IndexTTS 2.5 worker did not load its model")
-                    speech = synthesize_indextts_2_5(index_2_5_models, request)
-                else:
-                    if index_models is None:
-                        raise RuntimeError("IndexTTS 2 worker did not load its model")
-                    speech = synthesize_indextts(index_models, request)
+                if index_models is None:
+                    raise RuntimeError(f"{request.model} worker did not load its model")
+                speech = synthesize_indextts(index_models, request)
             else:
                 if qwen_model is None:
                     raise RuntimeError("Qwen worker did not load its model")

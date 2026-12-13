@@ -171,36 +171,36 @@ pub trait TimelineOperationContext {
             return false;
         }
         let canvas_size = project.canvas_size;
+        macro_rules! set_transition {
+            ($slot:expr, $make:expr) => {{
+                match duration {
+                    None => *$slot = None,
+                    Some(duration) if $slot.is_some() => {
+                        $slot.as_mut().expect("checked transition slot").duration = duration;
+                    }
+                    Some(duration) => *$slot = Some($make(duration)),
+                }
+                true
+            }};
+        }
         match project.item_mut(address) {
             Some(ItemMut::Video(item)) => {
                 let slot = match side {
                     TransitionSide::Intro => &mut item.transitions.intro,
                     TransitionSide::Outro => &mut item.transitions.outro,
                 };
-                match duration {
-                    None => *slot = None,
-                    Some(duration) if slot.is_some() => {
-                        slot.as_mut().expect("checked transition slot").duration = duration;
-                    }
-                    Some(duration) => {
-                        *slot = Some(VisualTransition::new(side, duration, canvas_size));
-                    }
-                }
-                true
+                set_transition!(slot, |duration| VisualTransition::new(
+                    side,
+                    duration,
+                    canvas_size
+                ))
             }
             Some(ItemMut::Audio(item)) => {
                 let slot = match side {
                     TransitionSide::Intro => &mut item.transitions.intro,
                     TransitionSide::Outro => &mut item.transitions.outro,
                 };
-                match duration {
-                    None => *slot = None,
-                    Some(duration) if slot.is_some() => {
-                        slot.as_mut().expect("checked transition slot").duration = duration;
-                    }
-                    Some(duration) => *slot = Some(AudioTransition::new(side, duration)),
-                }
-                true
+                set_transition!(slot, |duration| AudioTransition::new(side, duration))
             }
             Some(ItemMut::Comment(_)) | Some(ItemMut::Caption(_)) | None => false,
         }
@@ -222,61 +222,50 @@ pub trait TimelineOperationContext {
         let track = outgoing.track();
         let outgoing_id = outgoing.item_id();
         let incoming_id = incoming.item_id();
-        match project.track_mut(&track) {
-            Some(TrackMut::Video(track)) => {
-                let Some(index) = track.items.iter().position(|item| item.id == outgoing_id) else {
+        macro_rules! set_clip_transition {
+            ($items:expr, $apply:expr) => {{
+                let Some(index) = $items.iter().position(|item| item.id == outgoing_id) else {
                     return false;
                 };
-                let Some(incoming_item) = track.items.get(index + 1) else {
+                let Some(incoming_item) = $items.get(index + 1) else {
                     return false;
                 };
-                if incoming_item.id != incoming_id || track.items[index].end != incoming_item.start
-                {
+                if incoming_item.id != incoming_id || $items[index].end != incoming_item.start {
                     return false;
                 }
+                $apply(&mut $items[index].transitions.to_next);
+                true
+            }};
+        }
+        match project.track_mut(&track) {
+            Some(TrackMut::Video(track)) => set_clip_transition!(track.items, |slot: &mut Option<VisualClipTransition>| {
                 match duration {
-                    None => track.items[index].transitions.to_next = None,
+                    None => *slot = None,
                     Some(duration) => {
-                        if let Some(transition) = track.items[index].transitions.to_next.as_mut() {
+                        if let Some(transition) = slot.as_mut() {
                             transition.target_item_id = incoming_id;
                             transition.duration = duration;
                         } else {
-                            track.items[index].transitions.to_next =
-                                Some(VisualClipTransition::new(incoming_id, duration));
+                            *slot = Some(VisualClipTransition::new(incoming_id, duration));
                         }
                     }
                 }
-                true
-            }
-            Some(TrackMut::Audio(track)) => {
-                let Some(index) = track.items.iter().position(|item| item.id == outgoing_id) else {
-                    return false;
-                };
-                let Some(incoming_item) = track.items.get(index + 1) else {
-                    return false;
-                };
-                if incoming_item.id != incoming_id || track.items[index].end != incoming_item.start
-                {
-                    return false;
-                }
+            }),
+            Some(TrackMut::Audio(track)) => set_clip_transition!(track.items, |slot: &mut Option<Box<AudioClipTransition>>| {
                 match duration {
-                    None => track.items[index].transitions.to_next = None,
+                    None => *slot = None,
                     Some(duration) => {
-                        let curve = track.items[index]
-                            .transitions
-                            .to_next
+                        let curve = slot
                             .as_ref()
                             .map_or(AudioClipTransitionCurve::EqualPower, |value| value.curve);
-                        track.items[index].transitions.to_next =
-                            Some(Box::new(AudioClipTransition {
-                                target_item_id: incoming_id,
-                                duration,
-                                curve,
-                            }));
+                        *slot = Some(Box::new(AudioClipTransition {
+                            target_item_id: incoming_id,
+                            duration,
+                            curve,
+                        }));
                     }
                 }
-                true
-            }
+            }),
             Some(TrackMut::Comment(_)) | Some(TrackMut::Caption(_)) | None => false,
         }
     }
@@ -297,78 +286,52 @@ pub trait TimelineOperationContext {
         let track_address = outgoing.track();
         let outgoing_id = outgoing.item_id();
         let incoming_id = incoming.item_id();
+        macro_rules! roll_cut {
+            ($items:expr, $fit:expr, $on_roll:expr) => {{
+                let Some(index) = $items.iter().position(|item| item.id == outgoing_id) else {
+                    return false;
+                };
+                let (left, right) = $items.split_at_mut(index + 1);
+                let outgoing = &mut left[index];
+                let Some(incoming) = right.first_mut() else {
+                    return false;
+                };
+                if incoming.id != incoming_id
+                    || outgoing.end != incoming.start
+                    || outgoing
+                        .transitions
+                        .to_next
+                        .as_ref()
+                        .is_none_or(|transition| transition.target_item_id != incoming_id)
+                    || cut <= outgoing.start
+                    || cut >= incoming.end
+                {
+                    return false;
+                }
+                $on_roll(&mut *incoming);
+                incoming.time_offset = shifted_media_source_offset(
+                    incoming.time_offset,
+                    incoming.start,
+                    cut,
+                    incoming.playback_speed,
+                );
+                outgoing.end = cut;
+                incoming.start = cut;
+                $fit(outgoing);
+                $fit(incoming);
+                true
+            }};
+        }
         match project.track_mut(&track_address) {
             Some(TrackMut::Video(track)) => {
-                let Some(index) = track.items.iter().position(|item| item.id == outgoing_id) else {
-                    return false;
-                };
-                let (left, right) = track.items.split_at_mut(index + 1);
-                let outgoing = &mut left[index];
-                let Some(incoming) = right.first_mut() else {
-                    return false;
-                };
-                if incoming.id != incoming_id
-                    || outgoing.end != incoming.start
-                    || outgoing
-                        .transitions
-                        .to_next
-                        .as_ref()
-                        .is_none_or(|transition| transition.target_item_id != incoming_id)
-                    || cut <= outgoing.start
-                    || cut >= incoming.end
-                {
-                    return false;
-                }
-                let animation_time_offset = Time {
-                    seconds: incoming.animation_time_offset.seconds + cut.seconds
-                        - incoming.start.seconds,
-                };
-                incoming.time_offset = shifted_media_source_offset(
-                    incoming.time_offset,
-                    incoming.start,
-                    cut,
-                    incoming.playback_speed,
-                );
-                incoming.animation_time_offset = animation_time_offset;
-                outgoing.end = cut;
-                incoming.start = cut;
-                fit_visual_transitions(outgoing);
-                fit_visual_transitions(incoming);
-                true
+                roll_cut!(track.items, fit_visual_transitions, |incoming: &mut crate::project::VideoItem| {
+                    incoming.animation_time_offset = Time {
+                        seconds: incoming.animation_time_offset.seconds + cut.seconds
+                            - incoming.start.seconds,
+                    };
+                })
             }
-            Some(TrackMut::Audio(track)) => {
-                let Some(index) = track.items.iter().position(|item| item.id == outgoing_id) else {
-                    return false;
-                };
-                let (left, right) = track.items.split_at_mut(index + 1);
-                let outgoing = &mut left[index];
-                let Some(incoming) = right.first_mut() else {
-                    return false;
-                };
-                if incoming.id != incoming_id
-                    || outgoing.end != incoming.start
-                    || outgoing
-                        .transitions
-                        .to_next
-                        .as_ref()
-                        .is_none_or(|transition| transition.target_item_id != incoming_id)
-                    || cut <= outgoing.start
-                    || cut >= incoming.end
-                {
-                    return false;
-                }
-                incoming.time_offset = shifted_media_source_offset(
-                    incoming.time_offset,
-                    incoming.start,
-                    cut,
-                    incoming.playback_speed,
-                );
-                outgoing.end = cut;
-                incoming.start = cut;
-                fit_audio_transitions(outgoing);
-                fit_audio_transitions(incoming);
-                true
-            }
+            Some(TrackMut::Audio(track)) => roll_cut!(track.items, fit_audio_transitions, |_| {}),
             Some(TrackMut::Comment(_)) | Some(TrackMut::Caption(_)) | None => false,
         }
     }

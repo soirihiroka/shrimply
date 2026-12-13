@@ -29,63 +29,37 @@ impl Renderer {
                 device,
             });
         }
-        let resources = guides
-            .colors
-            .into_iter()
-            .flat_map(|(color, output)| [color.clone(), output.clone()])
-            .chain([guides.albedo.clone(), guides.depth_normal.clone()])
-            .collect::<Vec<_>>();
-        let device = self
-            .oidn
-            .as_ref()
-            .expect("initialized OIDN GPU state")
-            .device
-            .clone();
-        let colors = guides
-            .colors
-            .into_iter()
-            .map(|(color, output)| Ok((color.oidn(&device)?, output.oidn(&device)?)))
-            .collect::<Result<Vec<_>, String>>()?;
+        let resources = [
+            guides.colors[0].0.clone(),
+            guides.colors[0].1.clone(),
+            guides.colors[1].0.clone(),
+            guides.colors[1].1.clone(),
+            guides.albedo.clone(),
+            guides.depth_normal.clone(),
+        ];
+        let device = self.oidn.as_ref().expect("initialized OIDN GPU state").device.clone();
+        let colors = [
+            (guides.colors[0].0.oidn(&device)?, guides.colors[0].1.oidn(&device)?),
+            (guides.colors[1].0.oidn(&device)?, guides.colors[1].1.oidn(&device)?),
+        ];
         let albedo = guides.albedo.oidn(&device)?;
         let normal = guides.depth_normal.oidn(&device)?;
-        // OIDN's SYCL backend currently lacks external semaphore interop. Fence
-        // waits synchronize ownership only; no image pixels leave GPU memory.
         let release = self.external_buffers(&resources, false)?;
-        release
-            .wait()
-            .expect("Vulkan failed while releasing OIDN buffer ownership");
+        release.wait().expect("Vulkan failed while releasing OIDN buffer ownership");
         submissions.push(release);
         let state = self.oidn.as_mut().expect("initialized OIDN GPU state");
-        let result =
-            state
-                .filters
-                .iter_mut()
-                .zip(colors)
-                .try_for_each(|(filter, (color, output))| unsafe {
-                    filter.execute(
-                        Images {
-                            color: Image::Shared {
-                                buffer: color,
-                                offset: 0,
-                            },
-                            output: Image::Shared {
-                                buffer: output,
-                                offset: 0,
-                            },
-                            albedo: Some(Image::Shared {
-                                buffer: albedo,
-                                offset: 0,
-                            }),
-                            normal: Some(Image::Shared {
-                                buffer: normal,
-                                offset: size_of::<f32>(),
-                            }),
-                            size: guides.size,
-                        },
-                        guides.quality,
-                    )
-                });
-        // Always wait before reacquiring or propagating an asynchronous error.
+        let result = state.filters.iter_mut().zip(colors).try_for_each(|(filter, (color, output))| unsafe {
+            filter.execute(
+                Images {
+                    color: Image::Shared { buffer: color, offset: 0 },
+                    output: Image::Shared { buffer: output, offset: 0 },
+                    albedo: Some(Image::Shared { buffer: albedo, offset: 0 }),
+                    normal: Some(Image::Shared { buffer: normal, offset: size_of::<f32>() }),
+                    size: guides.size,
+                },
+                guides.quality,
+            )
+        });
         let completion = state.device.synchronize();
         submissions.push(
             self.external_buffers(&resources, true)
@@ -94,42 +68,37 @@ impl Renderer {
         result.and(completion)
     }
 
-    fn external_buffers(&self, resources: &[Buffer], acquire: bool) -> Result<Submission, String> {
+    fn external_buffers(&self, resources: &[Buffer; 6], acquire: bool) -> Result<Submission, String> {
         let command = self.command()?;
-        let barriers = resources
-            .iter()
-            .map(|buffer| {
-                vk::BufferMemoryBarrier::default()
-                    .buffer(buffer.raw())
-                    .size(vk::WHOLE_SIZE)
-                    .src_queue_family_index(if acquire {
-                        vk::QUEUE_FAMILY_EXTERNAL
-                    } else {
-                        self.device.family
-                    })
-                    .dst_queue_family_index(if acquire {
-                        self.device.family
-                    } else {
-                        vk::QUEUE_FAMILY_EXTERNAL
-                    })
-                    .src_access_mask(if acquire {
-                        vk::AccessFlags::empty()
-                    } else {
-                        vk::AccessFlags::MEMORY_WRITE
-                    })
-                    .dst_access_mask(if acquire {
-                        vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE
-                    } else {
-                        vk::AccessFlags::empty()
-                    })
-            })
-            .collect::<Vec<_>>();
+        let (src_fam, dst_fam, src_access, dst_access) = if acquire {
+            (
+                vk::QUEUE_FAMILY_EXTERNAL,
+                self.device.family,
+                vk::AccessFlags::empty(),
+                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+            )
+        } else {
+            (
+                self.device.family,
+                vk::QUEUE_FAMILY_EXTERNAL,
+                vk::AccessFlags::MEMORY_WRITE,
+                vk::AccessFlags::empty(),
+            )
+        };
+        let barriers = std::array::from_fn::<_, 6, _>(|i| {
+            vk::BufferMemoryBarrier::default()
+                .buffer(resources[i].raw())
+                .size(vk::WHOLE_SIZE)
+                .src_queue_family_index(src_fam)
+                .dst_queue_family_index(dst_fam)
+                .src_access_mask(src_access)
+                .dst_access_mask(dst_access)
+        });
         unsafe {
-            self.device.raw.cmd_pipeline_barrier(
+            self.device.cmd_barrier(
                 command,
                 vk::PipelineStageFlags::ALL_COMMANDS,
                 vk::PipelineStageFlags::ALL_COMMANDS,
-                vk::DependencyFlags::empty(),
                 &[],
                 &barriers,
                 &[],

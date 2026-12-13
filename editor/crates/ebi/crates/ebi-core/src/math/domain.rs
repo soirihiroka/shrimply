@@ -145,46 +145,14 @@ impl NumericDomain {
         let mut result = Self {
             unit: self.unit,
             integer: self.integer || other.integer,
-            lower: self.lower,
-            upper: self.upper,
+            lower: tighter_bound(self.lower, other.lower, true),
+            upper: tighter_bound(self.upper, other.upper, false),
             step: None,
         };
-        if let Some(bound) = other.lower
-            && result
-                .lower
-                .is_none_or(|previous| bound.0 > previous.0 || bound.0 == previous.0 && !bound.1)
-        {
-            result.lower = Some(bound);
-        }
-        if let Some(bound) = other.upper
-            && result
-                .upper
-                .is_none_or(|previous| bound.0 < previous.0 || bound.0 == previous.0 && !bound.1)
-        {
-            result.upper = Some(bound);
-        }
         // Canonical closed integer bounds also make empty integer intervals decidable.
         if result.integer {
-            if let Some((value, inclusive)) = result.lower {
-                result.lower = Some((
-                    if !inclusive && value.fract() == Fraction::from(0) {
-                        value.checked_add(&Fraction::from(1))?
-                    } else {
-                        value.ceil()
-                    },
-                    true,
-                ));
-            }
-            if let Some((value, inclusive)) = result.upper {
-                result.upper = Some((
-                    if !inclusive && value.fract() == Fraction::from(0) {
-                        value.checked_sub(&Fraction::from(1))?
-                    } else {
-                        value.floor()
-                    },
-                    true,
-                ));
-            }
+            result.lower = snap_int_bound(result.lower, true)?;
+            result.upper = snap_int_bound(result.upper, false)?;
         }
         if let (Some(lower), Some(upper)) = (result.lower, result.upper)
             && (lower.0 > upper.0 || lower.0 == upper.0 && !(lower.1 && upper.1))
@@ -242,31 +210,11 @@ impl NumericDomain {
                 }
             }
         }
-        let lower = match (self.lower, other.lower) {
-            (Some(a), Some(b)) => Some(if a.0 < b.0 {
-                a
-            } else if b.0 < a.0 {
-                b
-            } else {
-                (a.0, a.1 || b.1)
-            }),
-            _ => None,
-        };
-        let upper = match (self.upper, other.upper) {
-            (Some(a), Some(b)) => Some(if a.0 > b.0 {
-                a
-            } else if b.0 > a.0 {
-                b
-            } else {
-                (a.0, a.1 || b.1)
-            }),
-            _ => None,
-        };
         Some(Self {
             unit: self.unit,
             integer: self.integer,
-            lower,
-            upper,
+            lower: wider_bound(self.lower, other.lower, true),
+            upper: wider_bound(self.upper, other.upper, false),
             step: None,
         })
     }
@@ -278,20 +226,59 @@ impl NumericDomain {
             return Err("subtracting a discrete Int range from Number would require enumerating integer holes; use an Int base or subtract a single value".into());
         }
         let mut output = Vec::new();
-        if let Some((value, inclusive)) = common.lower {
-            let mut before = Self::all(self.unit, self.integer);
-            before.upper = Some((value, !inclusive));
-            if let Some(before) = self.intersection(&before) {
-                output.push(before);
-            }
-        }
-        if let Some((value, inclusive)) = common.upper {
-            let mut after = Self::all(self.unit, self.integer);
-            after.lower = Some((value, !inclusive));
-            if let Some(after) = self.intersection(&after) {
-                output.push(after);
+        for (bound, is_lower) in [(common.lower, false), (common.upper, true)] {
+            if let Some((value, inclusive)) = bound {
+                let mut side = Self::all(self.unit, self.integer);
+                *(if is_lower { &mut side.lower } else { &mut side.upper }) = Some((value, !inclusive));
+                if let Some(part) = self.intersection(&side) {
+                    output.push(part);
+                }
             }
         }
         Ok(output)
     }
+}
+
+type Bound = Option<(Fraction, bool)>;
+
+fn tighter_bound(a: Bound, b: Bound, is_lower: bool) -> Bound {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b.0 == a.0 {
+            (a.0, a.1 && b.1)
+        } else if (b.0 > a.0) == is_lower {
+            b
+        } else {
+            a
+        }),
+        (a, b) => a.or(b),
+    }
+}
+
+fn wider_bound(a: Bound, b: Bound, is_lower: bool) -> Bound {
+    let (a, b) = (a?, b?);
+    Some(if a.0 == b.0 {
+        (a.0, a.1 || b.1)
+    } else if (a.0 < b.0) == is_lower {
+        a
+    } else {
+        b
+    })
+}
+
+fn snap_int_bound(bound: Bound, is_lower: bool) -> Option<Bound> {
+    let Some((value, inclusive)) = bound else {
+        return Some(None);
+    };
+    let snapped = if !inclusive && value.fract() == Fraction::from(0) {
+        if is_lower {
+            value.checked_add(&Fraction::from(1))?
+        } else {
+            value.checked_sub(&Fraction::from(1))?
+        }
+    } else if is_lower {
+        value.ceil()
+    } else {
+        value.floor()
+    };
+    Some(Some((snapped, true)))
 }

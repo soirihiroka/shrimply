@@ -2,7 +2,7 @@
 use crate::{
     Button, Component, Frame, Icon, Label, Role, Theme,
     button::Radius,
-    canvas::{FontId, Rect, Stroke, StrokeKind, vec2},
+    canvas::{FontId, Rect, vec2},
     layout::{FormRow, Item, VALUE_GAP, row, row_content, value_row},
 };
 use std::hash::Hash;
@@ -136,13 +136,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                 if self.expanded { trigger } else { slot },
                 |painter, _, color| {
                     if style.trigger_padding.is_some() && !self.expanded {
-                        painter.rect_filled(trigger, style.row_radius, style.surface);
-                        painter.rect_stroke(
-                            trigger,
-                            style.row_radius,
-                            Stroke::new(1., style.border),
-                            StrokeKind::Inside,
-                        );
+                        painter.rect_bordered(trigger, style.row_radius, style.surface, style.border);
                     }
                     if !self.expanded {
                         caption.paint_row(painter, label, color);

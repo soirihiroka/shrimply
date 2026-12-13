@@ -1,10 +1,16 @@
 use panko_core::Fraction;
 use shrimply_project_types::{
     COMMON_FRAME_RATES, CanvasSize, DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS, MAX_CANVAS_DIMENSION,
-    MIN_CANVAS_DIMENSION, PROJECT_PRESETS,
+    MIN_CANVAS_DIMENSION, PROJECT_PRESETS, validate_video_settings,
 };
 
-pub const CUSTOM_PRESET_INDEX: usize = PROJECT_PRESETS.len();
+const CUSTOM_PRESET_INDEX: usize = PROJECT_PRESETS.len();
+
+pub const SETTINGS_TITLE: &str = "Change Project Settings?";
+pub const SETTINGS_WARNING: &str = "Changing the frame rate or resolution can affect timing, visual layout, and rendered output. Existing media and effects may no longer match the project.";
+pub const SETTINGS_APPLY: &str = "Apply";
+pub const SETTINGS_DISCARD: &str = "Discard";
+pub const SETTINGS_CANCEL: &str = "Cancel";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProjectSettings {
@@ -82,19 +88,6 @@ impl ProjectSettings {
         self.preset = CUSTOM_PRESET_INDEX;
     }
 
-    pub fn set_custom_frame_rate(&mut self, frame_rate: Fraction) {
-        if let Some(index) = COMMON_FRAME_RATES
-            .iter()
-            .position(|rate| rate.value == frame_rate)
-        {
-            self.set_frame_rate(index);
-            return;
-        }
-        self.frame_rate = COMMON_FRAME_RATES.len();
-        self.custom_frame_rate = Some(frame_rate);
-        self.preset = CUSTOM_PRESET_INDEX;
-    }
-
     pub fn settings(self) -> Option<(CanvasSize, Fraction)> {
         Some((
             CanvasSize {
@@ -108,41 +101,42 @@ impl ProjectSettings {
             })?,
         ))
     }
-}
 
-pub const SETTINGS_TITLE: &str = "Change Project Settings?";
-pub const SETTINGS_WARNING: &str = "Changing the frame rate or resolution can affect timing, visual layout, and rendered output. Existing media and effects may no longer match the project.";
-pub const SETTINGS_APPLY: &str = "Apply";
-pub const SETTINGS_DISCARD: &str = "Discard";
-pub const SETTINGS_CANCEL: &str = "Cancel";
-
-impl ProjectSettings {
     pub fn changed(self) -> bool {
         self.original
             .is_some_and(|original| self.settings() != Some(original))
     }
+
     pub fn discard(&mut self) {
         if let Some((canvas, fps)) = self.original {
             *self = Self::from_values(canvas, fps);
         }
     }
+
     pub fn stage_dimensions(&mut self, width: u32, height: u32) -> Result<(), String> {
         let fps = self
             .settings()
             .expect("project settings include frame rate")
             .1;
-        shrimply_project_types::validate_video_settings(CanvasSize { width, height }, fps)?;
+        validate_video_settings(CanvasSize { width, height }, fps)?;
         self.set_width(width);
         self.set_height(height);
         Ok(())
     }
+
     pub fn stage_frame_rate(&mut self, fps: Fraction) -> Result<(), String> {
         let canvas = self
             .settings()
             .expect("project settings include frame rate")
             .0;
-        shrimply_project_types::validate_video_settings(canvas, fps)?;
-        self.set_custom_frame_rate(fps);
+        validate_video_settings(canvas, fps)?;
+        if let Some(index) = COMMON_FRAME_RATES.iter().position(|rate| rate.value == fps) {
+            self.set_frame_rate(index);
+        } else {
+            self.frame_rate = COMMON_FRAME_RATES.len();
+            self.custom_frame_rate = Some(fps);
+            self.preset = CUSTOM_PRESET_INDEX;
+        }
         Ok(())
     }
 }

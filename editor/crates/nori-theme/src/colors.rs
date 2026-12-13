@@ -73,7 +73,12 @@ pub struct Colors {
 
 impl Colors {
     pub const fn new(dark: bool) -> Self {
-        let foreground = select(dark, Color::WINDOW_FG_LIGHT, Color::WINDOW_FG_DARK);
+        macro_rules! pair {
+            ($light:ident, $dark:ident) => {
+                if dark { Color::$dark } else { Color::$light }
+            };
+        }
+        let foreground = pair!(WINDOW_FG_LIGHT, WINDOW_FG_DARK);
         Self {
             dark,
             border: Color {
@@ -82,163 +87,63 @@ impl Colors {
             },
             accent_bg: Color::ACCENT_BLUE,
             accent_fg: Color::ACCENT_FG,
-            accent_blue_standalone: select(
-                dark,
-                Color::ACCENT_BLUE_STANDALONE_LIGHT,
-                Color::ACCENT_BLUE_STANDALONE_DARK,
-            ),
-            accent_teal_standalone: select(
-                dark,
-                Color::ACCENT_TEAL_STANDALONE_LIGHT,
-                Color::ACCENT_TEAL_STANDALONE_DARK,
-            ),
-            accent_green_standalone: select(
-                dark,
-                Color::ACCENT_GREEN_STANDALONE_LIGHT,
-                Color::ACCENT_GREEN_STANDALONE_DARK,
-            ),
-            accent_yellow_standalone: select(
-                dark,
-                Color::ACCENT_YELLOW_STANDALONE_LIGHT,
-                Color::ACCENT_YELLOW_STANDALONE_DARK,
-            ),
-            accent_orange_standalone: select(
-                dark,
-                Color::ACCENT_ORANGE_STANDALONE_LIGHT,
-                Color::ACCENT_ORANGE_STANDALONE_DARK,
-            ),
-            accent_red_standalone: select(
-                dark,
-                Color::ACCENT_RED_STANDALONE_LIGHT,
-                Color::ACCENT_RED_STANDALONE_DARK,
-            ),
-            accent_pink_standalone: select(
-                dark,
-                Color::ACCENT_PINK_STANDALONE_LIGHT,
-                Color::ACCENT_PINK_STANDALONE_DARK,
-            ),
-            accent_purple_standalone: select(
-                dark,
-                Color::ACCENT_PURPLE_STANDALONE_LIGHT,
-                Color::ACCENT_PURPLE_STANDALONE_DARK,
-            ),
-            accent_slate_standalone: select(
-                dark,
-                Color::ACCENT_SLATE_STANDALONE_LIGHT,
-                Color::ACCENT_SLATE_STANDALONE_DARK,
-            ),
-            destructive_bg: select(
-                dark,
-                Color::DESTRUCTIVE_BG_LIGHT,
-                Color::DESTRUCTIVE_BG_DARK,
-            ),
-            destructive_fg: select(
-                dark,
-                Color::DESTRUCTIVE_FG_LIGHT,
-                Color::DESTRUCTIVE_FG_DARK,
-            ),
-            destructive: select(dark, Color::DESTRUCTIVE_LIGHT, Color::DESTRUCTIVE_DARK),
-            success_bg: select(dark, Color::SUCCESS_BG_LIGHT, Color::SUCCESS_BG_DARK),
-            success_fg: select(dark, Color::SUCCESS_FG_LIGHT, Color::SUCCESS_FG_DARK),
-            success: select(dark, Color::SUCCESS_LIGHT, Color::SUCCESS_DARK),
-            warning_bg: select(dark, Color::WARNING_BG_LIGHT, Color::WARNING_BG_DARK),
-            warning_fg: select(dark, Color::WARNING_FG_LIGHT, Color::WARNING_FG_DARK),
-            warning: select(dark, Color::WARNING_LIGHT, Color::WARNING_DARK),
-            error_bg: select(dark, Color::ERROR_BG_LIGHT, Color::ERROR_BG_DARK),
-            error_fg: select(dark, Color::ERROR_FG_LIGHT, Color::ERROR_FG_DARK),
-            error: select(dark, Color::ERROR_LIGHT, Color::ERROR_DARK),
-            window_bg: select(dark, Color::WINDOW_BG_LIGHT, Color::WINDOW_BG_DARK),
+            accent_blue_standalone: pair!(ACCENT_BLUE_STANDALONE_LIGHT, ACCENT_BLUE_STANDALONE_DARK),
+            accent_teal_standalone: pair!(ACCENT_TEAL_STANDALONE_LIGHT, ACCENT_TEAL_STANDALONE_DARK),
+            accent_green_standalone: pair!(ACCENT_GREEN_STANDALONE_LIGHT, ACCENT_GREEN_STANDALONE_DARK),
+            accent_yellow_standalone: pair!(ACCENT_YELLOW_STANDALONE_LIGHT, ACCENT_YELLOW_STANDALONE_DARK),
+            accent_orange_standalone: pair!(ACCENT_ORANGE_STANDALONE_LIGHT, ACCENT_ORANGE_STANDALONE_DARK),
+            accent_red_standalone: pair!(ACCENT_RED_STANDALONE_LIGHT, ACCENT_RED_STANDALONE_DARK),
+            accent_pink_standalone: pair!(ACCENT_PINK_STANDALONE_LIGHT, ACCENT_PINK_STANDALONE_DARK),
+            accent_purple_standalone: pair!(ACCENT_PURPLE_STANDALONE_LIGHT, ACCENT_PURPLE_STANDALONE_DARK),
+            accent_slate_standalone: pair!(ACCENT_SLATE_STANDALONE_LIGHT, ACCENT_SLATE_STANDALONE_DARK),
+            destructive_bg: pair!(DESTRUCTIVE_BG_LIGHT, DESTRUCTIVE_BG_DARK),
+            destructive_fg: pair!(DESTRUCTIVE_FG_LIGHT, DESTRUCTIVE_FG_DARK),
+            destructive: pair!(DESTRUCTIVE_LIGHT, DESTRUCTIVE_DARK),
+            success_bg: pair!(SUCCESS_BG_LIGHT, SUCCESS_BG_DARK),
+            success_fg: pair!(SUCCESS_FG_LIGHT, SUCCESS_FG_DARK),
+            success: pair!(SUCCESS_LIGHT, SUCCESS_DARK),
+            warning_bg: pair!(WARNING_BG_LIGHT, WARNING_BG_DARK),
+            warning_fg: pair!(WARNING_FG_LIGHT, WARNING_FG_DARK),
+            warning: pair!(WARNING_LIGHT, WARNING_DARK),
+            error_bg: pair!(ERROR_BG_LIGHT, ERROR_BG_DARK),
+            error_fg: pair!(ERROR_FG_LIGHT, ERROR_FG_DARK),
+            error: pair!(ERROR_LIGHT, ERROR_DARK),
+            window_bg: pair!(WINDOW_BG_LIGHT, WINDOW_BG_DARK),
             window_fg: foreground,
-            view_bg: select(dark, Color::VIEW_BG_LIGHT, Color::VIEW_BG_DARK),
-            view_fg: select(dark, Color::VIEW_FG_LIGHT, Color::VIEW_FG_DARK),
-            headerbar_bg: select(dark, Color::HEADERBAR_BG_LIGHT, Color::HEADERBAR_BG_DARK),
-            headerbar_fg: select(dark, Color::HEADERBAR_FG_LIGHT, Color::HEADERBAR_FG_DARK),
-            headerbar_border: select(
-                dark,
-                Color::HEADERBAR_BORDER_LIGHT,
-                Color::HEADERBAR_BORDER_DARK,
-            ),
-            headerbar_backdrop: select(
-                dark,
-                Color::HEADERBAR_BACKDROP_LIGHT,
-                Color::HEADERBAR_BACKDROP_DARK,
-            ),
-            headerbar_shade: select(
-                dark,
-                Color::HEADERBAR_SHADE_LIGHT,
-                Color::HEADERBAR_SHADE_DARK,
-            ),
-            headerbar_darker_shade: select(
-                dark,
-                Color::HEADERBAR_DARKER_SHADE_LIGHT,
-                Color::HEADERBAR_DARKER_SHADE_DARK,
-            ),
-            sidebar_bg: select(dark, Color::SIDEBAR_BG_LIGHT, Color::SIDEBAR_BG_DARK),
-            sidebar_fg: select(dark, Color::SIDEBAR_FG_LIGHT, Color::SIDEBAR_FG_DARK),
-            sidebar_backdrop: select(
-                dark,
-                Color::SIDEBAR_BACKDROP_LIGHT,
-                Color::SIDEBAR_BACKDROP_DARK,
-            ),
-            sidebar_border: select(
-                dark,
-                Color::SIDEBAR_BORDER_LIGHT,
-                Color::SIDEBAR_BORDER_DARK,
-            ),
-            sidebar_shade: select(dark, Color::SIDEBAR_SHADE_LIGHT, Color::SIDEBAR_SHADE_DARK),
-            secondary_sidebar_bg: select(
-                dark,
-                Color::SECONDARY_SIDEBAR_BG_LIGHT,
-                Color::SECONDARY_SIDEBAR_BG_DARK,
-            ),
-            secondary_sidebar_fg: select(
-                dark,
-                Color::SECONDARY_SIDEBAR_FG_LIGHT,
-                Color::SECONDARY_SIDEBAR_FG_DARK,
-            ),
-            secondary_sidebar_backdrop: select(
-                dark,
-                Color::SECONDARY_SIDEBAR_BACKDROP_LIGHT,
-                Color::SECONDARY_SIDEBAR_BACKDROP_DARK,
-            ),
-            secondary_sidebar_border: select(
-                dark,
-                Color::SECONDARY_SIDEBAR_BORDER_LIGHT,
-                Color::SECONDARY_SIDEBAR_BORDER_DARK,
-            ),
-            secondary_sidebar_shade: select(
-                dark,
-                Color::SECONDARY_SIDEBAR_SHADE_LIGHT,
-                Color::SECONDARY_SIDEBAR_SHADE_DARK,
-            ),
-            card_bg: select(dark, Color::CARD_BG_LIGHT, Color::CARD_BG_DARK),
-            card_fg: select(dark, Color::CARD_FG_LIGHT, Color::CARD_FG_DARK),
-            card_shade: select(dark, Color::CARD_SHADE_LIGHT, Color::CARD_SHADE_DARK),
-            dialog_bg: select(dark, Color::DIALOG_BG_LIGHT, Color::DIALOG_BG_DARK),
-            dialog_fg: select(dark, Color::DIALOG_FG_LIGHT, Color::DIALOG_FG_DARK),
-            popover_bg: select(dark, Color::POPOVER_BG_LIGHT, Color::POPOVER_BG_DARK),
-            popover_fg: select(dark, Color::POPOVER_FG_LIGHT, Color::POPOVER_FG_DARK),
-            popover_shade: select(dark, Color::POPOVER_SHADE_LIGHT, Color::POPOVER_SHADE_DARK),
-            thumbnail_bg: select(dark, Color::THUMBNAIL_BG_LIGHT, Color::THUMBNAIL_BG_DARK),
-            thumbnail_fg: select(dark, Color::THUMBNAIL_FG_LIGHT, Color::THUMBNAIL_FG_DARK),
-            shade: select(dark, Color::SHADE_LIGHT, Color::SHADE_DARK),
-            scrollbar_outline: select(
-                dark,
-                Color::SCROLLBAR_OUTLINE_LIGHT,
-                Color::SCROLLBAR_OUTLINE_DARK,
-            ),
-            active_toggle_bg: select(
-                dark,
-                Color::ACTIVE_TOGGLE_BG_LIGHT,
-                Color::ACTIVE_TOGGLE_BG_DARK,
-            ),
-            active_toggle_fg: select(
-                dark,
-                Color::ACTIVE_TOGGLE_FG_LIGHT,
-                Color::ACTIVE_TOGGLE_FG_DARK,
-            ),
-            overview_bg: select(dark, Color::OVERVIEW_BG_LIGHT, Color::OVERVIEW_BG_DARK),
-            overview_fg: select(dark, Color::OVERVIEW_FG_LIGHT, Color::OVERVIEW_FG_DARK),
+            view_bg: pair!(VIEW_BG_LIGHT, VIEW_BG_DARK),
+            view_fg: pair!(VIEW_FG_LIGHT, VIEW_FG_DARK),
+            headerbar_bg: pair!(HEADERBAR_BG_LIGHT, HEADERBAR_BG_DARK),
+            headerbar_fg: pair!(HEADERBAR_FG_LIGHT, HEADERBAR_FG_DARK),
+            headerbar_border: pair!(HEADERBAR_BORDER_LIGHT, HEADERBAR_BORDER_DARK),
+            headerbar_backdrop: pair!(HEADERBAR_BACKDROP_LIGHT, HEADERBAR_BACKDROP_DARK),
+            headerbar_shade: pair!(HEADERBAR_SHADE_LIGHT, HEADERBAR_SHADE_DARK),
+            headerbar_darker_shade: pair!(HEADERBAR_DARKER_SHADE_LIGHT, HEADERBAR_DARKER_SHADE_DARK),
+            sidebar_bg: pair!(SIDEBAR_BG_LIGHT, SIDEBAR_BG_DARK),
+            sidebar_fg: pair!(SIDEBAR_FG_LIGHT, SIDEBAR_FG_DARK),
+            sidebar_backdrop: pair!(SIDEBAR_BACKDROP_LIGHT, SIDEBAR_BACKDROP_DARK),
+            sidebar_border: pair!(SIDEBAR_BORDER_LIGHT, SIDEBAR_BORDER_DARK),
+            sidebar_shade: pair!(SIDEBAR_SHADE_LIGHT, SIDEBAR_SHADE_DARK),
+            secondary_sidebar_bg: pair!(SECONDARY_SIDEBAR_BG_LIGHT, SECONDARY_SIDEBAR_BG_DARK),
+            secondary_sidebar_fg: pair!(SECONDARY_SIDEBAR_FG_LIGHT, SECONDARY_SIDEBAR_FG_DARK),
+            secondary_sidebar_backdrop: pair!(SECONDARY_SIDEBAR_BACKDROP_LIGHT, SECONDARY_SIDEBAR_BACKDROP_DARK),
+            secondary_sidebar_border: pair!(SECONDARY_SIDEBAR_BORDER_LIGHT, SECONDARY_SIDEBAR_BORDER_DARK),
+            secondary_sidebar_shade: pair!(SECONDARY_SIDEBAR_SHADE_LIGHT, SECONDARY_SIDEBAR_SHADE_DARK),
+            card_bg: pair!(CARD_BG_LIGHT, CARD_BG_DARK),
+            card_fg: pair!(CARD_FG_LIGHT, CARD_FG_DARK),
+            card_shade: pair!(CARD_SHADE_LIGHT, CARD_SHADE_DARK),
+            dialog_bg: pair!(DIALOG_BG_LIGHT, DIALOG_BG_DARK),
+            dialog_fg: pair!(DIALOG_FG_LIGHT, DIALOG_FG_DARK),
+            popover_bg: pair!(POPOVER_BG_LIGHT, POPOVER_BG_DARK),
+            popover_fg: pair!(POPOVER_FG_LIGHT, POPOVER_FG_DARK),
+            popover_shade: pair!(POPOVER_SHADE_LIGHT, POPOVER_SHADE_DARK),
+            thumbnail_bg: pair!(THUMBNAIL_BG_LIGHT, THUMBNAIL_BG_DARK),
+            thumbnail_fg: pair!(THUMBNAIL_FG_LIGHT, THUMBNAIL_FG_DARK),
+            shade: pair!(SHADE_LIGHT, SHADE_DARK),
+            scrollbar_outline: pair!(SCROLLBAR_OUTLINE_LIGHT, SCROLLBAR_OUTLINE_DARK),
+            active_toggle_bg: pair!(ACTIVE_TOGGLE_BG_LIGHT, ACTIVE_TOGGLE_BG_DARK),
+            active_toggle_fg: pair!(ACTIVE_TOGGLE_FG_LIGHT, ACTIVE_TOGGLE_FG_DARK),
+            overview_bg: pair!(OVERVIEW_BG_LIGHT, OVERVIEW_BG_DARK),
+            overview_fg: pair!(OVERVIEW_FG_LIGHT, OVERVIEW_FG_DARK),
         }
     }
 
@@ -286,6 +191,3 @@ impl Colors {
     }
 }
 
-const fn select(dark: bool, light: Color, dark_color: Color) -> Color {
-    if dark { dark_color } else { light }
-}

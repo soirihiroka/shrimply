@@ -26,23 +26,19 @@ impl AudioRuntime {
         let device = host
             .default_output_device()
             .ok_or_else(|| "No default audio output device".to_string())?;
-        let default_config = device
-            .default_output_config()
-            .map_err(|error| error.to_string())?;
+        let default_config = device.default_output_config().map_err(|e| e.to_string())?;
         let output_config = device
             .supported_output_configs()
-            .map_err(|error| error.to_string())?
-            .find(|range| {
-                range.channels() == default_config.channels()
-                    && range.sample_format() == default_config.sample_format()
-                    && range.min_sample_rate() <= 48_000
-                    && range.max_sample_rate() >= 48_000
+            .map_err(|e| e.to_string())?
+            .find(|r| {
+                r.channels() == default_config.channels()
+                    && r.sample_format() == default_config.sample_format()
+                    && (r.min_sample_rate()..=r.max_sample_rate()).contains(&48_000)
             })
-            .map(|range| range.with_sample_rate(48_000))
+            .map(|r| r.with_sample_rate(48_000))
             .unwrap_or(default_config);
         let config = output_config.config();
-        let output_channels = config.channels as usize;
-        let sample_rate = config.sample_rate;
+        let (output_channels, sample_rate) = (config.channels as usize, config.sample_rate);
         tracing::info!(
             "Building streaming audio output: host={}, device={}, sample_format={:?}, sample_rate={}, channels={}, buffer_size={:?}",
             host.id().name(),
@@ -113,24 +109,19 @@ impl AudioRuntime {
                 .lock()
                 .expect("audio failure lock poisoned");
             if let Some(failure) = failure.as_mut() {
-                // A device can fail between checking the runtime and requesting playback.
                 failure.requested = true;
                 self.output.stop_transport();
                 return;
             }
         }
-        // The stream stays running and emits silence while transport is paused.
-        // Native hosts need not accept another start request on a running stream.
         if !self.started.get() {
             match self.stream.play() {
                 Ok(()) => self.started.set(true),
-                Err(error) => {
-                    output::fail_output(
-                        format!("Audio output failed: {error}"),
-                        &self.output,
-                        None,
-                    );
-                }
+                Err(error) => output::fail_output(
+                    format!("Audio output failed: {error}"),
+                    &self.output,
+                    None,
+                ),
             }
         }
     }
@@ -138,10 +129,8 @@ impl AudioRuntime {
 
 impl Drop for AudioRuntime {
     fn drop(&mut self) {
-        // Closing a server stream can race with its outstanding timing callbacks.
         self.output.shutting_down.store(true, Ordering::SeqCst);
         self.output.stop_transport();
-        // The receiver may already be gone if the worker panicked; join reports that failure.
         let _ = self.command_tx.send(AudioCommand::Stop);
         if let Some(worker) = self.worker.take() {
             worker

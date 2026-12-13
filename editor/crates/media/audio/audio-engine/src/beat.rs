@@ -1,14 +1,12 @@
-use hashbrown::{HashMap, HashSet};
-use std::sync::mpsc;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, mpsc};
 use std::thread;
 
+use hashbrown::{HashMap, HashSet};
 use shrimply_asset::Asset;
-use uuid::Uuid;
-
 use shrimply_project_document::project::{
     AudioItem, AudioSource, Project, RepeatStrategy, Time, scaled_time_delta, unscaled_time_delta,
 };
+use uuid::Uuid;
 
 use super::beat_cache::BeatCache;
 
@@ -20,49 +18,36 @@ pub type BeatMap = HashMap<Uuid, BeatState>;
 static LOADING: LazyLock<Mutex<HashMap<Uuid, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn project_audio_items(project: &Project) -> impl Iterator<Item = &AudioItem> {
-    project
-        .audio_tracks
-        .iter()
-        .flat_map(|track| &track.items)
-        .chain(
-            project
-                .folded_sequences
-                .iter()
-                .flat_map(|sequence| &sequence.audio_tracks)
-                .flat_map(|track| &track.items),
-        )
-        .filter(|item| {
-            matches!(&item.source, AudioSource::Media | AudioSource::Tts(_))
-                && !item.file.as_os_str().is_empty()
-        })
+fn enabled_beat_items(project: &Project) -> impl Iterator<Item = &AudioItem> {
+    crate::project_audio_items(project).filter(|item| {
+        item.beat_detection
+            && matches!(&item.source, AudioSource::Media | AudioSource::Tts(_))
+            && !item.file.as_os_str().is_empty()
+    })
 }
 
-pub fn begin_loading(project: &shrimply_project_document::project::Project) {
-    let Ok(mut loading) = LOADING.lock() else {
-        return;
-    };
-    for item in project_audio_items(project).filter(|item| item.beat_detection) {
-        *loading.entry(item.id).or_default() += 1;
+pub fn begin_loading(project: &Project) {
+    if let Ok(mut loading) = LOADING.lock() {
+        for item in enabled_beat_items(project) {
+            *loading.entry(item.id).or_default() += 1;
+        }
     }
 }
 
 pub fn is_loading(id: Uuid) -> bool {
     LOADING
         .lock()
-        .is_ok_and(|loading| loading.get(&id).is_some_and(|count| *count > 0))
+        .is_ok_and(|loading| loading.get(&id).is_some_and(|&count| count > 0))
 }
 
 fn finish_loading(id: Uuid) {
-    let Ok(mut loading) = LOADING.lock() else {
-        return;
-    };
-    let Some(count) = loading.get_mut(&id) else {
-        return;
-    };
-    *count = count.saturating_sub(1);
-    if *count == 0 {
-        loading.remove(&id);
+    if let Ok(mut loading) = LOADING.lock()
+        && let Some(count) = loading.get_mut(&id)
+    {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            loading.remove(&id);
+        }
     }
 }
 
@@ -101,33 +86,26 @@ pub enum BeatUpdate {
 }
 
 pub fn apply_update(beats: &mut BeatMap, id: Uuid, update: BeatUpdate) {
-    match update {
-        BeatUpdate::Replace(state) => {
-            beats.insert(id, state);
-        }
-    }
+    let BeatUpdate::Replace(state) = update;
+    beats.insert(id, state);
 }
 
-pub fn retain_enabled(beats: &mut BeatMap, project: &shrimply_project_document::project::Project) {
-    beats.retain(|id, _| {
-        project_audio_items(project).any(|item| item.id == *id && item.beat_detection)
-    });
+pub fn retain_enabled(beats: &mut BeatMap, project: &Project) {
+    let enabled: HashSet<_> = enabled_beat_items(project).map(|item| item.id).collect();
+    beats.retain(|id, _| enabled.contains(id));
 }
 
-pub fn load_project_beats(
-    project: &shrimply_project_document::project::Project,
-    on_beat: impl FnMut(Uuid, BeatUpdate),
-) {
+pub fn load_project_beats(project: &Project, on_beat: impl FnMut(Uuid, BeatUpdate)) {
     load_project_beats_cancellable(project, || false, on_beat);
 }
 
 pub fn load_project_beats_cancellable(
-    project: &shrimply_project_document::project::Project,
+    project: &Project,
     is_cancelled: impl Fn() -> bool + Sync,
     mut on_beat: impl FnMut(Uuid, BeatUpdate),
 ) {
     let mut groups: HashMap<(Asset, u32), Vec<AudioItem>> = HashMap::new();
-    for item in project_audio_items(project).filter(|item| item.beat_detection) {
+    for item in enabled_beat_items(project) {
         on_beat(item.id, BeatUpdate::Replace(BeatState::Loading));
         groups
             .entry((item.file.clone(), item.track_id))
@@ -137,18 +115,13 @@ pub fn load_project_beats_cancellable(
     if groups.is_empty() {
         return;
     }
-    let mut pending = groups
-        .values()
-        .flatten()
-        .map(|item| item.id)
-        .collect::<HashSet<_>>();
-
+    let mut pending: HashSet<_> = groups.values().flatten().map(|item| item.id).collect();
     let workers = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(groups.len());
     let mut assignments = vec![Vec::new(); workers];
-    for (index, group) in groups.into_values().enumerate() {
-        assignments[index % workers].push(group);
+    for (i, group) in groups.into_values().enumerate() {
+        assignments[i % workers].push(group);
     }
 
     let (tx, rx) = mpsc::channel();
@@ -157,20 +130,17 @@ pub fn load_project_beats_cancellable(
             let tx = tx.clone();
             let is_cancelled = &is_cancelled;
             scope.spawn(move || {
-                let cache = BeatCache::open().inspect_err(|error| {
-                    tracing::warn!("Beat cache disabled: {error}");
+                let cache = BeatCache::open().inspect_err(|e| {
+                    tracing::warn!("Beat cache disabled: {e}");
                 });
                 for group in assignment {
                     if is_cancelled() {
                         break;
                     }
-                    let representative = &group[0];
-                    let state = match load_or_analyze(&cache, representative, is_cancelled) {
-                        Ok(Some(analysis)) if analysis.confidence >= MIN_CONFIDENCE => {
-                            BeatState::Ready(analysis)
-                        }
-                        Ok(Some(_)) | Ok(None) => BeatState::LowConfidence,
-                        Err(error) => BeatState::Failed(error),
+                    let state = match load_or_analyze(&cache, &group[0], is_cancelled) {
+                        Ok(Some(a)) if a.confidence >= MIN_CONFIDENCE => BeatState::Ready(a),
+                        Ok(_) => BeatState::LowConfidence,
+                        Err(e) => BeatState::Failed(e),
                     };
                     if is_cancelled() {
                         break;
@@ -201,58 +171,43 @@ pub fn timeline_markers(
 ) -> Vec<Marker> {
     let timeline_start = item.start.max(visible_start);
     let timeline_end = item.end.min(visible_end);
-    if analysis.sample_rate == 0 || timeline_end <= timeline_start {
-        return Vec::new();
-    }
     let source_duration = item.source_duration.as_nanos_i128();
-    if source_duration <= 0 {
+    if analysis.sample_rate == 0 || timeline_end <= timeline_start || source_duration <= 0 {
         return Vec::new();
     }
-    let raw_anchor = item.time_offset.as_nanos_i128();
-    let raw_start = item
-        .time_offset
-        .saturating_add(scaled_time_delta(
-            timeline_start.signed_sub(item.start),
-            item.playback_speed,
-        ))
-        .as_nanos_i128();
-    let raw_end = item
-        .time_offset
-        .saturating_add(scaled_time_delta(
-            timeline_end.signed_sub(item.start),
-            item.playback_speed,
-        ))
-        .as_nanos_i128();
+    let raw_at = |t: Time| {
+        item.time_offset
+            .saturating_add(scaled_time_delta(t.signed_sub(item.start), item.playback_speed))
+            .as_nanos_i128()
+    };
+    let (raw_start, raw_end) = (raw_at(timeline_start), raw_at(timeline_end));
     let range = MarkerRange {
         timeline_start,
         timeline_end,
-        raw_anchor,
+        raw_anchor: item.time_offset.as_nanos_i128(),
         raw_min: raw_start.min(raw_end),
         raw_max: raw_start.max(raw_end),
     };
-    let mut markers = Vec::new();
-
-    let (first_beat, last_beat) = if matches!(
-        item.repeat_strategy,
-        RepeatStrategy::Empty | RepeatStrategy::Hold
-    ) {
-        let first = analysis
-            .beat_frames
-            .partition_point(|frame| frame_nanos(*frame, analysis.sample_rate) < range.raw_min);
-        let last = analysis
-            .beat_frames
-            .partition_point(|frame| frame_nanos(*frame, analysis.sample_rate) <= range.raw_max);
-        (first, last)
-    } else {
-        (0, analysis.beat_frames.len())
+    let (first_beat, last_beat) = match item.repeat_strategy {
+        RepeatStrategy::Empty | RepeatStrategy::Hold => (
+            analysis
+                .beat_frames
+                .partition_point(|&f| frame_nanos(f, analysis.sample_rate) < range.raw_min),
+            analysis
+                .beat_frames
+                .partition_point(|&f| frame_nanos(f, analysis.sample_rate) <= range.raw_max),
+        ),
+        _ => (0, analysis.beat_frames.len()),
     };
+
+    let mut markers = Vec::new();
     for beat_index in first_beat..last_beat {
         let frame = analysis.beat_frames[beat_index];
-        let source = Time::from_fraction(
+        let source_nanos = Time::from_fraction(
             frame.min(i64::MAX as u64) as i64,
             i64::from(analysis.sample_rate),
-        );
-        let source_nanos = source.as_nanos_i128();
+        )
+        .as_nanos_i128();
         let kind = if analysis.bar_phase == Some((beat_index % 4) as u8) {
             MarkerKind::Bar
         } else {
@@ -260,27 +215,22 @@ pub fn timeline_markers(
         };
         match item.repeat_strategy {
             RepeatStrategy::Empty | RepeatStrategy::Hold => {
-                push_occurrence(&mut markers, item, source_nanos, &range, kind);
+                range.push(&mut markers, item, source_nanos, kind);
             }
-            RepeatStrategy::Repeat => push_periodic_occurrences(
-                &mut markers,
-                item,
-                source_nanos,
-                source_duration,
-                &range,
-                kind,
-            ),
+            RepeatStrategy::Repeat => {
+                range.push_periodic(&mut markers, item, source_nanos, source_duration, kind);
+            }
             RepeatStrategy::PingPong => {
                 let cycle = source_duration.saturating_mul(2);
-                push_periodic_occurrences(&mut markers, item, source_nanos, cycle, &range, kind);
+                range.push_periodic(&mut markers, item, source_nanos, cycle, kind);
                 let reflected = cycle.saturating_sub(source_nanos);
                 if reflected != source_nanos && reflected != cycle {
-                    push_periodic_occurrences(&mut markers, item, reflected, cycle, &range, kind);
+                    range.push_periodic(&mut markers, item, reflected, cycle, kind);
                 }
             }
         }
     }
-    markers.sort_by_key(|marker| marker.time);
+    markers.sort_by_key(|m| m.time);
     markers
 }
 
@@ -292,54 +242,41 @@ struct MarkerRange {
     raw_max: i128,
 }
 
+impl MarkerRange {
+    fn push(&self, markers: &mut Vec<Marker>, item: &AudioItem, source_nanos: i128, kind: MarkerKind) {
+        if !(self.raw_min..=self.raw_max).contains(&source_nanos) {
+            return;
+        }
+        let delta = Time::from_nanos_i128(source_nanos - self.raw_anchor);
+        let time = item
+            .start
+            .saturating_add(unscaled_time_delta(delta, item.playback_speed));
+        if time >= self.timeline_start && time <= self.timeline_end {
+            markers.push(Marker { time, kind });
+        }
+    }
+
+    fn push_periodic(
+        &self,
+        markers: &mut Vec<Marker>,
+        item: &AudioItem,
+        base: i128,
+        period: i128,
+        kind: MarkerKind,
+    ) {
+        if period <= 0 {
+            return;
+        }
+        let first = (self.raw_min - base).div_euclid(period);
+        let last = (self.raw_max - base).div_euclid(period);
+        for cycle in first..=last {
+            self.push(markers, item, base.saturating_add(cycle.saturating_mul(period)), kind);
+        }
+    }
+}
+
 fn frame_nanos(frame: u64, sample_rate: u32) -> i128 {
     i128::from(frame).saturating_mul(1_000_000_000) / i128::from(sample_rate.max(1))
-}
-
-fn push_periodic_occurrences(
-    markers: &mut Vec<Marker>,
-    item: &AudioItem,
-    base: i128,
-    period: i128,
-    range: &MarkerRange,
-    kind: MarkerKind,
-) {
-    if period <= 0 {
-        return;
-    }
-    let first = (range.raw_min - base).div_euclid(period);
-    let last = (range.raw_max - base).div_euclid(period);
-    for cycle in first..=last {
-        push_occurrence(
-            markers,
-            item,
-            base.saturating_add(cycle.saturating_mul(period)),
-            range,
-            kind,
-        );
-    }
-}
-
-fn push_occurrence(
-    markers: &mut Vec<Marker>,
-    item: &AudioItem,
-    source_nanos: i128,
-    range: &MarkerRange,
-    kind: MarkerKind,
-) {
-    if !(range.raw_min..=range.raw_max).contains(&source_nanos) {
-        return;
-    }
-    let source_delta = Time::from_nanos_i128(source_nanos - range.raw_anchor);
-    let timeline = item
-        .start
-        .saturating_add(unscaled_time_delta(source_delta, item.playback_speed));
-    if timeline >= range.timeline_start && timeline <= range.timeline_end {
-        markers.push(Marker {
-            time: timeline,
-            kind,
-        });
-    }
 }
 
 fn load_or_analyze(
@@ -354,9 +291,9 @@ fn load_or_analyze(
     }
     let analysis = analyze(item, is_cancelled)?;
     if let Ok(cache) = cache
-        && let Err(error) = cache.store(item, analysis.as_ref())
+        && let Err(e) = cache.store(item, analysis.as_ref())
     {
-        tracing::warn!("Could not cache beat analysis: {error}");
+        tracing::warn!("Could not cache beat analysis: {e}");
     }
     Ok(analysis)
 }
@@ -367,7 +304,7 @@ fn analyze(
 ) -> Result<Option<BeatAnalysis>, String> {
     let source = item.source_builder().build();
     let mut renderer = super::streaming::OfflineAudioRenderer::new(&source, SAMPLE_RATE)?;
-    let mut mono = Vec::new();
+    let mut mono = Vec::with_capacity(source.source_duration.as_sample_frame(SAMPLE_RATE) as usize);
     let mut start = Time::ZERO;
     while start < source.source_duration {
         if is_cancelled() {
@@ -386,20 +323,12 @@ fn analyze(
                 .as_chunks::<2>()
                 .0
                 .iter()
-                .map(|channels| (channels[0] + channels[1]) * 0.5),
+                .map(|ch| (ch[0] + ch[1]) * 0.5),
         );
         start = start.saturating_add(duration);
     }
     if is_cancelled() {
         return Err("beat analysis cancelled".to_string());
     }
-    Ok(
-        super::beat_math::detect_beats(&mono, SAMPLE_RATE).map(|track| BeatAnalysis {
-            sample_rate: SAMPLE_RATE,
-            beat_frames: track.beat_frames,
-            period_frames: track.period_frames,
-            bar_phase: track.bar_phase,
-            confidence: track.confidence,
-        }),
-    )
+    Ok(super::beat_math::detect_beats(&mono, SAMPLE_RATE))
 }

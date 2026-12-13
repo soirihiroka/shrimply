@@ -398,26 +398,19 @@ fn insert_tts_item(
     }
     let projected = time_from_frame(frame, project.fps)
         .ok_or_else(|| "TTS frame exceeds the supported exact range".to_string())?;
-    let path_for_time = if let Some(target) = &target {
-        target.sequence_path().to_vec()
-    } else if let Some(path) = &scope.concrete_path
-        && project
-            .sequence_scope_for_path(ItemKind::Audio, path)
-            .as_ref()
-            == Some(&scope.logical)
-    {
-        path.clone()
-    } else {
-        project
-            .sequence_path_for_scope(ItemKind::Audio, &scope.logical)
-            .ok_or_else(|| {
-                "TTS scope has no unique concrete presentation; provide an audio track".to_string()
-            })?
-    };
-    let start = project
-        .timeline_time_to_sequence_path(ItemKind::Audio, &path_for_time, projected)
-        .ok_or_else(|| "TTS scope cannot map the projected frame".to_string())?
-        .snapped(project.frame_step());
+    let path_for_time = scope.concrete_path_for(
+        project,
+        ItemKind::Audio,
+        target.as_ref().map(|t| t.sequence_path()),
+        "TTS scope has no unique concrete presentation; provide an audio track",
+    )?;
+    let start = crate::edit::snap_to_sequence_path(
+        project,
+        ItemKind::Audio,
+        &path_for_time,
+        projected,
+        "TTS scope cannot map the projected frame",
+    )?;
     let end = start.saturating_add(duration).snapped(project.frame_step());
     if end <= start {
         return Err("TTS item must span at least one project frame".to_string());
@@ -487,27 +480,16 @@ fn insert_tts_item(
         .difference(&original_tracks)
         .copied()
         .collect();
-    Ok(MutationResult {
-        details: None,
-        changed_item_ids: vec![item_id],
-        deleted_addresses: deleted_presentations
-            .iter()
-            .map(|clip| clip.address.clone())
-            .collect(),
+    Ok(MutationResult::with_deleted(
+        vec![item_id],
         deleted_presentations,
-        changed_tracks: crate::query::addresses_for_tracks(project, &created_track_ids)?,
-    })
+        crate::query::addresses_for_tracks(project, &created_track_ids)?,
+    ))
 }
 
 enum ImportSource {
     File(SourcePaths),
     Registered(Box<native::MediaInfo>),
-}
-
-pub fn new_bin_ebi(project: Project) -> Result<PreparedEdit, String> {
-    let mut edit = PreparedEdit::new(project);
-    crate::ebi_files::create(&mut edit.project)?;
-    Ok(edit)
 }
 
 pub fn rename_bin_file(mut project: Project, from: &str, to: &str) -> Result<PreparedEdit, String> {
@@ -570,53 +552,7 @@ fn import_bin_files(
     Ok(paths.into_iter().map(|(_, path)| path).collect())
 }
 
-pub struct BinFilePlacement {
-    pub frame: u64,
-    pub scope: SequenceScopeId,
-    pub target: Option<ModelTrackAddress>,
-    pub collision: CollisionBehavior,
-}
-
 pub use crate::bin_drag::*;
-
-pub fn insert_bin_file(
-    project: Project,
-    source: &str,
-    placement: BinFilePlacement,
-    default_duration: Time,
-) -> Result<PreparedEdit, String> {
-    let BinFilePlacement {
-        frame,
-        scope,
-        target,
-        collision,
-    } = placement;
-    let mut prepared = PreparedEdit::new(project);
-    prepared.project.index_assets()?;
-    let mut entry = bin_entry(source);
-    entry.targets.extend(target);
-    apply_import(
-        &mut prepared,
-        &crate::protocol::InsertFilesRequest {
-            files: vec![entry],
-            frame: Some(frame),
-            scope: None,
-            link: false,
-            copy_root: None,
-            collision,
-        },
-        frame,
-        &ResolvedScope {
-            concrete_path: scope.is_root().then(Vec::new),
-            logical: scope,
-        },
-        default_duration,
-        None,
-    )?;
-    prepared.project.index_assets()?;
-    prepared.project.validate()?;
-    Ok(prepared)
-}
 
 /// Resource state used by an inspection. Editing unrelated timeline clips
 /// does not invalidate the result.
@@ -994,16 +930,11 @@ fn apply_import(
         .difference(&original_track_ids)
         .copied()
         .collect();
-    Ok(MutationResult {
-        details: None,
+    Ok(MutationResult::with_deleted(
         changed_item_ids,
-        deleted_addresses: deleted_presentations
-            .iter()
-            .map(|clip| clip.address.clone())
-            .collect(),
         deleted_presentations,
-        changed_tracks: crate::query::addresses_for_tracks(project, &created_track_ids)?,
-    })
+        crate::query::addresses_for_tracks(project, &created_track_ids)?,
+    ))
 }
 
 fn prepare_import_source(source: &mut SourcePaths, link: bool) -> Result<native::FileKind, String> {
@@ -1102,31 +1033,17 @@ fn apply_media_automatically(
     starts: ImportStarts,
     create: bool,
 ) -> Result<(), String> {
-    if info.video_streams > 0 {
-        let start = starts.video.expect("video import start was resolved");
+    for (streams, start, kind, tk) in [
+        (info.video_streams, starts.video, ClipKind::Video, TrackKind::Video),
+        (info.audio_streams, starts.audio, ClipKind::Audio, TrackKind::Audio),
+    ] {
+        if streams == 0 {
+            continue;
+        }
+        let start = start.expect("import start was resolved");
         let end = start.saturating_add(info.duration.max(Time::from_nanos(1)));
-        let indices = tracks_with_room(
-            project,
-            ClipKind::Video,
-            info.video_streams,
-            start,
-            end,
-            create,
-        )?;
-        native::apply_media_to_tracks(project, info, TrackKind::Video, &indices, start)?;
-    }
-    if info.audio_streams > 0 {
-        let start = starts.audio.expect("audio import start was resolved");
-        let end = start.saturating_add(info.duration.max(Time::from_nanos(1)));
-        let indices = tracks_with_room(
-            project,
-            ClipKind::Audio,
-            info.audio_streams,
-            start,
-            end,
-            create,
-        )?;
-        native::apply_media_to_tracks(project, info, TrackKind::Audio, &indices, start)?;
+        let indices = tracks_with_room(project, kind, streams, start, end, create)?;
+        native::apply_media_to_tracks(project, info, tk, &indices, start)?;
     }
     Ok(())
 }
@@ -1145,14 +1062,17 @@ fn apply_vtt(
     {
         return Err("VTT files can target only caption tracks".to_string());
     }
-    let ranges = native::vtt_ranges(cues);
+    let ranges: Vec<_> = native::vtt_ranges(cues)
+        .into_iter()
+        .map(|(s, e)| (start.saturating_add(s), start.saturating_add(e)))
+        .collect();
     let mut indices = if entry.targets.is_empty() {
         match collision {
             CollisionBehavior::Reject => {
-                caption_tracks_with_room(project, &ranges, start, 1, false)?
+                tracks_with_room_for_ranges(project, ClipKind::Caption, 1, &ranges, false)?
             }
             CollisionBehavior::NewTrack => {
-                caption_tracks_with_room(project, &ranges, start, 1, true)?
+                tracks_with_room_for_ranges(project, ClipKind::Caption, 1, &ranges, true)?
             }
             CollisionBehavior::Overwrite => {
                 return Err("overwrite imports require explicit target tracks".to_string());
@@ -1162,38 +1082,38 @@ fn apply_vtt(
         target_indices(project, entry, ClipKind::Caption)?
     };
     let mut collides = false;
-    for index in &indices {
-        for (cue_start, cue_end) in &ranges {
-            collides |= timeline_edit::track_collides(
-                project,
-                &root_track(project, ClipKind::Caption, *index),
-                start.saturating_add(*cue_start),
-                start.saturating_add(*cue_end),
-            )?;
+    for &index in &indices {
+        let track = root_track(project, ClipKind::Caption, index);
+        for &(s, e) in &ranges {
+            collides |= timeline_edit::track_collides(project, &track, s, e)?;
         }
     }
     let mut overwritten = HashSet::new();
     match collision {
+        CollisionBehavior::Reject | CollisionBehavior::NewTrack if !collides => {}
         CollisionBehavior::Reject => {}
-        CollisionBehavior::NewTrack if collides => {
-            indices = caption_tracks_with_room(project, &ranges, start, indices.len(), true)?;
+        CollisionBehavior::NewTrack => {
+            indices = tracks_with_room_for_ranges(
+                project,
+                ClipKind::Caption,
+                indices.len(),
+                &ranges,
+                true,
+            )?;
         }
         CollisionBehavior::Overwrite => {
-            for index in &indices {
-                for (cue_start, cue_end) in &ranges {
-                    let track = root_track(project, ClipKind::Caption, *index);
-                    let start = start.saturating_add(*cue_start);
-                    let end = start.saturating_add(cue_end.saturating_sub(*cue_start));
+            for &index in &indices {
+                let track = root_track(project, ClipKind::Caption, index);
+                for &(s, e) in &ranges {
                     overwritten.extend(
-                        timeline_edit::collision_addresses(project, &track, start, end)?
+                        timeline_edit::collision_addresses(project, &track, s, e)?
                             .into_iter()
                             .map(|address| address.item_id()),
                     );
-                    timeline_edit::overwrite_interval(project, &track, start, end)?;
+                    timeline_edit::overwrite_interval(project, &track, s, e)?;
                 }
             }
         }
-        CollisionBehavior::NewTrack => {}
     }
     let imported = native::apply_vtt_cues_to_tracks(project, cues, &indices, start)?;
     Ok((overwritten, imported))
@@ -1209,54 +1129,26 @@ fn target_indices(
         .iter()
         .filter(|target| target.kind() == kind)
         .map(|target| {
-            let id = target.track_id();
-            let index = match kind {
-                ClipKind::Comment => project
-                    .comment_tracks
-                    .iter()
-                    .position(|track| track.id == id),
-                ClipKind::Caption => project
-                    .caption_tracks
-                    .iter()
-                    .position(|track| track.id == id),
-                ClipKind::Video => project.video_tracks.iter().position(|track| track.id == id),
-                ClipKind::Audio => project.audio_tracks.iter().position(|track| track.id == id),
-            };
-            index.ok_or_else(|| format!("target track {} was not found", target.track_id()))
+            project
+                .root_track_index(kind, target.track_id())
+                .ok_or_else(|| format!("target track {} was not found", target.track_id()))
         })
         .collect()
 }
 
 fn append_tracks(project: &mut Project, kind: ClipKind, count: usize) -> Vec<usize> {
+    macro_rules! extend_tracks {
+        ($vec:expr) => {{
+            let start = $vec.len();
+            $vec.resize_with(start + count, Default::default);
+            start
+        }};
+    }
     let start = match kind {
-        ClipKind::Comment => {
-            let start = project.comment_tracks.len();
-            project
-                .comment_tracks
-                .resize_with(start + count, Default::default);
-            start
-        }
-        ClipKind::Caption => {
-            let start = project.caption_tracks.len();
-            project
-                .caption_tracks
-                .resize_with(start + count, Default::default);
-            start
-        }
-        ClipKind::Video => {
-            let start = project.video_tracks.len();
-            project
-                .video_tracks
-                .resize_with(start + count, Default::default);
-            start
-        }
-        ClipKind::Audio => {
-            let start = project.audio_tracks.len();
-            project
-                .audio_tracks
-                .resize_with(start + count, Default::default);
-            start
-        }
+        ClipKind::Comment => extend_tracks!(project.comment_tracks),
+        ClipKind::Caption => extend_tracks!(project.caption_tracks),
+        ClipKind::Video => extend_tracks!(project.video_tracks),
+        ClipKind::Audio => extend_tracks!(project.audio_tracks),
     };
     (start..start + count).collect()
 }
@@ -1269,6 +1161,16 @@ fn tracks_with_room(
     end: Time,
     create: bool,
 ) -> Result<Vec<usize>, String> {
+    tracks_with_room_for_ranges(project, kind, count, &[(start, end)], create)
+}
+
+fn tracks_with_room_for_ranges(
+    project: &mut Project,
+    kind: ClipKind,
+    count: usize,
+    ranges: &[(Time, Time)],
+    create: bool,
+) -> Result<Vec<usize>, String> {
     let track_count = match kind {
         ClipKind::Comment => project.comment_tracks.len(),
         ClipKind::Caption => project.caption_tracks.len(),
@@ -1277,7 +1179,12 @@ fn tracks_with_room(
     };
     let mut tracks = Vec::new();
     for index in 0..track_count {
-        if !timeline_edit::track_collides(project, &root_track(project, kind, index), start, end)? {
+        let track = root_track(project, kind, index);
+        let mut collides = false;
+        for &(start, end) in ranges {
+            collides |= timeline_edit::track_collides(project, &track, start, end)?;
+        }
+        if !collides {
             tracks.push(index);
             if tracks.len() == count {
                 return Ok(tracks);
@@ -1291,44 +1198,6 @@ fn tracks_with_room(
         Err(format!(
             "no {kind:?} track has room for this insertion; choose a target, create a track, or use collision=new_track"
         ))
-    }
-}
-
-fn caption_tracks_with_room(
-    project: &mut Project,
-    ranges: &[(Time, Time)],
-    start: Time,
-    count: usize,
-    create: bool,
-) -> Result<Vec<usize>, String> {
-    let mut tracks = Vec::new();
-    for index in 0..project.caption_tracks.len() {
-        let track = root_track(project, ClipKind::Caption, index);
-        let mut collides = false;
-        for (cue_start, cue_end) in ranges {
-            collides |= timeline_edit::track_collides(
-                project,
-                &track,
-                start.saturating_add(*cue_start),
-                start.saturating_add(*cue_end),
-            )?;
-        }
-        if !collides {
-            tracks.push(index);
-            if tracks.len() == count {
-                return Ok(tracks);
-            }
-        }
-    }
-    if create {
-        tracks.extend(append_tracks(
-            project,
-            ClipKind::Caption,
-            count - tracks.len(),
-        ));
-        Ok(tracks)
-    } else {
-        Err("no Caption track has room for this import; choose a target, create a track, or use collision=new_track".to_string())
     }
 }
 
@@ -1467,34 +1336,10 @@ fn item_ids(project: &Project) -> HashSet<Uuid> {
     project
         .caption_tracks
         .iter()
-        .flat_map(|track| &track.items)
-        .map(|item| item.id)
-        .chain(
-            project
-                .video_tracks
-                .iter()
-                .chain(
-                    project
-                        .folded_sequences
-                        .iter()
-                        .flat_map(|sequence| &sequence.video_tracks),
-                )
-                .flat_map(|track| &track.items)
-                .map(|item| item.id),
-        )
-        .chain(
-            project
-                .audio_tracks
-                .iter()
-                .chain(
-                    project
-                        .folded_sequences
-                        .iter()
-                        .flat_map(|sequence| &sequence.audio_tracks),
-                )
-                .flat_map(|track| &track.items)
-                .map(|item| item.id),
-        )
+        .flat_map(|t| &t.items)
+        .map(|i| i.id)
+        .chain(project.video_items().map(|i| i.id))
+        .chain(project.audio_items().map(|i| i.id))
         .collect()
 }
 
@@ -1502,31 +1347,15 @@ fn track_ids(project: &Project) -> HashSet<Uuid> {
     project
         .caption_tracks
         .iter()
-        .map(|track| track.id)
+        .map(|t| t.id)
         .chain(
             project
                 .video_tracks
                 .iter()
-                .chain(
-                    project
-                        .folded_sequences
-                        .iter()
-                        .flat_map(|sequence| &sequence.video_tracks),
-                )
-                .map(|track| track.id),
+                .chain(project.folded_sequences.iter().flat_map(|s| &s.video_tracks))
+                .map(|t| t.id),
         )
-        .chain(
-            project
-                .audio_tracks
-                .iter()
-                .chain(
-                    project
-                        .folded_sequences
-                        .iter()
-                        .flat_map(|sequence| &sequence.audio_tracks),
-                )
-                .map(|track| track.id),
-        )
+        .chain(project.all_audio_tracks().map(|t| t.id))
         .collect()
 }
 
@@ -1573,26 +1402,22 @@ fn import_start(
             "{kind:?} import targets must use one concrete sequence presentation"
         ));
     }
-    let path = if let Some(path) = target_paths.into_iter().next() {
-        path.to_vec()
-    } else if let Some(path) = &scope.concrete_path
-        && project.sequence_scope_for_path(kind, path).as_ref() == Some(&scope.logical)
-    {
-        path.clone()
-    } else {
-        project
-            .sequence_path_for_scope(kind, &scope.logical)
-            .ok_or_else(|| {
-                format!(
-                    "{kind:?} import scope has no unique concrete presentation; provide a concrete target track"
-                )
-            })?
-    };
-    project
-        .timeline_time_to_sequence_path(kind, &path, projected)
-        .map(|time| time.snapped(project.frame_step()))
-        .map(Some)
-        .ok_or_else(|| format!("{kind:?} import scope cannot map the projected anchor frame"))
+    let path = scope.concrete_path_for(
+        project,
+        kind,
+        target_paths.into_iter().next(),
+        &format!(
+            "{kind:?} import scope has no unique concrete presentation; provide a concrete target track"
+        ),
+    )?;
+    crate::edit::snap_to_sequence_path(
+        project,
+        kind,
+        &path,
+        projected,
+        &format!("{kind:?} import scope cannot map the projected anchor frame"),
+    )
+    .map(Some)
 }
 
 fn with_scope_tracks<T>(

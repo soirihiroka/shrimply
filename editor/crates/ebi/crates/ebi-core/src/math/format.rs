@@ -352,29 +352,17 @@ fn number_value(value: Fraction, spec: &Spec) -> Result<String, String> {
         let integer = *ratio.numer();
         let kind = spec.kind.unwrap_or('d');
         match kind {
-            'b' => {
+            'b' | 'o' | 'x' | 'X' => {
                 if spec.alternate {
-                    prefix.push_str("0b");
+                    prefix.push('0');
+                    prefix.push(kind);
                 }
-                format!("{integer:b}")
-            }
-            'o' => {
-                if spec.alternate {
-                    prefix.push_str("0o");
+                match kind {
+                    'b' => format!("{integer:b}"),
+                    'o' => format!("{integer:o}"),
+                    'x' => format!("{integer:x}"),
+                    _ => format!("{integer:X}"),
                 }
-                format!("{integer:o}")
-            }
-            'x' => {
-                if spec.alternate {
-                    prefix.push_str("0x");
-                }
-                format!("{integer:x}")
-            }
-            'X' => {
-                if spec.alternate {
-                    prefix.push_str("0X");
-                }
-                format!("{integer:X}")
             }
             'c' => {
                 if negative {
@@ -440,11 +428,7 @@ fn number_value(value: Fraction, spec: &Spec) -> Result<String, String> {
             3
         };
         if spec.zero && spec.fill.is_none() && spec.align.is_none_or(|align| align == '=') {
-            let end = if integer_kind {
-                body.len()
-            } else {
-                body.find(['.', 'e', 'E', '%']).unwrap_or(body.len())
-            };
+            let end = int_end(&body, integer_kind);
             let target = spec
                 .width
                 .saturating_sub(sign.len() + prefix.len() + body.len() - end);
@@ -465,12 +449,16 @@ fn number_value(value: Fraction, spec: &Spec) -> Result<String, String> {
     Ok(pad(&format!("{sign}{prefix}{body}"), head, spec, true))
 }
 
-fn grouped(body: &str, separator: char, group: usize, integer: bool) -> String {
-    let end = if integer {
+fn int_end(body: &str, integer: bool) -> usize {
+    if integer {
         body.len()
     } else {
         body.find(['.', 'e', 'E', '%']).unwrap_or(body.len())
-    };
+    }
+}
+
+fn grouped(body: &str, separator: char, group: usize, integer: bool) -> String {
+    let end = int_end(body, integer);
     let mut out = String::with_capacity(body.len() + end / group);
     for (index, c) in body[..end].chars().enumerate() {
         if index > 0 && (end - index).is_multiple_of(group) {
@@ -525,13 +513,18 @@ fn pad_body(body: &str, head: usize, padding: usize, fill: char, align: char) ->
     }
 }
 
-fn exponent(body: &str, uppercase: bool) -> Result<String, String> {
+fn split_scientific(body: &str) -> Result<(&str, i32), String> {
     let (mantissa, exp) = body.split_once('e').ok_or("invalid scientific format")?;
-    let exp = exp.parse::<i32>().map_err(|error| error.to_string())?;
-    Ok(format!(
-        "{mantissa}{}{exp:+03}",
-        if uppercase { 'E' } else { 'e' }
-    ))
+    Ok((mantissa, exp.parse::<i32>().map_err(|error| error.to_string())?))
+}
+
+fn format_exp(mantissa: &str, exp: i32, uppercase: bool) -> String {
+    format!("{mantissa}{}{exp:+03}", if uppercase { 'E' } else { 'e' })
+}
+
+fn exponent(body: &str, uppercase: bool) -> Result<String, String> {
+    let (mantissa, exp) = split_scientific(body)?;
+    Ok(format_exp(mantissa, exp, uppercase))
 }
 
 fn general(
@@ -542,15 +535,14 @@ fn general(
     default_type: bool,
 ) -> Result<String, String> {
     let scientific = format!("{value:.p$e}", p = precision - 1);
-    let (mantissa, exp) = scientific.split_once('e').ok_or("invalid general format")?;
-    let exp = exp.parse::<i32>().map_err(|error| error.to_string())?;
+    let (mantissa, exp) = split_scientific(&scientific)?;
     if exp < -4 || exp >= precision.saturating_sub(usize::from(default_type)) as i32 {
         let mantissa = if alternate {
             mantissa
         } else {
             mantissa.trim_end_matches('0').trim_end_matches('.')
         };
-        exponent(&format!("{mantissa}e{exp}"), uppercase)
+        Ok(format_exp(mantissa, exp, uppercase))
     } else {
         let places = (precision as i32 - exp - 1).max(0) as usize;
         let fixed = format!("{value:.places$}");

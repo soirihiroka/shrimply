@@ -17,28 +17,35 @@ pub fn draw_natural_end_marker(
         if interval <= Time::ZERO {
             return;
         }
-        while position > marker.start {
-            let previous = Time {
-                seconds: position.seconds - interval.seconds,
-            };
-            if previous <= marker.start {
+        let visible_left = Time::from_seconds(
+            (view.scroll_seconds - 2.0 * view.seconds_per_pixel).floor() as i64,
+        );
+        let threshold = marker.start.max(visible_left);
+        let approx_steps =
+            panko_core::time_ratio_f64(threshold.signed_sub(first_position), interval).floor();
+        if approx_steps.is_finite() {
+            let steps = approx_steps as i64;
+            position =
+                first_position.saturating_add(interval.scaled(panko_core::Fraction::from(steps)));
+        }
+        while position > threshold {
+            let previous = position.signed_sub(interval);
+            if previous <= threshold {
                 break;
             }
             position = previous;
         }
-        while position <= marker.start {
+        while position <= threshold {
             position = position.saturating_add(interval);
         }
     } else if position <= marker.start {
         return;
     }
+    let marker_color = color.alpha_multiply(0.9);
+    let marker_height = (TRACK_HEIGHT - 6.0).max(1.0);
     while position < marker.end {
         let marker_x = scale.time_to_x(position, x);
-        painter.rect_filled(
-            rect(marker_x - 1.0, y + 3.0, 2.0, (TRACK_HEIGHT - 6.0).max(1.0)),
-            0,
-            color.alpha_multiply(0.9),
-        );
+        painter.rect_filled(rect(marker_x - 1.0, y + 3.0, 2.0, marker_height), 0, marker_color);
         let Some(interval) = marker.repeat_interval else {
             break;
         };

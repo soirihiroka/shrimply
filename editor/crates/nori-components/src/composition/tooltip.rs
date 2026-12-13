@@ -65,9 +65,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let size = layout.size.min(available) + padding * 2.;
         let bounds = crate::math::tooltip_bounds(viewport, anchor, size);
         let (background, foreground, border) = self.theme.tooltip_colors();
-        self.painter.rect_filled(bounds, 9., background);
-        self.painter
-            .rect_stroke(bounds, 9., Stroke::new(1., border), StrokeKind::Inside);
+        self.painter.rect_bordered(bounds, 9., background, border);
         self.painter
             .with_clip_rect(bounds)
             .draw_text(bounds.min + padding, &layout, foreground);

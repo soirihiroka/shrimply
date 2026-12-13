@@ -105,14 +105,14 @@ impl CornerRadius {
                 Err("radius accepts a Length or \"full\"".into())
             };
         }
-        let number = value.number()?;
-        if number.unit != crate::Unit::Length
-            || !math::finite(&number.value)
-            || number.value < Fraction::zero()
-        {
-            return Err("radius requires a finite nonnegative Length".into());
-        }
-        Ok(Self::Fixed(number.value))
+        checked_number(
+            value,
+            crate::Unit::Length,
+            Some(Fraction::zero()),
+            None,
+            "radius requires a finite nonnegative Length",
+        )
+        .map(Self::Fixed)
     }
 
     pub fn is_zero(&self) -> bool {
@@ -276,86 +276,27 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "crate::paint::StrokeStyle::is_default")]
     pub stroke_style: crate::paint::StrokeStyle,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PositionMode {
-    #[default]
-    Relative,
-    Absolute,
-}
-impl PositionMode {
-    pub const VALUES: &'static [(&'static str, Self)] =
-        &[("relative", Self::Relative), ("absolute", Self::Absolute)];
-    pub fn name(self) -> &'static str {
-        Self::VALUES
-            .iter()
-            .find(|(_, mode)| *mode == self)
-            .expect("registered position mode")
-            .0
-    }
-    pub fn ty() -> crate::Type {
-        crate::Type::union(
-            Self::VALUES
-                .iter()
-                .map(|(name, _)| crate::Type::StringLiteral((*name).into())),
-        )
-        .expect("registered position modes")
-    }
-    pub fn parse(value: &str) -> Result<Self, String> {
-        Self::VALUES
-            .iter()
-            .find(|(name, _)| *name == value)
-            .map(|(_, mode)| *mode)
-            .ok_or_else(|| format!("unknown position_mode {value:?}; use relative or absolute"))
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum PositionMode ("position_mode") {
+        #[default]
+        Relative => "relative",
+        Absolute => "absolute",
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Overflow {
-    #[default]
-    Visible,
-    Hidden,
-    Auto,
-    Scroll,
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Overflow ("overflow") {
+        #[default]
+        Visible => "visible",
+        Hidden => "hidden",
+        Auto => "auto",
+        Scroll => "scroll",
+    }
 }
 impl Overflow {
-    pub const VALUES: &'static [(&'static str, Self)] = &[
-        ("visible", Self::Visible),
-        ("hidden", Self::Hidden),
-        ("auto", Self::Auto),
-        ("scroll", Self::Scroll),
-    ];
-    pub fn ty() -> crate::Type {
-        crate::Type::union(
-            Self::VALUES
-                .iter()
-                .map(|(name, _)| crate::Type::StringLiteral((*name).into())),
-        )
-        .expect("registered overflow choices")
-    }
-    pub fn name(self) -> &'static str {
-        Self::VALUES
-            .iter()
-            .find(|(_, value)| *value == self)
-            .expect("registered overflow value")
-            .0
-    }
-    pub fn parse(value: &str) -> Result<Self, String> {
-        Self::VALUES
-            .iter()
-            .find(|(name, _)| *name == value)
-            .map(|(_, mode)| *mode)
-            .ok_or_else(|| {
-                format!(
-                    "unknown overflow {value:?}; use {}",
-                    Self::VALUES
-                        .iter()
-                        .map(|(name, _)| *name)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            })
-    }
     pub fn clips(self) -> bool {
         self != Self::Visible
     }
@@ -384,11 +325,7 @@ impl Layout {
         Ok(())
     }
     pub fn dimension_type() -> crate::Type {
-        crate::Type::union([
-            crate::Type::Numeric(crate::Unit::Length),
-            crate::Type::Numeric(crate::Unit::Percent),
-        ])
-        .expect("layout dimension units")
+        crate::Type::union_of([crate::Type::length(), crate::Type::percent()])
     }
 }
 macro_rules! native_enum {
@@ -486,6 +423,57 @@ pub enum Property {
     CornerStyle,
     Effects,
     PathSegments,
+}
+
+impl Property {
+    pub const fn is_plot(self) -> bool {
+        matches!(
+            self,
+            Self::PlotCamera
+                | Self::PlotDepth
+                | Self::PlotSeries
+                | Self::PlotPoints
+                | Self::PlotPaint
+                | Self::PlotRadius
+                | Self::PlotStrokeWidth
+        )
+    }
+
+    pub const fn is_code(self) -> bool {
+        matches!(
+            self,
+            Self::Code
+                | Self::CodeLanguage
+                | Self::CodeTheme
+                | Self::CodeSpans
+                | Self::CodeLineHeight
+                | Self::CodeTabSize
+                | Self::CodeLineNumbers
+                | Self::CodeScopeIndicators
+        )
+    }
+}
+
+fn checked_number(
+    value: &Value,
+    unit: crate::Unit,
+    min: Option<Fraction>,
+    max: Option<Fraction>,
+    msg: &str,
+) -> Result<Fraction, String> {
+    let n = value.number()?;
+    if n.unit != unit
+        || !math::finite(&n.value)
+        || min.is_some_and(|min| n.value < min)
+        || max.is_some_and(|max| n.value > max)
+    {
+        return Err(msg.into());
+    }
+    Ok(n.value)
+}
+
+fn is_zero_value(value: &Value) -> bool {
+    value.number().is_ok_and(|n| n.value.is_zero())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -712,11 +700,38 @@ impl Element {
         Ok(radius.resolve(width, height))
     }
 
+    fn update_text<T>(
+        &mut self,
+        label: &str,
+        val: T,
+        same: impl FnOnce(&Geometry, &Layout, &T) -> bool,
+        apply: impl FnOnce(&mut Geometry, &mut Layout, T),
+    ) -> Result<(), String> {
+        if !matches!(self.geometry.as_ref(), Geometry::Text { .. }) {
+            return Err(format!("{} does not have {label}", self.id));
+        }
+        if same(self.geometry.as_ref(), &self.layout, &val) {
+            return Ok(());
+        }
+        let geom = Arc::make_mut(&mut self.geometry);
+        apply(geom, &mut self.layout, val);
+        if let Geometry::Text { pending, .. } = geom {
+            *pending = true;
+        }
+        Ok(())
+    }
+
     pub fn property(&self, property: Property) -> Result<Value, String> {
         if matches!(self.geometry.as_ref(), Geometry::Code { .. })
             && crate::code::view::input_type(property).is_some()
         {
             return crate::code::view::property(self.geometry.as_ref(), property);
+        }
+        if property.is_plot() {
+            return math::projection::Plot::property(self, property);
+        }
+        if property.is_code() {
+            return Err(format!("{} is not a Code", self.id));
         }
         if let Some(number) = match property {
             Property::Width => self.layout.width,
@@ -726,15 +741,6 @@ impl Element {
             return Ok(Value::Number(number));
         }
         Ok(match property {
-            Property::PlotCamera
-            | Property::PlotDepth
-            | Property::PlotSeries
-            | Property::PlotPoints
-            | Property::PlotPaint
-            | Property::PlotRadius
-            | Property::PlotStrokeWidth => {
-                return math::projection::Plot::property(self, property);
-            }
             Property::Latex => Value::Element(Arc::new(math::latex::content(self)?.clone())),
             Property::Material => self
                 .layout
@@ -784,15 +790,12 @@ impl Element {
                         "overflow axes differ; read overflow_x or overflow_y separately".into(),
                     );
                 }
-                Value::String(
-                    if property == Property::OverflowY {
-                        self.layout.overflow_y
-                    } else {
-                        self.layout.overflow_x
-                    }
-                    .name()
-                    .into(),
-                )
+                let mode = if property == Property::OverflowY {
+                    self.layout.overflow_y
+                } else {
+                    self.layout.overflow_x
+                };
+                Value::String(mode.name().into())
             }
             Property::Scroll => {
                 let scroll = self
@@ -801,32 +804,17 @@ impl Element {
                     .unwrap_or(Vec2::zero(crate::Unit::Length));
                 Value::from_vector(scroll.values.to_vec(), scroll.unit)?
             }
-            Property::Rotation => Value::Number(crate::Number {
-                value: self.rotation,
-                unit: crate::Unit::Angle,
-            }),
+            Property::Rotation => Value::num(self.rotation, crate::Unit::Angle),
             Property::PathSegments => {
                 let Geometry::Path { segments, .. } = self.geometry.as_ref() else {
                     return Err(format!("{} has no path geometry", self.id));
                 };
                 math::path::value(segments)?
             }
-            Property::Scale => Value::Number(crate::Number {
-                value: self.scale,
-                unit: crate::Unit::Number,
-            }),
-            Property::StretchX => Value::Number(crate::Number {
-                value: self.horizontal.scale,
-                unit: crate::Unit::Number,
-            }),
-            Property::Opacity => Value::Number(crate::Number {
-                value: self.opacity,
-                unit: crate::Unit::Number,
-            }),
-            Property::Reveal => Value::Number(crate::Number {
-                value: self.reveal.progress,
-                unit: crate::Unit::Number,
-            }),
+            Property::Scale => Value::scalar(self.scale),
+            Property::StretchX => Value::scalar(self.horizontal.scale),
+            Property::Opacity => Value::scalar(self.opacity),
+            Property::Reveal => Value::scalar(self.reveal.progress),
             Property::Fill => self.fill.value(),
             Property::XAlign | Property::YAlign => {
                 use crate::NativeEnum;
@@ -852,10 +840,12 @@ impl Element {
                     crate::media::Source::Icon(_) => {
                         return Err("Icon uses bundled vector artwork".into());
                     }
-                    _ => return Err(
-                        "this Image has an encoded source; read<Texture> to access editable pixels"
-                            .into(),
-                    ),
+                    _ => {
+                        return Err(
+                            "this Image has an encoded source; read<Texture> to access editable pixels"
+                                .into(),
+                        );
+                    }
                 },
                 _ => return Err(format!("{} is not an Image", self.id)),
             },
@@ -868,17 +858,11 @@ impl Element {
                 _ => return Err(format!("{} does not have a font", self.id)),
             },
             Property::FontSize => match self.geometry.as_ref() {
-                Geometry::Text { size, .. } => Value::Number(crate::Number {
-                    value: *size,
-                    unit: crate::Unit::Length,
-                }),
+                Geometry::Text { size, .. } => Value::length(*size),
                 _ => return Err(format!("{} does not have a font size", self.id)),
             },
             Property::FontWeight => match self.geometry.as_ref() {
-                Geometry::Text { .. } => Value::Number(crate::Number {
-                    value: self.layout.text.font_weight(),
-                    unit: crate::Unit::Number,
-                }),
+                Geometry::Text { .. } => Value::scalar(self.layout.text.font_weight()),
                 _ => return Err(format!("{} does not have a font weight", self.id)),
             },
             Property::Radius | Property::Width | Property::Height => {
@@ -888,30 +872,13 @@ impl Element {
                     (Property::Width, Geometry::Media { width, .. }) => *width,
                     (Property::Width, Geometry::Line { width, .. } | Geometry::Polyline { width, .. } | Geometry::Path { width: Some(width), .. }) => *width,
                     (Property::Height, Geometry::Media { height, .. }) => *height,
-                    (Property::Width, Geometry::Box { .. } | Geometry::Code { .. }) => self.layout.width.map(|number|number.value).ok_or_else(|| format!("{}.width is automatic; provide an explicit width before reading it",self.id))?,
-                    (Property::Height, Geometry::Box { .. } | Geometry::Code { .. }) => self.layout.height.map(|number|number.value).ok_or_else(|| format!("{}.height is automatic; provide an explicit height before reading it",self.id))?,
-                    _ => {
-                        return Err(format!(
-                            "{} does not have a {property:?} geometry property",
-                            self.id
-                        ));
-                    }
+                    (Property::Width, Geometry::Box { .. } | Geometry::Code { .. }) => self.layout.width.map(|n| n.value).ok_or_else(|| format!("{}.width is automatic; provide an explicit width before reading it", self.id))?,
+                    (Property::Height, Geometry::Box { .. } | Geometry::Code { .. }) => self.layout.height.map(|n| n.value).ok_or_else(|| format!("{}.height is automatic; provide an explicit height before reading it", self.id))?,
+                    _ => return Err(format!("{} does not have a {property:?} geometry property", self.id)),
                 };
-                Value::Number(crate::Number {
-                    value,
-                    unit: crate::Unit::Length,
-                })
+                Value::length(value)
             }
-            Property::Code
-            | Property::CodeLanguage
-            | Property::CodeTheme
-            | Property::CodeSpans
-            | Property::CodeLineHeight
-            | Property::CodeTabSize
-            | Property::CodeLineNumbers
-            | Property::CodeScopeIndicators => {
-                return Err(format!("{} is not a Code", self.id));
-            }
+            _ => unreachable!("plot/code properties handled above"),
         })
     }
     pub fn set(&mut self, property: Property, value: Value) -> Result<(), String> {
@@ -920,36 +887,29 @@ impl Element {
         {
             return crate::code::view::set(Arc::make_mut(&mut self.geometry), property, value);
         }
+        if property.is_plot() {
+            return math::projection::Plot::set(self, property, value);
+        }
+        if property.is_code() {
+            return Err(format!("{} is not a Code", self.id));
+        }
         match property {
             Property::Effects => self.layout.effects = crate::effect::list(&value)?,
-            Property::Ripple => {
+            Property::Ripple | Property::Material | Property::CornerStyle => {
                 if !matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
                     return Err(format!("{} is not a Box", self.id));
                 }
-                self.layout.ripple = if value == Value::None {
-                    None
-                } else {
-                    Some(Arc::new(crate::ripple::Ripple::from_value(&value)?))
-                };
-            }
-            Property::Material | Property::CornerStyle => {
-                if !matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
-                    return Err(format!("{} is not a Box", self.id));
+                match property {
+                    Property::Ripple => {
+                        self.layout.ripple = (value != Value::None)
+                            .then(|| crate::ripple::Ripple::from_value(&value).map(Arc::new))
+                            .transpose()?;
+                    }
+                    Property::Material => {
+                        self.layout.material = Some(Arc::new(crate::Material::from_value(&value)?));
+                    }
+                    _ => self.layout.corner_style = crate::CornerStyle::parse(value.string()?)?,
                 }
-                if property == Property::Material {
-                    self.layout.material = Some(Arc::new(crate::Material::from_value(&value)?));
-                } else {
-                    self.layout.corner_style = crate::CornerStyle::parse(value.string()?)?;
-                }
-            }
-            Property::PlotCamera
-            | Property::PlotDepth
-            | Property::PlotSeries
-            | Property::PlotPoints
-            | Property::PlotPaint
-            | Property::PlotRadius
-            | Property::PlotStrokeWidth => {
-                math::projection::Plot::set(self, property, value)?;
             }
             Property::Latex => {
                 math::latex::content(self)?;
@@ -959,10 +919,10 @@ impl Element {
                 if content.layout.latex.is_none() {
                     return Err("LaTeX animation requires typeset formula content".into());
                 }
-                let children = Arc::make_mut(&mut self.geometry)
+                Arc::make_mut(&mut self.geometry)
                     .children_mut()
-                    .expect("LaTeX Box");
-                children.set(0, content.as_ref().clone());
+                    .expect("LaTeX Box")
+                    .set(0, content.as_ref().clone());
             }
             Property::TextCursors => {
                 self.layout.text.cursors = crate::text::Cursor::list(&value)?;
@@ -983,23 +943,11 @@ impl Element {
                     self.layout.y_align = alignment;
                 }
             }
-            Property::Code
-            | Property::CodeLanguage
-            | Property::CodeTheme
-            | Property::CodeSpans
-            | Property::CodeLineHeight
-            | Property::CodeTabSize
-            | Property::CodeLineNumbers
-            | Property::CodeScopeIndicators => {
-                return Err(format!("{} is not a Code", self.id));
-            }
             Property::WhiteSpace => {
-                self.layout.text.white_space =
-                    Some(crate::text::WhiteSpace::parse(value.string()?)?);
+                self.layout.text.white_space = Some(crate::text::WhiteSpace::parse(value.string()?)?);
             }
             Property::OverflowWrap => {
-                self.layout.text.overflow_wrap =
-                    Some(crate::text::OverflowWrap::parse(value.string()?)?);
+                self.layout.text.overflow_wrap = Some(crate::text::OverflowWrap::parse(value.string()?)?);
             }
             Property::Texture => {
                 let asset = match value {
@@ -1013,8 +961,7 @@ impl Element {
                     }
                     _ => {
                         return Err(
-                            "Image src requires a Texture or Shader during retained playback"
-                                .into(),
+                            "Image src requires a Texture or Shader during retained playback".into(),
                         );
                     }
                 };
@@ -1027,103 +974,71 @@ impl Element {
                 if text.len() > math::format::MAX_OUTPUT_BYTES {
                     return Err("text content exceeds its byte budget".into());
                 }
-                if matches!(self.geometry.as_ref(), Geometry::Text { text: current, .. } if current == &text)
-                {
-                    return Ok(());
-                }
-                let Geometry::Text {
-                    text: current,
-                    pending,
-                    ..
-                } = Arc::make_mut(&mut self.geometry)
-                else {
-                    return Err(format!("{} does not have text content", self.id));
-                };
-                *current = text;
-                *pending = true;
+                self.update_text(
+                    "text content",
+                    text,
+                    |g, _, v| matches!(g, Geometry::Text { text: c, .. } if c == v),
+                    |g, _, v| if let Geometry::Text { text: c, .. } = g { *c = v; },
+                )?;
             }
             Property::Font => {
                 let Value::Font(font) = value else {
                     return Err("font requires a Font value".into());
                 };
                 font.validate()?;
-                if matches!(self.geometry.as_ref(), Geometry::Text { font: current, .. } if current == &font)
-                {
-                    return Ok(());
-                }
-                let Geometry::Text {
-                    font: current,
-                    pending,
-                    ..
-                } = Arc::make_mut(&mut self.geometry)
-                else {
-                    return Err(format!("{} does not have a font", self.id));
-                };
-                if current != &font {
-                    *current = font;
-                    *pending = true;
-                }
+                self.update_text(
+                    "a font",
+                    font,
+                    |g, _, v| matches!(g, Geometry::Text { font: c, .. } if c == v),
+                    |g, _, v| if let Geometry::Text { font: c, .. } = g { *c = v; },
+                )?;
             }
             Property::FontSize => {
-                let number = value.number()?;
-                if number.unit != crate::Unit::Length
-                    || !math::finite(&number.value)
-                    || number.value <= Fraction::from(0)
-                {
+                let size = checked_number(
+                    &value,
+                    crate::Unit::Length,
+                    Some(0.into()),
+                    None,
+                    "font size requires a finite positive Length",
+                )?;
+                if size.is_zero() {
                     return Err("font size requires a finite positive Length".into());
                 }
-                if matches!(self.geometry.as_ref(), Geometry::Text { size, .. } if *size == number.value)
-                {
-                    return Ok(());
-                }
-                let Geometry::Text { size, pending, .. } = Arc::make_mut(&mut self.geometry) else {
-                    return Err(format!("{} does not have a font size", self.id));
-                };
-                if *size != number.value {
-                    *size = number.value;
-                    *pending = true;
-                }
+                self.update_text(
+                    "a font size",
+                    size,
+                    |g, _, v| matches!(g, Geometry::Text { size: c, .. } if c == v),
+                    |g, _, v| if let Geometry::Text { size: c, .. } = g { *c = v; },
+                )?;
             }
             Property::FontWeight => {
                 let weight = crate::text::parse_font_weight(&value)?;
-                if self.layout.text.font_weight() == weight
-                    && matches!(self.geometry.as_ref(), Geometry::Text { .. })
-                {
-                    return Ok(());
-                }
-                let Geometry::Text { pending, .. } = Arc::make_mut(&mut self.geometry) else {
-                    return Err(format!("{} does not have a font weight", self.id));
-                };
-                self.layout.text.font_weight = Some(weight);
-                *pending = true;
+                self.update_text(
+                    "a font weight",
+                    weight,
+                    |_, l, v| l.text.font_weight() == *v,
+                    |_, l, v| l.text.font_weight = Some(v),
+                )?;
             }
             Property::PositionMode => {
                 self.layout.position_mode = PositionMode::parse(value.string()?)?
             }
             Property::Overflow | Property::OverflowX | Property::OverflowY => {
                 let mode = Overflow::parse(value.string()?)?;
-                let x = if property == Property::OverflowY {
-                    self.layout.overflow_x
-                } else {
-                    mode
-                };
-                let y = if property == Property::OverflowX {
-                    self.layout.overflow_y
-                } else {
-                    mode
-                };
-                let scroll =
-                    self.layout
-                        .scroll
-                        .filter(|_| x.clips() || y.clips())
-                        .map(|mut offset| {
-                            for (axis, mode) in [x, y].into_iter().enumerate() {
-                                if !mode.clips() {
-                                    offset.values[axis] = 0.;
-                                }
+                let x = if property == Property::OverflowY { self.layout.overflow_x } else { mode };
+                let y = if property == Property::OverflowX { self.layout.overflow_y } else { mode };
+                let scroll = self
+                    .layout
+                    .scroll
+                    .filter(|_| x.clips() || y.clips())
+                    .map(|mut offset| {
+                        for (axis, mode) in [x, y].into_iter().enumerate() {
+                            if !mode.clips() {
+                                offset.values[axis] = 0.;
                             }
-                            offset
-                        });
+                        }
+                        offset
+                    });
                 self.layout.configure_overflow(x, y, scroll)?;
                 for (axis, mode) in [x, y].into_iter().enumerate() {
                     if !mode.clips() {
@@ -1138,13 +1053,8 @@ impl Element {
             }
             Property::Position => self.position = value.vec2()?,
             Property::PathSegments => {
-                let Geometry::Path {
-                    start,
-                    segments,
-                    bounds,
-                    closed,
-                    ..
-                } = Arc::make_mut(&mut self.geometry)
+                let Geometry::Path { start, segments, bounds, closed, .. } =
+                    Arc::make_mut(&mut self.geometry)
                 else {
                     return Err(format!("{} has no path geometry", self.id));
                 };
@@ -1155,57 +1065,21 @@ impl Element {
                 }
             }
             Property::Rotation => {
-                let number = value.number()?;
-                if number.unit != crate::Unit::Angle || !math::finite(&number.value) {
-                    return Err("rotation requires a finite Angle".into());
-                }
-                self.rotation = number.value;
+                self.rotation = checked_number(&value, crate::Unit::Angle, None, None, "rotation requires a finite Angle")?;
             }
             Property::Scale => {
-                let number = value.number()?;
-                if number.unit != crate::Unit::Number
-                    || !math::finite(&number.value)
-                    || number.value < Fraction::from(0)
-                {
-                    return Err("scale requires a finite nonnegative Number".into());
-                }
-                self.scale = number.value;
+                self.scale = checked_number(&value, crate::Unit::Number, Some(0.into()), None, "scale requires a finite nonnegative Number")?;
             }
             Property::StretchX => {
-                let n = value.number()?;
-                if n.unit != crate::Unit::Number
-                    || !math::finite(&n.value)
-                    || n.value < Fraction::from(0)
-                {
-                    return Err("horizontal scale must be a finite nonnegative Number".into());
-                }
-                self.horizontal.scale = n.value;
+                self.horizontal.scale = checked_number(&value, crate::Unit::Number, Some(0.into()), None, "horizontal scale must be a finite nonnegative Number")?;
             }
             Property::Opacity => {
-                let number = value.number()?;
-                if number.unit != crate::Unit::Number
-                    || !math::finite(&number.value)
-                    || number.value < Fraction::from(0)
-                    || number.value > Fraction::from(1)
-                {
-                    return Err("opacity requires a finite Number in [0,1]".into());
-                }
-                self.opacity = number.value;
+                self.opacity = checked_number(&value, crate::Unit::Number, Some(0.into()), Some(1.into()), "opacity requires a finite Number in [0,1]")?;
             }
             Property::Reveal => {
-                let number = value.number()?;
-                if number.unit != crate::Unit::Number
-                    || !math::finite(&number.value)
-                    || number.value < Fraction::from(0)
-                    || number.value > Fraction::from(1)
-                {
-                    return Err("reveal progress must be a finite Number in [0,1]".into());
-                }
-                self.reveal.progress = number.value;
+                self.reveal.progress = checked_number(&value, crate::Unit::Number, Some(0.into()), Some(1.into()), "reveal progress must be a finite Number in [0,1]")?;
             }
-            Property::Fill => {
-                self.fill = crate::Paint::from_value(&value)?;
-            }
+            Property::Fill => self.fill = crate::Paint::from_value(&value)?,
             Property::Radius
                 if matches!(
                     self.geometry.as_ref(),
@@ -1229,19 +1103,14 @@ impl Element {
                 if !(number.unit == crate::Unit::Length
                     || relative && number.unit == crate::Unit::Percent)
                     || !math::finite(&number.value)
-                    || number.value < Fraction::from(0)
-                    || positive && number.value == Fraction::from(0)
+                    || number.value < Fraction::zero()
+                    || positive && number.value.is_zero()
                 {
                     let requirement = if positive { "positive" } else { "nonnegative" };
-                    return Err(format!(
-                        "{property:?} requires a finite {requirement} Length"
-                    ));
+                    return Err(format!("{property:?} requires a finite {requirement} Length"));
                 }
                 if property == Property::Radius && !radial {
-                    return Err(format!(
-                        "{} does not have a Radius geometry property",
-                        self.id
-                    ));
+                    return Err(format!("{} does not have a Radius geometry property", self.id));
                 }
                 if relative {
                     match property {
@@ -1255,15 +1124,7 @@ impl Element {
                 }
                 match (property, Arc::make_mut(&mut self.geometry)) {
                     (Property::Radius, Geometry::Circle { radius }) => *radius = number.value,
-                    (
-                        Property::Width,
-                        Geometry::Media {
-                            asset,
-                            width,
-                            height,
-                            ..
-                        },
-                    ) => {
+                    (Property::Width, Geometry::Media { asset, width, height, .. }) => {
                         *width = number.value;
                         if self.layout.height.is_none() {
                             *height = math::arithmetic(
@@ -1278,15 +1139,7 @@ impl Element {
                         Geometry::Line { width, .. } | Geometry::Polyline { width, .. },
                     ) => *width = number.value,
                     (Property::Width, Geometry::Path { width, .. }) => *width = Some(number.value),
-                    (
-                        Property::Height,
-                        Geometry::Media {
-                            asset,
-                            width,
-                            height,
-                            ..
-                        },
-                    ) => {
+                    (Property::Height, Geometry::Media { asset, width, height, .. }) => {
                         *height = number.value;
                         if self.layout.width.is_none() {
                             *width = math::arithmetic(
@@ -1299,6 +1152,7 @@ impl Element {
                     _ => unreachable!("validated geometry property"),
                 }
             }
+            _ => unreachable!("plot/code properties handled above"),
         }
         Ok(())
     }
@@ -1380,6 +1234,9 @@ impl Animation {
         self.sample_in_place(&mut out, time, &mut sampler, &mut native)?;
         Ok(out)
     }
+    fn property_tracks(&self, id: &str, property: Property) -> Option<&Vector<Track>> {
+        self.tracks.get(id)?.get(&property)
+    }
     pub fn sample_property(
         &self,
         element: &Element,
@@ -1390,11 +1247,7 @@ impl Animation {
             if property == Property::Position && self.flow_controlled.contains(&element.id) {
                 return Err(flow_position_error(&element.id, &self.reactive));
             }
-            if self
-                .tracks
-                .get(&element.id)
-                .is_some_and(|tracks| tracks.contains_key(&property))
-            {
+            if self.property_tracks(&element.id, property).is_some() {
                 return Err(format!(
                     "retained property {}.{property:?} also has a motion writer",
                     element.id
@@ -1413,9 +1266,7 @@ impl Animation {
                 _ => Value::Font(snapshot.options.font.clone()),
             });
         }
-        self.tracks
-            .get(&element.id)
-            .and_then(|properties| properties.get(&property))
+        self.property_tracks(&element.id, property)
             .map(|tracks| Track::at(tracks, time))
             .transpose()?
             .flatten()
@@ -1470,11 +1321,7 @@ impl Animation {
                 if *property == Property::Position && self.flow_controlled.contains(&out.id) {
                     return Err(flow_position_error(&out.id, &self.reactive));
                 }
-                if self
-                    .tracks
-                    .get(&out.id)
-                    .is_some_and(|tracks| tracks.contains_key(property))
-                {
+                if self.property_tracks(&out.id, *property).is_some() {
                     return Err(format!(
                         "retained property {}.{property:?} also has a motion writer",
                         out.id
@@ -1694,11 +1541,8 @@ impl Animation {
                 return Err(flow_position_error(&motion.element.id, &self.reactive));
             }
             let centered_growth = motion.property == Property::Scale
-                && (motion.to.number()?.value == Fraction::from(0)
-                    || motion
-                        .from
-                        .as_ref()
-                        .is_some_and(|v| v.number().is_ok_and(|n| n.value == Fraction::from(0))));
+                && (motion.to.number()?.value.is_zero()
+                    || motion.from.as_ref().is_some_and(is_zero_value));
             if centered_growth && flow_controlled {
                 return Err(format!(
                     "flow layout controls the size of '{}'; grow or shrink the containing Box instead",
@@ -1722,9 +1566,7 @@ impl Animation {
                 ));
             }
             if self
-                .tracks
-                .get(&motion.element.id)
-                .and_then(|properties| properties.get(&motion.property))
+                .property_tracks(&motion.element.id, motion.property)
                 .and_then(Vector::back)
                 .is_some_and(|track| {
                     track.cycle.is_some_and(|previous| {
@@ -1767,27 +1609,24 @@ impl Animation {
                     ));
                 }
                 for value in std::iter::once(&motion.to).chain(motion.from.iter()) {
-                    let n = value.number()?;
-                    if n.unit != crate::Unit::Number
-                        || !math::finite(&n.value)
-                        || n.value < Fraction::from(0)
-                        || n.value > Fraction::from(1)
-                    {
-                        return Err("reveal endpoints must be finite Numbers in [0,1]".into());
-                    }
+                    checked_number(
+                        value,
+                        crate::Unit::Number,
+                        Some(0.into()),
+                        Some(1.into()),
+                        "reveal endpoints must be finite Numbers in [0,1]",
+                    )?;
                 }
             }
             if motion.property == Property::StretchX {
                 for value in std::iter::once(&motion.to).chain(motion.from.iter()) {
-                    let n = value.number()?;
-                    if n.unit != crate::Unit::Number
-                        || !math::finite(&n.value)
-                        || n.value < Fraction::from(0)
-                    {
-                        return Err(
-                            "horizontal scale endpoints must be finite nonnegative Numbers".into(),
-                        );
-                    }
+                    checked_number(
+                        value,
+                        crate::Unit::Number,
+                        Some(0.into()),
+                        None,
+                        "horizontal scale endpoints must be finite nonnegative Numbers",
+                    )?;
                 }
                 if let Some(horizontal) = motion.horizontal
                     && (!matches!(
@@ -1801,57 +1640,38 @@ impl Animation {
             }
             let element = self.find(&motion.element.id).unwrap_or(&motion.element);
             let current = self.sample_property(element, motion.property, natural_start)?;
-            if motion.property == Property::Rotation
-                && motion.to.number()?.value != Fraction::zero()
-                && self
-                    .tracks
-                    .get(&motion.element.id)
-                    .and_then(|properties| properties.get(&Property::Scale))
-                    .is_some_and(|tracks| {
-                        tracks.iter().any(|track| {
-                            track
-                                .cycle
-                                .is_some_and(|clock| clock.until().is_none_or(|end| end > start))
-                                && [&track.from, &track.to].iter().any(|value| {
-                                    value.number().is_ok_and(|number| number.value.is_zero())
-                                })
-                        })
+            if motion.property == Property::Rotation && !motion.to.number()?.value.is_zero() {
+                let scale_tracks = self.property_tracks(&motion.element.id, Property::Scale);
+                if scale_tracks.is_some_and(|tracks| {
+                    tracks.iter().any(|track| {
+                        track.cycle.is_some_and(|clock| clock.until().is_none_or(|end| end > start))
+                            && (is_zero_value(&track.from) || is_zero_value(&track.to))
                     })
-            {
-                return Err("rotation must remain zero until the repeating centered growth ends; crop the repeat first or use scale_to without a zero endpoint".into());
-            }
-            if motion.property == Property::Rotation
-                && motion.to.number()?.value != Fraction::zero()
-                && writer_overlap(
-                    self.tracks
-                        .get(&motion.element.id)
-                        .and_then(|properties| properties.get(&Property::Scale))
+                }) {
+                    return Err("rotation must remain zero until the repeating centered growth ends; crop the repeat first or use scale_to without a zero endpoint".into());
+                }
+                if writer_overlap(
+                    scale_tracks
                         .into_iter()
                         .flatten()
-                        .filter(|track| {
-                            [&track.from, &track.to].iter().any(|value| {
-                                value.number().is_ok_and(|number| number.value.is_zero())
-                            })
-                        }),
+                        .filter(|track| is_zero_value(&track.from) || is_zero_value(&track.to)),
                     interval,
-                )?
-            {
-                return Err("GrowFromCenter/ShrinkToCenter require zero rotation throughout the motion; sequence rotation outside the centered growth interval".into());
+                )? {
+                    return Err("GrowFromCenter/ShrinkToCenter require zero rotation throughout the motion; sequence rotation outside the centered growth interval".into());
+                }
             }
             if centered_growth
-                && (self
+                && (!self
                     .sample_property(element, Property::Rotation, start)?
                     .number()?
                     .value
-                    != Fraction::from(0)
+                    .is_zero()
                     || motions.iter().any(|other| {
                         other.element.id == motion.element.id
                             && other.property == Property::Rotation
                     })
                     || writer_overlap(
-                        self.tracks
-                            .get(&motion.element.id)
-                            .and_then(|properties| properties.get(&Property::Rotation))
+                        self.property_tracks(&motion.element.id, Property::Rotation)
                             .into_iter()
                             .flatten(),
                         interval,
@@ -1887,10 +1707,7 @@ impl Animation {
                     to = Value::from_vector(b.values.to_vec(), b.unit)?;
                 }
             }
-            let tracks = self
-                .tracks
-                .get(&motion.element.id)
-                .and_then(|v| v.get(&motion.property));
+            let tracks = self.property_tracks(&motion.element.id, motion.property);
             if tracks
                 .and_then(|values| values.back())
                 .is_some_and(|last| last.start > start)
@@ -2054,24 +1871,28 @@ impl Track {
                 .as_ref()
                 .is_some_and(|curve| !curve.is_constant())
     }
+    pub(crate) fn insert_index(tracks: &Vector<Self>, time: Fraction) -> usize {
+        tracks
+            .binary_search_by(|track| {
+                if track.start <= time {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                }
+            })
+            .unwrap_err()
+    }
     pub fn at(tracks: &Vector<Self>, time: Fraction) -> Result<Option<&Self>, String> {
-        let search = |time| {
-            tracks
-                .binary_search_by(|track| {
-                    if track.start <= time {
-                        std::cmp::Ordering::Less
-                    } else {
-                        std::cmp::Ordering::Greater
-                    }
-                })
-                .unwrap_err()
-        };
-        let Some(candidate) = search(time).checked_sub(1).map(|index| &tracks[index]) else {
+        let Some(candidate) = Self::insert_index(tracks, time)
+            .checked_sub(1)
+            .map(|index| &tracks[index])
+        else {
             return Ok(None);
         };
         if let Some(cycle) = candidate.cycle {
-            let count = search(cycle.time(time)?);
-            return Ok(count.checked_sub(1).map(|index| &tracks[index]));
+            return Ok(Self::insert_index(tracks, cycle.time(time)?)
+                .checked_sub(1)
+                .map(|index| &tracks[index]));
         }
         Ok(Some(candidate))
     }

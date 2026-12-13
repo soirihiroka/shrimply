@@ -349,46 +349,7 @@ fn default_ellipse_completion_degrees() -> TimelineValue<f32> {
 }
 
 impl VisualItem {
-    pub fn video_generation_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
-        let mut item = Self::shape_item(canvas_size, start, end);
-        item.transform = Transform::fill(canvas_size);
-        item.modifiers.clear();
-        item.source_width = canvas_size.width.max(1);
-        item.source_height = canvas_size.height.max(1);
-        item.content = VisualSource::Media;
-        item.video_generation = Some(Box::default());
-        item
-    }
-
-    pub fn paint_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
-        let mut item = Self::shape_item(canvas_size, start, end);
-        item.transform = Transform::fill(canvas_size);
-        item.modifiers.clear();
-        item.source_width = canvas_size.width.max(1);
-        item.source_height = canvas_size.height.max(1);
-        item.content = VisualSource::Paint(Box::new(PaintItem::new(canvas_size)));
-        item
-    }
-
-    pub fn background_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
-        let mut item = Self::shape_item(canvas_size, start, end);
-        item.transform = Transform::fill(canvas_size);
-        item.modifiers.clear();
-        item.source_width = canvas_size.width.max(1);
-        item.source_height = canvas_size.height.max(1);
-        item.content = VisualSource::Background(Box::default());
-        item
-    }
-
-    pub fn obj_scene_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
-        let mut item = Self::shape_item(canvas_size, start, end);
-        item.content = VisualSource::Obj(Box::default());
-        item
-    }
-
-    pub fn text_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
-        let width = canvas_size.width.max(1);
-        let height = canvas_size.height.max(1);
+    fn with_content(start: Time, end: Time, transform: Transform, content: VisualSource) -> Self {
         Self {
             id: Uuid::new_v4(),
             start,
@@ -415,11 +376,7 @@ impl VisualItem {
             mesh_flow_adaptive_weights: Default::default(),
             animation_time_offset: Time::ZERO,
             motion_blur: Default::default(),
-            transform: Transform::from_resolved(ResolvedTransform {
-                position: panko::Vec2::new(width as f32 * 0.5, height as f32 * 0.5),
-                anchor: panko::Vec2::ZERO,
-                ..ResolvedTransform::IDENTITY
-            }),
+            transform,
             modifiers: Vec::new(),
             sample_method: Default::default(),
             compositing: VisualCompositing::default(),
@@ -432,7 +389,75 @@ impl VisualItem {
             default_transform: None,
             group_id: None,
             render_canvas_size: None,
-            content: VisualSource::Text(Box::new(TextItem {
+            content,
+            video_generation: None,
+            track_id: 0,
+            file: Asset::default(),
+        }
+    }
+
+    pub(super) fn canvas_item(
+        canvas_size: CanvasSize,
+        start: Time,
+        end: Time,
+        content: VisualSource,
+    ) -> Self {
+        let mut item = Self::with_content(start, end, Transform::fill(canvas_size), content);
+        item.source_width = canvas_size.width.max(1);
+        item.source_height = canvas_size.height.max(1);
+        item
+    }
+
+    fn centered_transform(canvas_size: CanvasSize, anchor: panko::Vec2) -> Transform {
+        Transform::from_resolved(ResolvedTransform {
+            position: panko::Vec2::new(
+                canvas_size.width.max(1) as f32 * 0.5,
+                canvas_size.height.max(1) as f32 * 0.5,
+            ),
+            anchor,
+            ..ResolvedTransform::IDENTITY
+        })
+    }
+
+    pub fn video_generation_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
+        let mut item = Self::canvas_item(canvas_size, start, end, VisualSource::Media);
+        item.video_generation = Some(Box::default());
+        item
+    }
+
+    pub fn paint_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
+        Self::canvas_item(
+            canvas_size,
+            start,
+            end,
+            VisualSource::Paint(Box::new(PaintItem::new(canvas_size))),
+        )
+    }
+
+    pub fn background_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
+        Self::canvas_item(
+            canvas_size,
+            start,
+            end,
+            VisualSource::Background(Box::default()),
+        )
+    }
+
+    pub fn obj_scene_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
+        Self::with_content(
+            start,
+            end,
+            Self::centered_transform(canvas_size, panko::Vec2::splat(150.0)),
+            VisualSource::Obj(Box::default()),
+        )
+    }
+
+    pub fn text_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
+        Self::with_content(
+            start,
+            end,
+            Self::centered_transform(canvas_size, panko::Vec2::ZERO),
+            VisualSource::Text(Box::new(TextItem {
                 text: TimelineValue::new_const("Text".to_string()),
                 font_families: vec![FontFamily::GoogleFonts {
                     name: DEFAULT_TEXT_FONT_FAMILY.to_string(),
@@ -458,60 +483,16 @@ impl VisualItem {
                 shadow_width: TimelineValue::<f32>::new_const(0.0),
                 shadow_blur: TimelineValue::<f32>::new_const(0.0),
             })),
-            video_generation: None,
-            track_id: 0,
-            file: Asset::default(),
-        }
+        )
     }
 
     pub fn shape_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
-        let width = canvas_size.width.max(1);
-        let height = canvas_size.height.max(1);
         let shape_size = panko::Vec2::splat(300.0);
-        Self {
-            id: Uuid::new_v4(),
+        Self::with_content(
             start,
             end,
-            time_offset: Time::ZERO,
-            source_duration: Time::ZERO,
-            playback_speed: default_playback_speed(),
-            playback_fps: super::native_playback_fps(),
-            frame_rate_limit: None,
-            repeat_strategy: RepeatStrategy::Hold,
-            stabilize_video: false,
-            stabilization_method: Default::default(),
-            stabilization_crop_ratio: super::default_video_stabilization_crop_ratio(),
-            stabilization_first_derivative_weight:
-                super::default_video_stabilization_first_derivative_weight(),
-            stabilization_second_derivative_weight:
-                super::default_video_stabilization_second_derivative_weight(),
-            stabilization_third_derivative_weight:
-                super::default_video_stabilization_third_derivative_weight(),
-            mesh_flow_rows: super::default_mesh_flow_rows(),
-            mesh_flow_columns: super::default_mesh_flow_columns(),
-            mesh_flow_smoothing_radius: super::default_mesh_flow_smoothing_radius(),
-            mesh_flow_iterations: super::default_mesh_flow_iterations(),
-            mesh_flow_adaptive_weights: Default::default(),
-            animation_time_offset: Time::ZERO,
-            motion_blur: Default::default(),
-            transform: Transform::from_resolved(ResolvedTransform {
-                position: panko::Vec2::new(width as f32 * 0.5, height as f32 * 0.5),
-                anchor: shape_size * 0.5,
-                ..ResolvedTransform::IDENTITY
-            }),
-            modifiers: Vec::new(),
-            sample_method: Default::default(),
-            compositing: VisualCompositing::default(),
-            visibility: TimelineValue::new_const(TimelineBool::True),
-            alpha_mask_video: None,
-            transitions: Default::default(),
-            svg_color_overrides: Vec::new(),
-            source_width: 0,
-            source_height: 0,
-            default_transform: None,
-            group_id: None,
-            render_canvas_size: None,
-            content: VisualSource::Shape(Box::new(ShapeItem {
+            Self::centered_transform(canvas_size, shape_size * 0.5),
+            VisualSource::Shape(Box::new(ShapeItem {
                 shape: TimelineValue::new_const(ShapeKind::Rect),
                 size: TimelineValue::<panko::Vec2>::new_const(shape_size),
                 star_points: default_star_points(),
@@ -532,10 +513,7 @@ impl VisualItem {
                 shadow_width: TimelineValue::<f32>::new_const(0.0),
                 shadow_blur: TimelineValue::<f32>::new_const(0.0),
             })),
-            video_generation: None,
-            track_id: 0,
-            file: Asset::default(),
-        }
+        )
     }
 
     pub fn is_media(&self) -> bool {
@@ -555,21 +533,9 @@ impl VisualItem {
     }
 
     pub fn uses_file_asset(&self) -> bool {
-        matches!(
-            self.content,
-            VisualSource::Media
-                | VisualSource::Image
-                | VisualSource::Gif
-                | VisualSource::AnimatedImage
-                | VisualSource::Svg
-                | VisualSource::Pdf(_)
-                | VisualSource::Manim(_)
-                | VisualSource::Blender(_)
-                | VisualSource::LayeredImage(_)
-                | VisualSource::Obj(_)
-                | VisualSource::Gaussian(_)
-        ) || matches!(self.content, VisualSource::Ebi(_)) && self.project_text_path().is_none()
-            || self.has_recorded_live_media()
+        self.is_media()
+            || matches!(self.content, VisualSource::Manim(_))
+            || matches!(self.content, VisualSource::Ebi(_)) && self.project_text_path().is_none()
     }
 
     pub fn source_path(&self) -> &std::path::Path {

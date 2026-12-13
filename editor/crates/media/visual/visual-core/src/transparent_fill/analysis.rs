@@ -1,14 +1,12 @@
 use std::{
-    collections::{HashMap, VecDeque},
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{LazyLock, Mutex, mpsc},
     thread,
 };
 
 use shrimply_project_document::project::{ItemAddress, Project, Time};
+use shrimply_resource_pipeline::CancelToken;
+use shrimply_resource_pipeline::analysis::AnalysisRegistry;
+pub use shrimply_resource_pipeline::analysis::RunId;
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 use uuid::Uuid;
 
@@ -43,65 +41,6 @@ pub trait FrameSource {
         width: u32,
         height: u32,
     ) -> Result<FrameStatus, String>;
-}
-
-struct Job {
-    run_id: RunId,
-    status: Status,
-    cancelled: Arc<AtomicBool>,
-}
-
-#[derive(Default)]
-struct Registry {
-    active: HashMap<AnalysisIdentity, Job>,
-    terminal: HashMap<AnalysisIdentity, (RunId, Status)>,
-    terminal_order: VecDeque<(AnalysisIdentity, RunId)>,
-}
-
-impl Registry {
-    fn insert_terminal(&mut self, identity: AnalysisIdentity, run_id: RunId, status: Status) {
-        self.terminal.insert(identity.clone(), (run_id, status));
-        self.terminal_order.push_back((identity, run_id));
-        let terminal = &self.terminal;
-        self.terminal_order.retain(|(identity, run_id)| {
-            terminal
-                .get(identity)
-                .is_some_and(|(current, _)| current == run_id)
-        });
-        while self.terminal.len() > MAX_RETAINED_TERMINAL_JOBS {
-            let (identity, run_id) = self
-                .terminal_order
-                .pop_front()
-                .expect("terminal analysis order must track every retained job");
-            if self
-                .terminal
-                .get(&identity)
-                .is_some_and(|(current, _)| *current == run_id)
-            {
-                self.terminal.remove(&identity);
-            }
-        }
-    }
-
-    fn terminal_status(&mut self, identity: &AnalysisIdentity) -> Option<Status> {
-        let (run_id, status) = self.terminal.get(identity)?.clone();
-        self.terminal_order.retain(|(stored, _)| stored != identity);
-        self.terminal_order.push_back((identity.clone(), run_id));
-        Some(status)
-    }
-
-    fn terminal_status_for_run(&mut self, run_id: RunId) -> Option<Status> {
-        let (identity, status) =
-            self.terminal
-                .iter()
-                .find_map(|(identity, (stored, status))| {
-                    (*stored == run_id).then(|| (identity.clone(), status.clone()))
-                })?;
-        self.terminal_order
-            .retain(|(stored, _)| stored != &identity);
-        self.terminal_order.push_back((identity, run_id));
-        Some(status)
-    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -142,10 +81,8 @@ struct MaskResult {
     mask: Result<(Vec<u8>, Vec<u8>), String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RunId(Uuid);
-
-static JOBS: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(Registry::default()));
+static JOBS: LazyLock<AnalysisRegistry<AnalysisIdentity, Status>> =
+    LazyLock::new(|| AnalysisRegistry::with_max_terminal(MAX_RETAINED_TERMINAL_JOBS));
 
 pub fn analyze_with<F, S>(
     project: Project,
@@ -160,108 +97,57 @@ where
     let input = prepare(project, address, modifier_id)?;
     let total = u64::try_from(input.frames.len())
         .map_err(|_| "transparent fill frame count is too large")?;
-    let cancelled = Arc::new(AtomicBool::new(false));
     let identity = input.identity.clone();
-    let run_id = RunId(Uuid::new_v4());
-    {
-        let mut jobs = JOBS
-            .lock()
-            .expect("transparent fill analysis job lock is poisoned");
-        if jobs
-            .active
-            .keys()
-            .any(|running| running.cache_key == identity.cache_key)
-        {
-            return Err("transparent fill analysis is already running".to_string());
-        }
-        jobs.terminal.remove(&identity);
-        jobs.active.insert(
-            identity.clone(),
-            Job {
-                run_id,
-                status: Status::Running {
-                    completed: 0,
-                    total,
-                },
-                cancelled: cancelled.clone(),
-            },
-        );
-    }
+    let Some((run_id, cancelled)) = JOBS.try_start_without_conflict(
+        identity.clone(),
+        Status::Running {
+            completed: 0,
+            total,
+        },
+        (),
+        |running, _| running.cache_key == identity.cache_key,
+    ) else {
+        return Err("transparent fill analysis is already running".to_string());
+    };
     let worker_identity = identity.clone();
     let spawn = thread::Builder::new()
         .name(format!("transparent-fill-analysis-{modifier_id}"))
         .spawn(move || {
             let result = crate::workers::begin_rendering()
                 .and_then(|_rendering| analyze_inner(input, run_id, &cancelled, &mut source()?));
-            let mut jobs = JOBS
-                .lock()
-                .expect("transparent fill analysis job lock is poisoned");
-            let Some(job) = jobs.active.get(&worker_identity) else {
-                return;
-            };
-            if job.run_id != run_id {
-                return;
-            }
-            let status = match result {
-                Ok(()) if cancelled.load(Ordering::Acquire) => Status::Cancelled,
-                Ok(()) => Status::Complete,
-                Err(_) if cancelled.load(Ordering::Acquire) => Status::Cancelled,
-                Err(error) => Status::Failed(error),
-            };
-            jobs.active.remove(&worker_identity);
-            jobs.insert_terminal(worker_identity, run_id, status);
+            JOBS.finish(&worker_identity, run_id, |job| {
+                let status = match result {
+                    Ok(()) if job.cancel.is_cancelled() => Status::Cancelled,
+                    Ok(()) => Status::Complete,
+                    Err(_) if job.cancel.is_cancelled() => Status::Cancelled,
+                    Err(error) => Status::Failed(error),
+                };
+                Some((status, ()))
+            });
         });
     if let Err(error) = spawn {
-        let mut jobs = JOBS
-            .lock()
-            .expect("transparent fill analysis job lock is poisoned");
-        if jobs
-            .active
-            .get(&identity)
-            .is_some_and(|job| job.run_id == run_id)
-        {
-            jobs.active.remove(&identity);
-        }
+        JOBS.finish(&identity, run_id, |_| None);
         return Err(format!("spawn transparent fill analysis: {error}"));
     }
     Ok(run_id)
 }
 
 pub fn active_run_prepared(prepared: &PreparedStatus) -> Option<RunId> {
-    JOBS.lock()
-        .expect("transparent fill analysis job lock is poisoned")
-        .active
-        .get(&prepared.identity)
-        .filter(|job| matches!(job.status, Status::Running { .. }))
-        .map(|job| job.run_id)
+    JOBS.active_run(&prepared.identity, |job| {
+        matches!(job.status, Status::Running { .. }).then_some(job.run_id)
+    })
 }
 
 pub(crate) fn cancel_all() {
-    let jobs = JOBS
-        .lock()
-        .expect("transparent fill analysis job lock is poisoned");
-    for job in jobs.active.values() {
-        job.cancelled.store(true, Ordering::Release);
-    }
+    JOBS.cancel_where(|_, _| Some(()));
 }
 
 pub fn cancel(run_id: RunId) -> bool {
-    let mut jobs = JOBS
-        .lock()
-        .expect("transparent fill analysis job lock is poisoned");
-    let Some(identity) = jobs.active.iter().find_map(|(identity, job)| {
-        (job.run_id == run_id && matches!(job.status, Status::Running { .. }))
-            .then(|| identity.clone())
-    }) else {
-        return false;
-    };
-    let job = jobs
-        .active
-        .remove(&identity)
-        .expect("located transparent fill analysis job must exist");
-    job.cancelled.store(true, Ordering::Release);
-    jobs.insert_terminal(identity, run_id, Status::Cancelled);
-    true
+    JOBS.cancel_run(
+        run_id,
+        |job| matches!(job.status, Status::Running { .. }),
+        |_| Some((Status::Cancelled, ())),
+    )
 }
 
 pub fn status(project: &Project, address: &ItemAddress, modifier_id: Uuid) -> Status {
@@ -272,20 +158,8 @@ pub fn status(project: &Project, address: &ItemAddress, modifier_id: Uuid) -> St
 }
 
 pub fn status_prepared(prepared: &PreparedStatus) -> Status {
-    {
-        let mut jobs = JOBS
-            .lock()
-            .expect("transparent fill analysis job lock is poisoned");
-        if let Some(status) = jobs
-            .active
-            .get(&prepared.identity)
-            .map(|job| job.status.clone())
-        {
-            return status;
-        }
-        if let Some(status) = jobs.terminal_status(&prepared.identity) {
-            return status;
-        }
+    if let Some(status) = JOBS.status(&prepared.identity) {
+        return status;
     }
     if TransparentFillMaskCache::shared().analysis_complete(
         &prepared.identity.cache_key,
@@ -300,15 +174,7 @@ pub fn status_prepared(prepared: &PreparedStatus) -> Status {
 }
 
 pub fn status_for_run(run_id: RunId) -> Status {
-    let mut jobs = JOBS
-        .lock()
-        .expect("transparent fill analysis job lock is poisoned");
-    jobs.active
-        .values()
-        .find(|job| job.run_id == run_id)
-        .map(|job| job.status.clone())
-        .or_else(|| jobs.terminal_status_for_run(run_id))
-        .unwrap_or(Status::Missing)
+    JOBS.status_for_run(run_id).unwrap_or(Status::Missing)
 }
 
 fn prepare(project: Project, address: &ItemAddress, modifier_id: Uuid) -> Result<Input, String> {
@@ -392,11 +258,11 @@ pub fn prepare_status(
 fn analyze_inner(
     input: Input,
     run_id: RunId,
-    cancelled: &AtomicBool,
+    cancelled: &CancelToken,
     source: &mut impl FrameSource,
 ) -> Result<(), String> {
     let cache = TransparentFillMaskCache::shared();
-    let staging_key = format!("{}:run:{}", input.identity.cache_key, run_id.0);
+    let staging_key = format!("{}:run:{}", input.identity.cache_key, Uuid::new_v4());
     cache.begin_analysis(&staging_key)?;
     let result = (|| {
         let width = input.project.canvas_size.width.max(1);
@@ -439,7 +305,7 @@ fn analyze_inner(
                             Ok(job) => job,
                             Err(_) => break,
                         };
-                        let mask = if cancelled.load(Ordering::Acquire) {
+                        let mask = if cancelled.is_cancelled() {
                             Err("transparent fill analysis cancelled".to_string())
                         } else {
                             panko::transparent_fill_mask(
@@ -486,7 +352,7 @@ fn analyze_inner(
             };
 
             for sample in &input.frames {
-                if cancelled.load(Ordering::Acquire) {
+                if cancelled.is_cancelled() {
                     return Err("transparent fill analysis cancelled".to_string());
                 }
                 let rgba = loop {
@@ -498,7 +364,7 @@ fn analyze_inner(
                         height,
                     )? {
                         FrameStatus::Pending => {
-                            if cancelled.load(Ordering::Acquire) {
+                            if cancelled.is_cancelled() {
                                 return Err("transparent fill analysis cancelled".to_string());
                             }
                             thread::yield_now();
@@ -555,27 +421,21 @@ fn analyze_inner(
             }
             Ok(())
         })?;
-        let mut jobs = JOBS
-            .lock()
-            .expect("transparent fill analysis job lock is poisoned");
-        let is_current = jobs
-            .active
-            .get(&input.identity)
-            .is_some_and(|job| job.run_id == run_id && !job.cancelled.load(Ordering::Acquire));
-        if !is_current {
-            return Err("transparent fill analysis cancelled".to_string());
-        }
-        cache.publish_analysis(
-            &staging_key,
-            &input.identity.cache_key,
-            width,
-            height,
-            total,
-        )?;
-        jobs.active
-            .get_mut(&input.identity)
-            .expect("current transparent fill analysis job must exist")
-            .status = Status::Complete;
+        JOBS.update_active(&input.identity, run_id, |job| {
+            if job.cancel.is_cancelled() {
+                return Err("transparent fill analysis cancelled".to_string());
+            }
+            cache.publish_analysis(
+                &staging_key,
+                &input.identity.cache_key,
+                width,
+                height,
+                total,
+            )?;
+            job.status = Status::Complete;
+            Ok(())
+        })
+        .unwrap_or_else(|| Err("transparent fill analysis cancelled".to_string()))?;
         Ok(())
     })();
     if result.is_err() {
@@ -585,13 +445,9 @@ fn analyze_inner(
 }
 
 fn update_progress(identity: &AnalysisIdentity, run_id: RunId, completed: u64, total: u64) {
-    let mut jobs = JOBS
-        .lock()
-        .expect("transparent fill analysis job lock is poisoned");
-    if let Some(job) = jobs.active.get_mut(identity)
-        && job.run_id == run_id
-        && !job.cancelled.load(Ordering::Acquire)
-    {
-        job.status = Status::Running { completed, total };
-    }
+    JOBS.update_active(identity, run_id, |job| {
+        if !job.cancel.is_cancelled() {
+            job.status = Status::Running { completed, total };
+        }
+    });
 }

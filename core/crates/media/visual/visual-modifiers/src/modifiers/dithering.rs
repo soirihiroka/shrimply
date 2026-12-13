@@ -1,9 +1,4 @@
-use hashbrown::HashSet;
-
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
-
-use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span};
 use shrimply_property_model::{Color, timeline_value::*};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -99,51 +94,11 @@ impl Default for DitheringModifier {
     }
 }
 
-impl ModifierModel for DitheringModifier {
-    fn display_name(&self) -> &'static str {
-        "Dithering"
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        &["dither", "ordered noise", "error diffusion", "retro"]
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        ensure_timeline_value_ids(&mut self.pattern, seen);
-        ensure_timeline_value_ids(&mut self.color_mode, seen);
-        ensure_timeline_value_ids(&mut self.levels, seen);
-        ensure_timeline_value_ids(&mut self.amount, seen);
-        for color in &mut self.palette {
-            ensure_timeline_value_ids(color, seen);
-        }
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        combine([
-            timeline_value_span(&self.pattern),
-            timeline_value_span(&self.color_mode),
-            timeline_value_span(&self.levels),
-            timeline_value_span(&self.amount),
-            combine(self.palette.iter().map(timeline_value_span)),
-        ])
-    }
-
-    fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        [&self.levels, &self.amount]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-
-    fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        [&mut self.levels, &mut self.amount]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-
-    fn color_mut(
-        &mut self,
-        id: Uuid,
-    ) -> Option<&mut TimelineValue<shrimply_property_model::Color<u8>>> {
-        self.palette.iter_mut().find(|value| value.id == id)
-    }
-}
+shrimply_property_model::impl_modifier_model!(
+    DitheringModifier,
+    "Dithering",
+    keywords: ["dither", "ordered noise", "error diffusion", "retro"],
+    number: [levels, amount],
+    color_vec: [palette],
+    other: [pattern, color_mode],
+);

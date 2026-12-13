@@ -8,74 +8,12 @@ use shrimply_project_document::project::{self, Project, ProvisionalGesture};
 use crate::keyframe_graph::FrameGraphAction;
 use crate::{InspectorController, InspectorTarget};
 
-/// A graph drag uses the same provisional edit and rollback on every host.
 #[derive(Default)]
 pub struct InspectorGraphEdit {
     transaction: Option<InspectorEditTransaction>,
-    control: Option<(InspectorTarget, crate::InspectorControl)>,
 }
 
 impl InspectorGraphEdit {
-    pub fn begin_control(
-        &mut self,
-        controller: &InspectorController,
-        target: &InspectorTarget,
-        control: &crate::InspectorControl,
-    ) -> Result<(), String> {
-        if self
-            .control
-            .as_ref()
-            .is_some_and(|(bound_target, bound_control)| {
-                bound_target != target || !same_graph_control(bound_control, control)
-            })
-        {
-            self.cancel(controller)?;
-        }
-        self.apply(
-            controller,
-            target,
-            FrameGraphAction::EditStarted,
-            |_| Ok(()),
-        )?;
-        self.control = Some((target.clone(), control.clone()));
-        Ok(())
-    }
-
-    pub fn finish_control(&mut self, controller: &InspectorController) -> Result<(), String> {
-        let control = self.control.take();
-        self.finish(controller)?;
-        if let Some((target, control)) = control {
-            controller.apply_control_graph_action(
-                &target,
-                &control,
-                FrameGraphAction::EditFinished,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// A native document refresh may retain values, but cannot transfer an in-flight
-    /// gesture to a different target, timeline, modifier, or control instance.
-    pub fn retain_control(
-        &mut self,
-        controller: &InspectorController,
-        target: &InspectorTarget,
-        control: Option<&crate::InspectorControl>,
-    ) -> Result<bool, String> {
-        let Some((bound_target, bound_control)) = self.control.as_ref() else {
-            return Ok(false);
-        };
-        if bound_target == target
-            && control
-                .filter(|control| control.scalar_graph.is_some())
-                .is_some_and(|control| same_graph_control(bound_control, control))
-        {
-            return Ok(false);
-        }
-        self.cancel(controller)?;
-        Ok(true)
-    }
-
     pub fn apply(
         &mut self,
         controller: &InspectorController,
@@ -122,7 +60,6 @@ impl InspectorGraphEdit {
     }
 
     pub fn finish(&mut self, controller: &InspectorController) -> Result<(), String> {
-        self.control = None;
         if let Some(transaction) = self.transaction.take() {
             transaction.finish(controller)?;
         }
@@ -130,15 +67,10 @@ impl InspectorGraphEdit {
     }
 
     pub fn cancel(&mut self, controller: &InspectorController) -> Result<(), String> {
-        self.control = None;
         if let Some(transaction) = self.transaction.take() {
             transaction.cancel(controller)?;
         }
         Ok(())
-    }
-
-    pub fn is_editing(&self) -> bool {
-        self.transaction.is_some()
     }
 }
 
@@ -156,7 +88,6 @@ pub struct InspectorEditTransaction {
     target: InspectorTarget,
     project: Weak<RefCell<Project>>,
     gesture: Rc<ProvisionalGesture>,
-    position: panko_core::Time,
     changed: bool,
 }
 
@@ -183,7 +114,6 @@ impl InspectorController {
             target: target.clone(),
             project: Rc::downgrade(&self.project),
             gesture,
-            position: player_state::current_time(&self.player_state),
             changed: false,
         })
     }
@@ -202,44 +132,16 @@ impl InspectorEditTransaction {
         controller: &InspectorController,
         edit: impl FnOnce(&InspectorController) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.apply_checked(controller, edit, true)
-    }
-
-    /// An advertised native editor may drain queued text after losing selection.
-    /// The transaction remains bound to its original project, revision and target.
-    pub fn apply_retained<T>(
-        &mut self,
-        controller: &InspectorController,
-        edit: impl FnOnce(&InspectorController) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let position = self.position;
-        self.apply_checked(
-            controller,
-            |controller| crate::model::with_edit_position(position, || edit(controller)),
-            false,
-        )
-    }
-
-    fn apply_checked<T>(
-        &mut self,
-        controller: &InspectorController,
-        edit: impl FnOnce(&InspectorController) -> Result<T, String>,
-        selected: bool,
-    ) -> Result<T, String> {
         self.validate(controller)?;
-        if selected && controller.target() != self.target {
+        if controller.target() != self.target {
             return Err("Inspector selection changed".into());
         }
         if !crate::model::target_exists(&controller.project.borrow(), &self.target) {
             return Err("Inspector target is unavailable".into());
         }
-        let before = player_state::snapshot(&controller.player_state);
-        if selected {
-            self.position = before.position;
-        }
+        let before = player_state::snapshot(&controller.player_state).revision;
         let result = project::with_provisional_edit(|| edit(controller));
-        self.changed |=
-            player_state::snapshot(&controller.player_state).revision != before.revision;
+        self.changed |= player_state::snapshot(&controller.player_state).revision != before;
         if let Err(error) = &result {
             self.changed = true;
             self.restore(controller)
@@ -257,11 +159,9 @@ impl InspectorEditTransaction {
             return Err(format!("Invalid control edit: {error}"));
         }
         if self.changed {
-            // Comparing the canonical model also avoids an undo entry for a drag
-            // that returned to its starting value.
             self.baseline.copy_view_state_from(&project);
-            let before = serde_json::to_value(&self.baseline).map_err(|error| error.to_string())?;
-            let after = serde_json::to_value(&*project).map_err(|error| error.to_string())?;
+            let before = serde_json::to_value(&self.baseline).map_err(|e| e.to_string())?;
+            let after = serde_json::to_value(&*project).map_err(|e| e.to_string())?;
             if before != after
                 && let Err(error) = project::commit_edit_checked(&project, "inspector-control-drag")
             {

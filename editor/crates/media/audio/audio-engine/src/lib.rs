@@ -9,11 +9,11 @@ mod beat_cache;
 #[cfg(not(target_arch = "wasm32"))]
 mod beat_math;
 #[cfg(not(target_arch = "wasm32"))]
+mod codec;
+#[cfg(not(target_arch = "wasm32"))]
 mod effects;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod modifier_cache;
-#[cfg(not(target_arch = "wasm32"))]
-mod opus_cache;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pneuma;
 pub mod spectrogram;
@@ -38,6 +38,40 @@ pub fn atempo_spec(playback_speed: panko_core::Fraction) -> String {
     }
     parts.push(format!("atempo={speed:.6}"));
     parts.join(",")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn json_hash(value: &impl serde::Serialize) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    struct HashWriter(DefaultHasher);
+    impl std::io::Write for HashWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = HashWriter(DefaultHasher::new());
+    serde_json::to_writer(&mut writer, value).expect("audio settings must serialize");
+    writer.0.finish()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn project_audio_items(
+    project: &project::Project,
+) -> impl Iterator<Item = &project::AudioItem> {
+    project
+        .audio_tracks
+        .iter()
+        .chain(
+            project
+                .folded_sequences
+                .iter()
+                .flat_map(|sequence| &sequence.audio_tracks),
+        )
+        .flat_map(|track| &track.items)
 }
 
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]

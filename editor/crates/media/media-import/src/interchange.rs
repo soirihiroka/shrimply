@@ -2,10 +2,109 @@
 use super::av::{check_cancellation, remux_to};
 use super::*;
 use percent_encoding::percent_decode_str;
-use shrimply_project_document::project::{InterchangeDocument, VisualSource};
+use shrimply_project_document::project::{
+    AudioSource, InterchangeDocument, SequenceReference, VisualSource,
+};
 use shrimply_resource_pipeline::CancelToken;
+use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
 use std::ops::Range;
+use uuid::Uuid;
+
+pub mod xml {
+    use std::fs;
+    use std::path::Path;
+
+    use roxmltree::{Document, Node, ParsingOptions};
+
+    pub type Element<'a> = Node<'a, 'a>;
+
+    pub fn read_file(path: &Path) -> Result<String, String> {
+        fs::read_to_string(path)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))
+    }
+
+    pub fn parse_str(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
+        Document::parse_with_options(
+            xml,
+            ParsingOptions {
+                allow_dtd: true,
+                ..ParsingOptions::default()
+            },
+        )
+    }
+
+    pub fn children<'a, 'input>(
+        node: Node<'a, 'input>,
+        name: &'static str,
+    ) -> impl Iterator<Item = Node<'a, 'input>> {
+        node.children()
+            .filter(move |child| child.has_tag_name(name))
+    }
+
+    pub fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
+        node.children().find(|child| child.has_tag_name(name))
+    }
+
+    pub fn at<'a, 'input>(node: Node<'a, 'input>, path: &[&str]) -> Option<Node<'a, 'input>> {
+        path.iter().try_fold(node, |node, name| child(node, name))
+    }
+
+    pub fn text<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+        child(node, name)?
+            .text()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    }
+
+    pub fn number<T: std::str::FromStr>(node: Node<'_, '_>, name: &str) -> Option<T> {
+        text(node, name)?.parse().ok()
+    }
+
+    pub fn attr<T: std::str::FromStr>(node: Node<'_, '_>, name: &str) -> Option<T> {
+        node.attribute(name)?.parse().ok()
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum MediaTrackKind {
+    Video,
+    Audio,
+}
+
+pub fn sequence_reference(sequence_id: Uuid) -> SequenceReference {
+    SequenceReference {
+        sequence_id,
+        instance_id: Uuid::new_v4(),
+    }
+}
+
+pub struct NestedClip {
+    pub sequence_id: Uuid,
+    pub range: Range<Time>,
+    pub source_offset: Time,
+    pub source_duration: Time,
+}
+
+impl NestedClip {
+    pub fn video(&self, canvas_size: CanvasSize) -> VideoItem {
+        let mut item = VideoItem::background_item(canvas_size, self.range.start, self.range.end);
+        item.content = VisualSource::FoldedSequence(sequence_reference(self.sequence_id));
+        item.time_offset = self.source_offset;
+        item.source_duration = self.source_duration;
+        item
+    }
+
+    pub fn audio(&self) -> AudioItem {
+        AudioItem::builder(self.range.start, self.range.end)
+            .source(AudioSource::FoldedSequence(sequence_reference(
+                self.sequence_id,
+            )))
+            .time_offset(self.source_offset)
+            .source_duration(self.source_duration)
+            .build()
+    }
+}
 
 pub struct MediaClip {
     pub path: PathBuf,
@@ -18,14 +117,12 @@ pub struct MediaClip {
 
 impl MediaClip {
     fn source_duration(&self) -> Time {
-        self.source_duration.unwrap_or_else(|| {
-            self.source_offset
-                .saturating_add(self.range.end.saturating_sub(self.range.start))
-        })
+        self.source_duration
+            .unwrap_or_else(|| self.source_offset.saturating_add(range_duration(&self.range)))
     }
 
     pub fn video(&self, canvas_size: CanvasSize) -> VideoItem {
-        let duration = self.range.end.saturating_sub(self.range.start);
+        let duration = range_duration(&self.range);
         let (content, dimensions) = match image_reference(&self.path, canvas_size, duration) {
             Some((content, size)) => (content, size.ok()),
             None => (
@@ -65,12 +162,56 @@ impl MediaClip {
     }
 }
 
-pub fn document(project: Project, warnings: Vec<String>) -> Result<InterchangeDocument, String> {
+pub fn document(
+    project: Project,
+    warnings: impl IntoIterator<Item = String>,
+) -> Result<InterchangeDocument, String> {
     Ok(InterchangeDocument {
         project: serde_json::to_value(project)
             .map_err(|error| format!("Could not encode imported project: {error}"))?,
-        warnings,
+        warnings: warnings.into_iter().collect(),
     })
+}
+
+pub fn project_name(explicit: Option<&str>, source: &Path, fallback: &str) -> String {
+    explicit
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            source
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+pub fn project_base(path: &Path) -> &Path {
+    path.parent()
+        .filter(|base| !base.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+pub fn resolve_media_path(project: &Path, reference: &str) -> Result<PathBuf, String> {
+    let path = interchange_path(project_base(project), &reference.replace('\\', "/"))?;
+    std::path::absolute(path).map_err(|error| error.to_string())
+}
+
+pub fn warn_if_offline(path: &Path, warnings: &mut BTreeSet<String>) {
+    if !path.is_file() {
+        warnings.insert(format!("Media is offline: {}", path.display()));
+    }
+}
+
+pub fn range_duration(range: &Range<Time>) -> Time {
+    range.end.saturating_sub(range.start)
+}
+
+pub fn intersect_range(first: &Range<Time>, second: &Range<Time>) -> Range<Time> {
+    first.start.max(second.start)..first.end.min(second.end)
+}
+
+pub fn snapped_range(range: &Range<Time>, step: Time) -> Range<Time> {
+    range.start.snapped(step)..range.end.snapped(step)
 }
 
 pub fn pack_tracks<T>(mut clips: Vec<(Range<Time>, T)>) -> Vec<Vec<T>> {
@@ -85,6 +226,15 @@ pub fn pack_tracks<T>(mut clips: Vec<(Range<Time>, T)>) -> Vec<Vec<T>> {
         }
     }
     tracks.into_iter().map(|(_, items)| items).collect()
+}
+
+pub fn pack_lanes<T>(clips: Vec<(Range<Time>, T)>) -> (Vec<Vec<T>>, bool) {
+    let mut lanes = pack_tracks(clips);
+    if lanes.is_empty() {
+        lanes.push(Vec::new());
+    }
+    let overflowed = lanes.len() > 1;
+    (lanes, overflowed)
 }
 
 /// File-backed pictures that an interchange document can reference without running a generator.
@@ -186,8 +336,7 @@ pub fn save_interchange_project(
     cancellation: CancelToken,
 ) -> Result<(), String> {
     let mut outputs = HashMap::new();
-    let sources: std::collections::BTreeSet<_> =
-        project.assets().into_iter().map(Asset::path).collect();
+    let sources: BTreeSet<_> = project.assets().into_iter().map(Asset::path).collect();
     for path in sources {
         check_cancellation(&cancellation)?;
         if !requires_remux(path)? {

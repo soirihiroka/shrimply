@@ -255,6 +255,51 @@ impl Signature {
 }
 
 impl Type {
+    pub fn num(unit: Unit) -> Self {
+        Self::Numeric(unit)
+    }
+    pub fn number() -> Self {
+        Self::Numeric(Unit::Number)
+    }
+    pub fn length() -> Self {
+        Self::Numeric(Unit::Length)
+    }
+    pub fn duration() -> Self {
+        Self::Numeric(Unit::Duration)
+    }
+    pub fn angle() -> Self {
+        Self::Numeric(Unit::Angle)
+    }
+    pub fn percent() -> Self {
+        Self::Numeric(Unit::Percent)
+    }
+    pub fn list(inner: Self) -> Self {
+        Self::List(Box::new(inner), ListLength::Unknown)
+    }
+    pub fn vec(inner: Self, len: usize) -> Self {
+        Self::List(Box::new(inner), ListLength::Exact(len))
+    }
+    pub fn opt(inner: Self) -> Self {
+        Self::Option(Box::new(inner))
+    }
+    pub fn array(inner: Self) -> Self {
+        Self::Array(Box::new(inner))
+    }
+    pub fn signal(inner: Self) -> Self {
+        Self::Signal(Box::new(inner))
+    }
+    pub fn curve(inner: Self) -> Self {
+        Self::Curve(Box::new(inner))
+    }
+    pub fn series(inner: Self) -> Self {
+        Self::Series(Box::new(inner))
+    }
+    pub fn record(fields: impl IntoIterator<Item = (impl Into<String>, Self)>) -> Self {
+        Self::Record(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+    pub fn union_of(types: impl IntoIterator<Item = Self>) -> Self {
+        Self::union(types).expect("nonempty union")
+    }
     pub(crate) fn accepts_union(alternatives: &[Self], actual: &Self) -> bool {
         match actual {
             Self::Union(types) => {
@@ -610,26 +655,26 @@ impl Type {
     pub fn is_concrete(&self) -> bool {
         !self.incomplete(false)
     }
-    fn incomplete(&self, symbolic_parameters: bool) -> bool {
+    fn any_child(&self, predicate: &impl Fn(&Type) -> bool) -> bool {
         match self {
-            Self::Unknown => true,
-            Self::Variable(_) | Self::BoundedVariable(..) => !symbolic_parameters,
             Self::List(t, _)
             | Self::Option(t)
             | Self::Array(t)
             | Self::Series(t)
             | Self::Signal(t)
-            | Self::Curve(t) => t.incomplete(symbolic_parameters),
-            Self::DataFrame { row, .. } => row.incomplete(symbolic_parameters),
-            Self::Record(fields) => fields.values().any(|ty| ty.incomplete(symbolic_parameters)),
-            Self::Union(alternatives) => alternatives
-                .iter()
-                .any(|ty| ty.incomplete(symbolic_parameters)),
-            Self::Enum { variants, .. } => variants
-                .values()
-                .flatten()
-                .any(|ty| ty.incomplete(symbolic_parameters)),
+            | Self::Curve(t) => predicate(t),
+            Self::DataFrame { row, .. } => predicate(row),
+            Self::Record(fields) => fields.values().any(predicate),
+            Self::Union(alternatives) => alternatives.iter().any(predicate),
+            Self::Enum { variants, .. } => variants.values().flatten().any(predicate),
             _ => false,
+        }
+    }
+    fn incomplete(&self, symbolic_parameters: bool) -> bool {
+        match self {
+            Self::Unknown => true,
+            Self::Variable(_) | Self::BoundedVariable(..) => !symbolic_parameters,
+            _ => self.any_child(&|ty| ty.incomplete(symbolic_parameters)),
         }
     }
     pub fn contains_function(&self) -> bool {
@@ -651,24 +696,12 @@ impl Type {
             return true;
         }
         match self {
-            Self::List(t, _)
-            | Self::Option(t)
-            | Self::Array(t)
-            | Self::Series(t)
-            | Self::Signal(t)
-            | Self::Curve(t) => t.contains(predicate),
-            Self::DataFrame { row, .. } => row.contains(predicate),
-            Self::Record(fields) => fields.values().any(|ty| ty.contains(predicate)),
-            Self::Union(alternatives) => alternatives.iter().any(|ty| ty.contains(predicate)),
-            Self::Enum { variants, .. } => {
-                variants.values().flatten().any(|ty| ty.contains(predicate))
-            }
             // A callable's arguments and result are future values, not payloads it contains.
             Self::Function(_) | Self::Overloaded(_) => false,
             Self::BoundedVariable(_, bound) => {
                 matches!(bound.as_ref(), TypeBound::Type(ty) if ty.contains(predicate))
             }
-            _ => false,
+            _ => self.any_child(&|ty| ty.contains(predicate)),
         }
     }
     pub fn accepts(&self, actual: &Type) -> bool {
@@ -721,66 +754,43 @@ impl Type {
                 _ => false,
             }
     }
-    pub fn readable(&self) -> bool {
+    fn check_readable(&self, external: bool) -> bool {
         match self {
             Self::Bool
             | Self::String
             | Self::StringLiteral(_)
-            | Self::Code(_)
             | Self::Numeric(_)
             | Self::RefinedNumeric(_)
             | Self::Fraction
-            | Self::Color => true,
-            Self::Font => false,
-            Self::Texture => true,
+            | Self::Color
+            | Self::Data
+            | Self::Dict => true,
+            Self::Code(_) | Self::Texture => !external,
             Self::BoundedVariable(_, bound) => match bound.as_ref() {
-                TypeBound::Readable | TypeBound::Reflectable | TypeBound::Numeric => true,
-                TypeBound::Type(ty) => ty.readable(),
+                TypeBound::Reflectable | TypeBound::Numeric => true,
+                TypeBound::Readable => !external,
+                TypeBound::Type(ty) => ty.check_readable(external),
             },
-            Self::Data => true,
-            Self::Dict => true,
-            Self::Enum { variants, .. } => variants.values().flatten().all(Self::readable),
-            Self::List(t, _) | Self::Array(t) | Self::Option(t) => t.readable(),
-            Self::Record(fields) => fields.values().all(Self::readable),
+            Self::Enum { variants, .. } => variants
+                .values()
+                .flatten()
+                .all(|ty| ty.check_readable(external)),
+            Self::List(t, _) | Self::Array(t) | Self::Option(t) => t.check_readable(external),
+            Self::Record(fields) => fields.values().all(|ty| ty.check_readable(external)),
             Self::Union(alternatives) => {
-                !alternatives.is_empty() && alternatives.iter().all(Self::readable)
+                !alternatives.is_empty() && alternatives.iter().all(|ty| ty.check_readable(external))
             }
             _ => false,
         }
     }
+    pub fn readable(&self) -> bool {
+        self.check_readable(false)
+    }
     pub fn data_convertible(&self) -> bool {
-        match self {
-            Self::Font | Self::Code(_) | Self::Texture => false,
-            Self::BoundedVariable(_, bound) => match bound.as_ref() {
-                TypeBound::Numeric | TypeBound::Reflectable => true,
-                TypeBound::Type(ty) => ty.data_convertible(),
-                TypeBound::Readable => false,
-            },
-            Self::List(t, _) | Self::Array(t) | Self::Option(t) => t.data_convertible(),
-            Self::Record(fields) => fields.values().all(Self::data_convertible),
-            Self::Enum { variants, .. } => variants.values().flatten().all(Self::data_convertible),
-            Self::Union(alternatives) => {
-                !alternatives.is_empty() && alternatives.iter().all(Self::data_convertible)
-            }
-            _ => self.readable(),
-        }
+        self.check_readable(true)
     }
     pub fn reflectable(&self) -> bool {
-        match self {
-            Self::Font | Self::Code(_) | Self::Texture => false,
-            Self::BoundedVariable(_, bound) => match bound.as_ref() {
-                TypeBound::Reflectable | TypeBound::Numeric => true,
-                TypeBound::Type(ty) => ty.reflectable(),
-                _ => false,
-            },
-            Self::Enum { variants, .. } => variants.values().flatten().all(Self::reflectable),
-            Self::List(t, _) | Self::Array(t) | Self::Option(t) => t.reflectable(),
-            Self::Record(fields) => fields.values().all(Self::reflectable),
-            Self::Union(alternatives) => {
-                !alternatives.is_empty() && alternatives.iter().all(Self::reflectable)
-            }
-            _ => self.readable(),
-        }
+        self.check_readable(true)
     }
     pub fn substitute(&self, bindings: &BTreeMap<String, Type>) -> Type {
         match self {
@@ -1062,6 +1072,15 @@ pub struct Vec2 {
     pub unit: Unit,
 }
 impl Vec2 {
+    pub fn new(x: f64, y: f64, unit: Unit) -> Self {
+        Self {
+            values: [x, y],
+            unit,
+        }
+    }
+    pub fn length(x: f64, y: f64) -> Self {
+        Self::new(x, y, Unit::Length)
+    }
     pub fn zero(unit: Unit) -> Self {
         Self {
             values: [0.0; 2],
@@ -1120,6 +1139,65 @@ pub enum Value {
 }
 
 impl Value {
+    pub fn num(value: Fraction, unit: Unit) -> Self {
+        Self::Number(Number { value, unit })
+    }
+    pub fn scalar(value: impl Into<Fraction>) -> Self {
+        Self::num(value.into(), Unit::Number)
+    }
+    pub fn length(value: impl Into<Fraction>) -> Self {
+        Self::num(value.into(), Unit::Length)
+    }
+    pub fn duration(value: impl Into<Fraction>) -> Self {
+        Self::num(value.into(), Unit::Duration)
+    }
+    pub fn approx(value: f64, unit: Unit) -> Result<Self, String> {
+        Ok(Self::num(crate::math::from_f64(value)?, unit))
+    }
+    pub fn some(value: Self) -> Self {
+        Self::Some(Arc::new(value))
+    }
+    pub fn opt(value: Option<Self>) -> Self {
+        value.map_or(Self::None, Self::some)
+    }
+    pub fn record(fields: impl IntoIterator<Item = (impl Into<String>, Self)>) -> Self {
+        Self::Record(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+    pub fn fields(&self) -> Result<&imbl::OrdMap<String, Value>, String> {
+        if let Self::Record(fields) = self {
+            Ok(fields)
+        } else {
+            Err("expected a record".into())
+        }
+    }
+    pub fn color(&self) -> Result<&Color, String> {
+        if let Self::Color(color) = self {
+            Ok(color)
+        } else {
+            Err("expected Color".into())
+        }
+    }
+    pub fn element(&self) -> Result<&Arc<Element>, String> {
+        if let Self::Element(element) = self {
+            Ok(element)
+        } else {
+            Err("expected Element".into())
+        }
+    }
+    pub fn texture(&self) -> Result<&Arc<crate::math::texture::Texture>, String> {
+        if let Self::Texture(texture) = self {
+            Ok(texture)
+        } else {
+            Err("expected Texture".into())
+        }
+    }
+    pub fn curve(&self) -> Result<&Arc<crate::curve::Curve>, String> {
+        if let Self::Curve(curve) = self {
+            Ok(curve)
+        } else {
+            Err("expected Curve".into())
+        }
+    }
     pub fn ty(&self) -> Type {
         match self {
             Self::Unit => Type::Unit,

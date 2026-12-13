@@ -10,9 +10,8 @@ use panko::Vec2;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
-    Cursor, CursorUpdate, PointerButton, PointerEvent, PreviewBuilder, PreviewContext,
-    PreviewEditOutcome, PreviewEditSink, PreviewProvider, PreviewRefresh, PreviewResponse,
-    PreviewTarget, Rect,
+    Color, Cursor, PointerButton, PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext,
+    PreviewEditSink, PreviewProvider, PreviewResponse, PreviewTarget, Rect,
 };
 use shrimply_property_model::timeline_value::TimelineValue;
 use uuid::Uuid;
@@ -183,12 +182,9 @@ impl TransparentFillModifier {
 #[cfg(feature = "preview")]
 impl TransparentFillPreview {
     fn point(&self, screen: Vec2) -> Option<Vec2> {
-        let item = preview::inverse_point(self.item_map, screen)?;
-        if !item.cmpge(Vec2::ZERO).all() || !item.cmple(self.item_size).all() {
-            return None;
-        }
-        preview::inverse_point(self.canvas_map, screen)
-            .map(|point| (point / self.canvas_size.max(Vec2::ONE)).clamp(Vec2::ZERO, Vec2::ONE))
+        preview::item_contains(self.item_map, self.item_size, screen)
+            .then(|| preview::normalized_point(self.canvas_map, self.canvas_size, screen))
+            .flatten()
     }
 
     fn hit(&self, screen: Vec2) -> Option<Uuid> {
@@ -206,18 +202,14 @@ impl TransparentFillPreview {
 
 #[cfg(feature = "preview")]
 impl PreviewProvider for TransparentFillPreview {
-    fn on_draw(
-        &mut self,
-        painter: &shrimply_preview_provider_nori::PreviewCanvas,
-        _context: &dyn PreviewContext,
-    ) {
+    fn on_draw(&mut self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
         preview::draw_rect(
             painter,
             self.item_map,
             Rect::from_min_size(Vec2::ZERO, self.item_size),
             preview::selection_color(),
         );
-        let color = shrimply_preview_provider_nori::Color::new(0.94, 0.27, 0.27, 1.0);
+        let color = Color::new(0.94, 0.27, 0.27, 1.0);
         for (_, point, _) in &self.points {
             preview::draw_handle(
                 painter,
@@ -236,20 +228,10 @@ impl PreviewProvider for TransparentFillPreview {
         let time = edits.keyframe_time();
         match event {
             PointerEvent::Hover(input) if self.hit(input.sample.position).is_some() => {
-                PreviewResponse {
-                    handled: true,
-                    redraw: false,
-                    cursor: CursorUpdate::Set(Cursor::Move),
-                    edit: PreviewEditOutcome::UNCHANGED,
-                }
+                preview::hover_cursor(Cursor::Move)
             }
             PointerEvent::Hover(input) if self.point(input.sample.position).is_some() => {
-                PreviewResponse {
-                    handled: true,
-                    redraw: false,
-                    cursor: CursorUpdate::Set(Cursor::Crosshair),
-                    edit: PreviewEditOutcome::UNCHANGED,
-                }
+                preview::hover_cursor(Cursor::Crosshair)
             }
             PointerEvent::Begin(input) if input.button == PointerButton::Primary => {
                 if let Some(id) = self.hit(input.sample.position) {
@@ -261,31 +243,23 @@ impl PreviewProvider for TransparentFillPreview {
                 };
                 let point = TransparentFillPoint::new(position);
                 let id = point.id;
-                edits
-                    .target_mut(self.target)
-                    .downcast_mut::<TransparentFillModifier>()
-                    .expect("transparent fill preview target has wrong type")
+                preview::target_mut::<TransparentFillModifier>(edits, self.target)
                     .points
                     .push(point);
                 self.points.push((id, position, true));
                 self.changed = true;
-                fill_edit(true, true)
+                preview::edit_response(true, true)
             }
             PointerEvent::Samples { input, .. } => {
                 let Some(id) = self.active else {
                     return PreviewResponse::IGNORED;
                 };
-                let Some(position) = preview::inverse_point(self.canvas_map, input.sample.position)
-                    .map(|point| {
-                        (point / self.canvas_size.max(Vec2::ONE)).clamp(Vec2::ZERO, Vec2::ONE)
-                    })
+                let Some(position) =
+                    preview::normalized_point(self.canvas_map, self.canvas_size, input.sample.position)
                 else {
                     return PreviewResponse::IGNORED;
                 };
-                let modifier = edits
-                    .target_mut(self.target)
-                    .downcast_mut::<TransparentFillModifier>()
-                    .expect("transparent fill preview target has wrong type");
+                let modifier = preview::target_mut::<TransparentFillModifier>(edits, self.target);
                 let Some(point) = modifier.points.iter_mut().find(|point| point.id == id) else {
                     return PreviewResponse::IGNORED;
                 };
@@ -298,18 +272,13 @@ impl PreviewProvider for TransparentFillPreview {
                         .1 = position;
                     self.changed = true;
                 }
-                fill_edit(changed, false)
+                preview::edit_response(changed, false)
             }
             PointerEvent::End(_) if self.active.take().is_some() => {
-                fill_edit(std::mem::take(&mut self.changed), true)
+                preview::edit_response(std::mem::take(&mut self.changed), true)
             }
             PointerEvent::Cancel => {
                 if self.changed {
-                    *edits
-                        .target_mut(self.target)
-                        .downcast_mut::<TransparentFillModifier>()
-                        .expect("transparent fill preview target has wrong type") =
-                        self.snapshot.clone();
                     self.points = self
                         .snapshot
                         .points
@@ -324,22 +293,9 @@ impl PreviewProvider for TransparentFillPreview {
                         .collect();
                 }
                 self.active = None;
-                fill_edit(std::mem::take(&mut self.changed), false)
+                preview::cancel(edits, self.target, &self.snapshot, &mut self.changed)
             }
             _ => PreviewResponse::IGNORED,
         }
     }
-}
-
-#[cfg(feature = "preview")]
-fn fill_edit(changed: bool, commit: bool) -> PreviewResponse {
-    if !changed {
-        return PreviewResponse::handled();
-    }
-    let refresh = PreviewRefresh::PREVIEW | PreviewRefresh::INSPECTOR;
-    PreviewResponse::edited(if commit {
-        PreviewEditOutcome::committed(refresh)
-    } else {
-        PreviewEditOutcome::live(refresh)
-    })
 }

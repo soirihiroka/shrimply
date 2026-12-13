@@ -22,7 +22,3 @@ shrimply-tts.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-path-core.workspace = true
 shrimply-asset.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-shrimply-font-picker-ffi.workspace=true
-shrimply-export-core.workspace = true

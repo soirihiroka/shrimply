@@ -159,7 +159,7 @@ modules:
         url: https://poppler.freedesktop.org/poppler-26.08.0.tar.xz
         sha256: dc906e68cea698109706ac6aa3d2c9d4512fcfcac42d90b8afcda486d1b9abd0
 
-  - name: shrimply-gtk
+  - name: shrimply-nori
     buildsystem: simple
     build-options:
       build-args:
@@ -193,7 +193,7 @@ modules:
         # Keep dependency builds on a fixed, ZIP-compatible epoch (1980-01-01 UTC).
         # The source archive already contains the patched winit tree.
         SOURCE_DATE_EPOCH=315532800 make -o prepare-winit install PREFIX=/app CARGO='cargo --locked' \
-          APP_ID=@SHRIMPLY_APP_ID@ BIN_NAME=@SHRIMPLY_COMMAND@ LAUNCHER_PACKAGE=@SHRIMPLY_PACKAGE@
+          APP_ID=@SHRIMPLY_APP_ID@ BIN_NAME=@SHRIMPLY_COMMAND@ NORI_PACKAGE=@SHRIMPLY_PACKAGE@
         SOURCE_DATE_EPOCH=315532800 make -C vendor/nonfree-codec worker WORKER_TARGET_DIR="$CARGO_TARGET_DIR"
         install -Dm755 -t /app/libexec/shrimply/codecs \
           target/nonfree-codec/shrimply-red-worker target/nonfree-codec/shrimply-braw-worker

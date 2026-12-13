@@ -1,7 +1,7 @@
 //! Header, drag region and dismissal for a single pane or split sheet.
 use crate::{
     Button, Frame, Icon, Theme,
-    canvas::{Align2, Color, FontId, Rect, Vec2, vec2},
+    canvas::{Color, FontId, Rect, Vec2, vec2},
 };
 use ika_fonts::typography::HeadingLevel;
 use nori_theme::DismissPlacement;
@@ -266,10 +266,10 @@ impl Sheet {
             HeadingLevel::H6
         });
         let color = ui.colors().foreground;
-        if leading || font.width(title) > bounds.width() {
+        if leading {
             painter.system_text_ellipsized(bounds, title, font, color);
         } else {
-            painter.text(bounds.center(), Align2::CENTER_CENTER, title, font, color);
+            painter.centered_text_ellipsized(bounds, title, font, color);
         }
     }
 }
@@ -305,32 +305,18 @@ impl NavigationSlide {
         // Never mount a fully occluded page, even on the first animation frame.
         if offset >= bounds.width() || offset <= 0. {
             let front = offset <= 0.;
-            if front == detail {
-                draw(ui, front);
-            } else {
-                ui.without_input(|ui| draw(ui, front));
-            }
+            ui.with_input(front == detail, |ui| draw(ui, front));
             return true;
         }
         let edge = bounds.left() + offset;
         ui.with_clip(
             Rect::from_min_max(bounds.min, vec2(edge, bounds.bottom())),
-            |ui| {
-                if detail {
-                    ui.without_input(|ui| draw(ui, false))
-                } else {
-                    draw(ui, false)
-                }
-            },
+            |ui| ui.with_input(!detail, |ui| draw(ui, false)),
         );
         let shift = vec2(offset, 0.);
         ui.with_modal_transform(panko::Affine2::from_translation(shift), |ui| {
             ui.with_clip(bounds.translated(-shift), |ui| {
-                if detail {
-                    draw(ui, true)
-                } else {
-                    ui.without_input(|ui| draw(ui, true))
-                }
+                ui.with_input(detail, |ui| draw(ui, true));
             });
         });
         true

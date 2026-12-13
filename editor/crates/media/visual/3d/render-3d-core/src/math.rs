@@ -1,10 +1,11 @@
 mod bvh;
 pub use bvh::{SoftwareBvhNode, software_bvh};
-use panko::{Mat4, Vec3, math::camera};
+use panko::{Color, Mat4, Quat, Vec3, math::camera};
+use shrimply_scene_3d::RotationOrder;
 
 use crate::{
     GroundShape, MAX_SCENE_GROUNDS, MAX_SCENE_LIGHTS, Render3dError, SceneProjection,
-    SceneRenderParams, obj::SceneUniforms, validate_scene,
+    SceneRenderParams, obj, validate_scene,
 };
 
 const AUTOMATIC_CLIP_MARGIN: f32 = 1.1;
@@ -15,25 +16,64 @@ const MIN_VERTICAL_FOV_DEGREES: f32 = 1.0;
 const MAX_VERTICAL_FOV_DEGREES: f32 = 179.0;
 const MAX_CAMERA_DISTANCE: f32 = 1_000_000.0;
 
+#[inline]
+pub(crate) fn point3(p: [f32; 4]) -> Vec3 {
+    Vec3::new(p[0], p[1], p[2])
+}
+
+#[inline]
+pub(crate) fn model_matrix(
+    position: Vec3,
+    anchor: Vec3,
+    rotation_degrees: Vec3,
+    rotation_order: RotationOrder,
+    scale: Vec3,
+) -> Mat4 {
+    Mat4::from_scale_rotation_translation(
+        scale,
+        shrimply_transform_3d::rotation(rotation_degrees, rotation_order),
+        position,
+    ) * Mat4::from_translation(-anchor)
+}
+
+#[inline]
+fn xyz_rotation(degrees: Vec3) -> Quat {
+    shrimply_transform_3d::rotation(degrees, RotationOrder::Xyz)
+}
+
+#[inline]
+fn rgb_w(color: Color, w: f32) -> [f32; 4] {
+    [color.r, color.g, color.b, w]
+}
+
+fn fill_array<T: Default, U, const N: usize>(items: &[U], f: impl Fn(&U) -> T) -> [T; N] {
+    let mut array = std::array::from_fn(|_| T::default());
+    for (slot, item) in array.iter_mut().zip(items) {
+        *slot = f(item);
+    }
+    array
+}
+
 pub fn resolve_scene_uniforms(
     width: u32,
     height: u32,
     params: &SceneRenderParams,
-) -> Result<SceneUniforms, Render3dError> {
+) -> Result<obj::SceneUniforms, Render3dError> {
     validate_scene(width, height, params)?;
 
-    let model = Mat4::from_scale_rotation_translation(
-        params.model_scale,
-        shrimply_transform_3d::rotation(params.model_rotation_degrees, params.model_rotation_order),
+    let model = model_matrix(
         params.model_position,
-    ) * Mat4::from_translation(-params.model_anchor);
+        params.model_anchor,
+        params.model_rotation_degrees,
+        params.model_rotation_order,
+        params.model_scale,
+    );
     let model_inverse = model.inverse();
     if !model.is_finite() || !model_inverse.is_finite() {
         return Err(Render3dError::message(
             "scene model transform exceeds the renderable range",
         ));
     }
-    let normal = model_inverse.transpose();
     let camera_world =
         shrimply_transform_3d::camera_world(params.camera_position, params.camera_rotation_degrees);
     let view = camera_world.inverse();
@@ -66,65 +106,44 @@ pub fn resolve_scene_uniforms(
             camera::perspective(90.0f32.to_radians(), aspect, [near, far])
         }
     };
-    let environment_inverse_rotation = Mat4::from_quat(
-        shrimply_transform_3d::rotation(
-            params.environment_rotation_degrees,
-            shrimply_scene_3d::RotationOrder::Xyz,
-        )
-        .inverse(),
-    );
-    let mut point_lights: [crate::obj::PointLight; MAX_SCENE_LIGHTS] =
-        std::array::from_fn(|_| crate::obj::PointLight::default());
-    for (output, light) in point_lights.iter_mut().zip(&params.point_lights) {
-        *output = crate::obj::PointLight {
-            position_radius: light.position.extend(light.radius.max(0.0)).to_array(),
-            color_intensity: [
-                light.color_linear.r,
-                light.color_linear.g,
-                light.color_linear.b,
-                light.intensity.max(0.0),
-            ],
-            range_padding: [light.range.max(MIN_POINT_LIGHT_RANGE), 0.0, 0.0, 0.0],
-        };
+    let view_projection = projection * view;
+    let inverse_view_projection = view_projection.inverse();
+    if !view_projection.is_finite() || !inverse_view_projection.is_finite() {
+        return Err(Render3dError::message(
+            "scene camera transform exceeds the renderable range",
+        ));
     }
-    let mut sun_lights: [crate::obj::SunLight; MAX_SCENE_LIGHTS] =
-        std::array::from_fn(|_| crate::obj::SunLight::default());
-    for (output, light) in sun_lights.iter_mut().zip(&params.sun_lights) {
-        let direction = shrimply_transform_3d::rotation(
-            light.rotation_degrees,
-            shrimply_scene_3d::RotationOrder::Xyz,
-        ) * Vec3::NEG_Z;
-        *output = crate::obj::SunLight {
+
+    let point_lights = fill_array::<_, _, MAX_SCENE_LIGHTS>(&params.point_lights, |light| {
+        obj::PointLight {
+            position_radius: light.position.extend(light.radius.max(0.0)).to_array(),
+            color_intensity: rgb_w(light.color_linear, light.intensity.max(0.0)),
+            range_padding: [light.range.max(MIN_POINT_LIGHT_RANGE), 0.0, 0.0, 0.0],
+        }
+    });
+    let sun_lights = fill_array::<_, _, MAX_SCENE_LIGHTS>(&params.sun_lights, |light| {
+        let direction = xyz_rotation(light.rotation_degrees) * Vec3::NEG_Z;
+        obj::SunLight {
             direction_angular_radius: direction
                 .extend(light.angular_radius_degrees.clamp(0.0, 45.0).to_radians())
                 .to_array(),
-            color_intensity: [
-                light.color_linear.r,
-                light.color_linear.g,
-                light.color_linear.b,
-                light.intensity.max(0.0),
-            ],
-        };
-    }
-    let mut grounds: [crate::obj::Ground; MAX_SCENE_GROUNDS] =
-        std::array::from_fn(|_| crate::obj::Ground::default());
-    for (output, ground) in grounds.iter_mut().zip(&params.grounds) {
-        let rotation = shrimply_transform_3d::rotation(
-            ground.rotation_degrees,
-            shrimply_scene_3d::RotationOrder::Xyz,
-        );
-        *output = crate::obj::Ground {
+            color_intensity: rgb_w(light.color_linear, light.intensity.max(0.0)),
+        }
+    });
+    let grounds = fill_array::<_, _, MAX_SCENE_GROUNDS>(&params.grounds, |ground| {
+        let rot = xyz_rotation(ground.rotation_degrees);
+        obj::Ground {
             position_opacity: ground
                 .position
                 .extend(ground.opacity.clamp(0.0, 1.0))
                 .to_array(),
-            basis_x_size: (rotation * Vec3::X)
+            basis_x_size: (rot * Vec3::X)
                 .extend(ground.size.max(f32::EPSILON))
                 .to_array(),
-            normal_composite: (rotation * Vec3::Y)
+            normal_composite: (rot * Vec3::Y)
                 .extend(u32::from(ground.composite_enabled) as f32)
                 .to_array(),
-            basis_z_intensity: (rotation * Vec3::Z)
+            basis_z_intensity: (rot * Vec3::Z)
                 .extend(ground.intensity.max(0.0))
                 .to_array(),
             settings: [
@@ -136,41 +155,34 @@ pub fn resolve_scene_uniforms(
                     GroundShape::Square => 1.0,
                 },
             ],
-        };
-    }
-    let shadow_receiver_normal = shrimply_transform_3d::rotation(
-        params.shadow_receiver_rotation_degrees,
-        shrimply_scene_3d::RotationOrder::Xyz,
-    ) * Vec3::Y;
+        }
+    });
 
-    let view_projection = projection * view;
-    let inverse_view_projection = view_projection.inverse();
-    if !view_projection.is_finite() || !inverse_view_projection.is_finite() {
-        return Err(Render3dError::message(
-            "scene camera transform exceeds the renderable range",
-        ));
-    }
     let aperture_radius = match params.camera_projection {
         SceneProjection::Perspective if params.focus_distance > 0.0 => {
+            let f_stop = params
+                .f_stop
+                .clamp(shrimply_scene_3d::MIN_F_STOP, shrimply_scene_3d::MAX_F_STOP);
             (shrimply_transform_3d::focal_length_mm(vertical_fov_degrees as f64) as f32 / 1_000.0)
-                / (2.0
-                    * params
-                        .f_stop
-                        .clamp(shrimply_scene_3d::MIN_F_STOP, shrimply_scene_3d::MAX_F_STOP))
+                / (2.0 * f_stop)
         }
         _ => 0.0,
     }
     .max(0.0);
     let pbr = pbr_settings(params);
     let toon = toon_settings(params);
-    Ok(SceneUniforms {
+
+    Ok(obj::SceneUniforms {
         model: model.to_cols_array(),
         model_inverse: model_inverse.to_cols_array(),
-        normal: normal.to_cols_array(),
+        normal: model_inverse.transpose().to_cols_array(),
         camera_world: camera_world.to_cols_array(),
         view_projection: view_projection.to_cols_array(),
         inverse_view_projection: inverse_view_projection.to_cols_array(),
-        environment_inverse_rotation: environment_inverse_rotation.to_cols_array(),
+        environment_inverse_rotation: Mat4::from_quat(
+            xyz_rotation(params.environment_rotation_degrees).inverse(),
+        )
+        .to_cols_array(),
         camera_position: params.camera_position.extend(1.0).to_array(),
         camera_lens: [
             params
@@ -203,7 +215,8 @@ pub fn resolve_scene_uniforms(
             .shadow_receiver_position
             .extend(params.shadow_receiver_opacity.clamp(0.0, 1.0))
             .to_array(),
-        shadow_receiver_normal_enabled: shadow_receiver_normal
+        shadow_receiver_normal_enabled: (xyz_rotation(params.shadow_receiver_rotation_degrees)
+            * Vec3::Y)
             .extend(u32::from(params.shadow_receiver_enabled) as f32)
             .to_array(),
         ground_settings: [
@@ -241,34 +254,25 @@ pub fn resolve_scene_uniforms(
             )),
             0.0,
         ],
-        environment_color: [
-            params.environment_solid_color_linear.r,
-            params.environment_solid_color_linear.g,
-            params.environment_solid_color_linear.b,
-            1.0,
-        ],
+        environment_color: rgb_w(params.environment_solid_color_linear, 1.0),
         point_light_count: params.point_lights.len() as u32,
         sun_light_count: params.sun_lights.len() as u32,
         ground_count: params.grounds.len() as u32,
         _ground_count_padding: 0,
-        ground_toon_shadow: [
-            params.ground_toon_shadow_color_linear.r,
-            params.ground_toon_shadow_color_linear.g,
-            params.ground_toon_shadow_color_linear.b,
+        ground_toon_shadow: rgb_w(
+            params.ground_toon_shadow_color_linear,
             params.ground_toon_shadow_strength.clamp(0.0, 1.0),
-        ],
+        ),
         ground_shading_model: params.ground_shading_model,
         ground_toon_shadow_kind: params.ground_toon_shadow_kind,
         normal_mode: params.normal_mode,
         _ground_style_padding: 0,
-        environment: crate::obj::EnvironmentSettings {
+        environment: obj::EnvironmentSettings {
             intensity: params.environment_intensity.max(0.0),
             source: match params.environment_source {
-                shrimply_scene_3d::EnvironmentSource::Composite => {
-                    crate::obj::EnvironmentSource::Composite
-                }
-                shrimply_scene_3d::EnvironmentSource::Image => crate::obj::EnvironmentSource::Image,
-                shrimply_scene_3d::EnvironmentSource::Black => crate::obj::EnvironmentSource::Black,
+                shrimply_scene_3d::EnvironmentSource::Composite => obj::EnvironmentSource::Composite,
+                shrimply_scene_3d::EnvironmentSource::Image => obj::EnvironmentSource::Image,
+                shrimply_scene_3d::EnvironmentSource::Black => obj::EnvironmentSource::Black,
             },
             _padding: [0.0; 2],
         },
@@ -279,32 +283,24 @@ pub fn resolve_scene_uniforms(
 }
 
 fn sampling_budget(
-    pbr: &crate::obj::PbrSettings,
-    anti_aliasing: crate::obj::AntiAliasing,
+    pbr: &obj::PbrSettings,
+    anti_aliasing: obj::AntiAliasing,
     depth_of_field: bool,
-) -> crate::obj::SamplingBudget {
-    use crate::obj::{
-        AntiAliasing, PathTracingMode, RenderQuality, SamplingBudget, TransportBounces,
-    };
+) -> obj::SamplingBudget {
+    use obj::{AntiAliasing, PathTracingMode, RenderQuality, SamplingBudget, TransportBounces};
 
-    const INTERACTIVE_MINIMUM_SAMPLES: u32 = 2;
-    const INTERACTIVE_SAMPLE_DIVISOR: u32 = 8;
-    const INTERACTIVE_RELATIVE_ERROR: f32 = 0.18;
-    const FINAL_RELATIVE_ERROR: f32 = 0.02;
+    const INTERACTIVE_MIN_SAMPLES: u32 = 2;
+    const INTERACTIVE_DIVISOR: u32 = 8;
 
     let interactive = pbr.render_quality == RenderQuality::Interactive;
     let adaptive = pbr.path_tracing != PathTracingMode::Off;
     let requested = pbr.path_tracing as u32;
-    let (minimum_samples, maximum_samples, relative_error) = if !adaptive {
+    let (min_samples, max_samples, relative_error) = if !adaptive {
         (1, 1, 0.0)
     } else if interactive {
-        (
-            INTERACTIVE_MINIMUM_SAMPLES,
-            requested / INTERACTIVE_SAMPLE_DIVISOR,
-            INTERACTIVE_RELATIVE_ERROR,
-        )
+        (INTERACTIVE_MIN_SAMPLES, requested / INTERACTIVE_DIVISOR, 0.18)
     } else {
-        (requested, requested * 2, FINAL_RELATIVE_ERROR)
+        (requested, requested * 2, 0.02)
     };
     let anti_aliasing_samples = match anti_aliasing {
         AntiAliasing::None => 1,
@@ -312,29 +308,27 @@ fn sampling_budget(
         AntiAliasing::Grid4x => 4,
         AntiAliasing::Stochastic8x => 8,
     };
-    let depth_of_field_samples = match (depth_of_field, interactive) {
+    let dof_samples = match (depth_of_field, interactive) {
         (false, _) => 1,
         (true, true) => 2,
         (true, false) => 8,
     };
-    let ground_light_samples = pbr.light_sampling_quality as u32;
-    let ground_light_samples = if interactive {
-        ground_light_samples.min(INTERACTIVE_MINIMUM_SAMPLES)
-    } else {
-        ground_light_samples
-    };
+    let mut ground_light_samples = pbr.light_sampling_quality as u32;
+    if interactive {
+        ground_light_samples = ground_light_samples.min(INTERACTIVE_MIN_SAMPLES);
+    }
     let transmission_samples = if pbr.transmission > 0.0 {
         ground_light_samples
     } else {
         1
     };
-    let minimum_samples = minimum_samples
+    let minimum_samples = min_samples
         .max(anti_aliasing_samples)
-        .max(depth_of_field_samples)
+        .max(dof_samples)
         .max(transmission_samples);
     SamplingBudget {
         minimum_samples,
-        maximum_samples: maximum_samples.max(minimum_samples),
+        maximum_samples: max_samples.max(minimum_samples),
         anti_aliasing_samples,
         relative_error,
         adaptive: u32::from(adaptive),
@@ -348,45 +342,42 @@ fn sampling_budget(
     }
 }
 
-pub(crate) fn pbr_settings(params: &SceneRenderParams) -> crate::obj::PbrSettings {
-    let mut settings = crate::obj::PbrSettings::default();
-    let pbr = params.shading_model == crate::obj::ShadingModel::Pbr;
-    settings.path_tracing = if pbr {
-        params.path_tracing
-    } else {
-        crate::obj::PathTracingMode::Off
-    };
-    settings.light_sampling_quality = params.light_sampling_quality;
-    settings.render_quality = params.render_quality;
-    settings.denoising = if pbr { params.denoising as u32 } else { 0 };
-    settings.subsurface = params.subsurface.clamp(0.0, 1.0);
-    settings.clearcoat = params.clearcoat.clamp(0.0, 1.0);
-    settings.sheen = params.sheen.clamp(0.0, 1.0);
-    settings.transmission = if pbr {
-        params.transmission.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    settings.ior = params
-        .ior
-        .clamp(shrimply_scene_3d::MIN_IOR, shrimply_scene_3d::MAX_IOR);
-    settings
+pub(crate) fn pbr_settings(params: &SceneRenderParams) -> obj::PbrSettings {
+    let pbr = params.shading_model == obj::ShadingModel::Pbr;
+    obj::PbrSettings {
+        path_tracing: if pbr {
+            params.path_tracing
+        } else {
+            obj::PathTracingMode::Off
+        },
+        light_sampling_quality: params.light_sampling_quality,
+        render_quality: params.render_quality,
+        denoising: if pbr { params.denoising as u32 } else { 0 },
+        subsurface: params.subsurface.clamp(0.0, 1.0),
+        clearcoat: params.clearcoat.clamp(0.0, 1.0),
+        sheen: params.sheen.clamp(0.0, 1.0),
+        transmission: if pbr {
+            params.transmission.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        ior: params
+            .ior
+            .clamp(shrimply_scene_3d::MIN_IOR, shrimply_scene_3d::MAX_IOR),
+        _padding: [0.0; 3],
+    }
 }
 
-pub(crate) fn toon_settings(params: &SceneRenderParams) -> crate::obj::ToonSettings {
-    crate::obj::ToonSettings {
-        shadow: [
-            params.toon_shadow_color_linear.r,
-            params.toon_shadow_color_linear.g,
-            params.toon_shadow_color_linear.b,
+pub(crate) fn toon_settings(params: &SceneRenderParams) -> obj::ToonSettings {
+    obj::ToonSettings {
+        shadow: rgb_w(
+            params.toon_shadow_color_linear,
             params.toon_shadow_strength.clamp(0.0, 1.0),
-        ],
-        rim: [
-            params.toon_rim_color_linear.r,
-            params.toon_rim_color_linear.g,
-            params.toon_rim_color_linear.b,
+        ),
+        rim: rgb_w(
+            params.toon_rim_color_linear,
             params.toon_rim_strength.max(0.0),
-        ],
+        ),
         shading_model: params.shading_model,
         bands: params.toon_bands.round().clamp(2.0, 16.0),
         texture_filter: params.toon_texture_filter,

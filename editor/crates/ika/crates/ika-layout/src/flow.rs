@@ -1,18 +1,18 @@
 //! Bounded flex reflow cache and layout in logical coordinates.
 
-use super::*;
-use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use taffy::{Rect, prelude::*};
 
 const MAX_CACHED_LAYOUTS: usize = 64;
 const MAX_CACHED_ITEMS: usize = 32_768;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Direction {
     Row,
     Column,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Align {
     Start,
     Center,
@@ -48,7 +48,7 @@ pub enum Basis {
     Percent(f64),
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, Hash)]
 struct ChildKey {
     size: [u64; 2],
     grow: u64,
@@ -57,7 +57,7 @@ struct ChildKey {
     absolute: bool,
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, Hash)]
 struct Key {
     width: u64,
     fit: bool,
@@ -65,7 +65,7 @@ struct Key {
     gap: u64,
     padding: u64,
     direction: Direction,
-    justify: Justify,
+    justify: u8,
     align: Align,
     wrap: bool,
     children: Vec<ChildKey>,
@@ -83,8 +83,24 @@ pub struct Plan {
     pub size: [f64; 2],
 }
 
+#[derive(Default)]
+struct FlowCache {
+    entries: HashMap<Key, Arc<Plan>>,
+    cached_items: usize,
+    scratch: Vec<ChildKey>,
+}
+
 thread_local! {
-    static CACHE: RefCell<BTreeMap<Key, Arc<Plan>>> = const { RefCell::new(BTreeMap::new()) };
+    static CACHE: RefCell<FlowCache> = RefCell::new(FlowCache::default());
+}
+
+fn coordinate(value: f64) -> Result<f32, String> {
+    let converted = value as f32;
+    if !converted.is_finite() || value != 0. && converted == 0. {
+        Err("layout dimension exceeds Taffy numeric range".into())
+    } else {
+        Ok(converted)
+    }
 }
 
 impl Flow {
@@ -106,6 +122,21 @@ impl Flow {
                 }
             }
         }
+        let key_children = CACHE.with_borrow_mut(|cache| {
+            let mut buf = std::mem::take(&mut cache.scratch);
+            buf.clear();
+            buf.extend(children.iter().map(|child| ChildKey {
+                size: child.size.map(f64::to_bits),
+                grow: child.grow.to_bits(),
+                shrink: child.shrink.to_bits(),
+                basis: child.basis.map(|basis| match basis {
+                    Basis::Length(v) => (v.to_bits(), false),
+                    Basis::Percent(v) => (v.to_bits(), true),
+                }),
+                absolute: child.absolute,
+            }));
+            buf
+        });
         let key = Key {
             width: self.width.to_bits(),
             fit: self.fit,
@@ -113,151 +144,160 @@ impl Flow {
             gap: self.gap.to_bits(),
             padding: self.padding.to_bits(),
             direction: self.direction,
-            justify: self.justify,
+            justify: self.justify as u8,
             align: self.align,
             wrap: self.wrap,
-            children: children
-                .iter()
-                .map(|child| ChildKey {
-                    size: child.size.map(f64::to_bits),
-                    grow: child.grow.to_bits(),
-                    shrink: child.shrink.to_bits(),
-                    basis: child.basis.map(|basis| match basis {
-                        Basis::Length(value) => (value.to_bits(), false),
-                        Basis::Percent(value) => (value.to_bits(), true),
-                    }),
-                    absolute: child.absolute,
-                })
-                .collect(),
+            children: key_children,
         };
-        if let Some(plan) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        if let Some(plan) = CACHE.with_borrow_mut(|cache| {
+            let hit = cache.entries.get(&key).cloned();
+            if hit.is_some() {
+                cache.scratch = key.children;
+            }
+            hit
+        }) {
             return Ok(plan);
         }
 
-        let coordinate = |value: f64| -> Result<f32, String> {
-            let converted = value as f32;
-            if !converted.is_finite() || value != 0. && converted == 0. {
-                Err("layout dimension exceeds Taffy numeric range".into())
-            } else {
-                Ok(converted)
-            }
-        };
-        let leaf_styles = children.iter().map(|child| {
-            Ok(Style {
-                position: if child.absolute {
-                    Position::Absolute
-                } else {
-                    Position::Relative
-                },
-                size: Size {
-                    width: length(coordinate(child.size[0])?),
-                    height: length(coordinate(child.size[1])?),
-                },
-                flex_grow: coordinate(child.grow)?,
-                flex_shrink: coordinate(child.shrink)?,
-                flex_basis: match child.basis {
-                    Some(Basis::Length(value)) => length(coordinate(value)?),
-                    Some(Basis::Percent(value)) => percent(coordinate(value)?),
-                    None => Dimension::AUTO,
-                },
-                ..Style::default()
+        let mut tree: TaffyTree<()> = TaffyTree::with_capacity(children.len() + 1);
+        tree.disable_rounding();
+        let nodes = children
+            .iter()
+            .map(|child| {
+                let style = Style {
+                    position: if child.absolute {
+                        Position::Absolute
+                    } else {
+                        Position::Relative
+                    },
+                    size: Size {
+                        width: length(coordinate(child.size[0])?),
+                        height: length(coordinate(child.size[1])?),
+                    },
+                    flex_grow: coordinate(child.grow)?,
+                    flex_shrink: coordinate(child.shrink)?,
+                    flex_basis: match child.basis {
+                        Some(Basis::Length(v)) => length(coordinate(v)?),
+                        Some(Basis::Percent(v)) => percent(coordinate(v)?),
+                        None => Dimension::AUTO,
+                    },
+                    ..Style::default()
+                };
+                tree.new_leaf(style).map_err(|e| e.to_string())
             })
-        });
+            .collect::<Result<Vec<_>, String>>()?;
+
         let width_limit = coordinate(self.width)?;
         let padding = length(coordinate(self.padding)?);
         let gap = length(coordinate(self.gap)?);
-        let solved = flex(
-            Style {
-                display: Display::Flex,
-                size: Size {
-                    width: if self.fit {
-                        Dimension::AUTO
-                    } else {
-                        length(width_limit)
-                    },
-                    height: self
-                        .height
-                        .map(|height| coordinate(height).map(length))
-                        .transpose()?
-                        .unwrap_or(Dimension::AUTO),
-                },
-                max_size: Size {
-                    width: if self.fit {
-                        length(width_limit)
-                    } else {
-                        auto()
-                    },
-                    height: auto(),
-                },
-                flex_direction: match self.direction {
-                    Direction::Row => FlexDirection::Row,
-                    Direction::Column => FlexDirection::Column,
-                },
-                flex_wrap: if self.wrap {
-                    FlexWrap::Wrap
-                } else {
-                    FlexWrap::NoWrap
-                },
-                gap: Size {
-                    width: gap,
-                    height: gap,
-                },
-                padding: Rect {
-                    left: padding,
-                    right: padding,
-                    top: padding,
-                    bottom: padding,
-                },
-                justify_content: match self.justify {
-                    Justify::Start => JustifyContent::START,
-                    Justify::Center => JustifyContent::CENTER,
-                    Justify::End => JustifyContent::END,
-                    Justify::SpaceBetween => JustifyContent::SPACE_BETWEEN,
-                    Justify::SpaceAround => JustifyContent::SPACE_AROUND,
-                    Justify::SpaceEvenly => JustifyContent::SPACE_EVENLY,
-                },
-                align_items: match self.align {
-                    Align::Start => AlignItems::START,
-                    Align::Center => AlignItems::CENTER,
-                    Align::End => AlignItems::END,
-                },
-                align_content: AlignContent::START,
-                ..Style::default()
-            },
-            leaf_styles,
-            Size {
+        let root_style = Style {
+            display: Display::Flex,
+            size: Size {
                 width: if self.fit {
-                    AvailableSpace::Definite(width_limit)
+                    Dimension::AUTO
                 } else {
-                    AvailableSpace::MaxContent
+                    length(width_limit)
                 },
-                height: AvailableSpace::MaxContent,
+                height: self
+                    .height
+                    .map(|h| coordinate(h).map(length))
+                    .transpose()?
+                    .unwrap_or(Dimension::AUTO),
             },
-        )?;
-        let plan = Arc::new(Plan {
-            size: solved.size,
-            items: solved
-                .items
-                .into_iter()
-                .zip(children.iter())
-                .map(|(item, child)| Item {
-                    position: item.position,
-                    size: item.size,
+            max_size: Size {
+                width: if self.fit {
+                    length(width_limit)
+                } else {
+                    auto()
+                },
+                height: auto(),
+            },
+            flex_direction: match self.direction {
+                Direction::Row => FlexDirection::Row,
+                Direction::Column => FlexDirection::Column,
+            },
+            flex_wrap: if self.wrap {
+                FlexWrap::Wrap
+            } else {
+                FlexWrap::NoWrap
+            },
+            gap: Size {
+                width: gap,
+                height: gap,
+            },
+            padding: Rect {
+                left: padding,
+                right: padding,
+                top: padding,
+                bottom: padding,
+            },
+            justify_content: match self.justify {
+                Justify::Start => JustifyContent::START,
+                Justify::Center => JustifyContent::CENTER,
+                Justify::End => JustifyContent::END,
+                Justify::SpaceBetween => JustifyContent::SPACE_BETWEEN,
+                Justify::SpaceAround => JustifyContent::SPACE_AROUND,
+                Justify::SpaceEvenly => JustifyContent::SPACE_EVENLY,
+            },
+            align_items: match self.align {
+                Align::Start => AlignItems::START,
+                Align::Center => AlignItems::CENTER,
+                Align::End => AlignItems::END,
+            },
+            align_content: AlignContent::START,
+            ..Style::default()
+        };
+        let available = Size {
+            width: if self.fit {
+                AvailableSpace::Definite(width_limit)
+            } else {
+                AvailableSpace::MaxContent
+            },
+            height: AvailableSpace::MaxContent,
+        };
+        let root = tree
+            .new_with_children(root_style, &nodes)
+            .map_err(|e| e.to_string())?;
+        tree.compute_layout(root, available)
+            .map_err(|e| e.to_string())?;
+        let root_layout = tree.layout(root).map_err(|e| e.to_string())?;
+        let items = nodes
+            .into_iter()
+            .zip(children.iter())
+            .map(|(node, child)| {
+                let l = tree.layout(node).map_err(|e| e.to_string())?;
+                let position = [f64::from(l.location.x), f64::from(l.location.y)];
+                let size = [f64::from(l.size.width), f64::from(l.size.height)];
+                if position.iter().chain(size.iter()).any(|v| !v.is_finite()) {
+                    return Err("Taffy layout overflow".into());
+                }
+                Ok(Item {
+                    position,
+                    size,
                     input_size: child.size,
                 })
-                .collect(),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let plan = Arc::new(Plan {
+            size: [
+                f64::from(root_layout.size.width),
+                f64::from(root_layout.size.height),
+            ],
+            items: items.into(),
         });
         if children.len() <= MAX_CACHED_ITEMS {
-            CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                if cache.len() >= MAX_CACHED_LAYOUTS
-                    || cache.values().map(|plan| plan.items.len()).sum::<usize>() + children.len()
-                        > MAX_CACHED_ITEMS
+            CACHE.with_borrow_mut(|cache| {
+                if cache.entries.len() >= MAX_CACHED_LAYOUTS
+                    || cache.cached_items + children.len() > MAX_CACHED_ITEMS
                 {
-                    cache.clear();
+                    cache.entries.clear();
+                    cache.cached_items = 0;
                 }
-                cache.insert(key, plan.clone());
+                cache.cached_items += children.len();
+                cache.entries.insert(key, plan.clone());
             });
+        } else {
+            CACHE.with_borrow_mut(|cache| cache.scratch = key.children);
         }
         Ok(plan)
     }

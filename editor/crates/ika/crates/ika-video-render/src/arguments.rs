@@ -1,4 +1,5 @@
 use super::KernelLayout;
+use crate::device::pod_bytes;
 
 pub struct Arguments {
     pub(super) layout: &'static KernelLayout,
@@ -7,6 +8,7 @@ pub struct Arguments {
     pub(super) bytes: Vec<u8>,
     pub(super) portable: bool,
 }
+
 impl Arguments {
     pub fn set(&mut self, name: &str, bytes: &[u8]) -> Result<&mut Self, String> {
         let field = self
@@ -15,12 +17,12 @@ impl Arguments {
             .iter()
             .find(|f| f.name == name)
             .ok_or_else(|| format!("Unknown {} argument {name}", self.layout.name))?;
+        let slot = &mut self.bytes[field.offset..field.offset + field.size];
         if (field.boolean || (self.portable && field.unsigned))
             && field.size == size_of::<u32>()
             && bytes.len() == 1
         {
-            self.bytes[field.offset..field.offset + field.size]
-                .copy_from_slice(&u32::from(bytes[0]).to_ne_bytes());
+            slot.copy_from_slice(&u32::from(bytes[0]).to_ne_bytes());
             return Ok(self);
         }
         if self.portable
@@ -30,13 +32,9 @@ impl Arguments {
         {
             let value = u64::from_ne_bytes(bytes.try_into().expect("64-bit argument"));
             let value = u32::try_from(value).map_err(|_| {
-                format!(
-                    "{} argument {name} exceeds the GPU's 32-bit index range",
-                    self.layout.name
-                )
+                format!("{} argument {name} exceeds the GPU's 32-bit index range", self.layout.name)
             })?;
-            self.bytes[field.offset..field.offset + field.size]
-                .copy_from_slice(&value.to_ne_bytes());
+            slot.copy_from_slice(&value.to_ne_bytes());
             return Ok(self);
         }
         if field.size != bytes.len() {
@@ -47,9 +45,14 @@ impl Arguments {
                 bytes.len()
             ));
         }
-        self.bytes[field.offset..field.offset + field.size].copy_from_slice(bytes);
+        slot.copy_from_slice(bytes);
         Ok(self)
     }
+
+    pub(crate) fn set_val<T: Copy>(&mut self, name: &str, value: T) -> Result<&mut Self, String> {
+        self.set(name, pod_bytes(std::slice::from_ref(&value)))
+    }
+
     pub fn set_matrix3(
         &mut self,
         name: &str,

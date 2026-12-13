@@ -1,6 +1,6 @@
 //! Reuse GPU buffers and only upload the changed aligned range of small streams.
 use bytemuck::Pod;
-use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device, Queue};
+use wgpu::{Buffer, BufferUsages, Device, Queue};
 
 // A retained CPU copy is useful for topology and paint tables. Huge streams
 // still reuse the allocation without keeping an additional copy in memory.
@@ -45,12 +45,12 @@ impl Upload {
             .as_ref()
             .is_none_or(|buffer| buffer.size() < size)
         {
-            self.buffer = Some(device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                size: size.next_power_of_two().min(limit),
-                usage: usage | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
+            self.buffer = Some(crate::gpu::buffer(
+                device,
+                label,
+                size.next_power_of_two().min(limit),
+                usage | BufferUsages::COPY_DST,
+            ));
             self.previous.clear();
         }
         let buffer = self.buffer.as_ref().expect("allocated GPU upload buffer");

@@ -2,9 +2,8 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
-from api.pneuma.inference.models.attentions_v32 import V32Attention, V32SwiGLUFFN
+from api.pneuma.inference.models.attentions_v32 import V3Attention, V3SwiGLUFFN
 from api.pneuma.inference.models.blocks import RMSNorm
 from api.pneuma.inference.models.stability import make_tensor_stable
 
@@ -65,9 +64,9 @@ class V32CFMBlock(nn.Module):
     def __init__(self, channels: int, n_heads: int, kernel_size: int) -> None:
         super().__init__()
         self.attn_norm = V32AdaRMSNorm(channels)
-        self.attn = V32Attention(channels, n_heads)
+        self.attn = V3Attention(channels, n_heads)
         self.ffn_norm = V32AdaRMSNorm(channels)
-        self.ffn = V32SwiGLUFFN(channels, kernel_size)
+        self.ffn = V3SwiGLUFFN(channels, kernel_size)
 
     def forward(
         self, x: torch.Tensor, x_mask: torch.Tensor, time_embedding: torch.Tensor
@@ -77,17 +76,6 @@ class V32CFMBlock(nn.Module):
         y, gate = self.ffn_norm(x, time_embedding)
         x = x + gate * self.ffn(y, x_mask)
         return x * x_mask
-
-
-def masked_mse(
-    prediction: torch.Tensor,
-    target: torch.Tensor,
-    mask: torch.Tensor,
-) -> torch.Tensor:
-    loss = F.mse_loss(prediction.float(), target.float(), reduction="none")
-    loss = loss * mask.float()
-    denom = mask.float().sum() * prediction.shape[1]
-    return loss.sum() / denom.clamp_min(1.0)
 
 
 class V32LatentCFM(nn.Module):
@@ -123,37 +111,6 @@ class V32LatentCFM(nn.Module):
         for layer in self.layers:
             x = layer(x, x_mask, time_embedding)
         return self.out_proj(self.out_norm(x)) * x_mask
-
-    def train_step(
-        self,
-        content_latent: torch.Tensor,
-        target_latent: torch.Tensor,
-        x_mask: torch.Tensor,
-        *,
-        numeric_stability_check: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        batch_size = content_latent.shape[0]
-        t = torch.rand(
-            batch_size,
-            device=content_latent.device,
-            dtype=content_latent.dtype,
-        )
-        t_view = t.view(batch_size, 1, 1)
-        base = content_latent.detach()
-        target = target_latent.detach()
-        condition = content_latent
-        if numeric_stability_check:
-            base = make_tensor_stable(base)
-            target = make_tensor_stable(target)
-            condition = make_tensor_stable(condition)
-        x_t = ((1.0 - t_view) * base + t_view * target) * x_mask
-        velocity_target = (target - base) * x_mask
-        velocity_pred = self(x_t, condition, x_mask, t)
-        loss = masked_mse(velocity_pred, velocity_target, x_mask)
-        endpoint_pred = (x_t + (1.0 - t_view) * velocity_pred) * x_mask
-        if numeric_stability_check:
-            endpoint_pred = make_tensor_stable(endpoint_pred)
-        return endpoint_pred, loss
 
     def sample(
         self,

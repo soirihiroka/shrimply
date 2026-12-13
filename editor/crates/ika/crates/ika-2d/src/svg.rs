@@ -22,18 +22,10 @@ pub fn path(source: &path::Path) -> Path {
     let p = |p: path::Point| point(p.x, p.y);
     for segment in source.segments() {
         match segment {
-            MoveTo(at) => {
-                path.move_to(p(at));
-            }
-            LineTo(to) => {
-                path.line_to(p(to));
-            }
-            QuadTo(control, to) => {
-                path.quadratic_bezier_to(p(control), p(to));
-            }
-            CubicTo(a, b, to) => {
-                path.cubic_bezier_to(p(a), p(b), p(to));
-            }
+            MoveTo(at) => _ = path.move_to(p(at)),
+            LineTo(to) => _ = path.line_to(p(to)),
+            QuadTo(control, to) => _ = path.quadratic_bezier_to(p(control), p(to)),
+            CubicTo(a, b, to) => _ = path.cubic_bezier_to(p(a), p(b), p(to)),
             Close => path.close(),
         }
     }

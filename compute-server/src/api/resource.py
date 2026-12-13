@@ -1,4 +1,5 @@
 import logging
+import multiprocessing
 import os
 import shutil
 import tempfile
@@ -9,7 +10,7 @@ from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from time import monotonic_ns
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, TypeVar
 from uuid import UUID
 
 import env
@@ -1121,3 +1122,192 @@ def finish_job(job: ManagedJob) -> None:
 
 def shutdown_all() -> None:
     scheduler.shutdown()
+
+
+spawn_context = multiprocessing.get_context("spawn")
+_EventT = TypeVar("_EventT")
+
+
+def _spawn_process(
+    target: Callable[..., None],
+    args: tuple[object, ...],
+    name: str,
+) -> tuple[BaseProcess, Connection]:
+    parent, child = spawn_context.Pipe()
+    process = spawn_context.Process(target=target, args=(child, *args), name=name)
+    try:
+        process.start()
+    except Exception:
+        parent.close()
+        raise
+    finally:
+        child.close()
+    return process, parent
+
+
+@dataclass(slots=True)
+class ManagedProcessWorker:
+    key: WorkerKey
+    profile: ResourceProfile
+    process: BaseProcess | None
+    connection: Connection | None
+    pid: int | None = None
+    state: WorkerState = "loading"
+    reusable: bool = True
+    label: str = "Compute"
+    graceful_on_ready: bool = False
+    stop_logger: logging.Logger | None = None
+    stopped: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @classmethod
+    def spawn(
+        cls,
+        key: WorkerKey,
+        profile: ResourceProfile,
+        target: Callable[..., None],
+        args: tuple[object, ...],
+        *,
+        name: str,
+        reusable: bool = True,
+        label: str = "Compute",
+        graceful_on_ready: bool = False,
+        stop_logger: logging.Logger | None = None,
+    ) -> "ManagedProcessWorker":
+        process, connection = _spawn_process(target, args, name)
+        return cls(
+            key=key,
+            profile=profile,
+            process=process,
+            connection=connection,
+            pid=process.pid,
+            reusable=reusable,
+            label=label,
+            graceful_on_ready=graceful_on_ready,
+            stop_logger=stop_logger,
+        )
+
+    def healthy(self) -> bool:
+        with self.lock:
+            return (
+                not self.stopped
+                and self.process is not None
+                and self.process.is_alive()
+                and self.connection is not None
+                and not self.connection.closed
+            )
+
+    def send_bytes(self, payload: bytes | bytearray) -> None:
+        with self.lock:
+            connection = self.connection
+        if connection is None:
+            raise RuntimeError(f"{self.label} worker connection is closed")
+        connection.send_bytes(payload)
+
+    def receive(
+        self,
+        job: ManagedJob,
+        decode: Callable[[bytes], _EventT],
+        *,
+        exit_error: Callable[[], Exception] | None = None,
+    ) -> _EventT:
+        while True:
+            job.check_cancelled()
+            with self.lock:
+                connection = self.connection
+            if connection is not None and connection.poll(WORKER_POLL_SECONDS):
+                return decode(connection.recv_bytes())
+            if connection is None or not self.healthy():
+                raise (
+                    exit_error()
+                    if exit_error is not None
+                    else RuntimeError(f"{self.label} worker stopped unexpectedly")
+                )
+
+    def replace_process(
+        self,
+        target: Callable[..., None],
+        args: tuple[object, ...],
+        *,
+        name: str,
+    ) -> int | None:
+        with self.lock:
+            if self.stopped:
+                raise RuntimeError(f"{self.label} worker was cancelled")
+            process, self.process = self.process, None
+            connection, self.connection = self.connection, None
+        force_stop_process(process, connection)
+        process, connection = _spawn_process(target, args, name)
+        with self.lock:
+            if self.stopped:
+                cancelled = True
+            else:
+                self.process = process
+                self.connection = connection
+                self.pid = process.pid
+                self.state = "loading"
+                cancelled = False
+        if cancelled:
+            force_stop_process(process, connection)
+            raise RuntimeError(f"{self.label} worker was cancelled")
+        return process.pid
+
+    def force_stop(self) -> None:
+        with self.lock:
+            self.stopped = True
+            previous_state = self.state
+            process, self.process = self.process, None
+            connection, self.connection = self.connection, None
+            self.state = "stopped"
+        pid = process.pid if process is not None else None
+        if (
+            self.graceful_on_ready
+            and previous_state == "ready"
+            and connection is not None
+            and process is not None
+        ):
+            connection.close()
+            process.join(timeout=WORKER_TERMINATION_GRACE_SECONDS)
+        force_stop_process(process, connection)
+        if self.stop_logger is not None and process is not None:
+            self.stop_logger.info(
+                "Stopped %s worker pid=%s exit_code=%s",
+                self.label,
+                pid,
+                process.exitcode,
+            )
+
+
+def run_managed_job(
+    job: ManagedJob,
+    key: WorkerKey,
+    profile: ResourceProfile,
+    factory: Callable[[], ManagedProcessWorker],
+    send_event: Callable[[Any], None],
+    run_attempt: Callable[[WorkerLease, ManagedProcessWorker, bool], bool],
+    *,
+    prepare: Callable[[], None] | None = None,
+    retry_progress: Callable[[], BaseModel] | None = None,
+) -> None:
+    lease = scheduler.acquire(job, key, profile, factory, send_event)
+    retried = False
+    try:
+        if prepare is not None:
+            prepare()
+        while True:
+            worker = lease.worker
+            if not isinstance(worker, ManagedProcessWorker):
+                raise TypeError(f"Scheduler returned an invalid {key.service} worker")
+            if run_attempt(lease, worker, not retried):
+                retried = True
+                lease = lease.retry_after_oom()
+                if retry_progress is not None:
+                    send_event(retry_progress())
+                continue
+            return
+    except Exception:
+        lease.discard()
+        job.check_cancelled()
+        raise
+    finally:
+        lease.discard()

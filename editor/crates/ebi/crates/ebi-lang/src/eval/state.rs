@@ -2,34 +2,48 @@
 use super::*;
 use std::sync::Arc;
 
+#[derive(Clone, Default)]
+pub(super) struct CheckpointState {
+    pub closures: imbl::OrdMap<String, Arc<FunctionGroup>>,
+    pub anonymous_definitions: imbl::OrdMap<(String, usize, usize), Arc<ClosureDefinition>>,
+    pub next_closure: u64,
+    pub source_ids: imbl::OrdMap<String, Arc<str>>,
+    pub reactive: reactive::Store,
+    pub outputs: imbl::Vector<Arc<ebi_core::plan::Animation>>,
+    pub entry_returned: bool,
+    pub reflected: imbl::Vector<ReflectedInput>,
+    pub assertions: imbl::Vector<Assertion>,
+    pub checks: imbl::Vector<Verification>,
+    pub used_overrides: imbl::OrdSet<String>,
+    pub used_functions: imbl::OrdMap<String, (String, usize)>,
+    pub input_versions: imbl::OrdMap<String, (Option<Value>, usize)>,
+    pub used_resources: imbl::OrdMap<String, (String, usize)>,
+    pub retained_bytes: usize,
+    pub retained_items: usize,
+    pub retained_frames: imbl::OrdSet<String>,
+    pub retained_resources: ebi_core::value_budget::Budget,
+    pub logical_operations: u64,
+    pub logical_native_work: u64,
+}
+impl CheckpointState {
+    pub fn new(limits: &Limits) -> Self {
+        Self {
+            retained_bytes: limits.data.max_bytes,
+            retained_items: limits.data.max_values,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ExecutionState {
     scope: Env,
-    closures: imbl::OrdMap<String, Arc<FunctionGroup>>,
-    anonymous_definitions: imbl::OrdMap<(String, usize, usize), Arc<ClosureDefinition>>,
-    next_closure: u64,
-    source_ids: imbl::OrdMap<String, Arc<str>>,
-    reactive: reactive::Store,
+    cp: CheckpointState,
     pub animation: Animation,
     pub cursor: Fraction,
-    outputs: imbl::Vector<Arc<ebi_core::plan::Animation>>,
-    entry_returned: bool,
     pub element_sources: imbl::OrdMap<String, Arc<crate::ElementSource>>,
     pub statements: usize,
-    reflected: imbl::Vector<ReflectedInput>,
-    assertions: imbl::Vector<Assertion>,
-    checks: imbl::Vector<Verification>,
-    used_overrides: imbl::OrdSet<String>,
-    functions: imbl::OrdMap<String, (String, usize)>,
-    inputs: imbl::OrdMap<String, (Option<Value>, usize)>,
-    resources: imbl::OrdMap<String, (String, usize)>,
     declarations: imbl::OrdSet<String>,
-    retained_bytes: usize,
-    retained_items: usize,
-    retained_frames: imbl::OrdSet<String>,
-    retained_resources: ebi_core::value_budget::Budget,
-    logical_operations: u64,
-    logical_native_work: u64,
     overhead: usize,
     payload: usize,
     age: u64,
@@ -38,17 +52,16 @@ pub struct ExecutionState {
 impl ExecutionState {
     /// Snapshot value without executing code: dirty or unread signals have no cached value.
     pub fn binding(&self, name: &str) -> Option<&Value> {
-        match self.scope.get(name)? {
-            Binding::Value(Value::Signal(signal)) => {
-                self.reactive
-                    .cached(signal.id, self.cursor, &self.animation.reactive)
-            }
+        let binding = self.scope.get(name)?;
+        if let Some(id) = binding.reactive_id() {
+            return self
+                .cp
+                .reactive
+                .cached(id, self.cursor, &self.animation.reactive);
+        }
+        match binding {
             Binding::Value(value) => Some(value),
-            Binding::Reactive(id) | Binding::Deferred(id) => {
-                self.reactive
-                    .cached(*id, self.cursor, &self.animation.reactive)
-            }
-            Binding::Module(_) => None,
+            _ => None,
         }
     }
 }
@@ -89,65 +102,63 @@ impl Store {
             self.clear();
             return 0;
         }
-        let context = digest(
-            &serde_json::to_vec(&(
-                SEMANTICS_VERSION,
-                (&root.id, root.checked.mode),
-                &root.imports,
-                &root.checked.schemas,
-                runtime
-                    .loaded
-                    .iter()
-                    .filter(|module| module.id != root.id)
-                    .map(|module| {
-                        (
-                            &module.id,
-                            &module.imports,
-                            &module.checked.schemas,
-                            module
-                                .ast
-                                .statements
-                                .iter()
-                                .filter(|statement| executable(statement))
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-                runtime
-                    .globals
-                    .iter()
-                    .filter(|(id, _)| *id != &root.id)
-                    .map(|(id, env)| {
-                        (
-                            id,
-                            env.iter()
-                                .filter_map(|(name, binding)| match binding {
-                                    Binding::Reactive(cell) | Binding::Deferred(cell) => {
-                                        Some((name, *cell))
-                                    }
-                                    _ => None,
-                                })
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-                &runtime.used_resources,
-                &runtime.input_versions,
-                (
-                    runtime.reactive.next,
-                    runtime.reactive.revision,
-                    runtime.next_closure,
-                ),
-                runtime.limits,
-                runtime.preparation,
-                runtime.measure_only,
-                runtime.animation.dpi,
-                runtime.animation.width,
-                runtime.animation.height,
-                runtime.animation.rate,
-            ))
-            .expect("serializable state context"),
-        );
+        let context = digest_json(&(
+            SEMANTICS_VERSION,
+            (&root.id, root.checked.mode),
+            &root.imports,
+            &root.checked.schemas,
+            runtime
+                .loaded
+                .iter()
+                .filter(|module| module.id != root.id)
+                .map(|module| {
+                    (
+                        &module.id,
+                        &module.imports,
+                        &module.checked.schemas,
+                        module
+                            .ast
+                            .statements
+                            .iter()
+                            .filter(|statement| executable(statement))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            runtime
+                .globals
+                .iter()
+                .filter(|(id, _)| *id != &root.id)
+                .map(|(id, env)| {
+                    (
+                        id,
+                        env.iter()
+                            .filter_map(|(name, binding)| match binding {
+                                Binding::Reactive(cell) | Binding::Deferred(cell) => {
+                                    Some((name, *cell))
+                                }
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            &runtime.cp.used_resources,
+            &runtime.cp.input_versions,
+            (
+                runtime.cp.reactive.next,
+                runtime.cp.reactive.revision,
+                runtime.cp.next_closure,
+            ),
+            runtime.limits,
+            runtime.preparation,
+            runtime.measure_only,
+            runtime.animation.dpi,
+            runtime.animation.width,
+            runtime.animation.height,
+            runtime.animation.rate,
+        ))
+        .expect("serializable state context");
         if self.context != context {
             self.clear();
             self.context = context;
@@ -212,27 +223,26 @@ impl Store {
         let mut candidate = self.active.range(..=restorable).next_back().copied();
         while let Some(index) = candidate {
             let saved = self.get(index).expect("active state checkpoint");
-            let mut invalid_at = None;
-            for (key, (version, first_use)) in &saved.functions {
+            let mut invalid_at: Option<usize> = None;
+            let mut invalidate = |first_use: usize| {
+                invalid_at = Some(invalid_at.map_or(first_use, |prev| prev.min(first_use)));
+            };
+            for (key, (version, first_use)) in &saved.cp.used_functions {
                 if runtime
                     .functions
                     .get(key)
-                    .or_else(|| saved.closures.get(key))
+                    .or_else(|| saved.cp.closures.get(key))
                     .is_none_or(|function| &function.fingerprint != version)
                 {
-                    invalid_at = Some(
-                        invalid_at.map_or(*first_use, |previous: usize| previous.min(*first_use)),
-                    );
+                    invalidate(*first_use);
                 }
             }
-            for (key, (value, first_use)) in &saved.inputs {
+            for (key, (value, first_use)) in &saved.cp.input_versions {
                 if runtime.overrides.get(key) != value.as_ref() {
-                    invalid_at = Some(
-                        invalid_at.map_or(*first_use, |previous: usize| previous.min(*first_use)),
-                    );
+                    invalidate(*first_use);
                 }
             }
-            for (path, (version, first_use)) in &saved.resources {
+            for (path, (version, first_use)) in &saved.cp.used_resources {
                 if invalid_at.is_some_and(|cutoff| *first_use >= cutoff) {
                     continue;
                 }
@@ -243,9 +253,7 @@ impl Store {
                     probes.fingerprint(path)
                 };
                 if current != *version {
-                    invalid_at = Some(
-                        invalid_at.map_or(*first_use, |previous: usize| previous.min(*first_use)),
-                    );
+                    invalidate(*first_use);
                 }
             }
             if let Some(first_use) = invalid_at {
@@ -257,7 +265,7 @@ impl Store {
                     .filter(|&next| next < index);
                 continue;
             }
-            for (path, (version, _)) in &saved.resources {
+            for (path, (version, _)) in &saved.cp.used_resources {
                 if !runtime.snapshot.reads.contains_key(path) {
                     runtime
                         .snapshot
@@ -272,31 +280,14 @@ impl Store {
             }
             let declarations = env.clone();
             *env = saved.scope.clone();
-            runtime.reactive = saved.reactive.clone();
-            runtime.closures = saved.closures.clone();
-            runtime.anonymous_definitions = saved.anonymous_definitions.clone();
-            runtime.next_closure = saved.next_closure;
-            runtime.source_ids = saved.source_ids.clone();
             for name in &saved.declarations {
                 env.remove(name);
             }
             env.extend(declarations);
+            runtime.cp = saved.cp.clone();
             runtime.animation = saved.animation.clone();
             runtime.cursor = saved.cursor;
-            runtime.outputs = saved.outputs.clone();
-            runtime.entry_returned = saved.entry_returned;
             runtime.element_sources = saved.element_sources.clone();
-            runtime.reflected = saved.reflected.clone();
-            runtime.assertions = saved.assertions.clone();
-            runtime.checks = saved.checks.clone();
-            runtime.used_overrides = saved.used_overrides.clone();
-            runtime.used_functions = saved.functions.clone();
-            runtime.retained_bytes = saved.retained_bytes;
-            runtime.retained_items = saved.retained_items;
-            runtime.retained_frames = saved.retained_frames.clone();
-            runtime.retained_resources = saved.retained_resources.clone();
-            runtime.logical_operations = saved.logical_operations;
-            runtime.logical_native_work = saved.logical_native_work;
             runtime.completed_statements += index as u64;
             runtime.statistics.restored_statements = index as u64;
             runtime.statistics.restored_until = saved.cursor;
@@ -307,8 +298,6 @@ impl Store {
                 Some(&root.id),
             );
             runtime.globals.insert(root.id.clone(), env.clone());
-            runtime.used_resources = saved.resources.clone();
-            runtime.input_versions = saved.inputs.clone();
             let stale: Vec<_> = self.active.range((index + 1)..).copied().collect();
             for stale in stale {
                 self.remove(stale);
@@ -322,12 +311,12 @@ impl Store {
         if self.states.is_empty() {
             return;
         }
-        let payload = runtime.limits.data.max_bytes - runtime.retained_bytes;
+        let payload = runtime.limits.data.max_bytes - runtime.cp.retained_bytes;
         // Charge an upper estimate of each root's metadata, plus shared retained payload once.
         // This deliberately overcounts shared tree nodes rather than silently growing without a bound.
         let overhead = std::mem::size_of::<ExecutionState>()
-            + runtime.reactive.overhead()
-            + runtime.outputs.len() * std::mem::size_of::<Arc<ebi_core::plan::Animation>>()
+            + runtime.cp.reactive.overhead()
+            + runtime.cp.outputs.len() * std::mem::size_of::<Arc<ebi_core::plan::Animation>>()
             + runtime.animation.reactive.metadata_bytes()
             + env.len() * (std::mem::size_of::<Value>() + std::mem::size_of::<String>() * 2)
             + runtime.animation.element_count()
@@ -347,12 +336,12 @@ impl Store {
             + runtime.element_sources.len()
                 * (std::mem::size_of::<String>()
                     + std::mem::size_of::<Arc<crate::ElementSource>>())
-            + runtime.used_functions.len() * 128
-            + runtime.assertions.len()
+            + runtime.cp.used_functions.len() * 128
+            + runtime.cp.assertions.len()
                 * (std::mem::size_of::<Assertion>()
                     + std::mem::size_of::<ebi_core::verify::Predicate>())
-            + runtime.checks.len() * std::mem::size_of::<Verification>()
-            + runtime.reflected.len() * std::mem::size_of::<ReflectedInput>();
+            + runtime.cp.checks.len() * std::mem::size_of::<Verification>()
+            + runtime.cp.reflected.len() * std::mem::size_of::<ReflectedInput>();
         let limit = runtime.limits.max_cache_bytes;
         if runtime.limits.max_cache_entries == 0
             || payload
@@ -380,31 +369,12 @@ impl Store {
         self.age = self.age.saturating_add(1);
         let saved = Arc::new(ExecutionState {
             scope: env.clone(),
-            closures: runtime.closures.clone(),
-            anonymous_definitions: runtime.anonymous_definitions.clone(),
-            next_closure: runtime.next_closure,
-            source_ids: runtime.source_ids.clone(),
-            reactive: runtime.reactive.clone(),
+            cp: runtime.cp.clone(),
             animation: runtime.animation.clone(),
             cursor: runtime.cursor,
-            outputs: runtime.outputs.clone(),
-            entry_returned: runtime.entry_returned,
             element_sources: runtime.element_sources.clone(),
             statements,
-            reflected: runtime.reflected.clone(),
-            assertions: runtime.assertions.clone(),
-            checks: runtime.checks.clone(),
-            used_overrides: runtime.used_overrides.clone(),
-            functions: runtime.used_functions.clone(),
-            inputs: runtime.input_versions.clone(),
-            resources: runtime.used_resources.clone(),
             declarations: self.declarations.clone(),
-            retained_bytes: runtime.retained_bytes,
-            retained_items: runtime.retained_items,
-            retained_frames: runtime.retained_frames.clone(),
-            retained_resources: runtime.retained_resources.clone(),
-            logical_operations: runtime.logical_operations,
-            logical_native_work: runtime.logical_native_work,
             overhead,
             payload,
             age: self.age,

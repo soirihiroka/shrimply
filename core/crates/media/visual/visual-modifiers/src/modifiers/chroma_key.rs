@@ -1,8 +1,5 @@
-use super::{KeyframeSpan, ModifierModel, combine, ensure_timeline_value_ids, timeline_value_span};
-use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 use shrimply_property_model::{Color, timeline_value::TimelineValue};
-use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChromaKeyModifier {
@@ -23,55 +20,10 @@ impl Default for ChromaKeyModifier {
     }
 }
 
-impl ModifierModel for ChromaKeyModifier {
-    fn display_name(&self) -> &'static str {
-        "Chroma key"
-    }
-
-    fn keywords(&self) -> &'static [&'static str] {
-        &["green screen", "blue screen", "keying"]
-    }
-
-    fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
-        ensure_timeline_value_ids(&mut self.key_color, seen);
-        for value in [
-            &mut self.similarity,
-            &mut self.softness,
-            &mut self.spill_suppression,
-        ] {
-            ensure_timeline_value_ids(value, seen);
-        }
-    }
-
-    fn keyframe_span(&self) -> KeyframeSpan {
-        combine([
-            timeline_value_span(&self.key_color),
-            timeline_value_span(&self.similarity),
-            timeline_value_span(&self.softness),
-            timeline_value_span(&self.spill_suppression),
-        ])
-    }
-
-    fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        [&self.similarity, &self.softness, &self.spill_suppression]
-            .into_iter()
-            .find(|value| value.id == id)
-    }
-
-    fn number_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<f32>> {
-        [
-            &mut self.similarity,
-            &mut self.softness,
-            &mut self.spill_suppression,
-        ]
-        .into_iter()
-        .find(|value| value.id == id)
-    }
-
-    fn color_mut(
-        &mut self,
-        id: Uuid,
-    ) -> Option<&mut TimelineValue<shrimply_property_model::Color<u8>>> {
-        (self.key_color.id == id).then_some(&mut self.key_color)
-    }
-}
+shrimply_property_model::impl_modifier_model!(
+    ChromaKeyModifier,
+    "Chroma key",
+    keywords: ["green screen", "blue screen", "keying"],
+    number: [similarity, softness, spill_suppression],
+    color: [key_color],
+);

@@ -179,7 +179,7 @@ runs:
           clang-18 libllvm18 libc6-dev linux-libc-dev | LC_ALL=C sort)"
         native=$(
           {
-            sed -e '/^  - name: shrimply-gtk$/,$d' \
+            sed -e '/^  - name: shrimply-nori$/,$d' \
               -e '/^  - --env=SHRIMPLY_CODEC_\(WORKER\|PACKAGES\)=/d' dev.shrimply.Shrimply.yml
             git rev-parse :external/ffmpeg
             printf '%s\n' "$NATIVE_INPUTS" "$sdk" "$sdk_llvm" "$host_cxx" "$host_packages"

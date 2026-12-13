@@ -2,34 +2,20 @@
 use super::*;
 use crate::stdlib;
 
-pub(crate) fn definition(
-    workspace: &Workspace,
-    uri: &str,
-    position: &Value,
-) -> Result<Value, String> {
-    let opened = workspace.documents.get(uri).ok_or("document is not open")?;
+pub(crate) fn definition(workspace: &Workspace, uri: &str, position: &Value) -> Result<Value, String> {
+    let (opened, offset) = workspace.doc_at(uri, position)?;
     let document = &opened.document;
-    let offset = document.offset(position)?;
     let Some((analysis, module)) = workspace.module(uri) else {
         return Ok(Value::Null);
     };
+    let len = document.text.len();
     let syntax = opened.syntax();
-    let reference = syntax
-        .type_references
-        .iter()
-        .find(|reference| reference.span.start <= offset && offset < reference.span.end);
+    let reference = syntax.type_references.iter().find(|r| contains(r.span, offset));
     let local = |name: &str| {
-        definition_symbols(
-            module,
-            document.text.len(),
-            name,
-            offset,
-            &syntax.declarations,
-            reference.is_some(),
-        )
-        .into_iter()
-        .map(|symbol| json!({"uri":uri,"range":document.range(symbol.selection)}))
-        .collect::<Vec<_>>()
+        definition_symbols(module, len, name, offset, &syntax.declarations, reference.is_some())
+            .into_iter()
+            .map(|s| location_json(uri, document, s.selection))
+            .collect::<Vec<_>>()
     };
     let named = |name: &str| {
         let targets = local(name);
@@ -44,87 +30,48 @@ pub(crate) fn definition(
         }
         stdlib::location(name).into_iter().collect()
     };
-    let expression = reference
-        .is_none()
-        .then(|| expression_at(&module.ast, offset))
-        .flatten();
-    let argument = if reference.is_none() && expression.is_none() {
-        call_position(analysis, module, offset)
-    } else {
-        None
-    }
-    .and_then(|call| {
-        let name = call.named.as_ref()?;
-        if call.value.is_none_or(|span| offset >= span.start)
-            || !syntax.highlights.iter().any(|highlight| {
-                highlight.start <= offset
-                    && offset < highlight.end
-                    && &document.text[highlight.start..highlight.end] == name
-            })
-        {
-            return None;
-        }
-        let builtin = match &call.callee.kind {
-            ExprKind::Name(name) => prelude::builtin(name),
-            _ => native_method(module, document.text.len(), &call.callee, offset),
-        }?;
-        stdlib::location(builtin.name)
-    });
+    let expression = reference.is_none().then(|| expression_at(&module.ast, offset)).flatten();
+    let argument = (reference.is_none() && expression.is_none())
+        .then(|| call_position(analysis, module, offset))
+        .flatten()
+        .and_then(|call| {
+            let name = call.named.as_ref()?;
+            if call.value.is_none_or(|s| offset >= s.start)
+                || !syntax.highlights.iter().any(|h| h.start <= offset && offset < h.end && &document.text[h.start..h.end] == name)
+            {
+                return None;
+            }
+            stdlib::location(resolve_native(module, len, &call.callee, offset)?.0.name)
+        });
     let mut targets = if let Some(target) = argument {
         vec![target]
     } else if let Some(reference) = reference {
         named(&reference.name)
-    } else if let Some(expression) = expression {
-        if let Some(builtin) = native_method(module, document.text.len(), &expression, offset) {
+    } else if let Some(expr) = expression {
+        if let Some(builtin) = native_method(module, len, &expr, offset) {
             stdlib::location(builtin.name).into_iter().collect()
         } else {
-            match expression.kind {
+            match expr.kind {
                 ExprKind::Name(name) => named(&name),
-                ExprKind::Member(base, name) => {
-                    if let ExprKind::Name(alias) = base.kind {
-                        let qualified = format!("{alias}.{name}");
-                        let targets = local(&qualified);
-                        if !targets.is_empty() {
-                            targets
-                        } else {
-                            let targets =
-                                imported(workspace, analysis, module, &alias, Some(&name));
-                            if targets.is_empty() {
-                                stdlib::location(&qualified).into_iter().collect()
-                            } else {
-                                targets
-                            }
-                        }
-                    } else {
-                        Vec::new()
-                    }
-                }
+                ExprKind::Member(base, name) => match base.kind {
+                    ExprKind::Name(alias) => named(&format!("{alias}.{name}")),
+                    _ => Vec::new(),
+                },
                 _ => Vec::new(),
             }
         }
-    } else if let Some(highlight) = syntax.highlights.iter().find(|highlight| {
-        highlight.start <= offset
-            && offset < highlight.end
-            && matches!(
-                highlight.kind.as_ref(),
-                "tag" | "type" | "variable" | "function"
-            )
+    } else if let Some(h) = syntax.highlights.iter().find(|h| {
+        h.start <= offset && offset < h.end && matches!(h.kind.as_ref(), "tag" | "type" | "variable" | "function")
     }) {
-        named(&document.text[highlight.start..highlight.end])
+        named(&document.text[h.start..h.end])
     } else {
         Vec::new()
     };
-    // Import strings open the source file, including imports not already open in the editor.
     if targets.is_empty()
-        && syntax.highlights.iter().any(|highlight| {
-            highlight.start <= offset
-                && offset < highlight.end
-                && highlight.kind.as_ref() == "string"
-        })
+        && syntax.highlights.iter().any(|h| h.start <= offset && offset < h.end && h.kind.as_ref() == "string")
     {
         for statement in &module.ast.statements {
-            if statement.span.start <= offset
-                && offset < statement.span.end
+            if contains(statement.span, offset)
                 && let StatementKind::Import { alias, .. } = &statement.kind
             {
                 targets = imported(workspace, analysis, module, alias, None);
@@ -146,52 +93,36 @@ fn imported(
     alias: &str,
     member: Option<&str>,
 ) -> Vec<Value> {
-    let Some((imported, uri)) = imported_module(workspace, analysis, module, alias) else {
-        return Vec::new();
-    };
-    let Some(source) = workspace.document_text(&uri) else {
+    let Some((imported, uri, source)) = imported_source(workspace, analysis, module, alias) else {
         return Vec::new();
     };
     let document = Document::new(source, 0);
     if let Some(name) = member {
-        definition_symbols(
-            imported,
-            document.text.len(),
-            name,
-            document.text.len(),
-            &[],
-            false,
-        )
-        .into_iter()
-        .filter(|symbol| symbol.root)
-        .map(|symbol| json!({"uri":uri,"range":document.range(symbol.selection)}))
-        .collect()
+        definition_symbols(imported, document.text.len(), name, document.text.len(), &[], false)
+            .into_iter()
+            .filter(|s| s.root)
+            .map(|s| location_json(&uri, &document, s.selection))
+            .collect()
     } else {
-        vec![json!({"uri":uri,"range":document.range(Span::default())})]
+        vec![location_json(&uri, &document, Span::default())]
     }
 }
 
-pub(super) fn imported_module<'a>(
+pub(super) fn imported_source<'a>(
     workspace: &Workspace,
     analysis: &'a crate::workspace::Analysis,
     module: &AnalyzedModule,
     alias: &str,
-) -> Option<(&'a AnalyzedModule, String)> {
-    let path = module
-        .ast
-        .statements
-        .iter()
-        .find_map(|statement| match &statement.kind {
-            StatementKind::Import {
-                path,
-                alias: import_alias,
-            } if import_alias == alias => Some(path),
-            _ => None,
-        })?;
+) -> Option<(&'a AnalyzedModule, String, String)> {
+    let path = module.ast.statements.iter().find_map(|s| match &s.kind {
+        StatementKind::Import { path, alias: a } if a == alias => Some(path),
+        _ => None,
+    })?;
     let source = ebi_lang::source::resolve(&analysis.entry, path).ok()?;
     let imported = analysis.modules.get(&source)?;
     let uri = workspace.uri_for_path(&analysis.root.join(&source)).ok()?;
-    Some((imported, uri))
+    let text = workspace.document_text(&uri)?;
+    Some((imported, uri, text))
 }
 
 fn definition_symbols(
@@ -202,64 +133,44 @@ fn definition_symbols(
     declarations: &[ebi_lang::parser::Declaration],
     type_context: bool,
 ) -> Vec<Symbol> {
+    use ebi_lang::parser::DeclarationKind;
     let qualified = name.rsplit_once('.');
     let candidates = symbols(module, length).into_iter().chain(
         declarations
             .iter()
-            .filter(|declaration| match &declaration.kind {
-                ebi_lang::parser::DeclarationKind::TypeParameter => declaration.name == name,
-                ebi_lang::parser::DeclarationKind::EnumVariant(qualifier) => {
-                    qualified.is_some_and(|(parent, member)| {
-                        declaration.name == member && qualifier.as_ref() == parent
-                    })
-                }
+            .filter(|d| match &d.kind {
+                DeclarationKind::TypeParameter => d.name == name,
+                DeclarationKind::EnumVariant(q) => qualified.is_some_and(|(p, m)| d.name == m && q.as_ref() == p),
             })
-            .map(|declaration| Symbol {
-                name: name.into(),
-                ty: None,
-                span: declaration.span,
-                selection: declaration.span,
-                scope: declaration.scope,
-                kind: match &declaration.kind {
-                    ebi_lang::parser::DeclarationKind::TypeParameter => SymbolKind::TypeParameter,
-                    ebi_lang::parser::DeclarationKind::EnumVariant(_) => SymbolKind::EnumVariant,
-                },
-                forward: true,
-                root: matches!(
-                    &declaration.kind,
-                    ebi_lang::parser::DeclarationKind::EnumVariant(_)
-                ),
+            .map(|d| {
+                let is_variant = matches!(d.kind, DeclarationKind::EnumVariant(_));
+                Symbol {
+                    name: name.into(),
+                    ty: None,
+                    span: d.span,
+                    selection: d.span,
+                    scope: d.scope,
+                    kind: if is_variant { SymbolKind::EnumVariant } else { SymbolKind::TypeParameter },
+                    forward: true,
+                    root: is_variant,
+                }
             }),
     );
     let Some(symbol) = select_symbol(
-        candidates.filter(|symbol| {
+        candidates.filter(|s| {
             !type_context
-                || matches!(
-                    symbol.kind,
-                    SymbolKind::Module
-                        | SymbolKind::Enum
-                        | SymbolKind::TypeAlias
-                        | SymbolKind::TypeParameter
-                )
+                || matches!(s.kind, SymbolKind::Module | SymbolKind::Enum | SymbolKind::TypeAlias | SymbolKind::TypeParameter)
         }),
         name,
         offset,
     )
-    .filter(|symbol| symbol.selection.end > symbol.selection.start) else {
+    .filter(|s| s.selection.end > s.selection.start) else {
         return Vec::new();
     };
-    if symbol
-        .ty
-        .as_ref()
-        .is_some_and(|ty| ty.signatures().len() > 1)
-    {
+    if symbol.ty.as_ref().is_some_and(|ty| ty.signatures().len() > 1) {
         symbols(module, length)
             .into_iter()
-            .filter(|candidate| {
-                candidate.kind == SymbolKind::Function
-                    && candidate.name == name
-                    && candidate.scope == symbol.scope
-            })
+            .filter(|c| c.kind == SymbolKind::Function && c.name == name && c.scope == symbol.scope)
             .collect()
     } else {
         vec![symbol]

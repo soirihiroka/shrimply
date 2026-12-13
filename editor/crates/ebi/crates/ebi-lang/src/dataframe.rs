@@ -1,11 +1,11 @@
 //! Pandas-style names are a typed surface over the shared SQLite plan builder.
 use crate::{
     native::Context,
-    native_types,
-    prelude::{Builtin, Execution, Parameter},
+    prelude::{Builtin, parameter},
 };
 use ebi_core::{
-    Type, Unit, Value,
+    Type, Value,
+    args::Args,
     dataframe::{Frame, Series},
 };
 use std::{
@@ -40,153 +40,42 @@ pub(crate) struct Definition {
     pub materialization: MaterializationEffect,
     receivers: u8,
 }
+const fn def(
+    name: &'static str,
+    documentation: &'static str,
+    parameters: &'static [(&'static str, bool)],
+    receivers: u8,
+    materialization: MaterializationEffect,
+) -> Definition {
+    Definition {
+        name,
+        documentation,
+        parameters,
+        materialization,
+        receivers,
+    }
+}
 const DEFINITIONS: &[Definition] = &[
-    Definition {
-        name: "DataFrame",
-        documentation: "Build a table from rows. The row type describes its columns.",
-        parameters: &[("rows", true)],
-        receivers: 0,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.to_list",
-        documentation: "Return the table's rows as an Ebi list.",
-        parameters: &[("frame", true)],
-        receivers: FRAME | SERIES,
-        materialization: MaterializationEffect::Always,
-    },
-    Definition {
-        name: "DataFrame.select",
-        documentation: "Keep the named columns in the requested order.",
-        parameters: &[("frame", true), ("columns", true)],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.drop",
-        documentation: "Remove named columns.",
-        parameters: &[("frame", true), ("columns", true)],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.rename",
-        documentation: "Rename columns according to the supplied mapping.",
-        parameters: &[("frame", true), ("columns", true)],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.assign",
-        documentation: "Add or replace columns with the provided values.",
-        parameters: &[("frame", true), ("columns", true)],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.head",
-        documentation: "Keep the first n rows.",
-        parameters: &[("frame", true), ("n", false)],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.tail",
-        documentation: "Keep the last n rows.",
-        parameters: &[("frame", true), ("n", false)],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.sort_values",
-        documentation: "Sort rows by selected columns in ascending or descending order.",
-        parameters: &[("frame", true), ("by", true), ("ascending", false)],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.groupby",
-        documentation: "Group rows by one or more columns for later aggregation.",
-        parameters: &[("frame", true), ("by", true)],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.agg",
-        documentation: "Aggregate selected columns according to the specified operations, respecting groups.",
-        parameters: &[("frame", true), ("operations", true)],
-        receivers: FRAME | GROUPED_FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.mean",
-        documentation: "Calculate column means, respecting groups.",
-        parameters: &[("frame", true)],
-        receivers: FRAME | SERIES | GROUPED_FRAME,
-        materialization: MaterializationEffect::SeriesOnly,
-    },
-    Definition {
-        name: "DataFrame.sum",
-        documentation: "Sum numeric columns, respecting groups.",
-        parameters: &[("frame", true)],
-        receivers: FRAME | SERIES | GROUPED_FRAME,
-        materialization: MaterializationEffect::SeriesOnly,
-    },
-    Definition {
-        name: "DataFrame.count",
-        documentation: "Count present values in the table's columns or groups.",
-        parameters: &[("frame", true)],
-        receivers: FRAME | SERIES | GROUPED_FRAME,
-        materialization: MaterializationEffect::SeriesOnly,
-    },
-    Definition {
-        name: "DataFrame.min",
-        documentation: "Calculate column minima, respecting groups.",
-        parameters: &[("frame", true)],
-        receivers: FRAME | SERIES | GROUPED_FRAME,
-        materialization: MaterializationEffect::SeriesOnly,
-    },
-    Definition {
-        name: "DataFrame.max",
-        documentation: "Calculate column maxima, respecting groups.",
-        parameters: &[("frame", true)],
-        receivers: FRAME | SERIES | GROUPED_FRAME,
-        materialization: MaterializationEffect::SeriesOnly,
-    },
-    Definition {
-        name: "DataFrame.merge",
-        documentation: "Join another table on key columns using the selected join strategy and collision suffixes.",
-        parameters: &[
-            ("frame", true),
-            ("right", true),
-            ("on", true),
-            ("how", false),
-            ("suffixes", false),
-        ],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.isna",
-        documentation: "Return a table of flags marking missing values.",
-        parameters: &[("frame", true)],
-        receivers: SERIES,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.fillna",
-        documentation: "Replace missing values with a supplied value.",
-        parameters: &[("frame", true), ("value", true)],
-        receivers: SERIES,
-        materialization: MaterializationEffect::Never,
-    },
-    Definition {
-        name: "DataFrame.dropna",
-        documentation: "Drop rows with missing values, optionally checking just the selected columns.",
-        parameters: &[("frame", true), ("subset", false)],
-        receivers: FRAME,
-        materialization: MaterializationEffect::Never,
-    },
+    def("DataFrame", "Build a table from rows. The row type describes its columns.", &[("rows", true)], 0, MaterializationEffect::Never),
+    def("DataFrame.to_list", "Return the table's rows as an Ebi list.", &[("frame", true)], FRAME | SERIES, MaterializationEffect::Always),
+    def("DataFrame.select", "Keep the named columns in the requested order.", &[("frame", true), ("columns", true)], FRAME, MaterializationEffect::Never),
+    def("DataFrame.drop", "Remove named columns.", &[("frame", true), ("columns", true)], FRAME, MaterializationEffect::Never),
+    def("DataFrame.rename", "Rename columns according to the supplied mapping.", &[("frame", true), ("columns", true)], FRAME, MaterializationEffect::Never),
+    def("DataFrame.assign", "Add or replace columns with the provided values.", &[("frame", true), ("columns", true)], FRAME, MaterializationEffect::Never),
+    def("DataFrame.head", "Keep the first n rows.", &[("frame", true), ("n", false)], FRAME, MaterializationEffect::Never),
+    def("DataFrame.tail", "Keep the last n rows.", &[("frame", true), ("n", false)], FRAME, MaterializationEffect::Never),
+    def("DataFrame.sort_values", "Sort rows by selected columns in ascending or descending order.", &[("frame", true), ("by", true), ("ascending", false)], FRAME, MaterializationEffect::Never),
+    def("DataFrame.groupby", "Group rows by one or more columns for later aggregation.", &[("frame", true), ("by", true)], FRAME, MaterializationEffect::Never),
+    def("DataFrame.agg", "Aggregate selected columns according to the specified operations, respecting groups.", &[("frame", true), ("operations", true)], FRAME | GROUPED_FRAME, MaterializationEffect::Never),
+    def("DataFrame.mean", "Calculate column means, respecting groups.", &[("frame", true)], FRAME | SERIES | GROUPED_FRAME, MaterializationEffect::SeriesOnly),
+    def("DataFrame.sum", "Sum numeric columns, respecting groups.", &[("frame", true)], FRAME | SERIES | GROUPED_FRAME, MaterializationEffect::SeriesOnly),
+    def("DataFrame.count", "Count present values in the table's columns or groups.", &[("frame", true)], FRAME | SERIES | GROUPED_FRAME, MaterializationEffect::SeriesOnly),
+    def("DataFrame.min", "Calculate column minima, respecting groups.", &[("frame", true)], FRAME | SERIES | GROUPED_FRAME, MaterializationEffect::SeriesOnly),
+    def("DataFrame.max", "Calculate column maxima, respecting groups.", &[("frame", true)], FRAME | SERIES | GROUPED_FRAME, MaterializationEffect::SeriesOnly),
+    def("DataFrame.merge", "Join another table on key columns using the selected join strategy and collision suffixes.", &[("frame", true), ("right", true), ("on", true), ("how", false), ("suffixes", false)], FRAME, MaterializationEffect::Never),
+    def("DataFrame.isna", "Return a table of flags marking missing values.", &[("frame", true)], SERIES, MaterializationEffect::Never),
+    def("DataFrame.fillna", "Replace missing values with a supplied value.", &[("frame", true), ("value", true)], SERIES, MaterializationEffect::Never),
+    def("DataFrame.dropna", "Drop rows with missing values, optionally checking just the selected columns.", &[("frame", true), ("subset", false)], FRAME, MaterializationEffect::Never),
 ];
 
 fn registry() -> &'static [Builtin] {
@@ -195,30 +84,28 @@ fn registry() -> &'static [Builtin] {
         DEFINITIONS
             .iter()
             .map(|definition| {
-                let mut builtin = Builtin {
-                    name: definition.name,
-                    documentation: definition.documentation,
-                    parameters: definition
+                let mut builtin = Builtin::access(
+                    definition.name,
+                    definition.documentation,
+                    definition
                         .parameters
                         .iter()
-                        .map(|(name, required)| Parameter {
-                            name,
-                            ty: match *name {
-                                "ascending" => Type::Bool,
-                                "how" => Type::String,
-                                "n" => Type::Numeric(Unit::Number),
-                                _ => Type::Unknown,
-                            },
-                            required: *required,
+                        .map(|&(name, required)| {
+                            parameter(
+                                name,
+                                match name {
+                                    "ascending" => Type::Bool,
+                                    "how" => Type::String,
+                                    "n" => Type::number(),
+                                    _ => Type::Unknown,
+                                },
+                                required,
+                            )
                         })
                         .collect(),
-                    result: Type::Unknown,
-                    state_effect: false,
-                    timing: Default::default(),
-                    content: Default::default(),
-                    execute: Execution::Access(execute),
-                    check: native_types::fixed,
-                };
+                    Type::Unknown,
+                    execute,
+                );
                 crate::prelude::finalize(&mut builtin);
                 builtin
             })
@@ -322,52 +209,32 @@ pub(crate) fn execute(
             )),
         };
     }
+    let a = Args::new(args);
     let frame = frame(args)?;
-    let required = |name| {
-        args.get(name)
-            .ok_or_else(|| format!("{operation} requires '{name}'"))
-    };
     let result = match operation {
-        "select" => frame.select(&strings(required("columns")?)?),
-        "drop" => frame.drop_columns(&strings(required("columns")?)?),
-        "rename" => frame.rename(&mapping(required("columns")?)?),
+        "select" => frame.select(&strings(a.req("columns")?)?),
+        "drop" => frame.drop_columns(&strings(a.req("columns")?)?),
+        "rename" => frame.rename(&mapping(a.req("columns")?)?),
         "assign" => {
-            let Value::Record(values) = required("columns")? else {
+            let Value::Record(values) = a.req("columns")? else {
                 return Err("assign requires a named record of scalar/Series expressions, such as assign({ratio=df[\"a\"]/df[\"b\"]})".into());
             };
-            frame.assign(
-                &values
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            )
+            frame.assign(&values.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         }
-        "head" | "tail" => frame.limit(
-            args.get("n")
-                .map(|value| value.number()?.usize())
-                .transpose()?
-                .unwrap_or(5),
-            operation == "tail",
-        ),
-        "sort_values" => frame.sort(
-            strings(required("by")?)?,
-            args.get("ascending")
-                .map(Value::boolean)
-                .transpose()?
-                .unwrap_or(true),
-        ),
-        "groupby" => frame.groupby(strings(required("by")?)?),
-        "agg" => frame.aggregate(&mapping(required("operations")?)?),
+        "head" | "tail" => frame.limit(a.usize_or("n", 5)?, operation == "tail"),
+        "sort_values" => frame.sort(strings(a.req("by")?)?, a.bool_or("ascending", true)?),
+        "groupby" => frame.groupby(strings(a.req("by")?)?),
+        "agg" => frame.aggregate(&mapping(a.req("operations")?)?),
         "mean" | "sum" | "count" | "min" | "max" => {
             let operations =
                 ebi_core::dataframe::default_aggregations(&frame.schema, &frame.groups, operation)?;
             frame.aggregate(&operations)
         }
         "merge" => {
-            let Value::DataFrame(right) = required("right")? else {
+            let Value::DataFrame(right) = a.req("right")? else {
                 return Err("merge right must be a DataFrame".into());
             };
-            let suffixes = args
+            let suffixes = a
                 .get("suffixes")
                 .map(strings)
                 .transpose()?
@@ -377,16 +244,13 @@ pub(crate) fn execute(
             }
             frame.merge(
                 right,
-                strings(required("on")?)?,
-                args.get("how")
-                    .map(Value::string)
-                    .transpose()?
-                    .unwrap_or("inner"),
+                strings(a.req("on")?)?,
+                a.str_or("how", "inner")?,
                 [&suffixes[0], &suffixes[1]],
             )
         }
         "dropna" => {
-            let names = args
+            let names = a
                 .get("subset")
                 .map(strings)
                 .transpose()?

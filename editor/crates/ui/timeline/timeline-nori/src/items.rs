@@ -2,11 +2,11 @@ use hashbrown::{HashMap, HashSet};
 
 pub use crate::DragCollisionMode;
 use crate::project::{
-    AudioItem, AudioSource, AudioTrack, CaptionItem, CommentItem, FoldedSequence, ItemAddress,
-    ItemKind, ItemMut, ItemRef, Project, ProjectItem, RepeatStrategy, SequenceReference, Time,
-    Transform, VideoItem, VideoItemContent, VisualTrack, default_playback_speed,
-    generated_item_natural_span, media_item_natural_end_position, media_natural_end_interval,
-    media_real_span, video_natural_end_interval,
+    AudioItem, AudioSource, AudioTrack, CaptionItem, CaptionTrack, CommentItem, CommentTrack,
+    FoldedSequence, ItemAddress, ItemKind, ItemMut, ItemRef, Project, ProjectItem, RepeatStrategy,
+    SequenceReference, Time, Transform, VideoItem, VideoItemContent, VisualTrack,
+    default_playback_speed, generated_item_natural_span, media_item_natural_end_position,
+    media_natural_end_interval, media_real_span, video_natural_end_interval,
 };
 use crate::timeline_search::{self, TimeSlice};
 use shrimply_timeline_edit::TrackKey;
@@ -20,6 +20,54 @@ use uuid::Uuid;
 
 use super::x_to_time;
 use super::{RULER_HEIGHT, TRACK_HEIGHT, TimelineSelection, TimelineViewState, row_y, timeline_x};
+
+macro_rules! dispatch_track_kind {
+    ($kind:expr, |$Track:ident| $body:expr) => {
+        match $kind {
+            crate::items::TrackKind::Comment => {
+                type $Track = crate::project::CommentTrack;
+                $body
+            }
+            crate::items::TrackKind::Caption => {
+                type $Track = crate::project::CaptionTrack;
+                $body
+            }
+            crate::items::TrackKind::Video => {
+                type $Track = crate::project::VisualTrack;
+                $body
+            }
+            crate::items::TrackKind::Audio => {
+                type $Track = crate::project::AudioTrack;
+                $body
+            }
+        }
+    };
+}
+
+macro_rules! dispatch_track_mut {
+    ($track:expr, |$items:ident| $body:expr) => {
+        match $track {
+            crate::project::TrackMut::Comment(track) => {
+                let $items = &mut track.items;
+                $body
+            }
+            crate::project::TrackMut::Caption(track) => {
+                let $items = &mut track.items;
+                $body
+            }
+            crate::project::TrackMut::Video(track) => {
+                let $items = &mut track.items;
+                $body
+            }
+            crate::project::TrackMut::Audio(track) => {
+                let $items = &mut track.items;
+                $body
+            }
+        }
+    };
+}
+
+pub(crate) use {dispatch_track_kind, dispatch_track_mut};
 
 mod clipboard;
 mod dragging;
@@ -37,10 +85,10 @@ pub use hit_testing::*;
 pub use mutation::*;
 pub(crate) use placement::original_track_index;
 use placement::{
-    ItemPlacement, add_collision_tracks, can_place_dragged_group, dragged_group_placements,
-    insert_new_tracks, new_track_indices, overwrite_indicators, placement_indicators,
-    placements_collide, placements_collide_with_project, target_existing_track_index,
-    time_ranges_collide,
+    ItemPlacement, add_collision_tracks, can_place_dragged_group, collect_collision_indicators,
+    collides_ignoring, dragged_group_placements, insert_new_tracks, new_track_indices,
+    overwrite_indicators, placement_indicators, placements_collide,
+    placements_collide_with_project, target_existing_track_index, time_ranges_collide,
 };
 pub use placement::{
     NewItemGroup, NewItemTarget, TrackFootprintItem, choose_track_base, place_new_items,
@@ -76,106 +124,33 @@ pub struct ItemIdentity {
 }
 
 pub fn item_identity(project: &Project, key: ItemKey) -> Option<ItemIdentity> {
-    let id = match key.kind {
-        TrackKind::Comment => project
-            .comment_tracks
+    let id = dispatch_track_kind!(key.kind, |T| {
+        T::tracks(project)
             .get(key.track_index)?
-            .items
+            .items()
             .get(key.item_index)
-            .map(|item| item.id),
-        TrackKind::Caption => project
-            .caption_tracks
-            .get(key.track_index)?
-            .items
-            .get(key.item_index)
-            .map(|item| item.id),
-        TrackKind::Video => project
-            .video_tracks
-            .get(key.track_index)?
-            .items
-            .get(key.item_index)
-            .map(|item| item.id),
-        TrackKind::Audio => project
-            .audio_tracks
-            .get(key.track_index)?
-            .items
-            .get(key.item_index)
-            .map(|item| item.id),
-    }?;
+            .map(TimelineItem::id)
+    })?;
     Some(ItemIdentity { kind: key.kind, id })
 }
 
 pub fn item_key_for_identity(project: &Project, identity: ItemIdentity) -> Option<ItemKey> {
-    match identity.kind {
-        TrackKind::Comment => {
-            project
-                .comment_tracks
-                .iter()
-                .enumerate()
-                .find_map(|(track_index, track)| {
-                    track
-                        .items
-                        .iter()
-                        .position(|item| item.id == identity.id)
-                        .map(|item_index| ItemKey {
-                            kind: identity.kind,
-                            track_index,
-                            item_index,
-                        })
-                })
-        }
-        TrackKind::Caption => {
-            project
-                .caption_tracks
-                .iter()
-                .enumerate()
-                .find_map(|(track_index, track)| {
-                    track
-                        .items
-                        .iter()
-                        .position(|item| item.id == identity.id)
-                        .map(|item_index| ItemKey {
-                            kind: identity.kind,
-                            track_index,
-                            item_index,
-                        })
-                })
-        }
-        TrackKind::Video => {
-            project
-                .video_tracks
-                .iter()
-                .enumerate()
-                .find_map(|(track_index, track)| {
-                    track
-                        .items
-                        .iter()
-                        .position(|item| item.id == identity.id)
-                        .map(|item_index| ItemKey {
-                            kind: identity.kind,
-                            track_index,
-                            item_index,
-                        })
-                })
-        }
-        TrackKind::Audio => {
-            project
-                .audio_tracks
-                .iter()
-                .enumerate()
-                .find_map(|(track_index, track)| {
-                    track
-                        .items
-                        .iter()
-                        .position(|item| item.id == identity.id)
-                        .map(|item_index| ItemKey {
-                            kind: identity.kind,
-                            track_index,
-                            item_index,
-                        })
-                })
-        }
-    }
+    dispatch_track_kind!(identity.kind, |T| {
+        T::tracks(project)
+            .iter()
+            .enumerate()
+            .find_map(|(track_index, track)| {
+                track
+                    .items()
+                    .iter()
+                    .position(|item| item.id() == identity.id)
+                    .map(|item_index| ItemKey {
+                        kind: identity.kind,
+                        track_index,
+                        item_index,
+                    })
+            })
+    })
 }
 
 pub fn track_gap_at(
@@ -198,12 +173,9 @@ pub fn track_gap_at(
         None
     }
 
-    let (start, end) = match track.kind {
-        TrackKind::Comment => in_items(&project.comment_tracks.get(track.track_index)?.items, time),
-        TrackKind::Caption => in_items(&project.caption_tracks.get(track.track_index)?.items, time),
-        TrackKind::Video => in_items(&project.video_tracks.get(track.track_index)?.items, time),
-        TrackKind::Audio => in_items(&project.audio_tracks.get(track.track_index)?.items, time),
-    }?;
+    let (start, end) = dispatch_track_kind!(track.kind, |T| {
+        in_items(T::tracks(project).get(track.track_index)?.items(), time)
+    })?;
     Some(shrimply_timeline_edit::TrackGap { track, start, end })
 }
 

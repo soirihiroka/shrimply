@@ -27,22 +27,34 @@ struct SoftwareTexture
     void GetDimensions(uint level, out uint w, out uint h, out uint count)
     { w = max(width >> level, 1u); h = max(height >> level, 1u); count = levels; }
 
-    float4 texel(int2 position, uint level, uint sampler)
+    void mip_layout(uint level, out uint w, out uint h, out uint offset)
     {
-        uint w = width, h = height, offset = 0;
+        w = width; h = height; offset = 0;
         for (uint i = 0; i < level; ++i) { offset += w * h; w = max(w / 2, 1u); h = max(h / 2, 1u); }
+    }
+    float4 texel_at(int2 position, uint w, uint h, uint offset, uint sampler)
+    {
         int x = sampler == 1 ? ((position.x % int(w)) + int(w)) % int(w) : clamp(position.x, 0, int(w) - 1);
         int y = clamp(position.y, 0, int(h) - 1);
         return pixels[offset + uint(y) * w + uint(x)];
     }
-    float4 Load(int3 position) { return texel(position.xy, uint(position.z), 0); }
+    float4 Load(int3 position)
+    {
+        uint w, h, offset;
+        mip_layout(uint(position.z), w, h, offset);
+        return texel_at(position.xy, w, h, offset, 0);
+    }
     float4 sample_mip(uint sampler, float2 uv, uint level)
     {
-        float2 position = uv * float2(max(width >> level, 1u), max(height >> level, 1u)) - 0.5;
+        uint w, h, offset;
+        mip_layout(level, w, h, offset);
+        float2 position = uv * float2(w, h) - 0.5;
         int2 low = int2(floor(position));
         float2 amount = frac(position);
-        return lerp(lerp(texel(low, level, sampler), texel(low + int2(1, 0), level, sampler), amount.x),
-                    lerp(texel(low + int2(0, 1), level, sampler), texel(low + 1, level, sampler), amount.x), amount.y);
+        return lerp(
+            lerp(texel_at(low, w, h, offset, sampler), texel_at(low + int2(1, 0), w, h, offset, sampler), amount.x),
+            lerp(texel_at(low + int2(0, 1), w, h, offset, sampler), texel_at(low + 1, w, h, offset, sampler), amount.x),
+            amount.y);
     }
     float4 SampleLevel(uint sampler, float2 uv, float lod)
     {
@@ -125,7 +137,9 @@ static const uint scene_acceleration = 0;
 struct SoftwareRayQuery<let Flags : uint>
 {
     RayDesc ray;
+    float3 inverse_direction;
     uint node_index;
+    uint node_end;
     uint leaf_index;
     uint leaf_end;
     uint candidate;
@@ -137,17 +151,20 @@ struct SoftwareRayQuery<let Flags : uint>
 
     [mutating] void TraceRayInline(uint acceleration, uint flags, uint mask, RayDesc input_ray)
     {
-        ray = input_ray; node_index = 0; leaf_index = 0; leaf_end = 0;
+        ray = input_ray;
+        inverse_direction = float3(
+            ray.Direction.x < 0.0 ? -1.0 : 1.0,
+            ray.Direction.y < 0.0 ? -1.0 : 1.0,
+            ray.Direction.z < 0.0 ? -1.0 : 1.0) / max(abs(ray.Direction), float3(1e-20));
+        node_index = 0; node_end = software_address.data->bvh_nodes[0].range.z;
+        leaf_index = 0; leaf_end = 0;
         committed = 0xffffffffu; committed_distance = ray.TMax;
     }
 
     bool overlaps(SoftwareBvhNode node)
     {
-        float3 inverse = float3(ray.Direction.x < 0 ? -1.0 : 1.0,
-            ray.Direction.y < 0 ? -1.0 : 1.0, ray.Direction.z < 0 ? -1.0 : 1.0)
-            / max(abs(ray.Direction), float3(1e-20));
-        float3 left = (node.minimum.xyz - ray.Origin) * inverse;
-        float3 right = (node.maximum.xyz - ray.Origin) * inverse;
+        float3 left = (node.minimum.xyz - ray.Origin) * inverse_direction;
+        float3 right = (node.maximum.xyz - ray.Origin) * inverse_direction;
         float3 near = min(left, right), far = max(left, right);
         return max(max(max(near.x, near.y), near.z), ray.TMin)
             <= min(min(min(far.x, far.y), far.z), committed_distance);
@@ -165,13 +182,14 @@ struct SoftwareRayQuery<let Flags : uint>
         float3 p = cross(ray.Direction, edge2);
         float determinant = dot(edge1, p);
         if (abs(determinant) < 1e-10) return false;
+        float inv_det = 1.0 / determinant;
         float3 delta = ray.Origin - a;
-        float u = dot(delta, p) / determinant;
+        float u = dot(delta, p) * inv_det;
         if (u < 0.0 || u > 1.0) return false;
         float3 q = cross(delta, edge1);
-        float v = dot(ray.Direction, q) / determinant;
+        float v = dot(ray.Direction, q) * inv_det;
         if (v < 0.0 || u + v > 1.0) return false;
-        float t = dot(edge2, q) / determinant;
+        float t = dot(edge2, q) * inv_det;
         if (t < ray.TMin || t > committed_distance) return false;
         candidate = index; coordinates = float2(u, v); distance = t;
         return true;
@@ -184,7 +202,7 @@ struct SoftwareRayQuery<let Flags : uint>
                 uint index = leaf_index++;
                 if (triangle(index)) return true;
             }
-            if (node_index >= software_address.data->bvh_nodes[0].range.z) return false;
+            if (node_index >= node_end) return false;
             SoftwareBvhNode node = software_address.data->bvh_nodes[node_index];
             if (!overlaps(node)) { node_index = node.range.z; continue; }
             ++node_index;

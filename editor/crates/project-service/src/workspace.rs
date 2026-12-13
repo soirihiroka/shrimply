@@ -133,6 +133,14 @@ impl SharedWorkspace {
         MediaCache::shared()
     }
 
+    fn lock_media(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, MediaBlob>> {
+        self.media.lock().expect("shared media indexes poisoned")
+    }
+
+    fn lock_http(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Asset>> {
+        self.http.lock().expect("HTTP media cache poisoned")
+    }
+
     pub fn bind_media(
         &self,
         project: &mut Project,
@@ -145,20 +153,11 @@ impl SharedWorkspace {
         let cache = cache.clone();
         project.project_http_assets =
             Some(ProjectHttpAssets::new(self.link.argument(), move |url| {
-                if let Some(asset) = workspace
-                    .http
-                    .lock()
-                    .expect("HTTP media cache poisoned")
-                    .get(url)
-                {
+                if let Some(asset) = workspace.lock_http().get(url) {
                     return Ok(asset.clone());
                 }
                 let asset = crate::http::capture(&client, workspace.link.project_id, &cache, url)?;
-                workspace
-                    .http
-                    .lock()
-                    .expect("HTTP media cache poisoned")
-                    .insert(url.into(), asset.clone());
+                workspace.lock_http().insert(url.into(), asset.clone());
                 Ok(asset)
             }));
         Ok(())
@@ -210,7 +209,7 @@ impl SharedWorkspace {
         asset: &mut Asset,
     ) -> Result<(), String> {
         let digest = crate::blob_digest(asset.path()).ok_or("Invalid shared media reference")?;
-        let mut media = self.media.lock().expect("shared media indexes poisoned");
+        let mut media = self.lock_media();
         let blob = if let Some(blob) = media.get(digest) {
             blob.clone()
         } else {
@@ -392,10 +391,7 @@ impl SharedWorkspace {
             if let Some(duration) = info.playback_duration() {
                 durations.insert(blob.digest.clone(), duration);
             }
-            self.media
-                .lock()
-                .expect("shared media indexes poisoned")
-                .insert(blob.digest.clone(), blob);
+            self.lock_media().insert(blob.digest.clone(), blob);
         }
         if !durations.is_empty() {
             let duration = |asset: &Asset| {

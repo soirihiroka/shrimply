@@ -13,24 +13,17 @@ pub use shrimply_keyframe_graph_nori::{
 use shrimply_keyframe_graph_nori::{GraphDomain, KeyframeGraph};
 use uuid::Uuid;
 
-/// Toolkit-independent frame-graph controller. Native bridges translate events and draw the
-/// returned state; they cannot reach into selection, hit-test, drag, or view state.
+/// Toolkit-independent frame-graph controller.
 #[derive(Clone)]
 pub struct FrameGraphCore {
     components: Rc<RefCell<FrameGraphComponents>>,
 }
 
-pub type SharedFrameGraphState = FrameGraphCore;
-
 impl FrameGraphCore {
-    pub fn new(components: FrameGraphComponents) -> Self {
-        Self {
-            components: Rc::new(RefCell::new(components)),
-        }
-    }
-
     pub fn single(state: FrameGraphState) -> Self {
-        Self::new(FrameGraphComponents::single(state))
+        Self {
+            components: Rc::new(RefCell::new(FrameGraphComponents::single(state))),
+        }
     }
 
     pub fn active_component(&self) -> usize {
@@ -53,30 +46,6 @@ impl FrameGraphCore {
         self.components.borrow_mut().draw(painter, width, height);
     }
 
-    pub fn edit_value(&self, value: f64) -> Vec<FrameGraphComponentAction> {
-        self.components
-            .borrow_mut()
-            .active_actions(|state| state.set_value(value))
-    }
-
-    pub fn edit_component_values(
-        &self,
-        active_component: usize,
-        values: &[(usize, f64)],
-    ) -> Vec<FrameGraphComponentAction> {
-        self.components
-            .borrow_mut()
-            .set_component_values(active_component, values)
-    }
-
-    pub fn activate_component(&self, component: usize) {
-        self.components.borrow_mut().activate(component);
-    }
-
-    pub fn replace_components(&self, components: FrameGraphComponents) {
-        self.components.borrow_mut().replace_components(components);
-    }
-
     pub fn replace_active_graph(&self, graph: KeyframeGraph) {
         let component = self.active_component();
         self.components
@@ -89,17 +58,14 @@ impl FrameGraphCore {
         let component = state.active_component();
         if let Some(times) = times {
             assert_eq!(moves.len(), times.len(), "incomplete keyframe move reply");
-            let moves = moves
+            let moves: Vec<_> = moves
                 .iter()
                 .zip(times)
-                .map(|(movement, &time)| (movement.old_time, movement.time, time))
-                .collect::<Vec<_>>();
+                .map(|(m, &time)| (m.old_time, m.time, time))
+                .collect();
             state.reconcile_component_moves(component, &moves);
         } else {
-            let moves = moves
-                .iter()
-                .map(|movement| (movement.old_time, movement.time))
-                .collect::<Vec<_>>();
+            let moves: Vec<_> = moves.iter().map(|m| (m.old_time, m.time)).collect();
             state.rollback_component_moves(component, &moves);
         }
     }

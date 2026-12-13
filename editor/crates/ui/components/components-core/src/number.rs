@@ -6,11 +6,11 @@ use panko_core::{
 };
 
 pub const PICKER_COLUMN_WIDTH: i32 = 12;
-pub const DEFAULT_DRAG_PIXELS: f64 = 3.0;
-pub const DRAG_THRESHOLD_PIXELS: f64 = 2.0;
-pub const MAX_DRAG_STEPS: i64 = 1_000_000;
-pub const DEFAULT_MINIMUM: i64 = -1_000_000;
-pub const DEFAULT_MAXIMUM: i64 = 1_000_000;
+const DEFAULT_DRAG_PIXELS: f64 = 3.0;
+const DRAG_THRESHOLD_PIXELS: f64 = 2.0;
+const MAX_DRAG_STEPS: f64 = 1_000_000.0;
+const DEFAULT_MINIMUM: i64 = -1_000_000;
+const DEFAULT_MAXIMUM: i64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct NumberDrag {
@@ -30,32 +30,26 @@ impl NumberDrag {
 
     pub fn update_absolute(&mut self, offset_x: f64) -> bool {
         self.accumulated_x = offset_x;
-        self.accept_movement()
+        self.moved |= self.accumulated_x.abs() >= DRAG_THRESHOLD_PIXELS;
+        self.moved
     }
 
     pub fn update_relative(&mut self, delta_x: f64) -> bool {
-        self.accumulated_x += delta_x;
-        self.accept_movement()
+        self.update_absolute(self.accumulated_x + delta_x)
     }
 
     pub fn value(&self, config: &NumberConfig) -> Fraction {
-        dragged_value(config, self.start, self.accumulated_x)
+        let steps = (self.accumulated_x / config.drag_pixels)
+            .round()
+            .clamp(-MAX_DRAG_STEPS, MAX_DRAG_STEPS) as i64;
+        accepted_value(
+            config,
+            self.start + config.drag_step * fraction_from_integer(steps),
+        )
     }
 
     pub fn moved(&self) -> bool {
         self.moved
-    }
-
-    pub fn is_click(&self, final_offset_x: f64) -> bool {
-        !self.moved && final_offset_x.abs() < DRAG_THRESHOLD_PIXELS
-    }
-
-    fn accept_movement(&mut self) -> bool {
-        if !self.moved && self.accumulated_x.abs() < DRAG_THRESHOLD_PIXELS {
-            return false;
-        }
-        self.moved = true;
-        true
     }
 }
 
@@ -77,38 +71,32 @@ impl NumberConfig {
             drag_step: fraction_from_integer(1),
             drag_pixels: DEFAULT_DRAG_PIXELS,
             digits: 2,
-            fallback: finite_fraction_or(value, FRACTION_ZERO),
+            fallback: finite_or(value, FRACTION_ZERO),
         }
     }
 }
 
+fn finite_or(value: Fraction, fallback: Fraction) -> Fraction {
+    if fraction_is_finite(value) {
+        value
+    } else {
+        fallback
+    }
+}
+
 pub fn accepted_value(config: &NumberConfig, value: Fraction) -> Fraction {
-    let value = finite_fraction_or(value, config.fallback);
-    let value = clamped_value(value, config.minimum, config.maximum);
+    let value = clamped_value(
+        finite_or(value, config.fallback),
+        config.minimum,
+        config.maximum,
+    );
     let value = parse_fraction(&format_value(config, value)).unwrap_or(value);
     clamped_value(value, config.minimum, config.maximum)
 }
 
 pub fn clamped_value(value: Fraction, minimum: Fraction, maximum: Fraction) -> Fraction {
-    let value = finite_fraction_or(value, FRACTION_ZERO);
-    if minimum <= maximum {
-        value.clamp(minimum, maximum)
-    } else {
-        value.clamp(maximum, minimum)
-    }
-}
-
-pub fn drag_steps(offset_x: f64, drag_pixels: f64) -> i64 {
-    (offset_x / drag_pixels)
-        .round()
-        .clamp(-(MAX_DRAG_STEPS as f64), MAX_DRAG_STEPS as f64) as i64
-}
-
-pub fn dragged_value(config: &NumberConfig, start: Fraction, offset_x: f64) -> Fraction {
-    accepted_value(
-        config,
-        start + config.drag_step * fraction_from_integer(drag_steps(offset_x, config.drag_pixels)),
-    )
+    let value = finite_or(value, FRACTION_ZERO);
+    value.clamp(minimum.min(maximum), minimum.max(maximum))
 }
 
 pub fn format_value(config: &NumberConfig, value: Fraction) -> String {
@@ -127,22 +115,6 @@ pub fn parse_fraction(value: &str) -> Option<Fraction> {
         .filter(|value| fraction_is_finite(*value))
 }
 
-pub fn finite_fraction_or(value: Fraction, fallback: Fraction) -> Fraction {
-    if fraction_is_finite(value) {
-        value
-    } else {
-        fallback
-    }
-}
-
-pub fn positive_fraction_or(value: Fraction, fallback: Fraction) -> Fraction {
-    if fraction_as_f64(value) > 0.0 {
-        value
-    } else {
-        fallback
-    }
-}
-
 pub fn pair_ratio(first: Fraction, second: Fraction) -> Fraction {
     if second == FRACTION_ZERO {
         fraction_from_integer(1)
@@ -151,17 +123,16 @@ pub fn pair_ratio(first: Fraction, second: Fraction) -> Fraction {
     }
 }
 
-pub fn pair_second(first: Fraction, ratio: Fraction) -> Fraction {
-    if ratio == FRACTION_ZERO {
-        first
-    } else {
-        first / ratio
-    }
-}
-
 pub fn locked_pair(axis: usize, value: Fraction, ratio: Fraction) -> [Fraction; 2] {
     match axis {
-        0 => [value, pair_second(value, ratio)],
+        0 => [
+            value,
+            if ratio == FRACTION_ZERO {
+                value
+            } else {
+                value / ratio
+            },
+        ],
         1 => [value * ratio, value],
         _ => [value; 2],
     }
@@ -177,7 +148,6 @@ pub fn triple_ratios(values: [Fraction; 3]) -> [Fraction; 2] {
 
 pub fn locked_triple(axis: usize, value: Fraction, ratios: [Fraction; 2]) -> [Fraction; 3] {
     let first = match axis {
-        0 => value,
         1 if ratios[0] != FRACTION_ZERO => value / ratios[0],
         2 if ratios[1] != FRACTION_ZERO => value / ratios[1],
         _ => value,

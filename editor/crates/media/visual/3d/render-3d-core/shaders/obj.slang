@@ -1,19 +1,12 @@
 import render_3d_abi;
-import render_3d_budget;
 import render_3d_composite;
-import render_3d_environment;
 import render_3d_ground;
 import render_3d_material;
 import render_3d_normals;
 import render_3d_outline;
 import render_3d_pbr;
-import render_3d_ray;
 import render_3d_sampling;
 import render_3d_toon;
-
-static const float PI = 3.14159265358979323846;
-static const float UNIFORM_ENVIRONMENT_PDF = 1.0 / (4.0 * PI);
-static const uint DOG_RING_COUNT = 3;
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneUniforms> scene;
 [[vk::binding(1, 0)]] Texture2D<float4> environment_texture;
@@ -62,72 +55,283 @@ struct ShadowPayload
     uint visible : read(caller) : write(caller, miss);
 };
 
-float depth_buffer_value(float3 world_position)
+#define OBJ_COMPOSITE_TEXTURE transmission_background_texture
+#define OBJ_MATERIALS mesh_materials
+#define OBJ_MATERIAL_TYPE MeshMaterial
+#define OBJ_BASE_COLOR(m) (m).base_color_factor
+
+PbrSettings material_pbr(MeshMaterial material)
 {
-    float4 clip_position = mul(
-        scene.view_projection,
-        float4(world_position, 1.0));
-    return saturate(clip_position.z / max(abs(clip_position.w), RAY_MINIMUM));
+    return material.flags.w != 0 ? material.pbr : scene.pbr;
 }
 
-#include "modules/obj-material.slang"
-#include "modules/obj-background.slang"
-#include "modules/obj-lighting.slang"
-#include "modules/obj-ground.slang"
-#include "modules/obj-sampling.slang"
-#include "modules/obj-kuwahara.slang"
-#include "modules/obj-outlines.slang"
-#include "modules/obj-raygen.slang"
+float3 shadow_visibility(
+    float3 world_position,
+    float3 world_normal,
+    float3 direction,
+    float distance)
+{
+    RayDesc ray = make_shadow_ray(scene, world_position, world_normal, direction, distance);
+    ShadowPayload shadow = { float3(1.0), 0 };
+    TraceRay(
+        scene_acceleration,
+        RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH
+            | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER
+            | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES,
+        0xff, 1, 0, 1, ray, shadow);
+    return shadow.visible != 0 ? shadow.transmittance : float3(0.0);
+}
+
+#include "modules/obj-common.slang"
+
+RayPayload empty_payload(uint probe, uint path_bounce, uint random_seed, uint transmitted)
+{
+    RayPayload payload = {
+        float4(0.0), float4(0.0), float3(0.0),
+        RAY_MAXIMUM, RAY_MAXIMUM, 0.0, 0,
+        probe, path_bounce, random_seed, transmitted, 0xffffffffu
+    };
+    return payload;
+}
+
+struct GroundReflectionTracer : IGroundReflectionTracer
+{
+    float4 radiance(float3 world_origin, float3 world_direction, uint path_bounce, uint random_seed)
+    {
+        RayDesc ray = make_object_ray(scene, world_origin, world_direction);
+        RayPayload reflected = empty_payload(0u, path_bounce, random_seed, 0u);
+        TraceRay(scene_acceleration, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0xff, 0, 0, 0, ray, reflected);
+        return reflected.hit != 0 ? reflected.color : float4(0.0);
+    }
+};
+
+void composite_virtual_surfaces(
+    inout RayPayload payload,
+    float3 world_origin,
+    float3 world_direction,
+    uint random_seed)
+{
+    float visible_distance = payload.hit != 0 ? payload.ray_distance : RAY_MAXIMUM;
+    int ground_index = -1;
+    float ground_distance = visible_distance + RAY_MINIMUM;
+    float3 world_position = float3(0.0);
+    float3 ground_normal = float3(0.0);
+    if (payload.path_bounce != 0)
+    {
+        SharedCompositeSampler sampler;
+        float4 virtual_color;
+        float virtual_distance;
+        int virtual_ground;
+        if (!shared_sample_composed_planes(
+                scene, sampler, world_origin, world_direction, 0.0,
+                virtual_color, virtual_distance, virtual_ground)
+            || virtual_distance >= visible_distance)
+            return;
+
+        float3 virtual_position = world_origin + world_direction * virtual_distance;
+        payload.hit = 1;
+        payload.material_index = 0xffffffffu;
+        payload.normal = virtual_ground >= 0
+            ? normalize(scene.grounds[virtual_ground].normal_composite.xyz)
+            : -camera_forward(scene);
+        payload.depth = length(scene.camera_position.xyz - virtual_position);
+        payload.ray_distance = virtual_distance;
+        payload.color = payload.transmitted != 0 ? float4(0.0) : virtual_color;
+        payload.background = payload.transmitted != 0 ? virtual_color : float4(0.0);
+        if (virtual_ground < 0)
+            return;
+        ground_index = virtual_ground;
+        ground_distance = virtual_distance;
+        world_position = virtual_position;
+        ground_normal = payload.normal;
+    }
+    else
+    {
+        ground_index = intersect_scene_ground(
+            scene, world_origin, world_direction, ground_distance,
+            ground_distance, world_position, ground_normal);
+    }
+    if (ground_index < 0 || ground_distance >= visible_distance + RAY_MINIMUM)
+        return;
+    Ground ground = scene.grounds[ground_index];
+
+    if (scene.ground_shading_model == ShadingModel::Depth)
+    {
+        payload.color = float4(float3(depth_buffer_value(scene, world_position)), ground.position_opacity.w);
+        payload.background = float4(0.0);
+        payload.normal = ground_normal;
+        payload.depth = length(scene.camera_position.xyz - world_position);
+        payload.ray_distance = ground_distance;
+        payload.hit = 1;
+        payload.material_index = 0xffffffffu;
+        return;
+    }
+
+    uint state = random_seed;
+    float shadow_occlusion = ground_shadow_occlusion(world_position, ground_normal, state);
+    float receiver_strength = ground.settings.y * ground.position_opacity.w;
+    float shadow_alpha = shadow_occlusion * receiver_strength;
+    bool toon = scene.ground_shading_model == ShadingModel::Toon;
+    float4 toon_shadow = toon
+        ? toon_ground_shadow(scene, shadow_occlusion, receiver_strength, float2(DispatchRaysIndex().xy) + 0.5)
+        : float4(0.0);
+    GroundReflectionTracer reflection_tracer;
+    float4 reflection = ground_reflection(
+        scene, ground, world_position, ground_normal, world_direction,
+        payload.path_bounce, state, reflection_tracer);
+    if (payload.transmitted != 0)
+    {
+        composite_over(payload.background, reflection);
+        if (toon)
+        {
+            payload.background.rgb = lerp(payload.background.rgb, toon_shadow.rgb, toon_shadow.a);
+            payload.color.rgb = lerp(payload.color.rgb, toon_shadow.rgb, toon_shadow.a);
+        }
+        else
+        {
+            payload.background.rgb *= 1.0 - shadow_alpha;
+            payload.color.rgb *= 1.0 - shadow_alpha;
+        }
+        return;
+    }
+    composite_over(payload.color, reflection);
+    if (toon)
+        composite_over(payload.color, toon_shadow);
+    else
+        composite_ground_shadow(payload.color, shadow_alpha);
+}
+
+RayPayload trace_surface(float2 sample_position, uint2 dimensions, bool probe, uint random_seed)
+{
+    RayPayload payload = empty_payload(probe ? 1u : 0u, 0u, random_seed, 0u);
+    CameraRay camera = camera_ray(scene, sample_position, dimensions, !probe, random_seed);
+    if (!camera.valid)
+        return payload;
+    TraceRay(scene_acceleration, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0xff, 0, 0, 0, camera.object_ray, payload);
+    if (!probe)
+        composite_virtual_surfaces(payload, camera.ground_origin, camera.world_direction, random_seed);
+    return payload;
+}
+
+struct ObjToonTextureTracer : IToonTextureTracer
+{
+    ToonTextureSample sample(float2 position, uint2 dimensions)
+    {
+        RayPayload payload = trace_surface(position, dimensions, true, 0);
+        ToonTextureSample result = { payload.hit != 0, payload.color.rgb, payload.normal, payload.depth };
+        return result;
+    }
+};
+
+struct ObjRegionOutlineStorage : IRegionOutlineStorage
+{
+    float4 guide(float2 position, uint2 dimensions)
+    {
+        if (any(position < float2(0.0)) || any(position >= float2(dimensions)))
+            return float4(0.0, 0.0, 0.0, RAY_MAXIMUM);
+        return outline_guide[uint2(position)];
+    }
+
+    float2 distance(float2 position, uint2 dimensions)
+    {
+        if (any(position < float2(0.0)) || any(position >= float2(dimensions)))
+            return float2(RAY_MAXIMUM);
+        return outline_distance[uint2(position)];
+    }
+};
+
+struct ObjOutlineTracer : IOutlineTracer
+{
+    OutlineSurface trace(float2 position, uint2 dimensions, uint sample_index)
+    {
+        RayPayload payload = trace_surface(position, dimensions, true, sample_index);
+        OutlineSurface result = { payload.hit, payload.normal, payload.depth, payload.facing };
+        return result;
+    }
+};
+
+[shader("raygeneration")]
+void raygen_main()
+{
+    uint2 pixel = DispatchRaysIndex().xy;
+    uint2 dimensions = DispatchRaysDimensions().xy;
+    SamplingBudget budget = scene.sampling;
+    SampleMoments moments = { float4(0.0), float4(0.0), float4(0.0), 0u };
+    for (uint sample_index = 0u; sample_index < budget.maximum_samples; ++sample_index)
+    {
+        float2 offset = sample_offset(budget, scene.toon.anti_aliasing, sample_index, pixel);
+        RayPayload sample = trace_surface(
+            float2(pixel) + 0.5 + offset, dimensions, false, random_seed(pixel, sample_index));
+        if (accumulate_sample(moments, budget, sample.color, sample.background))
+            break;
+    }
+    float4 color = moments.color;
+    bool outlines = scene.toon.outline_mode != OutlineMode::Off;
+    if (outlines && scene.toon.outline_method == OutlineMethod::RegionBoundary)
+    {
+        RayPayload guide = trace_surface(float2(pixel) + 0.5, dimensions, true, 0);
+        outline_guide[pixel] = guide.hit != 0
+            ? float4(guide.normal, guide.depth)
+            : float4(0.0, 0.0, 0.0, RAY_MAXIMUM);
+    }
+    if (outlines && scene.toon.outline_method != OutlineMethod::RegionBoundary)
+    {
+        ObjOutlineTracer outline_tracer;
+        color = apply_traced_outline(color, float2(pixel) + 0.5, dimensions, scene.toon, outline_tracer);
+    }
+    if (scene.toon.shading_model == ShadingModel::Toon)
+        color.rgb = toon_palette_quantize(color.rgb, scene.toon.color_levels);
+    if (scene.pbr.denoising != 0)
+    {
+        RayPayload guide = trace_surface(float2(pixel) + 0.5, dimensions, true, 0);
+        denoiser_beauty[pixel] = color;
+        denoiser_background[pixel] = moments.background;
+        denoiser_albedo[pixel] = guide.hit != 0 ? float4(guide.color.rgb, 1.0) : float4(0.0);
+        denoiser_normal[pixel] = guide.hit != 0 ? float4(guide.normal, 1.0) : float4(0.0);
+    }
+    else
+        output_image[pixel] = color;
+}
+
+[shader("raygeneration")]
+void outline_distance_main()
+{
+    uint2 pixel = DispatchRaysIndex().xy;
+    uint2 dimensions = DispatchRaysDimensions().xy;
+    if (scene.toon.outline_mode == OutlineMode::Off
+        || scene.toon.outline_method != OutlineMethod::RegionBoundary)
+        return;
+    ObjRegionOutlineStorage storage;
+    outline_distance[pixel] = region_horizontal_outline_distances(
+        float2(pixel) + 0.5, dimensions, scene.toon.outline_mode, scene.toon, storage);
+}
+
+[shader("raygeneration")]
+void outline_main()
+{
+    uint2 pixel = DispatchRaysIndex().xy;
+    uint2 dimensions = DispatchRaysDimensions().xy;
+    if (scene.toon.outline_mode == OutlineMode::Off
+        || scene.toon.outline_method != OutlineMethod::RegionBoundary)
+        return;
+    ObjRegionOutlineStorage storage;
+    if (sample_region_outline(float2(pixel) + 0.5, dimensions, scene.toon, storage) == 0.0)
+        return;
+    bool denoising = scene.pbr.denoising != 0;
+    float4 color = composite_outline(
+        denoising ? denoiser_beauty[pixel] : output_image[pixel], 1.0, scene.toon);
+    if (scene.toon.shading_model == ShadingModel::Toon)
+        color.rgb = toon_palette_quantize(color.rgb, scene.toon.color_levels);
+    if (denoising)
+        denoiser_beauty[pixel] = color;
+    else
+        output_image[pixel] = color;
+}
 
 [shader("miss")]
 void primary_miss(inout RayPayload payload)
 {
-    if (payload.path_bounce == 0)
-    {
-        payload.color = float4(0.0);
-        payload.background = float4(0.0);
-        payload.normal = float3(0.0);
-        payload.depth = RAY_MAXIMUM;
-        payload.ray_distance = RAY_MAXIMUM;
-        payload.facing = 0.0;
-        payload.hit = 0;
-        payload.material_index = 0xffffffffu;
-        return;
-    }
-
-    if (payload.transmitted != 0
-        && sample_transmission_background(payload.background))
-    {
-        payload.color = float4(0.0);
-        payload.normal = float3(0.0);
-        payload.depth = RAY_MAXIMUM;
-        payload.ray_distance = RAY_MAXIMUM;
-        payload.facing = 0.0;
-        payload.hit = 0;
-        payload.material_index = 0xffffffffu;
-        return;
-    }
-
-    float3 world_direction = normalize(mul(
-        scene.model,
-        float4(WorldRayDirection(), 0.0)).xyz);
-    float3 world_origin = mul(
-        scene.model,
-        float4(WorldRayOrigin(), 1.0)).xyz;
-    bool has_environment = environment_enabled();
-    bool composed_hit = false;
-    float3 environment = has_environment
-        ? sample_environment(
-            world_origin,
-            world_direction,
-            0.0,
-            composed_hit)
-        : float3(0.0);
-    if (!composed_hit)
-        environment *= scene.environment.intensity;
-    payload.color = float4(
-        environment,
-        has_environment ? 1.0 : 0.0);
+    payload.color = float4(0.0);
     payload.background = float4(0.0);
     payload.normal = float3(0.0);
     payload.depth = RAY_MAXIMUM;
@@ -135,6 +339,25 @@ void primary_miss(inout RayPayload payload)
     payload.facing = 0.0;
     payload.hit = 0;
     payload.material_index = 0xffffffffu;
+    if (payload.path_bounce == 0)
+        return;
+
+    float3 world_origin = mul(scene.model, float4(WorldRayOrigin(), 1.0)).xyz;
+    float3 world_direction = normalize(mul(scene.model, float4(WorldRayDirection(), 0.0)).xyz);
+    SharedCompositeSampler sampler;
+    if (payload.transmitted != 0
+        && shared_sample_transmission_background(
+            scene, sampler, world_origin, world_direction, payload.background))
+        return;
+
+    bool has_environment = shared_environment_enabled(scene);
+    bool composed_hit = false;
+    float3 environment = has_environment
+        ? sample_environment(world_origin, world_direction, 0.0, composed_hit)
+        : float3(0.0);
+    if (!composed_hit)
+        environment *= scene.environment.intensity;
+    payload.color = float4(environment, has_environment ? 1.0 : 0.0);
 }
 
 [shader("miss")]
@@ -148,28 +371,8 @@ void alpha_any_hit(
     inout RayPayload _payload,
     in BuiltInTriangleIntersectionAttributes attributes)
 {
-    MeshInstance instance = mesh_instances[InstanceID()];
-    uint2 offsets = GeometryIndex() == 0
-        ? instance.geometry_offsets.xy
-        : instance.geometry_offsets.zw;
-    uint first = offsets.x + PrimitiveIndex() * 3;
-    uint material_index = offsets.y + PrimitiveIndex();
-    float3 barycentric = float3(
-        1.0 - attributes.barycentrics.x - attributes.barycentrics.y,
-        attributes.barycentrics.x,
-        attributes.barycentrics.y);
-    MeshMaterial material = mesh_materials[material_index];
-    float4 base_color = material.flags.x != 0
-        ? surface_base_color(first, barycentric, material)
-        : scene.base_color;
-    if (material.flags.x == 0 || material.flags.y == 0)
-        return;
-    if (!material_hit_accepted(
-            material_index,
-            attributes.barycentrics,
-            material.flags.y,
-            base_color.a,
-            material.metallic_roughness_normal_alpha.w))
+    if (!candidate_hit_accepted(
+        InstanceID(), GeometryIndex(), PrimitiveIndex(), attributes.barycentrics))
         IgnoreHit();
 }
 
@@ -178,61 +381,10 @@ void shadow_alpha_any_hit(
     inout ShadowPayload payload,
     in BuiltInTriangleIntersectionAttributes attributes)
 {
-    MeshInstance instance = mesh_instances[InstanceID()];
-    uint2 offsets = GeometryIndex() == 0
-        ? instance.geometry_offsets.xy
-        : instance.geometry_offsets.zw;
-    uint first = offsets.x + PrimitiveIndex() * 3;
-    uint material_index = offsets.y + PrimitiveIndex();
-    float3 barycentric = float3(
-        1.0 - attributes.barycentrics.x - attributes.barycentrics.y,
-        attributes.barycentrics.x,
-        attributes.barycentrics.y);
-    MeshMaterial material = mesh_materials[material_index];
-    PbrSettings surface_pbr = material.flags.w != 0 ? material.pbr : scene.pbr;
-    float4 base_color = material.flags.x != 0
-        ? surface_base_color(first, barycentric, material)
-        : scene.base_color;
-    float coverage = 1.0;
-    if (material.flags.x != 0 && material.flags.y == 1)
-    {
-        if (base_color.a < material.metallic_roughness_normal_alpha.w)
-        {
-            IgnoreHit();
-            return;
-        }
-    }
-    else if (material.flags.x != 0 && material.flags.y != 0)
-        coverage = saturate(base_color.a);
-
-    float4 metallic_roughness = sample_material_texture(
-        material.metallic_roughness_texture,
-        first,
-        barycentric);
-    float metallic = material_metallic(
-        material.flags.x != 0,
-        material.metallic_roughness_normal_alpha.x,
-        metallic_roughness,
-        scene.material.x);
-
-    float3 object_normal = normalize(cross(
-        positions[first + 1].xyz - positions[first].xyz,
-        positions[first + 2].xyz - positions[first].xyz));
-    float3 world_normal = normalize(mul(
-        mul(scene.normal, instance.normal),
-        float4(object_normal, 0.0)).xyz);
-    float3 world_direction = normalize(mul(
-        scene.model,
-        float4(WorldRayDirection(), 0.0)).xyz);
-    payload.transmittance *= material_shadow_transmittance(
-        base_color,
-        coverage,
-        metallic,
-        dot(world_normal, world_direction),
-        surface_pbr);
-    if (max(
-            payload.transmittance.r,
-            max(payload.transmittance.g, payload.transmittance.b))
+    float3 world_direction = normalize(mul(scene.model, float4(WorldRayDirection(), 0.0)).xyz);
+    payload.transmittance *= surface_shadow_transmittance(
+        InstanceID(), GeometryIndex(), PrimitiveIndex(), attributes.barycentrics, world_direction);
+    if (max(payload.transmittance.r, max(payload.transmittance.g, payload.transmittance.b))
         <= RAY_MINIMUM)
     {
         payload.transmittance = float3(0.0);
@@ -246,102 +398,33 @@ void closest_hit(
     inout RayPayload payload,
     in BuiltInTriangleIntersectionAttributes attributes)
 {
-    MeshInstance instance = mesh_instances[InstanceID()];
-    uint2 offsets = GeometryIndex() == 0
-        ? instance.geometry_offsets.xy
-        : instance.geometry_offsets.zw;
-    uint first = offsets.x + PrimitiveIndex() * 3;
-    uint material_index = offsets.y + PrimitiveIndex();
-    float3 barycentric = float3(
-        1.0 - attributes.barycentrics.x - attributes.barycentrics.y,
-        attributes.barycentrics.x,
-        attributes.barycentrics.y);
-    float3 triangle_positions[3] = {
-        positions[first].xyz,
-        positions[first + 1].xyz,
-        positions[first + 2].xyz
-    };
-    float3 triangle_normals[3] = {
-        normals[first].xyz,
-        normals[first + 1].xyz,
-        normals[first + 2].xyz
-    };
-    float3 object_position = triangle_positions[0] * barycentric.x
-        + triangle_positions[1] * barycentric.y
-        + triangle_positions[2] * barycentric.z;
-    MeshMaterial mesh_material = mesh_materials[material_index];
-    NormalMode normal_mode = mesh_material.flags.w != 0
-        ? NormalMode(mesh_material.surface.x)
-        : scene.normal_mode;
-    float3 object_normal = surface_normal(
-        normal_mode,
-        triangle_positions,
-        triangle_normals,
-        barycentric);
-
-    PbrSettings surface_pbr = mesh_material.flags.w != 0
-        ? mesh_material.pbr
-        : scene.pbr;
+    ComputeSurface surface = load_surface(
+        InstanceID(), GeometryIndex(), PrimitiveIndex(), attributes.barycentrics);
+    MeshMaterial mesh_material = mesh_materials[surface.material_index];
+    PbrSettings surface_pbr = material_pbr(mesh_material);
     ToonSettings surface_toon = scene.toon;
-    float3 world_position = mul(
-        mul(scene.model, instance.model),
-        float4(object_position, 1.0)).xyz;
-    float3 normal = normalize(mul(
-        mul(scene.normal, instance.normal),
-        float4(object_normal, 0.0)).xyz);
-    float4 sampled_normal = sample_material_texture(
-        mesh_material.normal_texture,
-        first,
-        barycentric);
-    if (mesh_material.normal_texture.settings.x != 0)
-    {
-        float4 object_tangent = tangents[first] * barycentric.x
-            + tangents[first + 1] * barycentric.y
-            + tangents[first + 2] * barycentric.z;
-        float3 tangent = normalize(mul(
-            mul(scene.model, instance.model),
-            float4(object_tangent.xyz, 0.0)).xyz);
-        float handedness = object_tangent.w < 0.0 ? -1.0 : 1.0;
-        normal = apply_normal_map(
-            normal,
-            tangent,
-            handedness,
-            sampled_normal.xyz,
-            mesh_material.metallic_roughness_normal_alpha.z);
-    }
-    float3 world_ray_direction = normalize(mul(
-        scene.model,
-        float4(WorldRayDirection(), 0.0)).xyz);
-    float3 view = -world_ray_direction;
-    bool front_face = dot(normal, view) >= 0.0;
+
+    float3 view = -normalize(mul(scene.model, float4(WorldRayDirection(), 0.0)).xyz);
+    bool front_face = dot(surface.normal, view) >= 0.0;
     if (!front_face)
-        normal = -normal;
-    payload.normal = normal;
-    payload.depth = length(scene.camera_position.xyz - world_position);
-    float3 world_ray_origin = mul(
-        scene.model,
-        float4(WorldRayOrigin(), 1.0)).xyz;
-    payload.ray_distance = length(world_position - world_ray_origin);
-    payload.facing = 1.0 - saturate(dot(normal, view));
+        surface.normal = -surface.normal;
+
+    payload.normal = surface.normal;
+    payload.depth = length(scene.camera_position.xyz - surface.world_position);
+    float3 world_ray_origin = mul(scene.model, float4(WorldRayOrigin(), 1.0)).xyz;
+    payload.ray_distance = length(surface.world_position - world_ray_origin);
+    payload.facing = 1.0 - saturate(dot(surface.normal, view));
     payload.hit = 1;
-    payload.material_index = material_index;
-    float4 mesh_base_color = surface_base_color(first, barycentric, mesh_material);
+    payload.material_index = surface.material_index;
+    float alpha = mesh_material.flags.x != 0 ? surface.mesh_base_color.a : scene.base_color.a;
     if (payload.probe != 0)
     {
-        payload.color = float4(
-            mesh_material.flags.x != 0
-                ? mesh_base_color.rgb
-                : scene.base_color.rgb,
-            mesh_base_color.a);
+        payload.color = float4(surface.base_color, surface.mesh_base_color.a);
         return;
     }
-
     if (surface_toon.shading_model == ShadingModel::Depth)
     {
-        float depth = depth_buffer_value(world_position);
-        payload.color = float4(
-            float3(depth),
-            mesh_material.flags.x != 0 ? mesh_base_color.a : scene.base_color.a);
+        payload.color = float4(float3(depth_buffer_value(scene, surface.world_position)), alpha);
         return;
     }
 
@@ -349,261 +432,101 @@ void closest_hit(
         && surface_toon.texture_filter == ToonTextureFilter::Kuwahara
         && mesh_material.flags.x != 0
         && mesh_material.base_color_texture.settings.x != 0)
-        mesh_base_color.rgb = screen_space_kuwahara(
-            mesh_base_color.rgb,
-            normal,
+    {
+        ObjToonTextureTracer kuwahara_tracer;
+        surface.base_color = toon_screen_space_kuwahara(
+            surface.base_color,
+            surface.normal,
             payload.depth,
-            surface_toon);
+            float2(DispatchRaysIndex().xy) + 0.5,
+            DispatchRaysDimensions().xy,
+            surface_toon,
+            kuwahara_tracer);
+    }
 
-    float4 metallic_roughness = sample_material_texture(
-        mesh_material.metallic_roughness_texture,
-        first,
-        barycentric);
-    float3 base_color = mesh_material.flags.x != 0
-        ? mesh_base_color.rgb
-        : scene.base_color.rgb;
-    float metallic = material_metallic(
-        mesh_material.flags.x != 0,
-        mesh_material.metallic_roughness_normal_alpha.x,
-        metallic_roughness,
-        scene.material.x);
-    float roughness = material_roughness(
-        mesh_material.flags.x != 0,
-        mesh_material.metallic_roughness_normal_alpha.y,
-        metallic_roughness,
-        scene.material.y);
     bool toon = surface_toon.shading_model == ShadingModel::Toon;
     bool path_tracing = scene.pbr.path_tracing != PathTracingMode::Off;
     bool stochastic_transport = path_tracing || surface_pbr.transmission > 0.0;
     uint state = payload.random_seed;
-    uint light_samples = stochastic_transport ? 1u : uint(scene.pbr.light_sampling_quality);
+    SharedShadowTracer shadow_tracer;
     ToonDirectLighting toon_lighting;
+    float3 color = float3(0.0);
     if (toon)
     {
-        ToonShadowTracer tracer;
         toon_lighting = integrate_toon_direct_lights(
-            scene,
-            world_position,
-            normal,
-            view,
-            surface_toon,
-            tracer);
+            scene, surface.world_position, surface.normal, view, surface_toon, shadow_tracer);
     }
-    float3 toon_environment_light = float3(0.0);
-    float3 toon_environment_reflection = float3(0.0);
-    float3 color = toon
-        ? float3(0.0)
-        : (path_tracing ? float3(0.0) : base_color * 0.02);
+    else
+    {
+        uint light_samples = stochastic_transport ? 1u : uint(scene.pbr.light_sampling_quality);
+        color = integrate_pbr_direct_lights(
+            scene, surface.world_position, surface.normal, view,
+            surface.base_color, surface.metallic, surface.roughness,
+            surface_pbr, light_samples, path_tracing, state, shadow_tracer);
+    }
+
+    float3 env_diffuse = float3(0.0);
+    float3 env_reflection = float3(0.0);
+    if (!toon && stochastic_transport && shared_environment_enabled(scene))
+    {
+        SharedPbrEnvironmentTracer env_tracer;
+        color += integrate_pbr_environment(
+            scene, surface.world_position, surface.normal, view,
+            surface.base_color, surface.metallic, surface.roughness,
+            surface_pbr, state, env_tracer);
+    }
+    else if (!stochastic_transport || toon)
+    {
+        sample_surface_environment(
+            surface.world_position, surface.normal, view, surface.roughness,
+            env_diffuse, env_reflection);
+        if (!toon)
+            color += surface_static_environment(surface, view, surface_pbr, env_diffuse, env_reflection);
+    }
+
     float4 background = float4(0.0);
-
-    if (!toon)
-    {
-        for (uint light_index = 0; light_index < scene.sun_light_count; ++light_index)
-        {
-            color += sample_pbr_sun(
-                scene.sun_lights[light_index],
-                world_position,
-                normal,
-                view,
-                base_color,
-                metallic,
-                roughness,
-                surface_pbr,
-                light_samples,
-                state);
-        }
-        for (uint light_index = 0; light_index < scene.point_light_count; ++light_index)
-        {
-            color += sample_pbr_point(
-                scene.point_lights[light_index],
-                world_position,
-                normal,
-                view,
-                base_color,
-                metallic,
-                roughness,
-                surface_pbr,
-                light_samples,
-                state);
-        }
-    }
-
-    if (!toon && stochastic_transport && environment_enabled())
-        color += sample_pbr_environment(
-            world_position,
-            normal,
-            view,
-            base_color,
-            metallic,
-            roughness,
-            surface_pbr,
-            state);
-
-    if (environment_enabled() && (!stochastic_transport || toon))
-    {
-        uint environment_width;
-        uint environment_height;
-        uint environment_levels;
-        if (scene.environment.source == EnvironmentSource::Composite)
-            transmission_background_texture.GetDimensions(
-                0,
-                environment_width,
-                environment_height,
-                environment_levels);
-        else
-            environment_texture.GetDimensions(
-                0,
-                environment_width,
-                environment_height,
-                environment_levels);
-        float max_lod = float(max(environment_levels, 1u) - 1u);
-        float n_dot_v = saturate(dot(normal, view));
-        float3 reflection = reflect(-view, normal);
-        bool reflection_composed_hit;
-        float3 environment = sample_environment(
-            world_position,
-            reflection,
-            roughness * max_lod,
-            reflection_composed_hit);
-        if (toon)
-        {
-            bool diffuse_composed_hit;
-            float3 diffuse_environment = sample_environment(
-                world_position,
-                normal,
-                max_lod,
-                diffuse_composed_hit);
-            float diffuse_scale =
-                (diffuse_composed_hit ? 1.0 : scene.environment.intensity) * 0.25;
-            toon_environment_light = diffuse_environment * diffuse_scale;
-            float reflection_scale =
-                (reflection_composed_hit ? 1.0 : scene.environment.intensity)
-                * metallic;
-            toon_environment_reflection = environment * reflection_scale;
-        }
-        else
-        {
-            float3 fresnel = pbr_fresnel(base_color, metallic, n_dot_v, surface_pbr.ior);
-            bool diffuse_composed_hit;
-            float3 diffuse_environment = sample_environment(
-                world_position,
-                normal,
-                max_lod,
-                diffuse_composed_hit);
-            color += diffuse_environment * base_color * (1.0 - metallic)
-                    * (diffuse_composed_hit ? 1.0 : scene.environment.intensity)
-                + environment * fresnel
-                    * (reflection_composed_hit ? 1.0 : scene.environment.intensity);
-        }
-    }
-
-    uint bounce_limit = uint(scene.sampling.transport_bounces);
-    if (!toon
-        && stochastic_transport
-        && payload.path_bounce < bounce_limit)
+    if (!toon && stochastic_transport && payload.path_bounce < uint(scene.sampling.transport_bounces))
     {
         PbrSample sample = pbr_sample(
-            normal,
-            view,
-            front_face,
-            base_color,
-            metallic,
-            roughness,
-            surface_pbr,
-            state);
+            surface.normal, view, front_face,
+            surface.base_color, surface.metallic, surface.roughness, surface_pbr, state);
+        float survival = 1.0;
+        if (sample.valid && payload.path_bounce >= 2)
+        {
+            survival = clamp(max(sample.weight.r, max(sample.weight.g, sample.weight.b)), 0.1, 0.95);
+            sample.valid = random_float(state) <= survival;
+        }
         if (sample.valid)
         {
-            float survival = 1.0;
-            if (payload.path_bounce >= 2)
-            {
-                survival = clamp(max(sample.weight.r, max(sample.weight.g, sample.weight.b)), 0.1, 0.95);
-                sample.valid = random_float(state) <= survival;
-            }
-            if (sample.valid)
-            {
-                float side = dot(sample.direction, normal) >= 0.0 ? 1.0 : -1.0;
-                float3 origin = world_position + normal * (RAY_MINIMUM * side);
-                float3 object_origin = mul(scene.model_inverse, float4(origin, 1.0)).xyz;
-                float3 object_direction = normalize(mul(
-                    scene.model_inverse,
-                    float4(sample.direction, 0.0)).xyz);
-                RayDesc bounce_ray = {
-                    object_origin,
-                    RAY_MINIMUM,
-                    object_direction,
-                    RAY_MAXIMUM
-                };
-                RayPayload bounce = {
-                    float4(0.0),
-                    float4(0.0),
-                    float3(0.0),
-                    RAY_MAXIMUM,
-                    RAY_MAXIMUM,
-                    0.0,
-                    0,
-                    0,
-                    payload.path_bounce + 1,
-                    state,
-                    payload.transmitted != 0 || sample.refracted ? 1u : 0u,
-                    0xffffffffu
-                };
-                TraceRay(
-                    scene_acceleration,
-                    RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES,
-                    0xff,
-                    0,
-                    0,
-                    0,
-                    bounce_ray,
-                    bounce);
-                composite_virtual_surfaces(
-                    bounce,
-                    origin,
-                    sample.direction,
-                    state);
-                float environment_mis = bounce.hit == 0
-                    && environment_enabled()
-                    && !sample.delta
-                    ? power_heuristic(sample.pdf, UNIFORM_ENVIRONMENT_PDF)
-                    : 1.0;
-                color += bounce.color.rgb * sample.weight * environment_mis / survival;
-                background.rgb += bounce.background.rgb * sample.weight / survival;
-                background.a = saturate(background.a
-                    + bounce.background.a
-                        * max(sample.weight.r, max(sample.weight.g, sample.weight.b))
-                        / survival);
-            }
+            float side = dot(sample.direction, surface.normal) >= 0.0 ? 1.0 : -1.0;
+            float3 origin = surface.world_position + surface.normal * (RAY_MINIMUM * side);
+            RayDesc bounce_ray = make_object_ray(scene, origin, sample.direction);
+            RayPayload bounce = empty_payload(
+                0u, payload.path_bounce + 1, state,
+                payload.transmitted != 0 || sample.refracted ? 1u : 0u);
+            TraceRay(scene_acceleration, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0xff, 0, 0, 0, bounce_ray, bounce);
+            composite_virtual_surfaces(bounce, origin, sample.direction, state);
+            float env_mis = bounce.hit == 0 && shared_environment_enabled(scene) && !sample.delta
+                ? power_heuristic(sample.pdf, SHARED_UNIFORM_ENVIRONMENT_PDF)
+                : 1.0;
+            color += bounce.color.rgb * sample.weight * env_mis / survival;
+            background.rgb += bounce.background.rgb * sample.weight / survival;
+            background.a = saturate(background.a
+                + bounce.background.a * max(sample.weight.r, max(sample.weight.g, sample.weight.b)) / survival);
         }
     }
 
     if (toon)
         color = toon_surface_color(
-            base_color,
-            normal,
-            view,
-            float2(DispatchRaysIndex().xy) + 0.5,
-            toon_environment_light,
-            toon_environment_reflection,
-            surface_toon,
-            toon_lighting);
+            surface.base_color, surface.normal, view, float2(DispatchRaysIndex().xy) + 0.5,
+            env_diffuse * 0.25, env_reflection * surface.metallic, surface_toon, toon_lighting);
 
     if (payload.path_bounce == 0)
-        color *= scene.material.z;
-    if (payload.path_bounce == 0 && scene.pbr.denoising == 0)
-        color = float3(
-            aces_tone_map(color.r),
-            aces_tone_map(color.g),
-            aces_tone_map(color.b));
-    if (payload.path_bounce == 0 && scene.pbr.denoising == 0)
     {
-        color = saturate(color + background.rgb);
-        color = float3(
-            linear_to_srgb(color.r),
-            linear_to_srgb(color.g),
-            linear_to_srgb(color.b));
+        color *= scene.material.z;
+        if (scene.pbr.denoising == 0)
+            color = display_radiance(color, background.rgb);
     }
-    payload.color = float4(
-        color,
-        mesh_material.flags.x != 0 ? mesh_base_color.a : scene.base_color.a);
+    payload.color = float4(color, alpha);
     payload.background = background;
 }

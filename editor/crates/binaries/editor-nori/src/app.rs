@@ -173,6 +173,12 @@ pub enum Event {
     Accessibility(access::Event),
     #[cfg(target_os = "android")]
     Back,
+    #[cfg(target_os = "android")]
+    BackProgress(f32, u8),
+    #[cfg(target_os = "android")]
+    BackCancel,
+    #[cfg(target_os = "android")]
+    SafeInsets([f32; 4]),
     Wake,
     FlushSignals,
     ReportError(String),
@@ -206,7 +212,7 @@ enum Command {
     ThemeColor(settings::Accent),
     SelectSource(usize),
     SettingsApply(serde_json::Value),
-    ApplyColor(serde_json::Value),
+    ApplyColor(preferences::PreferenceId),
     Spin(
         String,
         shrimply_components_core::number::NumberConfig,
@@ -214,10 +220,10 @@ enum Command {
     ),
     Caption(caption::Edit),
     OpenFonts(String, bool),
-    SettingsForm(serde_json::Value),
+    SettingsForm(preferences::remote::FormTarget),
     UseServer(String),
-    EditColor(String, String, serde_json::Value),
-    SettingsChoices(String, serde_json::Value),
+    EditColor(String, Color<u8>, preferences::PreferenceId),
+    SettingsChoices(String, Vec<Choice>),
     #[cfg(not(target_arch = "wasm32"))]
     Trust(shrimply_trust_core::Kind),
     VersionForce,
@@ -630,6 +636,12 @@ pub(crate) struct WindowState {
     preview_capture: Option<shrimply_preview_interaction_nori::surface::PointerButton>,
     last_press: Option<(Instant, Vec2)>,
     entry_press: Option<(Instant, Vec2, u8)>,
+    #[cfg(target_os = "android")]
+    pub(crate) back_gesture: Option<(f32, u8)>,
+    #[cfg(target_os = "android")]
+    android_back_intercept: Option<bool>,
+    #[cfg(target_os = "android")]
+    android_system_bars_dark: Option<bool>,
 }
 
 impl WindowState {
@@ -1113,6 +1125,8 @@ impl App {
 
         #[cfg(not(target_arch = "wasm32"))]
         self.update_accessibility(scale);
+        #[cfg(target_os = "android")]
+        self.sync_android_chrome();
         let recording_time = frame_start.elapsed();
         let native = self.window_host().surface_handle();
         let notify = || native.pre_present_notify();
@@ -1409,6 +1423,12 @@ impl ApplicationHandler<Event> for App {
         self.capture = None;
         self.children.clear();
         if let Screen::Editor(editor) = &mut self.screen {
+            #[cfg(target_os = "android")]
+            {
+                let _ = editor.finish_text(true);
+                let _ = editor.code.close(&editor.inspector);
+                let _ = editor.session.close();
+            }
             editor.stop_previews();
         }
         shrimply_preview_render_core::shutdown_visual_workers();
@@ -1433,6 +1453,8 @@ impl ApplicationHandler<Event> for App {
                     event_loop.exit();
                     return;
                 }
+                self.sync_android_insets();
+                self.sync_android_chrome();
                 self.window().request_redraw();
             }
             return;
@@ -1541,6 +1563,11 @@ impl ApplicationHandler<Event> for App {
                 self.activate(action, event_loop);
             }
         }
+        #[cfg(target_os = "android")]
+        {
+            self.sync_android_insets();
+            self.sync_android_chrome();
+        }
         self.window().request_redraw();
     }
 
@@ -1576,7 +1603,21 @@ impl ApplicationHandler<Event> for App {
                 self.accessibility(event, event_loop)
             }
             #[cfg(target_os = "android")]
-            Event::Back => self.activate(Action::Window(window::Command::Close), event_loop),
+            Event::Back => self.navigate_back(event_loop),
+            #[cfg(target_os = "android")]
+            Event::BackProgress(progress, swipe_edge) => {
+                self.ui.back_gesture = Some((progress, swipe_edge));
+            }
+            #[cfg(target_os = "android")]
+            Event::BackCancel => {
+                self.ui.back_gesture = None;
+            }
+            #[cfg(target_os = "android")]
+            Event::SafeInsets(insets) => {
+                if !self.window_host().set_safe_insets(insets) {
+                    return;
+                }
+            }
             Event::Wake => {
                 self.reactive.flush();
                 // Web dispatches AboutToWait after the wake. Advance the clock
@@ -1860,6 +1901,74 @@ impl App {
             _ => return,
         }
         self.window().request_redraw();
+    }
+
+    #[cfg(target_os = "android")]
+    fn can_navigate_back(&self) -> bool {
+        self.ui.dropdown.as_ref().is_some_and(|p| p.closed.is_none())
+            || self.ui.dialog.is_some()
+            || matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen)
+    }
+
+    #[cfg(target_os = "android")]
+    fn navigate_back(&mut self, event_loop: &ActiveEventLoop) {
+        self.ui.back_gesture = None;
+        if self.close_dropdown() {
+            return;
+        }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.navigation == nori_ui::NavigationPage::Detail)
+        {
+            self.activate(Action::SettingsBack, event_loop);
+            return;
+        }
+        if self.ui.dialog.is_some() {
+            self.dismiss(event_loop);
+            return;
+        }
+        if let Screen::Editor(editor) = &mut self.screen
+            && editor.fullscreen
+        {
+            editor.fullscreen = false;
+            self.window().set_fullscreen(None);
+            return;
+        }
+        self.activate(Action::Window(window::Command::Close), event_loop);
+    }
+
+    #[cfg(target_os = "android")]
+    fn sync_android_chrome(&mut self) {
+        let intercept = self.can_navigate_back();
+        if self.ui.android_back_intercept != Some(intercept) {
+            self.ui.android_back_intercept = Some(intercept);
+            let _ = nori_sys::android::call(
+                "backIntercept",
+                if intercept { "true" } else { "false" },
+            );
+        }
+        if !intercept {
+            self.ui.back_gesture = None;
+        }
+        let dark = self.appearance().dark();
+        if self.ui.android_system_bars_dark != Some(dark) {
+            self.ui.android_system_bars_dark = Some(dark);
+            let _ = nori_sys::android::call("systemBars", if dark { "dark" } else { "light" });
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn sync_android_insets(&self) {
+        if let Ok(Some(raw)) = nori_sys::android::call("insets", "") {
+            let mut parts = raw.split(',').filter_map(|p| p.parse::<f32>().ok());
+            if let (Some(l), Some(t), Some(r), Some(b)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            {
+                self.window_host().set_safe_insets([l, t, r, b]);
+            }
+        }
     }
 }
 

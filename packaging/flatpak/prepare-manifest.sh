@@ -43,15 +43,15 @@ mv -- "$ffmpeg_tar" "$output_dir/$ffmpeg_name"
 # Escape YAML single-quoted paths, then sed replacement characters.
 source_archive="$(printf '%s' "$source_archive" | sed -e "s/'/''/g" -e 's/[\\&|]/\\&/g')"
 source_root="$(printf '%s' "$source_root" | sed -e "s/'/''/g" -e 's/[\\&|]/\\&/g')"
-app_id="${FLATPAK_APP_ID:-dev.shrimply.Shrimply}"
-command="${FLATPAK_COMMAND:-shrimply}"
+app_id="${FLATPAK_APP_ID:-dev.shrimply.Shrimply.Nori}"
+command="${FLATPAK_COMMAND:-shrimply-nori}"
 sed \
     -e "s|^app-id: .*|app-id: $app_id|" \
     -e "s|^command: .*|command: $command|" \
-    -e "s|^  - name: shrimply-gtk$|  - name: shrimply-${FLATPAK_VARIANT:-gtk}|" \
+    -e "s|^  - name: shrimply-nori$|  - name: shrimply-${FLATPAK_VARIANT:-nori}|" \
     -e "s|@SHRIMPLY_APP_ID@|$app_id|g" \
     -e "s|@SHRIMPLY_COMMAND@|$command|g" \
-    -e "s|@SHRIMPLY_PACKAGE@|${FLATPAK_PACKAGE:-shrimply-launcher-gtk}|g" \
+    -e "s|@SHRIMPLY_PACKAGE@|${FLATPAK_PACKAGE:-shrimply-editor-nori}|g" \
     -e "s|@SHRIMPLY_SOURCE@|$source_archive|g" \
     -e "s|@SHRIMPLY_GIT_HASH@|$3|g" \
     -e "s|@SHRIMPLY_SOURCE_TIME@|$source_time|g" \
@@ -63,13 +63,11 @@ sed \
     -e "s|path: packaging/\(.*\)|path: '$source_root/packaging/\1'|" \
     -e "s|@SHRIMPLY_FFMPEG@|$ffmpeg_name|g" \
     "$template" > "$temporary"
-if [[ ${FLATPAK_VARIANT:-gtk} == nori ]]; then
-    # Keep absolute media paths usable where Flatpak's host mount masks them.
-    sed -i '/^finish-args:$/a\
+# Keep absolute media paths usable where Flatpak's host mount masks them.
+sed -i '/^finish-args:$/a\
   - --filesystem=/tmp\
   - --filesystem=~/.var/app\
   - --filesystem=xdg-run/gvfs' "$temporary"
-fi
 if grep -Eq '@SHRIMPLY_[A-Z_]+@' "$temporary"; then
     echo "Flatpak manifest contains unresolved source metadata" >&2
     exit 1

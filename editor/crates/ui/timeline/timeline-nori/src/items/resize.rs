@@ -1,5 +1,4 @@
 use super::*;
-use shrimply_timeline_edit::edit::{ResizeMode, resize_audio, resize_video};
 use shrimply_timeline_snap::SnapRepo;
 
 pub fn resize_drag_for_hit(
@@ -128,14 +127,20 @@ pub fn apply_resize_drag(project: &mut Project, drag: ResizeDrag) -> Option<Vec<
     }
 
     let mut selection = Vec::with_capacity(placements.len());
-    resize_comment_items(project, &placements, overwrite, &mut selection)?;
-    resize_caption_items(project, &placements, overwrite, &mut selection)?;
-    resize_video_items(project, &placements, overwrite, &mut selection)?;
-    resize_audio_items(project, &placements, overwrite, &mut selection)?;
+    for kind in [
+        TrackKind::Comment,
+        TrackKind::Caption,
+        TrackKind::Video,
+        TrackKind::Audio,
+    ] {
+        dispatch_track_kind!(kind, |T| {
+            resize_track_items::<T>(project, &placements, overwrite, &mut selection)?
+        });
+    }
     Some(selection)
 }
 
-pub fn resize_comment_items(
+fn resize_track_items<T: TimelineTrack>(
     project: &mut Project,
     placements: &[ItemPlacement],
     overwrite: bool,
@@ -145,176 +150,30 @@ pub fn resize_comment_items(
     for placement in placements
         .iter()
         .copied()
-        .filter(|placement| placement.key.kind == TrackKind::Comment)
+        .filter(|placement| placement.key.kind == T::KIND)
     {
-        let item = project
-            .comment_tracks
+        let item = T::tracks(project)
             .get(placement.key.track_index)?
-            .items
+            .items()
             .get(placement.key.item_index)?
             .clone();
         resized.push((placement, item));
     }
 
-    remove_comment_items(project, placements)?;
+    remove_track_items::<T>(project, placements)?;
     if overwrite {
-        overwrite_comment_items(project, placements, &[])?;
+        overwrite_track_items::<T>(project, placements, &[])?;
     }
     for (placement, mut item) in resized {
-        item.start = placement.start;
-        item.end = placement.end;
-        let target_items = &mut project
-            .comment_tracks
+        item.resize_preserving_transitions(placement.start, placement.end);
+        let target_items = T::tracks_mut(project)
             .get_mut(placement.target_track_index)?
-            .items;
+            .items_mut();
         let item_index = insert_sorted(target_items, item);
         push_moved_selection(
             selection,
             ItemKey {
-                kind: TrackKind::Comment,
-                track_index: placement.target_track_index,
-                item_index,
-            },
-        );
-    }
-    Some(())
-}
-
-pub fn resize_caption_items(
-    project: &mut Project,
-    placements: &[ItemPlacement],
-    overwrite: bool,
-    selection: &mut Vec<ItemKey>,
-) -> Option<()> {
-    let mut resized = Vec::new();
-    for placement in placements
-        .iter()
-        .copied()
-        .filter(|placement| placement.key.kind == TrackKind::Caption)
-    {
-        let item = project
-            .caption_tracks
-            .get(placement.key.track_index)?
-            .items
-            .get(placement.key.item_index)?
-            .clone();
-        resized.push((placement, item));
-    }
-
-    remove_caption_items(project, placements)?;
-    if overwrite {
-        overwrite_caption_items(project, placements, &[])?;
-    }
-    for (placement, mut item) in resized {
-        item.start = placement.start;
-        item.end = placement.end;
-        let target_items = &mut project
-            .caption_tracks
-            .get_mut(placement.target_track_index)?
-            .items;
-        let item_index = insert_sorted(target_items, item);
-        push_moved_selection(
-            selection,
-            ItemKey {
-                kind: TrackKind::Caption,
-                track_index: placement.target_track_index,
-                item_index,
-            },
-        );
-    }
-    Some(())
-}
-
-pub fn resize_video_items(
-    project: &mut Project,
-    placements: &[ItemPlacement],
-    overwrite: bool,
-    selection: &mut Vec<ItemKey>,
-) -> Option<()> {
-    let mut resized = Vec::new();
-    for placement in placements
-        .iter()
-        .copied()
-        .filter(|placement| placement.key.kind == TrackKind::Video)
-    {
-        let item = project
-            .video_tracks
-            .get(placement.key.track_index)?
-            .items
-            .get(placement.key.item_index)?
-            .clone();
-        resized.push((placement, item));
-    }
-
-    remove_video_items(project, placements)?;
-    if overwrite {
-        overwrite_video_items(project, placements, &[])?;
-    }
-    for (placement, mut item) in resized {
-        resize_video(
-            &mut item,
-            placement.start,
-            placement.end,
-            ResizeMode::PreserveTransitions,
-        );
-        let target_items = &mut project
-            .video_tracks
-            .get_mut(placement.target_track_index)?
-            .items;
-        let item_index = insert_sorted(target_items, item);
-        push_moved_selection(
-            selection,
-            ItemKey {
-                kind: TrackKind::Video,
-                track_index: placement.target_track_index,
-                item_index,
-            },
-        );
-    }
-    Some(())
-}
-
-pub fn resize_audio_items(
-    project: &mut Project,
-    placements: &[ItemPlacement],
-    overwrite: bool,
-    selection: &mut Vec<ItemKey>,
-) -> Option<()> {
-    let mut resized = Vec::new();
-    for placement in placements
-        .iter()
-        .copied()
-        .filter(|placement| placement.key.kind == TrackKind::Audio)
-    {
-        let item = project
-            .audio_tracks
-            .get(placement.key.track_index)?
-            .items
-            .get(placement.key.item_index)?
-            .clone();
-        resized.push((placement, item));
-    }
-
-    remove_audio_items(project, placements)?;
-    if overwrite {
-        overwrite_audio_items(project, placements, &[])?;
-    }
-    for (placement, mut item) in resized {
-        resize_audio(
-            &mut item,
-            placement.start,
-            placement.end,
-            ResizeMode::PreserveTransitions,
-        );
-        let target_items = &mut project
-            .audio_tracks
-            .get_mut(placement.target_track_index)?
-            .items;
-        let item_index = insert_sorted(target_items, item);
-        push_moved_selection(
-            selection,
-            ItemKey {
-                kind: TrackKind::Audio,
+                kind: T::KIND,
                 track_index: placement.target_track_index,
                 item_index,
             },
@@ -345,32 +204,13 @@ pub fn cut_time_for_address(
 pub use shrimply_timeline_edit::edit::split_item_address;
 
 pub fn item_times(project: &Project, key: ItemKey) -> Option<(Time, Time)> {
-    match key.kind {
-        TrackKind::Comment => project
-            .comment_tracks
+    dispatch_track_kind!(key.kind, |T| {
+        T::tracks(project)
             .get(key.track_index)?
-            .items
+            .items()
             .get(key.item_index)
-            .map(|item| (item.start, item.end)),
-        TrackKind::Caption => project
-            .caption_tracks
-            .get(key.track_index)?
-            .items
-            .get(key.item_index)
-            .map(|item| (item.start, item.end)),
-        TrackKind::Video => project
-            .video_tracks
-            .get(key.track_index)?
-            .items
-            .get(key.item_index)
-            .map(|item| (item.start, item.end)),
-        TrackKind::Audio => project
-            .audio_tracks
-            .get(key.track_index)?
-            .items
-            .get(key.item_index)
-            .map(|item| (item.start, item.end)),
-    }
+            .map(|item| (item.start(), item.end()))
+    })
 }
 
 pub fn resolve_resize_drag(project: &Project, drag: &mut ResizeDrag) {
@@ -439,127 +279,47 @@ pub fn resize_placements(drag: &ResizeDrag) -> Option<Vec<ItemPlacement>> {
     Some(placements)
 }
 
-pub fn resize_collides_with_track(
+fn is_resized_item(drag: &ResizeDrag, placement: ItemPlacement, item_index: usize) -> bool {
+    drag.items.iter().any(|item| {
+        item.key.kind == placement.key.kind
+            && item.key.track_index == placement.target_track_index
+            && item.key.item_index == item_index
+    })
+}
+
+fn resize_collides_with_track(
     project: &Project,
     drag: &ResizeDrag,
     placement: ItemPlacement,
 ) -> bool {
-    match placement.key.kind {
-        TrackKind::Comment => project
-            .comment_tracks
+    dispatch_track_kind!(placement.key.kind, |T| {
+        T::tracks(project)
             .get(placement.target_track_index)
-            .is_none_or(|track| resize_collides_with_items(&track.items, drag, placement)),
-        TrackKind::Caption => project
-            .caption_tracks
-            .get(placement.target_track_index)
-            .is_none_or(|track| resize_collides_with_items(&track.items, drag, placement)),
-        TrackKind::Video => project
-            .video_tracks
-            .get(placement.target_track_index)
-            .is_none_or(|track| resize_collides_with_items(&track.items, drag, placement)),
-        TrackKind::Audio => project
-            .audio_tracks
-            .get(placement.target_track_index)
-            .is_none_or(|track| resize_collides_with_items(&track.items, drag, placement)),
-    }
-}
-
-pub fn resize_collides_with_items<T: Clone + TimeSlice>(
-    items: &[T],
-    drag: &ResizeDrag,
-    placement: ItemPlacement,
-) -> bool {
-    let remaining: Vec<_> = items
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| {
-            !drag.items.iter().any(|item| {
-                item.key.kind == placement.key.kind
-                    && item.key.track_index == placement.target_track_index
-                    && item.key.item_index == *index
+            .is_none_or(|track| {
+                collides_ignoring(track.items(), placement.start, placement.end, |index| {
+                    is_resized_item(drag, placement, index)
+                })
             })
-        })
-        .map(|(_, item)| item.clone())
-        .collect();
-    timeline_search::collides(&remaining, placement.start, placement.end)
+    })
 }
 
-pub fn resize_collision_indicators(
+fn resize_collision_indicators(
     project: &Project,
     drag: &ResizeDrag,
     placements: &[ItemPlacement],
 ) -> Vec<DragIndicator> {
     let mut indicators = Vec::new();
-    for placement in placements {
-        match placement.key.kind {
-            TrackKind::Comment => {
-                if let Some(track) = project.comment_tracks.get(placement.target_track_index) {
-                    collect_resize_collision_indicators(
-                        &track.items,
-                        drag,
-                        *placement,
-                        &mut indicators,
-                    );
-                }
+    for &placement in placements {
+        dispatch_track_kind!(placement.key.kind, |T| {
+            if let Some(track) = T::tracks(project).get(placement.target_track_index) {
+                collect_collision_indicators(
+                    track.items(),
+                    placement,
+                    |index| is_resized_item(drag, placement, index),
+                    &mut indicators,
+                );
             }
-            TrackKind::Caption => {
-                if let Some(track) = project.caption_tracks.get(placement.target_track_index) {
-                    collect_resize_collision_indicators(
-                        &track.items,
-                        drag,
-                        *placement,
-                        &mut indicators,
-                    );
-                }
-            }
-            TrackKind::Video => {
-                if let Some(track) = project.video_tracks.get(placement.target_track_index) {
-                    collect_resize_collision_indicators(
-                        &track.items,
-                        drag,
-                        *placement,
-                        &mut indicators,
-                    );
-                }
-            }
-            TrackKind::Audio => {
-                if let Some(track) = project.audio_tracks.get(placement.target_track_index) {
-                    collect_resize_collision_indicators(
-                        &track.items,
-                        drag,
-                        *placement,
-                        &mut indicators,
-                    );
-                }
-            }
-        }
+        });
     }
     indicators
-}
-
-pub fn collect_resize_collision_indicators<T: TimeSlice>(
-    items: &[T],
-    drag: &ResizeDrag,
-    placement: ItemPlacement,
-    indicators: &mut Vec<DragIndicator>,
-) {
-    for (item_index, item) in items.iter().enumerate() {
-        if drag.items.iter().any(|resized| {
-            resized.key.kind == placement.key.kind
-                && resized.key.track_index == placement.target_track_index
-                && resized.key.item_index == item_index
-        }) {
-            continue;
-        }
-        let start = item.start().max(placement.start);
-        let end = item.end().min(placement.end);
-        if start < end {
-            indicators.push(DragIndicator {
-                kind: placement.key.kind,
-                track_index: placement.target_track_index,
-                start,
-                end,
-            });
-        }
-    }
 }
