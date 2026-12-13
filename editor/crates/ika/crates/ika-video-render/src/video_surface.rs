@@ -55,8 +55,6 @@ impl Renderer {
                     uv_pitch,
                 )?;
                 let (y_buf, uv_buf, y_p, uv_p) = if is_10bit {
-                    let y_in = self.upload(&y_bytes)?;
-                    let uv_in = self.upload(&uv_bytes)?;
                     let y8_pitch = (width as usize).next_multiple_of(4);
                     let uv8_pitch = (width.div_ceil(2) as usize * 2).next_multiple_of(4);
                     let y_out_len = y8_pitch * height as usize;
@@ -65,7 +63,6 @@ impl Renderer {
                         let mut v = Vec::with_capacity(y_bytes.len() + uv_bytes.len());
                         v.extend_from_slice(&y_bytes);
                         v.extend_from_slice(&uv_bytes);
-                        let _ = (y_in, uv_in);
                         self.upload(&v)?
                     };
                     let y_out = self.allocate(y_out_len)?;

@@ -98,12 +98,6 @@ struct Observed {
     retry_at: Instant,
 }
 
-struct Target<'a> {
-    id: Uuid,
-    path: &'a str,
-    source: &'a Asset,
-}
-
 impl Sync {
     fn reconcile(&mut self, revision: u64) -> Result<(), String> {
         let ids: HashSet<_> = self.store.ids()?.into_iter().collect();
@@ -151,16 +145,7 @@ impl Sync {
                 continue;
             };
             let original = project.asset_originals.get(&path).unwrap_or(backing);
-            match self.reconcile_file(
-                Target {
-                    id,
-                    path: &path,
-                    source: original,
-                },
-                &slot,
-                &mut binding,
-                &head,
-            ) {
+            match self.reconcile_file(id, &path, original, &slot, &mut binding, &head) {
                 Ok(Some(version)) => head = version,
                 Ok(None) => {}
                 Err(error) => {
@@ -191,12 +176,13 @@ impl Sync {
 
     fn reconcile_file(
         &mut self,
-        target: Target<'_>,
+        id: Uuid,
+        path: &str,
+        source: &Asset,
         slot: &LockedBinding,
         binding: &mut Binding,
         head: &ProjectVersion,
     ) -> Result<Option<ProjectVersion>, String> {
-        let Target { id, path, source } = target;
         let server = blob_digest(source.path()).ok_or("The project file has no uploaded source")?;
         if !same_extension(&binding.path, source.path()) {
             return Err("The server file type changed. Choose a new sync location.".into());
@@ -317,8 +303,8 @@ impl Sync {
             .file_name()
             .ok_or("The sync source has no file name")?;
         let source = staging.path().join(filename);
-        let (_, copied) = snapshot
-            .copy_verified(File::create_new(&source).map_err(|error| error.to_string())?)?;
+        let (_, copied) =
+            snapshot.copy_verified(File::create_new(&source).map_err(super::text)?)?;
         if digest != copied {
             return Err("Local media changed while preparing to upload".into());
         }

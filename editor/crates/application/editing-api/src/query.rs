@@ -110,7 +110,12 @@ fn paginate<T>(
     } else {
         limit.unwrap_or(default_limit).min(MAX_QUERY_LIMIT)
     };
-    Ok((items.into_iter().skip(offset).take(limit).collect(), offset, limit, total))
+    Ok((
+        items.into_iter().skip(offset).take(limit).collect(),
+        offset,
+        limit,
+        total,
+    ))
 }
 
 pub fn query_clips(
@@ -280,7 +285,9 @@ pub fn get_clip(
             .ok_or("clip was not found in the live project")?;
         matches.swap(0, pos);
     }
-    let first = matches.first().ok_or("clip was not found in the live project")?;
+    let first = matches
+        .first()
+        .ok_or("clip was not found in the live project")?;
     let owning_track = track_summary(project, &first.summary.address.track())?;
     Ok(ClipMetadata {
         metadata: crate::to_json(first.item)?,
@@ -360,7 +367,12 @@ pub fn get_track(
             && addr.track_id() == request.address.track_id()
             && addr.sequence_path() == request.address.sequence_path()
     });
-    clips.sort_by_key(|c| (c.projected_start.as_frame(snapshot.project.fps), c.summary.address.item_id()));
+    clips.sort_by_key(|c| {
+        (
+            c.projected_start.as_frame(snapshot.project.fps),
+            c.summary.address.item_id(),
+        )
+    });
     let (clips, offset, limit, total) = paginate(
         clips.into_iter().map(|c| c.summary).collect(),
         request.offset,
@@ -394,10 +406,12 @@ pub fn presentations_for_tracks(
     project: &Project,
     track_ids: &HashSet<Uuid>,
 ) -> Result<Vec<ClipSummary>, String> {
-    Ok(collect_presentations(project, |addr, _, _| track_ids.contains(&addr.track_id()))
-        .into_iter()
-        .map(|c| c.summary)
-        .collect())
+    Ok(
+        collect_presentations(project, |addr, _, _| track_ids.contains(&addr.track_id()))
+            .into_iter()
+            .map(|c| c.summary)
+            .collect(),
+    )
 }
 
 pub fn addresses_for_tracks(
@@ -487,11 +501,16 @@ fn asset_metadata(
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs()),
         asset_revision: revision,
-        inside_project_media: canonical.as_ref().is_some_and(|p| p.starts_with(canonical_media)),
+        inside_project_media: canonical
+            .as_ref()
+            .is_some_and(|p| p.starts_with(canonical_media)),
     })
 }
 
-pub(crate) fn scope_tracks(project: &Project, scope: &ScopeRef) -> Result<Vec<TrackSummary>, String> {
+pub(crate) fn scope_tracks(
+    project: &Project,
+    scope: &ScopeRef,
+) -> Result<Vec<TrackSummary>, String> {
     let path = &scope.sequence_path;
     let mut tracks = Vec::new();
     let push = |out: &mut Vec<TrackSummary>, address, enabled, language, clip_count| {
@@ -504,7 +523,13 @@ pub(crate) fn scope_tracks(project: &Project, scope: &ScopeRef) -> Result<Vec<Tr
     };
     if path.is_empty() {
         for t in &project.comment_tracks {
-            push(&mut tracks, TrackAddress::Comment { track_id: t.id }, t.enabled, None, t.items.len());
+            push(
+                &mut tracks,
+                TrackAddress::Comment { track_id: t.id },
+                t.enabled,
+                None,
+                t.items.len(),
+            );
         }
         for t in &project.caption_tracks {
             push(
@@ -563,43 +588,8 @@ fn track_summary(project: &Project, address: &TrackAddress) -> Result<TrackSumma
 }
 
 pub(crate) fn concrete_scope_paths(project: &Project) -> Vec<Vec<Uuid>> {
-    fn walk(project: &Project, kind: ClipKind, path: &[Uuid], paths: &mut Vec<Vec<Uuid>>) {
-        let children: Vec<_> = match kind {
-            ClipKind::Video => project
-                .video_tracks_for_path(path)
-                .into_iter()
-                .flatten()
-                .flat_map(|t| &t.items)
-                .filter_map(|i| match i.content {
-                    VideoItemContent::FoldedSequence(r) => Some((i.id, r.sequence_id)),
-                    _ => None,
-                })
-                .collect(),
-            ClipKind::Audio => project
-                .audio_tracks_for_path(path)
-                .into_iter()
-                .flatten()
-                .flat_map(|t| &t.items)
-                .filter_map(|i| match &i.source {
-                    AudioSource::FoldedSequence(r) => Some((i.id, r.sequence_id)),
-                    _ => None,
-                })
-                .collect(),
-            _ => return,
-        };
-        for (item_id, sequence_id) in children {
-            let mut child = path.to_vec();
-            child.push(item_id);
-            paths.push(child.clone());
-            if project.folded_sequence(sequence_id).is_some() {
-                walk(project, kind, &child, paths);
-            }
-        }
-    }
-
     let mut paths = vec![Vec::new()];
-    walk(project, ClipKind::Video, &[], &mut paths);
-    walk(project, ClipKind::Audio, &[], &mut paths);
+    walk_sequences(project, &mut |child| paths.push(child), &mut |_, _, _| {});
     paths
 }
 
@@ -607,24 +597,59 @@ fn collect_presentations<'a>(
     project: &'a Project,
     mut include: impl FnMut(&ClipAddress, ItemRef<'a>, bool) -> bool,
 ) -> Vec<Presentation<'a>> {
-    fn walk_sequence<'a>(
+    let mut output = Vec::new();
+    let mut emit = |addr: ClipAddress, item: ItemRef<'a>, enabled: bool| {
+        if include(&addr, item, enabled) {
+            push_presentation(project, addr, item, enabled, &mut output);
+        }
+    };
+    for track in &project.comment_tracks {
+        for item in &track.items {
+            emit(
+                TrackAddress::Comment { track_id: track.id }.item(item.id),
+                ItemRef::Comment(item),
+                track.enabled,
+            );
+        }
+    }
+    for track in &project.caption_tracks {
+        for item in &track.items {
+            emit(
+                TrackAddress::Caption { track_id: track.id }.item(item.id),
+                ItemRef::Caption(item),
+                track.enabled,
+            );
+        }
+    }
+    walk_sequences(project, &mut |_| {}, &mut emit);
+    output
+}
+
+fn walk_sequences<'a>(
+    project: &'a Project,
+    on_scope: &mut impl FnMut(Vec<Uuid>),
+    on_item: &mut impl FnMut(ClipAddress, ItemRef<'a>, bool),
+) {
+    fn walk<'a>(
         project: &'a Project,
         kind: ClipKind,
         path: &[Uuid],
         parent_enabled: bool,
-        include: &mut impl FnMut(&ClipAddress, ItemRef<'a>, bool) -> bool,
-        output: &mut Vec<Presentation<'a>>,
+        on_scope: &mut impl FnMut(Vec<Uuid>),
+        on_item: &mut impl FnMut(ClipAddress, ItemRef<'a>, bool),
     ) {
-        let mut emit = |address: ClipAddress, item_ref: ItemRef<'a>, enabled: bool, child_seq: Option<(Uuid, Uuid)>| {
-            if include(&address, item_ref, enabled) {
-                push_presentation(project, address, item_ref, enabled, output);
-            }
-            if let Some((item_id, seq_id)) = child_seq
-                && project.folded_sequence(seq_id).is_some()
-            {
+        let mut visit = |addr: ClipAddress,
+                         item: ItemRef<'a>,
+                         enabled: bool,
+                         child_seq: Option<(Uuid, Uuid)>| {
+            on_item(addr, item, enabled);
+            if let Some((item_id, seq_id)) = child_seq {
                 let mut child = path.to_vec();
                 child.push(item_id);
-                walk_sequence(project, kind, &child, enabled, include, output);
+                on_scope(child.clone());
+                if project.folded_sequence(seq_id).is_some() {
+                    walk(project, kind, &child, enabled, on_scope, on_item);
+                }
             }
         };
         match kind {
@@ -641,7 +666,7 @@ fn collect_presentations<'a>(
                             VideoItemContent::FoldedSequence(r) => Some((item.id, r.sequence_id)),
                             _ => None,
                         };
-                        emit(addr, ItemRef::Video(item), enabled, child);
+                        visit(addr, ItemRef::Video(item), enabled, child);
                     }
                 }
             }
@@ -649,7 +674,6 @@ fn collect_presentations<'a>(
                 for track in project.audio_tracks_for_path(path).into_iter().flatten() {
                     let track_enabled = parent_enabled && track.enabled;
                     for item in &track.items {
-                        let enabled = track_enabled && item.enabled;
                         let addr = TrackAddress::Audio {
                             sequence_path: path.to_vec(),
                             track_id: track.id,
@@ -659,7 +683,12 @@ fn collect_presentations<'a>(
                             AudioSource::FoldedSequence(r) => Some((item.id, r.sequence_id)),
                             _ => None,
                         };
-                        emit(addr, ItemRef::Audio(item), enabled, child);
+                        visit(
+                            addr,
+                            ItemRef::Audio(item),
+                            track_enabled && item.enabled,
+                            child,
+                        );
                     }
                 }
             }
@@ -667,26 +696,8 @@ fn collect_presentations<'a>(
         }
     }
 
-    let mut output = Vec::new();
-    for track in &project.comment_tracks {
-        for item in &track.items {
-            let addr = TrackAddress::Comment { track_id: track.id }.item(item.id);
-            if include(&addr, ItemRef::Comment(item), track.enabled) {
-                push_presentation(project, addr, ItemRef::Comment(item), track.enabled, &mut output);
-            }
-        }
-    }
-    for track in &project.caption_tracks {
-        for item in &track.items {
-            let addr = TrackAddress::Caption { track_id: track.id }.item(item.id);
-            if include(&addr, ItemRef::Caption(item), track.enabled) {
-                push_presentation(project, addr, ItemRef::Caption(item), track.enabled, &mut output);
-            }
-        }
-    }
-    walk_sequence(project, ClipKind::Video, &[], true, &mut include, &mut output);
-    walk_sequence(project, ClipKind::Audio, &[], true, &mut include, &mut output);
-    output
+    walk(project, ClipKind::Video, &[], true, on_scope, on_item);
+    walk(project, ClipKind::Audio, &[], true, on_scope, on_item);
 }
 
 fn push_presentation<'a>(
@@ -711,7 +722,11 @@ fn push_presentation<'a>(
             .unwrap_or_else(|| fallback.to_owned())
     };
     let (source_kind, label, state) = match item {
-        ItemRef::Comment(i) => ("comment", i.text.clone(), json!({ "text": i.text, "color": i.color })),
+        ItemRef::Comment(i) => (
+            "comment",
+            i.text.clone(),
+            json!({ "text": i.text, "color": i.color }),
+        ),
         ItemRef::Caption(i) => ("caption", i.text.clone(), json!({ "text": i.text })),
         ItemRef::Video(i) => {
             let kind = video_source_kind(&i.content);
@@ -744,7 +759,9 @@ fn push_presentation<'a>(
             address,
             label,
             source_kind: source_kind.to_string(),
-            asset_path: item.asset().map(|a| a.path().to_string_lossy().into_owned()),
+            asset_path: item
+                .asset()
+                .map(|a| a.path().to_string_lossy().into_owned()),
             project_file: match item {
                 ItemRef::Video(i) => i.project_text_path().map(str::to_owned),
                 _ => None,

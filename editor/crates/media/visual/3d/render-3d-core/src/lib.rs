@@ -1,14 +1,8 @@
 mod environment;
 mod math;
-pub use environment::{
-    DecodedEnvironment, load_environment, load_environment as decode_environment,
-};
+pub use environment::{DecodedEnvironment, load_environment};
 
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{fmt, path::PathBuf, sync::Arc};
 
 use panko::{Color, Mat4, Vec3};
 use shrimply_asset::{Asset, AssetSnapshot};
@@ -416,9 +410,6 @@ pub struct SceneIdentity {
     geometry: Vec<u32>,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct GeometryIdentity(Vec<(SceneIdentity, bool)>);
-
 #[derive(Clone, Copy, Debug)]
 pub struct MeshGeometry {
     pub vertex_offsets: [u32; 2],
@@ -434,10 +425,8 @@ pub struct AccelerationInstance {
 }
 
 pub struct ObjRenderSession {
-    path: PathBuf,
     source_identity: Option<AssetSnapshot>,
     identity: SceneIdentity,
-    geometry_identity: GeometryIdentity,
     mesh: shrimply_scene_3d::ObjMesh,
     materials: Vec<obj::ComputeMaterial>,
     geometries: Vec<MeshGeometry>,
@@ -462,7 +451,6 @@ pub struct PreparedFrame {
 
 impl ObjRenderSession {
     fn single_mesh(
-        path: PathBuf,
         source_identity: Option<AssetSnapshot>,
         identity: SceneIdentity,
         mesh: shrimply_scene_3d::ObjMesh,
@@ -474,9 +462,7 @@ impl ObjRenderSession {
             .collect();
         let vertex_count = mesh.positions.len() as u32;
         Self {
-            path,
             source_identity,
-            geometry_identity: GeometryIdentity(vec![(identity.clone(), true)]),
             identity,
             mesh,
             materials,
@@ -501,21 +487,15 @@ impl ObjRenderSession {
     pub fn load(asset: &Asset) -> Result<Self, Render3dError> {
         let identity = asset.snapshot().map_err(Render3dError::message)?;
         let mesh = shrimply_scene_3d::load_model(&identity).map_err(Render3dError::message)?;
-        let path = identity.path().to_path_buf();
         let scene_identity = SceneIdentity {
             sources: vec![identity.clone()],
             geometry: Vec::new(),
         };
-        Ok(Self::single_mesh(
-            path,
-            Some(identity),
-            scene_identity,
-            mesh,
-        ))
+        Ok(Self::single_mesh(Some(identity), scene_identity, mesh))
     }
 
     pub fn generated(
-        label: impl Into<PathBuf>,
+        _label: impl Into<PathBuf>,
         geometry: Vec<u32>,
         mesh: shrimply_scene_3d::ObjMesh,
     ) -> Self {
@@ -523,36 +503,29 @@ impl ObjRenderSession {
             sources: Vec::new(),
             geometry,
         };
-        Self::single_mesh(label.into(), None, scene_identity, mesh)
+        Self::single_mesh(None, scene_identity, mesh)
     }
 
     pub fn compose(objects: &[SceneObject<'_>]) -> Result<Self, Render3dError> {
         let identity = SceneIdentity::for_objects(objects);
-        let mut unique_geometry: Vec<(&ObjRenderSession, bool, (SceneIdentity, bool))> = Vec::new();
+        let mut unique_geometry: Vec<(&ObjRenderSession, bool)> = Vec::new();
         let mut object_geometry_indices = Vec::with_capacity(objects.len());
         for object in objects {
             let force_any_hit = object.material.pbr.transmission > 0.0;
             let index = unique_geometry
                 .iter()
-                .position(|(_, existing_any_hit, (existing_id, _))| {
-                    *existing_any_hit == force_any_hit && existing_id == &object.session.identity
+                .position(|(existing, existing_any_hit)| {
+                    *existing_any_hit == force_any_hit && existing.identity == object.session.identity
                 })
                 .unwrap_or_else(|| {
-                    let key = (object.session.identity.clone(), force_any_hit);
-                    unique_geometry.push((object.session, force_any_hit, key));
+                    unique_geometry.push((object.session, force_any_hit));
                     unique_geometry.len() - 1
                 });
             object_geometry_indices.push(index);
         }
-        let mut geometry_identity = GeometryIdentity(
-            unique_geometry
-                .iter()
-                .map(|(_, _, key)| key.clone())
-                .collect(),
-        );
         let total_vertices: usize = unique_geometry
             .iter()
-            .map(|(session, _, _)| session.mesh.positions.len())
+            .map(|(session, _)| session.mesh.positions.len())
             .sum::<usize>()
             .max(3);
         struct Streams {
@@ -589,14 +562,14 @@ impl ObjRenderSession {
 
         let atlas_width = unique_geometry
             .iter()
-            .try_fold(0_u32, |width, (session, _, _)| {
+            .try_fold(0_u32, |width, (session, _)| {
                 width.checked_add(session.mesh.texture_atlas.width)
             })
             .ok_or_else(|| Render3dError::message("combined material atlas width overflow"))?
             .max(1);
         let atlas_height = unique_geometry
             .iter()
-            .map(|(session, _, _)| session.mesh.texture_atlas.height)
+            .map(|(session, _)| session.mesh.texture_atlas.height)
             .max()
             .unwrap_or(1)
             .max(1);
@@ -606,7 +579,7 @@ impl ObjRenderSession {
         let mut atlas_x = 0_u32;
         let mut geometry_atlas_x = Vec::with_capacity(unique_geometry.len());
 
-        for (session, force_any_hit, _) in &unique_geometry {
+        for (session, force_any_hit) in &unique_geometry {
             let mesh = &session.mesh;
             let count = mesh.positions.len();
             if count != mesh.materials.len() * 3
@@ -719,7 +692,6 @@ impl ObjRenderSession {
                 opaque: [false, false],
                 geometry_count: 1,
             });
-            geometry_identity = GeometryIdentity(vec![(identity.clone(), true)]);
         }
 
         let (center, radius) = streaming_bounds(objects, &transforms, &positions)?;
@@ -830,13 +802,8 @@ impl ObjRenderSession {
             source_radius: radius,
         };
         Ok(Self {
-            path: identity.sources.first().map_or_else(
-                || PathBuf::from("<empty 3D scene>"),
-                |value| value.path().to_path_buf(),
-            ),
             source_identity: None,
             identity,
-            geometry_identity,
             mesh,
             materials: reflected_materials,
             geometries,
@@ -850,16 +817,8 @@ impl ObjRenderSession {
             == Some(&asset.snapshot().map_err(Render3dError::message)?))
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn identity(&self) -> &SceneIdentity {
         &self.identity
-    }
-
-    pub fn geometry_identity(&self) -> &GeometryIdentity {
-        &self.geometry_identity
     }
 
     pub fn geometries(&self) -> &[MeshGeometry] {
@@ -880,26 +839,6 @@ impl ObjRenderSession {
 
     pub fn positions(&self) -> &[[f32; 4]] {
         &self.mesh.positions
-    }
-
-    pub fn normals(&self) -> &[[f32; 4]] {
-        &self.mesh.normals
-    }
-
-    pub fn tangents(&self) -> &[[f32; 4]] {
-        &self.mesh.tangents
-    }
-
-    pub fn tex_coords_0(&self) -> &[[f32; 4]] {
-        &self.mesh.tex_coords_0
-    }
-
-    pub fn tex_coords_1(&self) -> &[[f32; 4]] {
-        &self.mesh.tex_coords_1
-    }
-
-    pub fn colors(&self) -> &[Color] {
-        &self.mesh.colors
     }
 
     pub fn materials(&self) -> &[obj::ComputeMaterial] {
@@ -925,10 +864,6 @@ impl ObjRenderSession {
 
     pub fn texture_atlas(&self) -> &shrimply_scene_3d::TextureAtlas {
         &self.mesh.texture_atlas
-    }
-
-    pub fn vertex_count(&self) -> u32 {
-        self.mesh.positions.len() as u32
     }
 }
 

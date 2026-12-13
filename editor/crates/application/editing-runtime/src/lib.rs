@@ -30,10 +30,7 @@ use shrimply_editor_state::{
     player_state::{self, ProjectChange, SharedPlayerState},
     preferences::{self, SharedPreferences},
 };
-#[cfg(target_os = "macos")]
-use shrimply_preview_render_metal::transparent_fill_analysis;
-#[cfg(not(target_os = "macos"))]
-use shrimply_preview_render_vulkan::analysis::transparent_fill as transparent_fill_analysis_fn;
+use shrimply_preview_render_vulkan::analysis::transparent_fill as transparent_fill_analysis;
 use shrimply_project_document::project::{
     self as document, AudioSource, ItemAddress, ManimParameter, ManimParameterValue, Project,
     SequenceScopeId, TrackRef, VideoItemContent, caption_languages,
@@ -343,9 +340,8 @@ fn start_session(
                     BridgeCommand::SessionUpdates(_) => {
                         unreachable!("presence requests have their own queue")
                     }
-                    BridgeCommand::Snapshot => {
-                        snapshot(&project, &player_state, &selection_state).and_then(|s| to_json(&s))
-                    }
+                    BridgeCommand::Snapshot => snapshot(&project, &player_state, &selection_state)
+                        .and_then(|s| to_json(&s)),
                 }
             };
             let mut result = if annotate {
@@ -429,9 +425,13 @@ impl EditingRpc {
         let command = shrimply_rpc::decode(&request.msgpack)
             .map_err(|e| Status::invalid_argument(format!("malformed editing command: {e}")))?;
         if matches!(command, BridgeCommand::SessionUpdates(_)) != presence {
-            return Err(Status::invalid_argument("editing command sent to the wrong RPC"));
+            return Err(Status::invalid_argument(
+                "editing command sent to the wrong RPC",
+            ));
         }
-        let result = self.submit(command, presence, EDIT_EXECUTION_TIMEOUT).await?;
+        let result = self
+            .submit(command, presence, EDIT_EXECUTION_TIMEOUT)
+            .await?;
         shrimply_rpc::encode(&result)
             .map(|msgpack| Response::new(editing_rpc::Reply { msgpack }))
             .map_err(|e| Status::internal(e.to_string()))
@@ -608,7 +608,11 @@ pub fn snapshot(
             revision: player_snapshot.revision,
         },
         active_scope: ActiveScopeSnapshot {
-            instance_path: active_scope.instance_ids().iter().map(Uuid::to_string).collect(),
+            instance_path: active_scope
+                .instance_ids()
+                .iter()
+                .map(Uuid::to_string)
+                .collect(),
             video_paths: scope_paths(document::ItemKind::Video),
             audio_paths: scope_paths(document::ItemKind::Audio),
         },
@@ -843,30 +847,32 @@ pub(crate) async fn run_cancellable<T: Send + 'static>(
     canceled: &Arc<AtomicBool>,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let task = process::spawn(label, move |_| work());
-    loop {
-        if canceled.load(Ordering::Acquire) {
-            task.cancel();
-            return Err(format!("editing API client canceled {label}"));
-        }
-        if let Some(result) = task.try_take() {
-            return result;
-        }
-        glib::timeout_future(CANCELLATION_POLL_INTERVAL).await;
-    }
+    poll_task(label, canceled, None::<fn()>, work).await
 }
 
 pub(crate) async fn run_with_cancel_hook<T: Send + 'static>(
     label: &str,
     canceled: &Arc<AtomicBool>,
-    mut on_cancel: impl FnMut(),
+    on_cancel: impl FnMut(),
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    poll_task(label, canceled, Some(on_cancel), work).await
+}
+
+async fn poll_task<T: Send + 'static>(
+    label: &str,
+    canceled: &Arc<AtomicBool>,
+    mut on_cancel: Option<impl FnMut()>,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let task = process::spawn(label, move |_| work());
     loop {
         if canceled.load(Ordering::Acquire) {
             task.cancel();
-            on_cancel();
+            match &mut on_cancel {
+                Some(hook) => hook(),
+                None => return Err(format!("editing API client canceled {label}")),
+            }
         }
         if let Some(result) = task.try_take() {
             return result;
@@ -889,7 +895,9 @@ pub(crate) fn ensure_project_unchanged(
         return Err(format!("project path changed during {action}"));
     }
     if content_revision(&live.borrow())? != expected_revision {
-        return Err(format!("project changed during {action}; retry the request"));
+        return Err(format!(
+            "project changed during {action}; retry the request"
+        ));
     }
     Ok(())
 }
@@ -898,23 +906,21 @@ pub(crate) fn single_op_edit_response(
     project: &Project,
     player: &SharedPlayerState,
     operation: &str,
-    item_ids: HashSet<Uuid>,
-    deleted_addresses: Vec<shrimply_editing_api::protocol::ClipAddress>,
-    changed_tracks: Vec<shrimply_editing_api::protocol::TrackAddress>,
-    deleted_presentations: Vec<shrimply_editing_api::protocol::ClipSummary>,
+    mutation: shrimply_editing_api::edit::MutationResult,
 ) -> Result<Value, String> {
+    let item_ids: HashSet<Uuid> = mutation.changed_item_ids.into_iter().collect();
     let mut presentations =
         shrimply_editing_api::query::presentations_affected_by_items(project, &item_ids)?;
     let changed_addresses = presentations.iter().map(|c| c.address.clone()).collect();
-    presentations.extend(deleted_presentations);
+    presentations.extend(mutation.deleted_presentations);
     to_json(&EditResponse {
         operations: vec![EditOperationResult {
             details: None,
             index: 0,
             operation: operation.to_owned(),
             changed_addresses,
-            deleted_addresses,
-            changed_tracks,
+            deleted_addresses: mutation.deleted_addresses,
+            changed_tracks: mutation.changed_tracks,
             presentations,
         }],
         duration: shrimply_editing_api::query::frame_time_from_time(

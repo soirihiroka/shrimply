@@ -115,7 +115,11 @@ pub async fn serve(
     let signing_key = store.signing_key().map_err(|e| format!("{e:?}"))?;
     let password_tag = hmac::sign(
         &signing_key,
-        format!("Basic {}", STANDARD.encode(format!("{username}:{password}"))).as_bytes(),
+        format!(
+            "Basic {}",
+            STANDARD.encode(format!("{username}:{password}"))
+        )
+        .as_bytes(),
     );
     drop(password);
     let token = URL_SAFE_NO_PAD.encode(password_tag.as_ref());
@@ -129,7 +133,13 @@ pub async fn serve(
                 .success()
                 .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
         })
-        .map(|n| n.trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+        .map(|n| {
+            n.trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect::<String>()
+        })
         .filter(|n| !n.is_empty());
     let authority = Arc::new(Authority {
         version: ServerVersion {
@@ -154,7 +164,9 @@ pub async fn serve(
             .filter(|s| !s.is_empty())
             .map(PathBuf::from),
     });
-    let listener = TcpListener::bind(address).await.map_err(|e| e.to_string())?;
+    let listener = TcpListener::bind(address)
+        .await
+        .map_err(|e| e.to_string())?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     eprintln!("Project server listening on {address}");
     let discovery = if !address.ip().is_loopback()
@@ -168,16 +180,17 @@ pub async fn serve(
     };
 
     let metadata = serde_json::to_vec(&authority.version).map_err(|e| e.to_string())?;
-    let login = rpc::project_sign_in_server::ProjectSignInServer::new(ProjectRpc(authority.clone()))
-        .max_decoding_message_size(1024);
-    let service = rpc::project_service_server::ProjectServiceServer::new(ProjectRpc(authority.clone()))
-        .max_decoding_message_size(MAX_RPC_BYTES)
-        .max_encoding_message_size(MAX_RPC_BYTES);
-    let maintenance =
-        maintenance_rpc::project_maintenance_server::ProjectMaintenanceServer::new(ProjectRpc(
-            authority.clone(),
-        ))
-        .max_decoding_message_size(1024);
+    let login =
+        rpc::project_sign_in_server::ProjectSignInServer::new(ProjectRpc(authority.clone()))
+            .max_decoding_message_size(1024);
+    let service =
+        rpc::project_service_server::ProjectServiceServer::new(ProjectRpc(authority.clone()))
+            .max_decoding_message_size(MAX_RPC_BYTES)
+            .max_encoding_message_size(MAX_RPC_BYTES);
+    let maintenance = maintenance_rpc::project_maintenance_server::ProjectMaintenanceServer::new(
+        ProjectRpc(authority.clone()),
+    )
+    .max_decoding_message_size(1024);
     let authenticate = move |request: Request<()>| {
         if !verify(&authority.signing_key, &request, &authority.session) {
             return Err(Status::unauthenticated(
@@ -353,7 +366,9 @@ impl ProjectRpc {
             if let Some(receipt) = authority.lock_store().completed_upload(project, &digest)? {
                 return Ok(receipt);
             }
-            let receipt = authority.blobs.append(project, &digest, offset, length, &bytes)?;
+            let receipt = authority
+                .blobs
+                .append(project, &digest, offset, length, &bytes)?;
             let store = authority.lock_store();
             if receipt.complete {
                 store.record_blob(project, &digest, receipt.offset, filename.as_deref())?;
@@ -421,15 +436,17 @@ impl maintenance_rpc::project_maintenance_server::ProjectMaintenance for Project
             plan.protocol, plan.version, plan.revision,
         );
         self.0.live.begin_maintenance()?;
-        let result = maintenance::exchange(socket, &command).await.and_then(|reply| {
-            if reply == "accepted" {
-                Ok(Response::new(maintenance_rpc::Empty {}))
-            } else {
-                Err(Status::failed_precondition(
-                    "The staged build changed. Check the server version again.",
-                ))
-            }
-        });
+        let result = maintenance::exchange(socket, &command)
+            .await
+            .and_then(|reply| {
+                if reply == "accepted" {
+                    Ok(Response::new(maintenance_rpc::Empty {}))
+                } else {
+                    Err(Status::failed_precondition(
+                        "The staged build changed. Check the server version again.",
+                    ))
+                }
+            });
         if result.is_err() {
             self.0.live.cancel_maintenance();
         }
@@ -546,7 +563,10 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         let next = self
             .history_tx(move |read| {
                 let id = project.to_string();
-                let reader = history::Reader { db: read, project: &id };
+                let reader = history::Reader {
+                    db: read,
+                    project: &id,
+                };
                 PreparedDocument::parse(&document, Some((reader, &previous, root)))
             })
             .await?;
@@ -659,8 +679,11 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 )
             })
             .await?;
-        (sync.mesh_devices, sync.active_live_sessions, sync.live_recordings) =
-            self.0.live.snapshot(project);
+        (
+            sync.mesh_devices,
+            sync.active_live_sessions,
+            sync.live_recordings,
+        ) = self.0.live.snapshot(project);
         sync.server_version = Some(self.0.version.clone());
         value_reply(&sync)
     }
@@ -815,8 +838,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 .await?
             }
         };
-        let mut info: shrimply_media_info::FileInfo =
-            decode(&msgpack).map_err(Failure::storage)?;
+        let mut info: shrimply_media_info::FileInfo = decode(&msgpack).map_err(Failure::storage)?;
         info.file.file_name = blob.original_filename;
         info.file.display_name = Some(blob.display_name);
         info.file.extension = info
@@ -864,7 +886,9 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn upload_progress(&self, request: Request<rpc::BlobId>) -> Reply<rpc::UploadReceipt> {
         let req = request.into_inner();
         let project = uuid(&req.project)?;
-        Ok(Response::new(self.upload_status(project, req.digest).await?))
+        Ok(Response::new(
+            self.upload_status(project, req.digest).await?,
+        ))
     }
 
     async fn upload_blob(
@@ -889,7 +913,9 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             length: range.total,
             filename: original_filename(range.original_filename)?,
         };
-        let progress = self.upload_status(upload.project, upload.digest.clone()).await?;
+        let progress = self
+            .upload_status(upload.project, upload.digest.clone())
+            .await?;
         if progress.offset > range.total {
             return Err(Status::invalid_argument("upload size changed"));
         }
@@ -929,7 +955,9 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         if offset + final_chunk.len() as u64 != range.total {
             return Err(Status::invalid_argument("incomplete media upload"));
         }
-        Ok(Response::new(self.append(&upload, offset, final_chunk).await?))
+        Ok(Response::new(
+            self.append(&upload, offset, final_chunk).await?,
+        ))
     }
 
     type ReadBlobStream = Outgoing<rpc::Chunk>;
@@ -999,12 +1027,16 @@ fn original_filename(filename: Option<String>) -> Result<Option<String>, Status>
 
 fn http_asset_url(value: &str) -> Result<String, Status> {
     if value.len() > 8192 {
-        return Err(Status::invalid_argument("HTTP asset URL exceeds 8192 bytes"));
+        return Err(Status::invalid_argument(
+            "HTTP asset URL exceeds 8192 bytes",
+        ));
     }
     let mut url =
         url::Url::parse(value).map_err(|_| Status::invalid_argument("invalid HTTP asset URL"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(Status::invalid_argument("HTTP asset URL must use HTTP or HTTPS"));
+        return Err(Status::invalid_argument(
+            "HTTP asset URL must use HTTP or HTTPS",
+        ));
     }
     url.set_fragment(None);
     Ok(url.into())

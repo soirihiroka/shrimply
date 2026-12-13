@@ -30,8 +30,18 @@ pub(super) async fn get_manim_clip(
             rev,
             manim.scene.clone(),
             manim.parameters.clone(),
-            shrimply_editor_state::manim_status::parameters(item.id, rev, &manim.scene, &manim.parameters),
-            shrimply_editor_state::manim_status::error(item.id, rev, &manim.scene, &manim.parameters),
+            shrimply_editor_state::manim_status::parameters(
+                item.id,
+                rev,
+                &manim.scene,
+                &manim.parameters,
+            ),
+            shrimply_editor_state::manim_status::error(
+                item.id,
+                rev,
+                &manim.scene,
+                &manim.parameters,
+            ),
         )
     };
     let scenes = discover_manim_scenes(source.clone(), canceled.clone()).await?;
@@ -86,7 +96,12 @@ pub(super) async fn set_manim_clip(
             item.file.clone(),
             rev,
             manim.scene.clone(),
-            shrimply_editor_state::manim_status::parameters(item.id, rev, &manim.scene, &manim.parameters),
+            shrimply_editor_state::manim_status::parameters(
+                item.id,
+                rev,
+                &manim.scene,
+                &manim.parameters,
+            ),
         )
     };
     if let Some(scene) = &request.scene {
@@ -95,7 +110,9 @@ pub(super) async fn set_manim_clip(
             return Err(format!("Manim scene {scene:?} was not found in the source"));
         }
         if scene != &current_scene && !request.parameters.is_empty() {
-            return Err("set the Manim scene first, render it, then set its reflected parameters".into());
+            return Err(
+                "set the Manim scene first, render it, then set its reflected parameters".into(),
+            );
         }
     }
     if canceled.load(Ordering::Acquire) {
@@ -174,10 +191,10 @@ pub(super) async fn set_manim_clip(
         &live.borrow(),
         player,
         "set_manim_clip",
-        HashSet::from([address.item_id()]),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
+        shrimply_editing_api::edit::MutationResult {
+            changed_item_ids: vec![address.item_id()],
+            ..Default::default()
+        },
     )
 }
 

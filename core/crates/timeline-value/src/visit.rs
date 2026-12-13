@@ -295,3 +295,65 @@ macro_rules! impl_visit_timelines {
         }
     };
 }
+
+#[macro_export]
+macro_rules! timeline_struct {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident $(=> $(#[$rmeta:meta])* pub struct $resolved:ident)? {
+            $(
+                $(#[$fmeta:meta])*
+                $kind:ident $field:ident : $ty:ty $(=> $rty:ty)? = $default:expr
+            ),* $(,)?
+        }
+    ) => {
+        #[derive(Clone, Debug, ::serde::Serialize, ::serde::Deserialize)]
+        $(#[$meta])*
+        pub struct $name {
+            $(
+                $(#[$fmeta])*
+                pub $field: $crate::timeline_struct!(@ty $kind $ty),
+            )*
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self {
+                    $($field: $crate::timeline_struct!(@default $kind $default),)*
+                }
+            }
+        }
+
+        impl $crate::VisitTimelines for $name {
+            fn visit_timelines<'a, V: $crate::TimelineVisitor<'a>>(&'a self, v: &mut V) {
+                $($crate::timeline_struct!(@visit self, v, $kind, $field);)*
+            }
+            fn visit_timelines_mut<'a, V: $crate::TimelineVisitorMut<'a>>(&'a mut self, v: &mut V) {
+                $($crate::timeline_struct!(@visit_mut self, v, $kind, $field);)*
+            }
+        }
+
+        $(
+            $(#[$rmeta])*
+            pub struct $resolved {
+                $(pub $field: $crate::timeline_struct!(@rty $ty $(=> $rty)?),)*
+            }
+        )?
+    };
+    (@ty tl $ty:ty) => { $crate::TimelineValue<$ty> };
+    (@ty sub $ty:ty) => { $ty };
+    (@ty plain $ty:ty) => { $ty };
+    (@default tl $e:expr) => { $crate::TimelineValue::new_const($e) };
+    (@default sub $e:expr) => { $e };
+    (@default plain $e:expr) => { $e };
+    (@visit $self:ident, $v:ident, plain, $f:ident) => {};
+    (@visit $self:ident, $v:ident, $kind:ident, $f:ident) => {
+        $crate::VisitTimelines::visit_timelines(&$self.$f, $v);
+    };
+    (@visit_mut $self:ident, $v:ident, plain, $f:ident) => {};
+    (@visit_mut $self:ident, $v:ident, $kind:ident, $f:ident) => {
+        $crate::VisitTimelines::visit_timelines_mut(&mut $self.$f, $v);
+    };
+    (@rty $ty:ty => $rty:ty) => { $rty };
+    (@rty $ty:ty) => { $ty };
+}

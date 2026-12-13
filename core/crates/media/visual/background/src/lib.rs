@@ -6,6 +6,7 @@ use shrimply_property_model::{
     timeline_value::{
         KeyframeSpan, TimelineBool, TimelineStepVariant, TimelineValue, TimelineVisitor,
         TimelineVisitorMut, VisitTimelines, deserialize_timeline_value, impl_visit_timelines,
+        timeline_struct,
     },
 };
 
@@ -174,20 +175,11 @@ impl BackgroundGenerator {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SolidColor {
-    pub color: TimelineValue<Color<u8>>,
-}
-
-impl Default for SolidColor {
-    fn default() -> Self {
-        Self {
-            color: TimelineValue::new_const(Color::<u8>::BLACK),
-        }
+timeline_struct! {
+    pub struct SolidColor {
+        tl color: Color<u8> = Color::<u8>::BLACK,
     }
 }
-
-impl_visit_timelines!(SolidColor, fields: [color]);
 
 step_enum!(pub enum GradientMode {
     Solid("solid", "Solid"),
@@ -203,43 +195,23 @@ step_enum!(pub enum Curve {
     Smoother("smoother", "Smoother"),
 } default = Smooth);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ColorGradient {
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub mode: TimelineValue<GradientMode>,
-    pub color_a: TimelineValue<Color<u8>>,
-    pub color_b: TimelineValue<Color<u8>>,
-    pub center: TimelineValue<Vec2>,
-    pub angle_degrees: TimelineValue<f32>,
-    pub scale: TimelineValue<f32>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub curve: TimelineValue<Curve>,
-    #[serde(alias = "drift")]
-    pub position: TimelineValue<Vec2>,
-    #[serde(alias = "cycle_speed")]
-    pub cycle_position: TimelineValue<f32>,
-}
-
-impl Default for ColorGradient {
-    fn default() -> Self {
-        Self {
-            mode: TimelineValue::new_const(GradientMode::Linear),
-            color_a: TimelineValue::new_const(Color::<u8>::BLACK),
-            color_b: TimelineValue::new_const(Color::<u8>::WHITE),
-            center: TimelineValue::new_const(Vec2::splat(0.5)),
-            angle_degrees: TimelineValue::new_const(0.0),
-            scale: TimelineValue::new_const(1.0),
-            curve: TimelineValue::new_const(Curve::Linear),
-            position: TimelineValue::new_const(Vec2::ZERO),
-            cycle_position: TimelineValue::new_const(0.0),
-        }
+timeline_struct! {
+    pub struct ColorGradient {
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl mode: GradientMode = GradientMode::Linear,
+        tl color_a: Color<u8> = Color::<u8>::BLACK,
+        tl color_b: Color<u8> = Color::<u8>::WHITE,
+        tl center: Vec2 = Vec2::splat(0.5),
+        tl angle_degrees: f32 = 0.0,
+        tl scale: f32 = 1.0,
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl curve: Curve = Curve::Linear,
+        #[serde(alias = "drift")]
+        tl position: Vec2 = Vec2::ZERO,
+        #[serde(alias = "cycle_speed")]
+        tl cycle_position: f32 = 0.0,
     }
 }
-
-impl_visit_timelines!(
-    ColorGradient,
-    fields: [mode, curve, color_a, color_b, center, angle_degrees, scale, position, cycle_position]
-);
 
 step_enum!(pub enum GridLineStyle {
     #[default] Solid("solid", "Solid"),
@@ -247,118 +219,55 @@ step_enum!(pub enum GridLineStyle {
     Dotted("dotted", "Dotted"),
 } default = Solid);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Grid {
-    pub background_color: TimelineValue<Color<u8>>,
-    pub horizontal_color: TimelineValue<Color<u8>>,
-    pub vertical_color: TimelineValue<Color<u8>>,
-    pub spacing: TimelineValue<Vec2>,
-    pub line_width: TimelineValue<Vec2>,
-    #[serde(alias = "speed")]
-    pub position: TimelineValue<Vec2>,
-    pub rotation_degrees: TimelineValue<f32>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub line_style: TimelineValue<GridLineStyle>,
-    pub dash_length: TimelineValue<f32>,
-    pub dash_gap: TimelineValue<f32>,
-    #[serde(alias = "dash_speed")]
-    pub dash_position: TimelineValue<f32>,
-    pub wobble_amount: TimelineValue<f32>,
-    pub wobble_scale: TimelineValue<f32>,
-    #[serde(alias = "wobble_speed")]
-    pub wobble_position: TimelineValue<f32>,
-    #[serde(default)]
-    pub middle_padding: TimelineValue<Vec2>,
-    #[serde(default)]
-    pub padding_randomness: TimelineValue<Vec2>,
-    pub seed: TimelineValue<u32>,
-}
-
-impl Default for Grid {
-    fn default() -> Self {
-        Self {
-            background_color: TimelineValue::new_const(Color::<u8>::BLACK),
-            horizontal_color: TimelineValue::new_const(Color::<u8>::from_rgba(255, 255, 255, 96)),
-            vertical_color: TimelineValue::new_const(Color::<u8>::from_rgba(255, 255, 255, 96)),
-            spacing: TimelineValue::new_const(Vec2::splat(DEFAULT_GRID_SPACING)),
-            line_width: TimelineValue::new_const(Vec2::splat(DEFAULT_GRID_LINE_WIDTH)),
-            position: TimelineValue::new_const(Vec2::ZERO),
-            rotation_degrees: TimelineValue::new_const(0.0),
-            line_style: TimelineValue::new_const(GridLineStyle::Solid),
-            dash_length: TimelineValue::new_const(24.0),
-            dash_gap: TimelineValue::new_const(16.0),
-            dash_position: TimelineValue::new_const(0.0),
-            wobble_amount: TimelineValue::new_const(0.0),
-            wobble_scale: TimelineValue::new_const(160.0),
-            wobble_position: TimelineValue::new_const(0.0),
-            middle_padding: TimelineValue::new_const(Vec2::ZERO),
-            padding_randomness: TimelineValue::new_const(Vec2::ZERO),
-            seed: TimelineValue::new_const(0),
-        }
+timeline_struct! {
+    pub struct Grid {
+        tl background_color: Color<u8> = Color::<u8>::BLACK,
+        tl horizontal_color: Color<u8> = Color::<u8>::from_rgba(255, 255, 255, 96),
+        tl vertical_color: Color<u8> = Color::<u8>::from_rgba(255, 255, 255, 96),
+        tl spacing: Vec2 = Vec2::splat(DEFAULT_GRID_SPACING),
+        tl line_width: Vec2 = Vec2::splat(DEFAULT_GRID_LINE_WIDTH),
+        #[serde(alias = "speed")]
+        tl position: Vec2 = Vec2::ZERO,
+        tl rotation_degrees: f32 = 0.0,
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl line_style: GridLineStyle = GridLineStyle::Solid,
+        tl dash_length: f32 = 24.0,
+        tl dash_gap: f32 = 16.0,
+        #[serde(alias = "dash_speed")]
+        tl dash_position: f32 = 0.0,
+        tl wobble_amount: f32 = 0.0,
+        tl wobble_scale: f32 = 160.0,
+        #[serde(alias = "wobble_speed")]
+        tl wobble_position: f32 = 0.0,
+        #[serde(default)]
+        tl middle_padding: Vec2 = Vec2::ZERO,
+        #[serde(default)]
+        tl padding_randomness: Vec2 = Vec2::ZERO,
+        tl seed: u32 = 0,
     }
 }
 
-impl_visit_timelines!(
-    Grid,
-    fields: [
-        line_style, background_color, horizontal_color, vertical_color, spacing, line_width,
-        position, rotation_degrees, dash_length, dash_gap, dash_position, wobble_amount,
-        wobble_scale, wobble_position, middle_padding, padding_randomness, seed
-    ]
-);
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CenteredLines {
-    pub background_color: TimelineValue<Color<u8>>,
-    pub line_color: TimelineValue<Color<u8>>,
-    pub center: TimelineValue<Vec2>,
-    #[serde(default)]
-    pub rotation_degrees: TimelineValue<f32>,
-    pub line_count: TimelineValue<u32>,
-    pub line_width: TimelineValue<f32>,
-    pub line_width_randomness: TimelineValue<f32>,
-    pub line_length: TimelineValue<f32>,
-    pub line_length_randomness: TimelineValue<f32>,
-    pub line_offset: TimelineValue<f32>,
-    pub line_offset_randomness: TimelineValue<f32>,
-    #[serde(alias = "angular_uniformity")]
-    pub angular_randomness: TimelineValue<f32>,
-    #[serde(alias = "inner_fade")]
-    pub fade_length: TimelineValue<f32>,
-    pub seed: TimelineValue<u32>,
-}
-
-impl Default for CenteredLines {
-    fn default() -> Self {
-        Self {
-            background_color: TimelineValue::new_const(Color::<u8>::BLACK),
-            line_color: TimelineValue::new_const(Color::<u8>::from_rgba(255, 255, 255, 128)),
-            center: TimelineValue::new_const(Vec2::splat(0.5)),
-            rotation_degrees: TimelineValue::new_const(0.0),
-            line_count: TimelineValue::new_const(DEFAULT_CENTERED_LINE_COUNT),
-            line_width: TimelineValue::new_const(DEFAULT_CENTERED_LINE_WIDTH),
-            line_width_randomness: TimelineValue::new_const(0.4),
-            line_length: TimelineValue::new_const(DEFAULT_CENTERED_LINE_LENGTH),
-            line_length_randomness: TimelineValue::new_const(0.5),
-            line_offset: TimelineValue::new_const(DEFAULT_CENTERED_LINE_OFFSET),
-            line_offset_randomness: TimelineValue::new_const(
-                DEFAULT_CENTERED_LINE_OFFSET_RANDOMNESS,
-            ),
-            angular_randomness: TimelineValue::new_const(0.5),
-            fade_length: TimelineValue::new_const(DEFAULT_CENTERED_LINE_FADE_LENGTH),
-            seed: TimelineValue::new_const(0),
-        }
+timeline_struct! {
+    pub struct CenteredLines {
+        tl background_color: Color<u8> = Color::<u8>::BLACK,
+        tl line_color: Color<u8> = Color::<u8>::from_rgba(255, 255, 255, 128),
+        tl center: Vec2 = Vec2::splat(0.5),
+        #[serde(default)]
+        tl rotation_degrees: f32 = 0.0,
+        tl line_count: u32 = DEFAULT_CENTERED_LINE_COUNT,
+        tl line_width: f32 = DEFAULT_CENTERED_LINE_WIDTH,
+        tl line_width_randomness: f32 = 0.4,
+        tl line_length: f32 = DEFAULT_CENTERED_LINE_LENGTH,
+        tl line_length_randomness: f32 = 0.5,
+        tl line_offset: f32 = DEFAULT_CENTERED_LINE_OFFSET,
+        tl line_offset_randomness: f32 = DEFAULT_CENTERED_LINE_OFFSET_RANDOMNESS,
+        #[serde(alias = "angular_uniformity")]
+        tl angular_randomness: f32 = 0.5,
+        #[serde(alias = "inner_fade")]
+        tl fade_length: f32 = DEFAULT_CENTERED_LINE_FADE_LENGTH,
+        tl seed: u32 = 0,
     }
 }
-
-impl_visit_timelines!(
-    CenteredLines,
-    fields: [
-        background_color, line_color, center, rotation_degrees, line_count, line_width,
-        line_width_randomness, line_length, line_length_randomness, line_offset,
-        line_offset_randomness, angular_randomness, fade_length, seed
-    ]
-);
 
 step_enum!(pub enum NoiseDistribution {
     #[default] Uniform("uniform", "Uniform"),
@@ -372,46 +281,22 @@ step_enum!(pub enum NoiseColorMode {
     Duotone("duotone", "Duotone"),
 } default = Monochrome);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct WhiteNoise {
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub distribution: TimelineValue<NoiseDistribution>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub color_mode: TimelineValue<NoiseColorMode>,
-    pub color_a: TimelineValue<Color<u8>>,
-    pub color_b: TimelineValue<Color<u8>>,
-    pub pixel_size: TimelineValue<u32>,
-    pub brightness: TimelineValue<f32>,
-    pub contrast: TimelineValue<f32>,
-    pub animated: TimelineValue<TimelineBool>,
-    pub refresh_interval: TimelineValue<f32>,
-    pub seed: TimelineValue<u32>,
-}
-
-impl Default for WhiteNoise {
-    fn default() -> Self {
-        Self {
-            distribution: TimelineValue::new_const(NoiseDistribution::Uniform),
-            color_mode: TimelineValue::new_const(NoiseColorMode::Monochrome),
-            color_a: TimelineValue::new_const(Color::<u8>::BLACK),
-            color_b: TimelineValue::new_const(Color::<u8>::WHITE),
-            pixel_size: TimelineValue::new_const(1),
-            brightness: TimelineValue::new_const(0.0),
-            contrast: TimelineValue::new_const(1.0),
-            animated: TimelineValue::new_const(TimelineBool::True),
-            refresh_interval: TimelineValue::new_const(1.0 / 30.0),
-            seed: TimelineValue::new_const(0),
-        }
+timeline_struct! {
+    pub struct WhiteNoise {
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl distribution: NoiseDistribution = NoiseDistribution::Uniform,
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl color_mode: NoiseColorMode = NoiseColorMode::Monochrome,
+        tl color_a: Color<u8> = Color::<u8>::BLACK,
+        tl color_b: Color<u8> = Color::<u8>::WHITE,
+        tl pixel_size: u32 = 1,
+        tl brightness: f32 = 0.0,
+        tl contrast: f32 = 1.0,
+        tl animated: TimelineBool = TimelineBool::True,
+        tl refresh_interval: f32 = 1.0 / 30.0,
+        tl seed: u32 = 0,
     }
 }
-
-impl_visit_timelines!(
-    WhiteNoise,
-    fields: [
-        distribution, color_mode, color_a, color_b, pixel_size, brightness, contrast, animated,
-        refresh_interval, seed
-    ]
-);
 
 step_enum!(pub enum PerlinMode {
     #[default] Fbm("fbm", "fBm"),
@@ -419,53 +304,26 @@ step_enum!(pub enum PerlinMode {
     Ridged("ridged", "Ridged"),
 } default = Fbm);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PerlinNoise {
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub mode: TimelineValue<PerlinMode>,
-    pub color_a: TimelineValue<Color<u8>>,
-    pub color_b: TimelineValue<Color<u8>>,
-    pub scale: TimelineValue<f32>,
-    pub octaves: TimelineValue<u32>,
-    pub lacunarity: TimelineValue<f32>,
-    pub persistence: TimelineValue<f32>,
-    pub contrast: TimelineValue<f32>,
-    #[serde(alias = "drift")]
-    pub position: TimelineValue<Vec2>,
-    #[serde(alias = "evolution_speed")]
-    pub evolution: TimelineValue<f32>,
-    pub warp_amount: TimelineValue<f32>,
-    pub warp_scale: TimelineValue<f32>,
-    pub seed: TimelineValue<u32>,
-}
-
-impl Default for PerlinNoise {
-    fn default() -> Self {
-        Self {
-            mode: TimelineValue::new_const(PerlinMode::Fbm),
-            color_a: TimelineValue::new_const(Color::<u8>::BLACK),
-            color_b: TimelineValue::new_const(Color::<u8>::WHITE),
-            scale: TimelineValue::new_const(DEFAULT_PERLIN_SCALE),
-            octaves: TimelineValue::new_const(5),
-            lacunarity: TimelineValue::new_const(2.0),
-            persistence: TimelineValue::new_const(0.5),
-            contrast: TimelineValue::new_const(1.0),
-            position: TimelineValue::new_const(Vec2::ZERO),
-            evolution: TimelineValue::new_const(0.0),
-            warp_amount: TimelineValue::new_const(0.0),
-            warp_scale: TimelineValue::new_const(DEFAULT_PERLIN_SCALE),
-            seed: TimelineValue::new_const(0),
-        }
+timeline_struct! {
+    pub struct PerlinNoise {
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl mode: PerlinMode = PerlinMode::Fbm,
+        tl color_a: Color<u8> = Color::<u8>::BLACK,
+        tl color_b: Color<u8> = Color::<u8>::WHITE,
+        tl scale: f32 = DEFAULT_PERLIN_SCALE,
+        tl octaves: u32 = 5,
+        tl lacunarity: f32 = 2.0,
+        tl persistence: f32 = 0.5,
+        tl contrast: f32 = 1.0,
+        #[serde(alias = "drift")]
+        tl position: Vec2 = Vec2::ZERO,
+        #[serde(alias = "evolution_speed")]
+        tl evolution: f32 = 0.0,
+        tl warp_amount: f32 = 0.0,
+        tl warp_scale: f32 = DEFAULT_PERLIN_SCALE,
+        tl seed: u32 = 0,
     }
 }
-
-impl_visit_timelines!(
-    PerlinNoise,
-    fields: [
-        mode, color_a, color_b, scale, octaves, lacunarity, persistence, contrast, position,
-        evolution, warp_amount, warp_scale, seed
-    ]
-);
 
 step_enum!(pub enum RainbowFill {
     #[default] Linear("linear", "Linear"),
@@ -478,79 +336,37 @@ step_enum!(pub enum RainbowBands {
     Stepped("stepped", "Stepped"),
 } default = Smooth);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Rainbow {
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub fill: TimelineValue<RainbowFill>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub bands: TimelineValue<RainbowBands>,
-    pub band_count: TimelineValue<u32>,
-    pub center: TimelineValue<Vec2>,
-    pub angle_degrees: TimelineValue<f32>,
-    pub scale: TimelineValue<f32>,
-    pub saturation: TimelineValue<f32>,
-    pub brightness: TimelineValue<f32>,
-    pub alpha: TimelineValue<f32>,
-    #[serde(alias = "drift")]
-    pub position: TimelineValue<Vec2>,
-    #[serde(alias = "hue_speed")]
-    pub hue_position: TimelineValue<f32>,
-}
-
-impl Default for Rainbow {
-    fn default() -> Self {
-        Self {
-            fill: TimelineValue::new_const(RainbowFill::Linear),
-            bands: TimelineValue::new_const(RainbowBands::Smooth),
-            band_count: TimelineValue::new_const(7),
-            center: TimelineValue::new_const(Vec2::splat(0.5)),
-            angle_degrees: TimelineValue::new_const(0.0),
-            scale: TimelineValue::new_const(1.0),
-            saturation: TimelineValue::new_const(1.0),
-            brightness: TimelineValue::new_const(1.0),
-            alpha: TimelineValue::new_const(1.0),
-            position: TimelineValue::new_const(Vec2::ZERO),
-            hue_position: TimelineValue::new_const(0.0),
-        }
+timeline_struct! {
+    pub struct Rainbow {
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl fill: RainbowFill = RainbowFill::Linear,
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl bands: RainbowBands = RainbowBands::Smooth,
+        tl band_count: u32 = 7,
+        tl center: Vec2 = Vec2::splat(0.5),
+        tl angle_degrees: f32 = 0.0,
+        tl scale: f32 = 1.0,
+        tl saturation: f32 = 1.0,
+        tl brightness: f32 = 1.0,
+        tl alpha: f32 = 1.0,
+        #[serde(alias = "drift")]
+        tl position: Vec2 = Vec2::ZERO,
+        #[serde(alias = "hue_speed")]
+        tl hue_position: f32 = 0.0,
     }
 }
 
-impl_visit_timelines!(
-    Rainbow,
-    fields: [
-        fill, bands, band_count, center, angle_degrees, scale, saturation, brightness, alpha,
-        position, hue_position
-    ]
-);
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Checkerboard {
-    pub color_a: TimelineValue<Color<u8>>,
-    pub color_b: TimelineValue<Color<u8>>,
-    pub cell_size: TimelineValue<Vec2>,
-    pub edge_softness: TimelineValue<f32>,
-    #[serde(alias = "speed")]
-    pub position: TimelineValue<Vec2>,
-    pub rotation_degrees: TimelineValue<f32>,
-}
-
-impl Default for Checkerboard {
-    fn default() -> Self {
-        Self {
-            color_a: TimelineValue::new_const(Color::<u8>::from_rgb(32, 32, 32)),
-            color_b: TimelineValue::new_const(Color::<u8>::WHITE),
-            cell_size: TimelineValue::new_const(Vec2::splat(DEFAULT_CHECKER_SIZE)),
-            edge_softness: TimelineValue::new_const(0.0),
-            position: TimelineValue::new_const(Vec2::ZERO),
-            rotation_degrees: TimelineValue::new_const(0.0),
-        }
+timeline_struct! {
+    pub struct Checkerboard {
+        tl color_a: Color<u8> = Color::<u8>::from_rgb(32, 32, 32),
+        tl color_b: Color<u8> = Color::<u8>::WHITE,
+        tl cell_size: Vec2 = Vec2::splat(DEFAULT_CHECKER_SIZE),
+        tl edge_softness: f32 = 0.0,
+        #[serde(alias = "speed")]
+        tl position: Vec2 = Vec2::ZERO,
+        tl rotation_degrees: f32 = 0.0,
     }
 }
-
-impl_visit_timelines!(
-    Checkerboard,
-    fields: [color_a, color_b, cell_size, edge_softness, position, rotation_degrees]
-);
 
 step_enum!(pub enum VoronoiFill {
     Distance("distance", "Distance"),
@@ -564,49 +380,23 @@ step_enum!(pub enum VoronoiMetric {
     Chebyshev("chebyshev", "Chebyshev"),
 } default = Euclidean);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Voronoi {
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub fill: TimelineValue<VoronoiFill>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub metric: TimelineValue<VoronoiMetric>,
-    pub color_a: TimelineValue<Color<u8>>,
-    pub color_b: TimelineValue<Color<u8>>,
-    pub edge_color: TimelineValue<Color<u8>>,
-    pub cell_size: TimelineValue<f32>,
-    pub jitter: TimelineValue<f32>,
-    pub edge_width: TimelineValue<f32>,
-    #[serde(alias = "drift")]
-    pub position: TimelineValue<Vec2>,
-    pub motion_amount: TimelineValue<f32>,
-    #[serde(alias = "motion_speed")]
-    pub motion_position: TimelineValue<f32>,
-    pub seed: TimelineValue<u32>,
-}
-
-impl Default for Voronoi {
-    fn default() -> Self {
-        Self {
-            fill: TimelineValue::new_const(VoronoiFill::Cells),
-            metric: TimelineValue::new_const(VoronoiMetric::Euclidean),
-            color_a: TimelineValue::new_const(Color::<u8>::BLACK),
-            color_b: TimelineValue::new_const(Color::<u8>::WHITE),
-            edge_color: TimelineValue::new_const(Color::<u8>::BLACK),
-            cell_size: TimelineValue::new_const(DEFAULT_VORONOI_SIZE),
-            jitter: TimelineValue::new_const(1.0),
-            edge_width: TimelineValue::new_const(2.0),
-            position: TimelineValue::new_const(Vec2::ZERO),
-            motion_amount: TimelineValue::new_const(0.0),
-            motion_position: TimelineValue::new_const(0.0),
-            seed: TimelineValue::new_const(0),
-        }
+timeline_struct! {
+    pub struct Voronoi {
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl fill: VoronoiFill = VoronoiFill::Cells,
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl metric: VoronoiMetric = VoronoiMetric::Euclidean,
+        tl color_a: Color<u8> = Color::<u8>::BLACK,
+        tl color_b: Color<u8> = Color::<u8>::WHITE,
+        tl edge_color: Color<u8> = Color::<u8>::BLACK,
+        tl cell_size: f32 = DEFAULT_VORONOI_SIZE,
+        tl jitter: f32 = 1.0,
+        tl edge_width: f32 = 2.0,
+        #[serde(alias = "drift")]
+        tl position: Vec2 = Vec2::ZERO,
+        tl motion_amount: f32 = 0.0,
+        #[serde(alias = "motion_speed")]
+        tl motion_position: f32 = 0.0,
+        tl seed: u32 = 0,
     }
 }
-
-impl_visit_timelines!(
-    Voronoi,
-    fields: [
-        fill, metric, color_a, color_b, edge_color, cell_size, jitter, edge_width, position,
-        motion_amount, motion_position, seed
-    ]
-);

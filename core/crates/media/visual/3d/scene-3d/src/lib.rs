@@ -139,54 +139,26 @@ pub enum BackgroundAddressMode {
     Mirror,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Camera3d {
-    pub source: CameraSource,
-    pub projection: CameraProjection,
+timeline_struct! {
     #[serde(default)]
-    pub anti_aliasing: AntiAliasing,
-    pub position: AnimatedVec3,
-    pub rotation_degrees: AnimatedVec3,
-    pub vertical_fov_degrees: TimelineValue<f32>,
-    pub orthographic_height: TimelineValue<f32>,
-    pub focus_distance: TimelineValue<f32>,
-    pub background_distance: TimelineValue<f32>,
-    pub background_plane_enabled: bool,
-    pub background_intensity: TimelineValue<f32>,
-    pub background_address_mode: BackgroundAddressMode,
-    pub f_stop: TimelineValue<f32>,
-    pub exposure_ev: TimelineValue<f32>,
-}
-
-impl Default for Camera3d {
-    fn default() -> Self {
-        Self {
-            source: CameraSource::Custom,
-            projection: CameraProjection::Perspective,
-            anti_aliasing: AntiAliasing::RotatedGrid2x,
-            position: AnimatedVec3::new_const(Vec3::new(0.0, 0.0, default_camera_distance())),
-            rotation_degrees: AnimatedVec3::new_const(DEFAULT_CAMERA_ROTATION_DEGREES),
-            vertical_fov_degrees: TimelineValue::new_const(DEFAULT_CAMERA_VERTICAL_FOV_DEGREES),
-            orthographic_height: TimelineValue::new_const(DEFAULT_ORTHOGRAPHIC_HEIGHT),
-            focus_distance: TimelineValue::new_const(DEFAULT_FOCUS_DISTANCE),
-            background_distance: TimelineValue::new_const(DEFAULT_BACKGROUND_DISTANCE),
-            background_plane_enabled: true,
-            background_intensity: TimelineValue::new_const(DEFAULT_COMPOSED_PLANE_INTENSITY),
-            background_address_mode: BackgroundAddressMode::default(),
-            f_stop: TimelineValue::new_const(DEFAULT_F_STOP),
-            exposure_ev: TimelineValue::new_const(DEFAULT_EXPOSURE_EV),
-        }
+    pub struct Camera3d {
+        plain source: CameraSource = CameraSource::Custom,
+        plain projection: CameraProjection = CameraProjection::Perspective,
+        #[serde(default)]
+        plain anti_aliasing: AntiAliasing = AntiAliasing::RotatedGrid2x,
+        tl position: Vec3 = Vec3::new(0.0, 0.0, default_camera_distance()),
+        tl rotation_degrees: Vec3 = DEFAULT_CAMERA_ROTATION_DEGREES,
+        tl vertical_fov_degrees: f32 = DEFAULT_CAMERA_VERTICAL_FOV_DEGREES,
+        tl orthographic_height: f32 = DEFAULT_ORTHOGRAPHIC_HEIGHT,
+        tl focus_distance: f32 = DEFAULT_FOCUS_DISTANCE,
+        tl background_distance: f32 = DEFAULT_BACKGROUND_DISTANCE,
+        plain background_plane_enabled: bool = true,
+        tl background_intensity: f32 = DEFAULT_COMPOSED_PLANE_INTENSITY,
+        plain background_address_mode: BackgroundAddressMode = BackgroundAddressMode::default(),
+        tl f_stop: f32 = DEFAULT_F_STOP,
+        tl exposure_ev: f32 = DEFAULT_EXPOSURE_EV,
     }
 }
-
-impl_visit_timelines!(
-    Camera3d,
-    fields: [
-        position, rotation_degrees, vertical_fov_degrees, orthographic_height,
-        focus_distance, background_distance, background_intensity, f_stop, exposure_ev
-    ]
-);
 
 #[derive(
     Clone,
@@ -310,192 +282,88 @@ pub enum ToonShadowKind {
     Crosshatch,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ToonOutline {
-    pub mode: ToonOutlineMode,
-    pub method: ToonOutlineMethod,
-    pub quality: ToonOutlineQuality,
-    pub color: TimelineValue<shrimply_property_model::Color<u8>>,
-    pub width: TimelineValue<f32>,
-    pub opacity: TimelineValue<f32>,
-    pub depth_threshold: TimelineValue<f32>,
-    pub normal_angle_degrees: TimelineValue<f32>,
-    pub dog_inner_radius: TimelineValue<f32>,
-    pub dog_radius_ratio: TimelineValue<f32>,
-    pub dog_threshold: TimelineValue<f32>,
-    pub dog_sharpness: TimelineValue<f32>,
-    pub offset_variation: TimelineValue<f32>,
-    pub width_variation: TimelineValue<f32>,
-    pub offset_frequency: TimelineValue<f32>,
-    pub width_frequency: TimelineValue<f32>,
-    pub aggressiveness: TimelineValue<f32>,
-    pub noise_seed: TimelineValue<f32>,
-    pub noise_evolution: TimelineValue<f32>,
-}
-
-impl Default for ToonOutline {
-    fn default() -> Self {
-        Self {
-            mode: ToonOutlineMode::Off,
-            method: ToonOutlineMethod::RegionBoundary,
-            quality: ToonOutlineQuality::High,
-            color: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_COLOR),
-            width: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_WIDTH),
-            opacity: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_OPACITY),
-            depth_threshold: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_DEPTH_THRESHOLD),
-            normal_angle_degrees: TimelineValue::new_const(
-                DEFAULT_TOON_OUTLINE_NORMAL_ANGLE_DEGREES,
-            ),
-            dog_inner_radius: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_DOG_INNER_RADIUS),
-            dog_radius_ratio: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_DOG_RADIUS_RATIO),
-            dog_threshold: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_DOG_THRESHOLD),
-            dog_sharpness: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_DOG_SHARPNESS),
-            offset_variation: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_OFFSET_VARIATION),
-            width_variation: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_WIDTH_VARIATION),
-            offset_frequency: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_OFFSET_FREQUENCY),
-            width_frequency: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_WIDTH_FREQUENCY),
-            aggressiveness: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_AGGRESSIVENESS),
-            noise_seed: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_NOISE_SEED),
-            noise_evolution: TimelineValue::new_const(DEFAULT_TOON_OUTLINE_NOISE_EVOLUTION),
-        }
+timeline_struct! {
+    #[serde(default)]
+    pub struct ToonOutline => #[derive(Clone, Copy, Debug)] pub struct ResolvedToonOutline {
+        plain mode: ToonOutlineMode = ToonOutlineMode::Off,
+        plain method: ToonOutlineMethod = ToonOutlineMethod::RegionBoundary,
+        plain quality: ToonOutlineQuality = ToonOutlineQuality::High,
+        tl color: Color<u8> = DEFAULT_TOON_OUTLINE_COLOR,
+        tl width: f32 = DEFAULT_TOON_OUTLINE_WIDTH,
+        tl opacity: f32 = DEFAULT_TOON_OUTLINE_OPACITY,
+        tl depth_threshold: f32 = DEFAULT_TOON_OUTLINE_DEPTH_THRESHOLD,
+        tl normal_angle_degrees: f32 = DEFAULT_TOON_OUTLINE_NORMAL_ANGLE_DEGREES,
+        tl dog_inner_radius: f32 = DEFAULT_TOON_OUTLINE_DOG_INNER_RADIUS,
+        tl dog_radius_ratio: f32 = DEFAULT_TOON_OUTLINE_DOG_RADIUS_RATIO,
+        tl dog_threshold: f32 = DEFAULT_TOON_OUTLINE_DOG_THRESHOLD,
+        tl dog_sharpness: f32 = DEFAULT_TOON_OUTLINE_DOG_SHARPNESS,
+        tl offset_variation: f32 = DEFAULT_TOON_OUTLINE_OFFSET_VARIATION,
+        tl width_variation: f32 = DEFAULT_TOON_OUTLINE_WIDTH_VARIATION,
+        tl offset_frequency: f32 = DEFAULT_TOON_OUTLINE_OFFSET_FREQUENCY,
+        tl width_frequency: f32 = DEFAULT_TOON_OUTLINE_WIDTH_FREQUENCY,
+        tl aggressiveness: f32 = DEFAULT_TOON_OUTLINE_AGGRESSIVENESS,
+        tl noise_seed: f32 = DEFAULT_TOON_OUTLINE_NOISE_SEED,
+        tl noise_evolution: f32 = DEFAULT_TOON_OUTLINE_NOISE_EVOLUTION,
     }
 }
 
-impl_visit_timelines!(
-    ToonOutline,
-    fields: [
-        color, width, opacity, depth_threshold, normal_angle_degrees,
-        dog_inner_radius, dog_radius_ratio, dog_threshold, dog_sharpness,
-        offset_variation, width_variation, offset_frequency, width_frequency,
-        aggressiveness, noise_seed, noise_evolution
-    ]
-);
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ToonMaterial {
-    pub bands: TimelineValue<f32>,
-    pub texture_filter: ToonTextureFilter,
-    pub color_levels: TimelineValue<f32>,
-    pub kuwahara_radius: TimelineValue<f32>,
-    pub kuwahara_strength: TimelineValue<f32>,
-    pub shadow_kind: ToonShadowKind,
-    pub shadow_color: TimelineValue<shrimply_property_model::Color<u8>>,
-    pub shadow_strength: TimelineValue<f32>,
-    pub shadow_darkest_tone: TimelineValue<f32>,
-    pub shadow_dot_size: TimelineValue<f32>,
-    pub shadow_dot_density: TimelineValue<f32>,
-    pub shadow_dot_distribution_randomness: TimelineValue<f32>,
-    pub shadow_dot_size_randomness: TimelineValue<f32>,
-    pub shadow_line_direction_degrees: TimelineValue<f32>,
-    pub shadow_line_width: TimelineValue<f32>,
-    pub shadow_line_density: TimelineValue<f32>,
-    pub shadow_line_distribution_randomness: TimelineValue<f32>,
-    pub shadow_line_width_randomness: TimelineValue<f32>,
-    pub shadow_pattern_softness: TimelineValue<f32>,
-    pub shadow_crosshatch_angle_degrees: TimelineValue<f32>,
-    pub shadow_crosshatch_max_directions: TimelineValue<f32>,
-    pub rim_color: TimelineValue<shrimply_property_model::Color<u8>>,
-    pub rim_strength: TimelineValue<f32>,
-    pub rim_power: TimelineValue<f32>,
-    pub specular_size: TimelineValue<f32>,
-    pub specular_strength: TimelineValue<f32>,
-    pub outline: ToonOutline,
-}
-
-impl Default for ToonMaterial {
-    fn default() -> Self {
-        Self {
-            bands: TimelineValue::new_const(DEFAULT_TOON_BANDS),
-            texture_filter: ToonTextureFilter::Kuwahara,
-            color_levels: TimelineValue::new_const(DEFAULT_TOON_COLOR_LEVELS),
-            kuwahara_radius: TimelineValue::new_const(DEFAULT_TOON_KUWAHARA_RADIUS),
-            kuwahara_strength: TimelineValue::new_const(DEFAULT_TOON_KUWAHARA_STRENGTH),
-            shadow_kind: ToonShadowKind::Solid,
-            shadow_color: TimelineValue::new_const(DEFAULT_TOON_SHADOW_COLOR),
-            shadow_strength: TimelineValue::new_const(DEFAULT_TOON_SHADOW_STRENGTH),
-            shadow_darkest_tone: TimelineValue::new_const(DEFAULT_TOON_SHADOW_DARKEST_TONE),
-            shadow_dot_size: TimelineValue::new_const(DEFAULT_TOON_SHADOW_DOT_SIZE),
-            shadow_dot_density: TimelineValue::new_const(DEFAULT_TOON_SHADOW_DOT_DENSITY),
-            shadow_dot_distribution_randomness: TimelineValue::new_const(
-                DEFAULT_TOON_SHADOW_DOT_DISTRIBUTION_RANDOMNESS,
-            ),
-            shadow_dot_size_randomness: TimelineValue::new_const(
-                DEFAULT_TOON_SHADOW_DOT_SIZE_RANDOMNESS,
-            ),
-            shadow_line_direction_degrees: TimelineValue::new_const(
-                DEFAULT_TOON_SHADOW_LINE_DIRECTION_DEGREES,
-            ),
-            shadow_line_width: TimelineValue::new_const(DEFAULT_TOON_SHADOW_LINE_WIDTH),
-            shadow_line_density: TimelineValue::new_const(DEFAULT_TOON_SHADOW_LINE_DENSITY),
-            shadow_line_distribution_randomness: TimelineValue::new_const(
-                DEFAULT_TOON_SHADOW_LINE_DISTRIBUTION_RANDOMNESS,
-            ),
-            shadow_line_width_randomness: TimelineValue::new_const(
-                DEFAULT_TOON_SHADOW_LINE_WIDTH_RANDOMNESS,
-            ),
-            shadow_pattern_softness: TimelineValue::new_const(DEFAULT_TOON_SHADOW_PATTERN_SOFTNESS),
-            shadow_crosshatch_angle_degrees: TimelineValue::new_const(
-                DEFAULT_TOON_SHADOW_CROSSHATCH_ANGLE_DEGREES,
-            ),
-            shadow_crosshatch_max_directions: TimelineValue::new_const(
-                DEFAULT_TOON_SHADOW_CROSSHATCH_MAX_DIRECTIONS,
-            ),
-            rim_color: TimelineValue::new_const(DEFAULT_TOON_RIM_COLOR),
-            rim_strength: TimelineValue::new_const(DEFAULT_TOON_RIM_STRENGTH),
-            rim_power: TimelineValue::new_const(DEFAULT_TOON_RIM_POWER),
-            specular_size: TimelineValue::new_const(DEFAULT_TOON_SPECULAR_SIZE),
-            specular_strength: TimelineValue::new_const(DEFAULT_TOON_SPECULAR_STRENGTH),
-            outline: ToonOutline::default(),
-        }
+timeline_struct! {
+    #[serde(default)]
+    pub struct ToonMaterial => #[derive(Clone, Copy, Debug)] pub struct ResolvedToonMaterial {
+        tl bands: f32 = DEFAULT_TOON_BANDS,
+        plain texture_filter: ToonTextureFilter = ToonTextureFilter::Kuwahara,
+        tl color_levels: f32 = DEFAULT_TOON_COLOR_LEVELS,
+        tl kuwahara_radius: f32 = DEFAULT_TOON_KUWAHARA_RADIUS,
+        tl kuwahara_strength: f32 = DEFAULT_TOON_KUWAHARA_STRENGTH,
+        plain shadow_kind: ToonShadowKind = ToonShadowKind::Solid,
+        tl shadow_color: Color<u8> = DEFAULT_TOON_SHADOW_COLOR,
+        tl shadow_strength: f32 = DEFAULT_TOON_SHADOW_STRENGTH,
+        tl shadow_darkest_tone: f32 = DEFAULT_TOON_SHADOW_DARKEST_TONE,
+        tl shadow_dot_size: f32 = DEFAULT_TOON_SHADOW_DOT_SIZE,
+        tl shadow_dot_density: f32 = DEFAULT_TOON_SHADOW_DOT_DENSITY,
+        tl shadow_dot_distribution_randomness: f32 = DEFAULT_TOON_SHADOW_DOT_DISTRIBUTION_RANDOMNESS,
+        tl shadow_dot_size_randomness: f32 = DEFAULT_TOON_SHADOW_DOT_SIZE_RANDOMNESS,
+        tl shadow_line_direction_degrees: f32 = DEFAULT_TOON_SHADOW_LINE_DIRECTION_DEGREES,
+        tl shadow_line_width: f32 = DEFAULT_TOON_SHADOW_LINE_WIDTH,
+        tl shadow_line_density: f32 = DEFAULT_TOON_SHADOW_LINE_DENSITY,
+        tl shadow_line_distribution_randomness: f32 = DEFAULT_TOON_SHADOW_LINE_DISTRIBUTION_RANDOMNESS,
+        tl shadow_line_width_randomness: f32 = DEFAULT_TOON_SHADOW_LINE_WIDTH_RANDOMNESS,
+        tl shadow_pattern_softness: f32 = DEFAULT_TOON_SHADOW_PATTERN_SOFTNESS,
+        tl shadow_crosshatch_angle_degrees: f32 = DEFAULT_TOON_SHADOW_CROSSHATCH_ANGLE_DEGREES,
+        tl shadow_crosshatch_max_directions: f32 = DEFAULT_TOON_SHADOW_CROSSHATCH_MAX_DIRECTIONS,
+        tl rim_color: Color<u8> = DEFAULT_TOON_RIM_COLOR,
+        tl rim_strength: f32 = DEFAULT_TOON_RIM_STRENGTH,
+        tl rim_power: f32 = DEFAULT_TOON_RIM_POWER,
+        tl specular_size: f32 = DEFAULT_TOON_SPECULAR_SIZE,
+        tl specular_strength: f32 = DEFAULT_TOON_SPECULAR_STRENGTH,
+        sub outline: ToonOutline => ResolvedToonOutline = ToonOutline::default(),
     }
 }
 
-impl_visit_timelines!(
-    ToonMaterial,
-    fields: [
-        bands, color_levels, kuwahara_radius, kuwahara_strength, shadow_color, shadow_strength,
-        shadow_darkest_tone, shadow_dot_size, shadow_dot_density,
-        shadow_dot_distribution_randomness, shadow_dot_size_randomness,
-        shadow_line_direction_degrees, shadow_line_width, shadow_line_density,
-        shadow_line_distribution_randomness, shadow_line_width_randomness,
-        shadow_pattern_softness, shadow_crosshatch_angle_degrees, shadow_crosshatch_max_directions,
-        rim_color, rim_strength, rim_power, specular_size, specular_strength, outline
-    ]
-);
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PbrMaterial {
-    pub base_color: TimelineValue<shrimply_property_model::Color<u8>>,
-    pub metallic: TimelineValue<f32>,
-    pub roughness: TimelineValue<f32>,
-    pub subsurface: TimelineValue<f32>,
-    pub clearcoat: TimelineValue<f32>,
-    pub sheen: TimelineValue<f32>,
-    pub transmission: TimelineValue<f32>,
-    pub ior: TimelineValue<f32>,
-    pub path_tracing: PathTracingMode,
-    pub light_sampling_quality: LightSamplingQuality,
-    #[serde(
-        alias = "optix_denoising",
-        deserialize_with = "deserialize_denoising"
-    )]
-    pub denoising: DenoisingMethod,
-    pub normal_mode: NormalMode,
-    pub shading_model: ShadingModel,
-    pub toon: ToonMaterial,
+timeline_struct! {
+    #[serde(default)]
+    pub struct PbrMaterial => #[derive(Clone, Copy, Debug)] pub struct ResolvedPbrMaterial {
+        tl base_color: Color<u8> = DEFAULT_MATERIAL_BASE_COLOR,
+        tl metallic: f32 = DEFAULT_METALLIC,
+        tl roughness: f32 = DEFAULT_ROUGHNESS,
+        tl subsurface: f32 = DEFAULT_SUBSURFACE,
+        tl clearcoat: f32 = DEFAULT_CLEARCOAT,
+        tl sheen: f32 = DEFAULT_SHEEN,
+        tl transmission: f32 = DEFAULT_TRANSMISSION,
+        tl ior: f32 = DEFAULT_IOR,
+        plain path_tracing: PathTracingMode = PathTracingMode::Off,
+        plain light_sampling_quality: LightSamplingQuality = LightSamplingQuality::High,
+        #[serde(alias = "optix_denoising", deserialize_with = "deserialize_denoising")]
+        plain denoising: DenoisingMethod = DenoisingMethod::Auto,
+        plain normal_mode: NormalMode = NormalMode::Smooth,
+        plain shading_model: ShadingModel = ShadingModel::Pbr,
+        sub toon: ToonMaterial => ResolvedToonMaterial = ToonMaterial::default(),
+    }
 }
-
-impl_visit_timelines!(
-    PbrMaterial,
-    fields: [base_color, metallic, roughness, subsurface, clearcoat, sheen, transmission, ior, toon]
-);
 
 pub fn material_colors(
     material: &PbrMaterial,
-) -> [&TimelineValue<shrimply_property_model::Color<u8>>; 4] {
+) -> [&TimelineValue<Color<u8>>; 4] {
     [
         &material.base_color,
         &material.toon.shadow_color,
@@ -504,61 +372,20 @@ pub fn material_colors(
     ]
 }
 
-impl Default for PbrMaterial {
-    fn default() -> Self {
-        Self {
-            base_color: TimelineValue::new_const(DEFAULT_MATERIAL_BASE_COLOR),
-            metallic: TimelineValue::new_const(DEFAULT_METALLIC),
-            roughness: TimelineValue::new_const(DEFAULT_ROUGHNESS),
-            subsurface: TimelineValue::new_const(DEFAULT_SUBSURFACE),
-            clearcoat: TimelineValue::new_const(DEFAULT_CLEARCOAT),
-            sheen: TimelineValue::new_const(DEFAULT_SHEEN),
-            transmission: TimelineValue::new_const(DEFAULT_TRANSMISSION),
-            ior: TimelineValue::new_const(DEFAULT_IOR),
-            path_tracing: PathTracingMode::Off,
-            light_sampling_quality: LightSamplingQuality::High,
-            denoising: DenoisingMethod::Auto,
-            normal_mode: NormalMode::Smooth,
-            shading_model: ShadingModel::Pbr,
-            toon: ToonMaterial::default(),
-        }
+timeline_struct! {
+    #[serde(default)]
+    pub struct ShadowReceiverPlane3d => #[derive(Clone, Copy, Debug)] pub struct ResolvedShadowReceiverPlane3d {
+        tl enabled: TimelineBool => bool = TimelineBool::False,
+        plain composite_enabled: bool = true,
+        tl intensity: f32 = DEFAULT_COMPOSED_PLANE_INTENSITY,
+        tl position: Vec3 = DEFAULT_SHADOW_RECEIVER_POSITION,
+        tl rotation_degrees: Vec3 = Vec3::ZERO,
+        tl opacity: f32 = DEFAULT_SHADOW_RECEIVER_OPACITY,
+        tl shadow_strength: f32 = 1.0,
+        tl reflection: f32 = 0.0,
+        tl roughness: f32 = 0.0,
     }
 }
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ShadowReceiverPlane3d {
-    pub enabled: TimelineValue<TimelineBool>,
-    pub composite_enabled: bool,
-    pub intensity: TimelineValue<f32>,
-    pub position: AnimatedVec3,
-    pub rotation_degrees: AnimatedVec3,
-    pub opacity: TimelineValue<f32>,
-    pub shadow_strength: TimelineValue<f32>,
-    pub reflection: TimelineValue<f32>,
-    pub roughness: TimelineValue<f32>,
-}
-
-impl Default for ShadowReceiverPlane3d {
-    fn default() -> Self {
-        Self {
-            enabled: TimelineValue::new_const(TimelineBool::False),
-            composite_enabled: true,
-            intensity: TimelineValue::new_const(DEFAULT_COMPOSED_PLANE_INTENSITY),
-            position: AnimatedVec3::new_const(DEFAULT_SHADOW_RECEIVER_POSITION),
-            rotation_degrees: AnimatedVec3::new_const(Vec3::ZERO),
-            opacity: TimelineValue::new_const(DEFAULT_SHADOW_RECEIVER_OPACITY),
-            shadow_strength: TimelineValue::new_const(1.0),
-            reflection: TimelineValue::new_const(0.0),
-            roughness: TimelineValue::new_const(0.0),
-        }
-    }
-}
-
-impl_visit_timelines!(
-    ShadowReceiverPlane3d,
-    fields: [enabled, intensity, position, rotation_degrees, opacity, shadow_strength, reflection, roughness]
-);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -568,15 +395,16 @@ pub enum EnvironmentSource {
     Black,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Environment3d {
+timeline_struct! {
     #[serde(default)]
-    pub source: Option<EnvironmentSource>,
-    pub file: Option<Asset>,
-    pub solid_color: TimelineValue<Color<u8>>,
-    pub rotation_degrees: AnimatedVec3,
-    pub intensity: TimelineValue<f32>,
+    pub struct Environment3d {
+        #[serde(default)]
+        plain source: Option<EnvironmentSource> = Some(EnvironmentSource::Composite),
+        plain file: Option<Asset> = None,
+        tl solid_color: Color<u8> = Color::<u8>::BLACK,
+        tl rotation_degrees: Vec3 = DEFAULT_ENVIRONMENT_ROTATION_DEGREES,
+        tl intensity: f32 = DEFAULT_ENVIRONMENT_INTENSITY,
+    }
 }
 
 impl Environment3d {
@@ -588,20 +416,6 @@ impl Environment3d {
         })
     }
 }
-
-impl Default for Environment3d {
-    fn default() -> Self {
-        Self {
-            source: Some(EnvironmentSource::Composite),
-            file: None,
-            solid_color: TimelineValue::new_const(Color::<u8>::BLACK),
-            rotation_degrees: AnimatedVec3::new_const(DEFAULT_ENVIRONMENT_ROTATION_DEGREES),
-            intensity: TimelineValue::new_const(DEFAULT_ENVIRONMENT_INTENSITY),
-        }
-    }
-}
-
-impl_visit_timelines!(Environment3d, fields: [solid_color, rotation_degrees, intensity]);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -632,24 +446,6 @@ pub struct ResolvedCamera3d {
     pub exposure_ev: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct ResolvedPbrMaterial {
-    pub base_color: Color<u8>,
-    pub metallic: f32,
-    pub roughness: f32,
-    pub subsurface: f32,
-    pub clearcoat: f32,
-    pub sheen: f32,
-    pub transmission: f32,
-    pub ior: f32,
-    pub path_tracing: PathTracingMode,
-    pub light_sampling_quality: LightSamplingQuality,
-    pub denoising: DenoisingMethod,
-    pub normal_mode: NormalMode,
-    pub shading_model: ShadingModel,
-    pub toon: ResolvedToonMaterial,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u32)]
 #[serde(rename_all = "snake_case")]
@@ -677,73 +473,6 @@ fn deserialize_denoising<'de, D: serde::Deserializer<'de>>(
         Saved::Legacy(false) => DenoisingMethod::Off,
         Saved::Method(method) => method,
     })
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ResolvedToonMaterial {
-    pub bands: f32,
-    pub texture_filter: ToonTextureFilter,
-    pub color_levels: f32,
-    pub kuwahara_radius: f32,
-    pub kuwahara_strength: f32,
-    pub shadow_kind: ToonShadowKind,
-    pub shadow_color: Color<u8>,
-    pub shadow_strength: f32,
-    pub shadow_darkest_tone: f32,
-    pub shadow_dot_size: f32,
-    pub shadow_dot_density: f32,
-    pub shadow_dot_distribution_randomness: f32,
-    pub shadow_dot_size_randomness: f32,
-    pub shadow_line_direction_degrees: f32,
-    pub shadow_line_width: f32,
-    pub shadow_line_density: f32,
-    pub shadow_line_distribution_randomness: f32,
-    pub shadow_line_width_randomness: f32,
-    pub shadow_pattern_softness: f32,
-    pub shadow_crosshatch_angle_degrees: f32,
-    pub shadow_crosshatch_max_directions: f32,
-    pub rim_color: Color<u8>,
-    pub rim_strength: f32,
-    pub rim_power: f32,
-    pub specular_size: f32,
-    pub specular_strength: f32,
-    pub outline: ResolvedToonOutline,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ResolvedToonOutline {
-    pub mode: ToonOutlineMode,
-    pub method: ToonOutlineMethod,
-    pub quality: ToonOutlineQuality,
-    pub color: Color<u8>,
-    pub width: f32,
-    pub opacity: f32,
-    pub depth_threshold: f32,
-    pub normal_angle_degrees: f32,
-    pub dog_inner_radius: f32,
-    pub dog_radius_ratio: f32,
-    pub dog_threshold: f32,
-    pub dog_sharpness: f32,
-    pub offset_variation: f32,
-    pub width_variation: f32,
-    pub offset_frequency: f32,
-    pub width_frequency: f32,
-    pub aggressiveness: f32,
-    pub noise_seed: f32,
-    pub noise_evolution: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ResolvedShadowReceiverPlane3d {
-    pub enabled: bool,
-    pub composite_enabled: bool,
-    pub intensity: f32,
-    pub position: Vec3,
-    pub rotation_degrees: Vec3,
-    pub opacity: f32,
-    pub shadow_strength: f32,
-    pub reflection: f32,
-    pub roughness: f32,
 }
 
 #[derive(Clone, Debug)]

@@ -25,10 +25,6 @@ members = [
     "editor/crates/application/player-core",
     "editor/crates/application/local-ipc",
     "editor/crates/project-service",
-    "editor/crates/gpu/vulkan/gpu-vulkan",
-    "editor/crates/gpu/denoise/denoise-metal",
-    "editor/crates/gpu/metal/gpu-metal",
-    "editor/crates/media/visual/3d/3dgs/3dgs-vulkan",
     "editor/crates/binaries/editor-nori",
     "editor/crates/media/audio/audio-engine",
     "editor/crates/media/audio/lip-sync",
@@ -38,12 +34,10 @@ members = [
     "editor/crates/project-evaluation",
     "editor/crates/render/export/export-core",
     "editor/crates/render/export/caption-export-core",
-    "editor/crates/render/export/export-metal",
     "editor/crates/media/visual/manim/manim-bridge",
     "editor/crates/media/visual/manim/manim-ir",
     "editor/crates/media/visual/manim/manim-state",
     "editor/crates/media/visual/manim/manim-wgpu",
-    "editor/crates/media/visual/manim/manim-metal",
     "editor/crates/application/editing-api",
     "editor/crates/application/editing-runtime",
     "editor/crates/media/media-import",
@@ -63,14 +57,12 @@ members = [
     "editor/crates/ui/preview/preview-provider-nori",
     "editor/crates/ui/preview/preview-interaction-nori",
     "editor/crates/render/preview/preview-render-core",
-    "editor/crates/render/preview/preview-render-metal",
     "editor/crates/render/preview/preview-render-vulkan",
     "editor/crates/application/playback-performance",
     "editor/crates/media/visual/layered-image/layered-image-loader",
     "editor/crates/media/visual/layered-image/parser/kra-parser",
     "editor/crates/media/visual/layered-image/parser/psd-parser",
     "editor/crates/render/render-core",
-    "editor/crates/render/render-metal",
     "editor/crates/ika/crates/ika-video-render",
     "editor/crates/gpu/slang/slang-build",
     "editor/crates/media/visual/stabilization/affine-l1-stabilization",
@@ -90,7 +82,6 @@ members = [
     "editor/crates/ui/application/cross-ui-core",
     "editor/crates/ui/theme/cross-ui-theme",
     "editor/crates/ui/components/components-nori",
-    "editor/crates/ui/surface/surface-metal",
     "editor/crates/media/visual/visual-core",
     "editor/crates/media/visual/video/video-recording",
     "editor/crates/media/visual/video/video-decoder",
@@ -105,10 +96,7 @@ members = [
     "vendor/libcodec/shrimply-prores",
     "vendor/libcodec/shrimply-video-codec",
     "vendor/rhubarb-lip-sync",
-    "editor/crates/media/visual/3d/3dgs/3dgs-metal",
-    "editor/crates/gpu/denoise/denoise-oidn",
     "editor/crates/media/visual/3d/render-3d-core",
-    "editor/crates/media/visual/3d/render-3d-metal",
 ]
 default-members = ["editor/crates/binaries/editor-nori"]
 exclude = ["external/winit", "target/winit", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
@@ -159,14 +147,9 @@ regex = "1"
 shrimply-cli = { path = "editor/crates/application/cli" }
 shrimply-trust-core = { path = "core/crates/trust-core" }
 shrimply-caption-export-core = { path = "editor/crates/render/export/caption-export-core" }
-shrimply-gpu-vulkan = { path = "editor/crates/gpu/vulkan/gpu-vulkan" }
-shrimply-denoise-metal = { path = "editor/crates/gpu/denoise/denoise-metal" }
-shrimply-gpu-metal = { path = "editor/crates/gpu/metal/gpu-metal" }
-shrimply-3dgs-vulkan = { path = "editor/crates/media/visual/3d/3dgs/3dgs-vulkan" }
 kra-parser = { package = "shrimply-kra-parser", path = "editor/crates/media/visual/layered-image/parser/kra-parser" }
 psd-parser = { package = "shrimply-psd-parser", path = "editor/crates/media/visual/layered-image/parser/psd-parser" }
 shrimply-3dgs-core = { path = "core/crates/media/visual/3d/3dgs/3dgs-core" }
-shrimply-3dgs-metal = { path = "editor/crates/media/visual/3d/3dgs/3dgs-metal" }
 shrimply-affine-l1-stabilization = { path = "editor/crates/media/visual/stabilization/affine-l1-stabilization" }
 shrimply-asset = { path = "core/crates/asset" }
 shrimply-audio-engine = { path = "editor/crates/media/audio/audio-engine" }
@@ -178,12 +161,10 @@ shrimply-components-nori = { path = "editor/crates/ui/components/components-nori
 shrimply-compute-client = { path = "core/crates/integrations/compute-client" }
 shrimply-cross-ui-core = { path = "editor/crates/ui/application/cross-ui-core" }
 shrimply-cross-ui-theme = { path = "editor/crates/ui/theme/cross-ui-theme" }
-shrimply-denoise-oidn = { path = "editor/crates/gpu/denoise/denoise-oidn" }
 shrimply-discrete-keyframe-graph-nori = { path = "editor/crates/ui/keyframe-graph/discrete-keyframe-graph-nori" }
 shrimply-editor-state = { path = "editor/crates/application/editor-state" }
 shrimply-player-core = { path = "editor/crates/application/player-core" }
 shrimply-export-core = { path = "editor/crates/render/export/export-core", default-features = false }
-shrimply-export-metal = { path = "editor/crates/render/export/export-metal" }
 shrimply-framegraph-nori = { path = "editor/crates/ui/framegraph/framegraph-nori" }
 shrimply-i18n = { path = "core/crates/i18n" }
 shrimply-inspector-core = { path = "editor/crates/ui/inspector/inspector-core", default-features = false }
@@ -195,7 +176,6 @@ shrimply-local-ipc = { path = "editor/crates/application/local-ipc" }
 shrimply-lip-sync = { path = "editor/crates/media/audio/lip-sync" }
 shrimply-manim-bridge = { path = "editor/crates/media/visual/manim/manim-bridge" }
 shrimply-manim-ir = { path = "editor/crates/media/visual/manim/manim-ir" }
-shrimply-manim-metal = { path = "editor/crates/media/visual/manim/manim-metal" }
 shrimply-manim-state = { path = "editor/crates/media/visual/manim/manim-state" }
 shrimply-manim-wgpu = { path = "editor/crates/media/visual/manim/manim-wgpu" }
 panko = { path = "core/crates/panko" }
@@ -222,7 +202,6 @@ shrimply-preferences-core = { path = "editor/crates/application/preferences-core
 shrimply-preview-interaction-nori = { path = "editor/crates/ui/preview/preview-interaction-nori" }
 shrimply-preview-provider-nori = { path = "editor/crates/ui/preview/preview-provider-nori" }
 shrimply-preview-render-core = { path = "editor/crates/render/preview/preview-render-core" }
-shrimply-preview-render-metal = { path = "editor/crates/render/preview/preview-render-metal" }
 shrimply-preview-render-vulkan = { path = "editor/crates/render/preview/preview-render-vulkan" }
 shrimply-process-reporting = { path = "editor/crates/diagnostics/process-reporting" }
 shrimply-recent-projects = { path = "editor/crates/recent-projects" }
@@ -236,15 +215,12 @@ shrimply-project-types = { path = "core/crates/project-types" }
 shrimply-property-model = { path = "core/crates/property-model" }
 shrimply-property-transfer = { path = "editor/crates/property-transfer" }
 shrimply-render-3d-core = { path = "editor/crates/media/visual/3d/render-3d-core" }
-shrimply-render-3d-metal = { path = "editor/crates/media/visual/3d/render-3d-metal" }
 shrimply-render-core = { path = "editor/crates/render/render-core" }
-shrimply-render-metal = { path = "editor/crates/render/render-metal" }
 ika-video-render = { path = "editor/crates/ika/crates/ika-video-render", default-features = false }
 shrimply-resource-pipeline = { path = "core/crates/resource-pipeline" }
 shrimply-scene-3d = { path = "core/crates/media/visual/3d/scene-3d" }
 shrimply-shape-3d = { path = "core/crates/media/visual/3d/shape-3d" }
 shrimply-slang-build = { path = "editor/crates/gpu/slang/slang-build" }
-shrimply-surface-metal = { path = "editor/crates/ui/surface/surface-metal" }
 shrimply-text-3d = { path = "core/crates/media/visual/3d/text-3d", default-features = false }
 shrimply-timeline-edit = { path = "editor/crates/timeline-edit" }
 shrimply-timeline-nori = { path = "editor/crates/ui/timeline/timeline-nori" }
@@ -261,7 +237,6 @@ shrimply-visual-frame = { path = "editor/crates/media/visual/visual-frame" }
 shrimply-visual-modifiers = { path = "core/crates/media/visual/visual-modifiers", default-features = false }
 anyhow = "1"
 base64 = "0.23"
-ash = "0.38"
 async-channel = "2"
 cached = { version = "4", default-features = false, features = ["ahash"] }
 cairo = { package = "cairo-rs", version = "0.22" }

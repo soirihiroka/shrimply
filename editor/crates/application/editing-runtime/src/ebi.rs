@@ -23,13 +23,23 @@ async fn inspect_ebi(
         (
             item,
             files,
-            reflection::viewport(project.canvas_size.width, project.canvas_size.height, project.fps),
+            reflection::viewport(
+                project.canvas_size.width,
+                project.canvas_size.height,
+                project.fps,
+            ),
         )
     };
     let source_revision = source_revision(&item, files.as_ref())?;
     let (expected, source_files) = (item.clone(), files.clone());
     let state = run_blocking("Ebi reflection", move || {
-        reflection::inspect_project(&item, viewport, &canceled, inspection, source_files.as_ref())
+        reflection::inspect_project(
+            &item,
+            viewport,
+            &canceled,
+            inspection,
+            source_files.as_ref(),
+        )
     })
     .await?;
     {
@@ -42,7 +52,9 @@ async fn inspect_ebi(
         else {
             return Err("clip stopped being a Ebi clip during inspection".into());
         };
-        let current_files = current.project_text_path().map(|_| project.project_sources());
+        let current_files = current
+            .project_text_path()
+            .map(|_| project.project_sources());
         if current.file != expected.file
             || a.project_file != b.project_file
             || files != current_files
@@ -62,7 +74,9 @@ fn source_revision(item: &VideoItem, files: Option<&ProjectSources>) -> Result<u
             .ok_or_else(|| format!("Missing Ebi project file {path:?}"))?;
         let digest = shrimply_resource_pipeline::fingerprint::digest_bytes(text.as_bytes());
         return Ok(u64::from_be_bytes(
-            digest[..size_of::<u64>()].try_into().expect("SHA-256 prefix"),
+            digest[..size_of::<u64>()]
+                .try_into()
+                .expect("SHA-256 prefix"),
         ));
     }
     Ok(item.file.snapshot()?.revision())
@@ -92,8 +106,13 @@ pub(super) async fn get_ebi_clip(
     request: GetEbiClipRequest,
     canceled: Arc<AtomicBool>,
 ) -> Result<Value, String> {
-    let (item, source_revision, state) =
-        inspect_ebi(live, &request.address, canceled, reflection::Inspection::Values).await?;
+    let (item, source_revision, state) = inspect_ebi(
+        live,
+        &request.address,
+        canceled,
+        reflection::Inspection::Values,
+    )
+    .await?;
     let mut error = state.diagnostic.as_ref().map(ToString::to_string);
     let mut parameters = Vec::new();
     if let Some(prepared) = &state.prepared {
@@ -138,20 +157,29 @@ pub(super) async fn get_ebi_clip(
 }
 
 pub(super) async fn set_ebi_clip(
-    live: &Rc<RefCell<Project>>,
-    player: &SharedPlayerState,
-    selection: &SharedSelectionState,
-    remote: Option<&Rc<RefCell<remote::Session>>>,
+    context: execute::Context<'_>,
     request: SetEbiClipRequest,
     canceled: Arc<AtomicBool>,
 ) -> Result<Value, String> {
+    let execute::Context {
+        project: live,
+        player,
+        selection,
+        remote,
+        ..
+    } = context;
     if request.parameters.is_empty() && request.reset_keys.is_empty() {
         return Err("ebi set requires parameter values or reset_keys".into());
     }
     let original = content_revision(&live.borrow())?;
     let address = &request.address;
-    let (_, source_revision_before, state) =
-        inspect_ebi(live, address, canceled.clone(), reflection::Inspection::Schema).await?;
+    let (_, source_revision_before, state) = inspect_ebi(
+        live,
+        address,
+        canceled.clone(),
+        reflection::Inspection::Schema,
+    )
+    .await?;
     if canceled.load(Ordering::Acquire) {
         return Err("Ebi edit canceled".into());
     }
@@ -174,17 +202,24 @@ pub(super) async fn set_ebi_clip(
     if !reflection::patch(item, &prepared, &request.parameters, &request.reset_keys)? {
         return Err("requested Ebi values are already set".into());
     }
-    let (project, _) =
-        commit_candidate(live, remote, project, &original, "Set Ebi inputs", None, &canceled)
-            .await?;
+    let (project, _) = commit_candidate(
+        live,
+        remote,
+        project,
+        &original,
+        "Set Ebi inputs",
+        None,
+        &canceled,
+    )
+    .await?;
     replace_live_project(live, player, selection, project);
     single_op_edit_response(
         &live.borrow(),
         player,
         "set_ebi_clip",
-        HashSet::from([address.item_id()]),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
+        shrimply_editing_api::edit::MutationResult {
+            changed_item_ids: vec![address.item_id()],
+            ..Default::default()
+        },
     )
 }

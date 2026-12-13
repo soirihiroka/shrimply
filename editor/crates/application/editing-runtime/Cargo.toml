@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-preview-render-vulkan.workspace = true
+ika = { workspace = true, features = ["image"] }
 shrimply-visual-core.workspace = true
 async-channel.workspace = true
 base64.workspace = true
@@ -45,9 +47,4 @@ uuid.workspace = true
 shrimply-video-recording = { workspace = true, features = ["capture", "stream"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-shrimply-preview-render-metal.workspace = true
 shrimply-video-recording = { workspace = true, features = ["capture"] }
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-shrimply-preview-render-vulkan.workspace = true
-ika = { workspace = true, features = ["image"] }

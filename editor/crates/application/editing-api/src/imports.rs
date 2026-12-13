@@ -1,12 +1,12 @@
-use crate::edit::{ResolvedScope, resolve_scope, validate_media_bin_sources};
 mod replace_source;
+pub use crate::bin_drag::*;
 pub use replace_source::{bin_file_accepts_source, replace_synced_asset};
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::edit::MutationResult;
+use crate::edit::{MutationResult, ResolvedScope, resolve_scope, validate_media_bin_sources};
 use crate::protocol::{
     ClipKind, CollisionBehavior, EditOperation, EditOperationResult, EditRequest,
     GenerateTtsRequest, ImportEntry, InitialClipProperties, InsertTtsRequest,
@@ -15,11 +15,10 @@ use crate::protocol::{
 use panko_core::{Time, time_from_frame};
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_project_document::project::{
-    AudioItem, AudioSource, ItemKind, Project, ProjectItem, SequenceScopeId,
+    AudioItem, AudioSource, ItemAddress, ItemKind, Project, ProjectItem, SequenceScopeId,
     TrackAddress as ModelTrackAddress, VideoItemContent,
 };
-use shrimply_timeline_edit::TrackKind;
-use shrimply_timeline_edit::edit as timeline_edit;
+use shrimply_timeline_edit::{TrackKind, edit as timeline_edit};
 use uuid::Uuid;
 
 use shrimply_media_import as native;
@@ -47,7 +46,7 @@ impl<T: Send + 'static> ImportPreparation<T> {
                     notify();
                 }
             })
-            .map_err(|error| format!("Could not start media import: {error}"))?;
+            .map_err(|e| format!("Could not start media import: {e}"))?;
         Ok(Self(receiver))
     }
 
@@ -70,12 +69,6 @@ pub struct PreparedEdit {
     linked_sources: Vec<AssetSnapshot>,
 }
 
-#[derive(Clone, Copy)]
-struct ImportStarts {
-    video: Option<Time>,
-    audio: Option<Time>,
-}
-
 impl PreparedEdit {
     fn new(project: Project) -> Self {
         Self {
@@ -86,12 +79,14 @@ impl PreparedEdit {
             linked_sources: Vec::new(),
         }
     }
+
     pub fn promote(&mut self) -> Result<(), String> {
         for index in 0..self.staged.len() {
             if let Err(error) = self.staged[index].promote() {
-                for staged in self.staged[..index].iter_mut().rev() {
-                    staged.rollback();
-                }
+                self.staged[..index]
+                    .iter_mut()
+                    .rev()
+                    .for_each(StagedDirectory::rollback);
                 return Err(error);
             }
         }
@@ -99,10 +94,8 @@ impl PreparedEdit {
     }
 
     pub fn discard_promoted(&mut self) {
-        for staged in self.staged.iter_mut().rev() {
-            if staged.promoted {
-                staged.rollback();
-            }
+        for staged in self.staged.iter_mut().rev().filter(|s| s.promoted) {
+            staged.rollback();
         }
     }
 
@@ -118,10 +111,9 @@ impl PreparedEdit {
     }
 
     pub fn ensure_linked_sources_current(&self) -> Result<(), String> {
-        for source in &self.linked_sources {
-            source.verify_current()?;
-        }
-        Ok(())
+        self.linked_sources
+            .iter()
+            .try_for_each(AssetSnapshot::verify_current)
     }
 
     pub fn results(&self) -> Result<Vec<EditOperationResult>, String> {
@@ -130,24 +122,14 @@ impl PreparedEdit {
             .zip(&self.operations)
             .enumerate()
             .map(|(index, (mutation, operation))| {
-                let changed_presentations = crate::query::presentations_affected_by_items(
+                let mut presentations = crate::query::presentations_affected_by_items(
                     &self.project,
                     &mutation.changed_item_ids.iter().copied().collect(),
                 )?;
-                let mut changed_addresses = changed_presentations
-                    .iter()
-                    .map(|clip| clip.address.clone())
-                    .collect::<Vec<_>>();
-                changed_addresses.sort_by_key(|address| {
-                    (
-                        crate::query::kind_order(address.kind()),
-                        address.sequence_path().to_vec(),
-                        address.track_id(),
-                        address.item_id(),
-                    )
-                });
+                let mut changed_addresses: Vec<_> =
+                    presentations.iter().map(|c| c.address.clone()).collect();
+                changed_addresses.sort_by_key(crate::query::clip_sort_key);
                 changed_addresses.dedup();
-                let mut presentations = changed_presentations;
                 presentations.extend(mutation.deleted_presentations.clone());
                 Ok(EditOperationResult {
                     details: mutation.details.clone(),
@@ -163,6 +145,28 @@ impl PreparedEdit {
     }
 }
 
+fn scope_or(
+    project: &Project,
+    requested: Option<&crate::protocol::ScopeRef>,
+    fallback: impl FnOnce() -> ResolvedScope,
+) -> Result<ResolvedScope, String> {
+    Ok(requested
+        .map(|scope| resolve_scope(project, scope))
+        .transpose()?
+        .unwrap_or_else(fallback))
+}
+
+fn active_resolved_scope(active: SequenceScopeId) -> ResolvedScope {
+    ResolvedScope {
+        concrete_path: active.is_root().then(Vec::new),
+        logical: active,
+    }
+}
+
+fn is_ebi(path: &Path) -> bool {
+    native::file_kind(path) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
+}
+
 pub fn prepare(
     project: Project,
     request: &EditRequest,
@@ -172,18 +176,12 @@ pub fn prepare(
     project_path: &Path,
 ) -> Result<PreparedEdit, String> {
     if request.operations.is_empty() {
-        return Err("edit request requires at least one operation".to_string());
+        return Err("edit request requires at least one operation".into());
     }
     let anchor = request.frame.unwrap_or(playhead_frame);
-    let script_scope = request
-        .scope
-        .as_ref()
-        .map(|scope| resolve_scope(&project, scope))
-        .transpose()?
-        .unwrap_or_else(|| ResolvedScope {
-            concrete_path: active_scope.is_root().then(Vec::new),
-            logical: active_scope,
-        });
+    let script_scope = scope_or(&project, request.scope.as_ref(), || {
+        active_resolved_scope(active_scope)
+    })?;
     let mut prepared = PreparedEdit::new(project);
     for (index, operation) in request.operations.iter().enumerate() {
         let name: &str = operation.into();
@@ -196,9 +194,9 @@ pub fn prepare(
                 default_visual_duration,
                 Some(project_path),
             ),
-            EditOperation::AddMediaBinFiles(request) => import_bin_files(
+            EditOperation::AddMediaBinFiles(req) => import_bin_files(
                 &mut prepared,
-                &request.sources,
+                &req.sources,
                 project_path,
                 default_visual_duration,
             )
@@ -206,34 +204,28 @@ pub fn prepare(
                 details: Some(serde_json::json!({ "paths": paths })),
                 ..Default::default()
             }),
-            EditOperation::ReplaceClipSource(request) => replace_source::apply(
-                &mut prepared,
-                request,
-                default_visual_duration,
-                project_path,
-            ),
-            EditOperation::InsertProjectEbi(request) => {
-                if request
+            EditOperation::ReplaceClipSource(req) => {
+                replace_source::apply(&mut prepared, req, default_visual_duration, project_path)
+            }
+            EditOperation::InsertProjectEbi(req) => {
+                if req
                     .track
                     .as_ref()
-                    .is_some_and(|track| track.kind() != ClipKind::Video)
+                    .is_some_and(|t| t.kind() != ClipKind::Video)
                 {
                     return Err("Ebi insertion requires a video track".into());
                 }
+                let mut entry = bin_entry(&req.path);
+                entry.targets.extend(req.track.iter().cloned());
                 apply_import(
                     &mut prepared,
                     &crate::protocol::InsertFilesRequest {
-                        files: vec![ImportEntry {
-                            source: request.path.clone(),
-                            offset_frames: 0,
-                            targets: request.track.iter().cloned().collect(),
-                            properties: InitialClipProperties::default(),
-                        }],
-                        frame: request.frame,
-                        scope: request.scope.clone(),
+                        files: vec![entry],
+                        frame: req.frame,
+                        scope: req.scope.clone(),
                         link: false,
                         copy_root: None,
-                        collision: request.collision,
+                        collision: req.collision,
                     },
                     anchor,
                     &script_scope,
@@ -241,12 +233,12 @@ pub fn prepare(
                     None,
                 )
             }
-            EditOperation::ReplaceProjectEbi(request) => {
-                replace_source::project_ebi(&mut prepared.project, request, default_visual_duration)
+            EditOperation::ReplaceProjectEbi(req) => {
+                replace_source::project_ebi(&mut prepared.project, req, default_visual_duration)
             }
-            EditOperation::InsertTts(request) => apply_tts(
+            EditOperation::InsertTts(req) => apply_tts(
                 &mut prepared.project,
-                request,
+                req,
                 anchor,
                 &script_scope,
                 default_visual_duration,
@@ -260,14 +252,14 @@ pub fn prepare(
         };
         prepared
             .mutations
-            .push(result.map_err(|error| format!("operation {index} ({name}) failed: {error}"))?);
+            .push(result.map_err(|e| format!("operation {index} ({name}) failed: {e}"))?);
         prepared.operations.push(name);
     }
     prepared.project.index_assets()?;
     prepared
         .project
         .validate()
-        .map_err(|error| format!("edited project is invalid: {error}"))?;
+        .map_err(|e| format!("edited project is invalid: {e}"))?;
     prepared.ensure_linked_sources_current()?;
     Ok(prepared)
 }
@@ -283,7 +275,7 @@ fn apply_tts(
         .duration_frames
         .map(|frames| {
             if frames == 0 {
-                return Err("duration_frames must be positive".to_string());
+                return Err("duration_frames must be positive".into());
             }
             time_from_frame(frames, project.fps)
                 .ok_or_else(|| "TTS duration exceeds the supported exact range".to_string())
@@ -292,26 +284,19 @@ fn apply_tts(
         .unwrap_or(default_duration)
         .snapped(project.frame_step());
     if duration <= Time::ZERO {
-        return Err("TTS duration must span at least one project frame".to_string());
+        return Err("TTS duration must span at least one project frame".into());
     }
-    let scope = request
-        .scope
-        .as_ref()
-        .map(|scope| resolve_scope(project, scope))
-        .transpose()?
-        .unwrap_or_else(|| script_scope.clone());
+    let scope = scope_or(project, request.scope.as_ref(), || script_scope.clone())?;
     insert_tts_item(
         project,
-        TtsInsertion {
-            track: request.track.as_ref(),
-            scope: &scope,
-            frame: request.frame.unwrap_or(script_anchor),
-            duration,
-            source_duration: Time::ZERO,
-            settings: shrimply_tts::TtsSettings::default(),
-            path: PathBuf::new(),
-            collision: request.collision,
-        },
+        request.track.as_ref(),
+        &scope,
+        request.frame.unwrap_or(script_anchor),
+        duration,
+        Time::ZERO,
+        shrimply_tts::TtsSettings::default(),
+        PathBuf::new(),
+        request.collision,
     )
 }
 
@@ -325,81 +310,53 @@ pub fn insert_generated_tts(
     path: PathBuf,
 ) -> Result<MutationResult, String> {
     if duration <= Time::ZERO {
-        return Err("generated speech has no valid duration".to_string());
+        return Err("generated speech has no valid duration".into());
     }
-    let scope = request
-        .scope
-        .as_ref()
-        .map(|scope| resolve_scope(project, scope))
-        .transpose()?
-        .unwrap_or_else(|| ResolvedScope {
-            concrete_path: active_scope.is_root().then(Vec::new),
-            logical: active_scope,
-        });
+    let scope = scope_or(project, request.scope.as_ref(), || {
+        active_resolved_scope(active_scope)
+    })?;
     insert_tts_item(
         project,
-        TtsInsertion {
-            track: request.track.as_ref(),
-            scope: &scope,
-            frame: request.frame.unwrap_or(playhead_frame),
-            duration,
-            source_duration: duration,
-            settings,
-            path,
-            collision: request.collision,
-        },
+        request.track.as_ref(),
+        &scope,
+        request.frame.unwrap_or(playhead_frame),
+        duration,
+        duration,
+        settings,
+        path,
+        request.collision,
     )
 }
 
-struct TtsInsertion<'a> {
-    track: Option<&'a crate::protocol::TrackAddress>,
-    scope: &'a ResolvedScope,
+#[allow(clippy::too_many_arguments)]
+fn insert_tts_item(
+    project: &mut Project,
+    track: Option<&crate::protocol::TrackAddress>,
+    scope: &ResolvedScope,
     frame: u64,
     duration: Time,
     source_duration: Time,
     settings: shrimply_tts::TtsSettings,
     path: PathBuf,
     collision: CollisionBehavior,
-}
-
-fn insert_tts_item(
-    project: &mut Project,
-    insertion: TtsInsertion<'_>,
 ) -> Result<MutationResult, String> {
-    let TtsInsertion {
-        track,
-        scope,
-        frame,
-        duration,
-        source_duration,
-        settings,
-        path,
-        collision,
-    } = insertion;
-    let target = track.cloned();
-    if target
-        .as_ref()
-        .is_some_and(|target| target.kind() != ItemKind::Audio)
-    {
-        return Err("TTS insertion requires an audio track".to_string());
+    if track.is_some_and(|t| t.kind() != ItemKind::Audio) {
+        return Err("TTS insertion requires an audio track".into());
     }
-    if let Some(target) = &target {
+    if let Some(target) = track {
         if project.track(target).is_none() {
-            return Err("TTS target track was not found".to_string());
+            return Err("TTS target track was not found".into());
         }
         if project.track_scope(target).as_ref() != Some(&scope.logical) {
-            return Err("TTS target track is outside the requested scope".to_string());
+            return Err("TTS target track is outside the requested scope".into());
         }
     }
-    if target.is_none() && collision == CollisionBehavior::Overwrite {
-        return Err("overwrite TTS insertion requires an explicit audio track".to_string());
-    }
-    let projected = time_from_frame(frame, project.fps)
-        .ok_or_else(|| "TTS frame exceeds the supported exact range".to_string())?;
+    let projected =
+        time_from_frame(frame, project.fps).ok_or("TTS frame exceeds the supported exact range")?;
     let path_for_time = scope.concrete_path_for(
         project,
         ItemKind::Audio,
-        target.as_ref().map(|t| t.sequence_path()),
+        track.map(ModelTrackAddress::sequence_path),
         "TTS scope has no unique concrete presentation; provide an audio track",
     )?;
     let start = crate::edit::snap_to_sequence_path(
@@ -411,81 +368,74 @@ fn insert_tts_item(
     )?;
     let end = start.saturating_add(duration).snapped(project.frame_step());
     if end <= start {
-        return Err("TTS item must span at least one project frame".to_string());
+        return Err("TTS item must span at least one project frame".into());
     }
-
-    let original = (collision == CollisionBehavior::Overwrite).then(|| project.clone());
-    let original_tracks = track_ids(project);
-    let target_id = target.as_ref().map(ModelTrackAddress::track_id);
-    let (item_id, overwritten) = with_scope_tracks(project, &scope.logical, |project| {
-        let mut index = target_id
-            .map(|id| {
-                project
-                    .audio_tracks
-                    .iter()
-                    .position(|track| track.id == id)
-                    .ok_or_else(|| "TTS target track was not found in its scope".to_string())
-            })
-            .transpose()?;
-        if let Some(current) = index
-            && collision == CollisionBehavior::NewTrack
-            && timeline_edit::track_collides(
-                project,
-                &root_track(project, ClipKind::Audio, current),
-                start,
-                end,
-            )?
-        {
-            index = Some(tracks_with_room(project, ClipKind::Audio, 1, start, end, true)?[0]);
-        }
-        let index = match index {
-            Some(index) => index,
-            None => tracks_with_room(
+    let target_id = track.map(ModelTrackAddress::track_id);
+    run_scoped_mutation(
+        project,
+        &scope.logical,
+        collision == CollisionBehavior::Overwrite,
+        |project, _| {
+            let explicit = target_id
+                .map(|id| {
+                    project
+                        .root_track_index(ClipKind::Audio, id)
+                        .ok_or_else(|| "TTS target track was not found in its scope".to_string())
+                })
+                .transpose()?
+                .into_iter()
+                .collect();
+            let mut overwritten = HashSet::new();
+            let indices = select_tracks(
                 project,
                 ClipKind::Audio,
+                explicit,
                 1,
-                start,
-                end,
-                collision == CollisionBehavior::NewTrack,
-            )?[0],
-        };
-        let track = root_track(project, ClipKind::Audio, index);
-        let collisions = timeline_edit::collision_addresses(project, &track, start, end)?;
-        if collision == CollisionBehavior::Reject && !collisions.is_empty() {
-            return Err("TTS insertion collides with an existing clip".to_string());
-        }
-        let overwritten = collisions
-            .iter()
-            .map(shrimply_project_document::project::ItemAddress::item_id)
-            .collect::<HashSet<_>>();
-        if collision == CollisionBehavior::Overwrite {
-            timeline_edit::overwrite_interval(project, &track, start, end)?;
-        }
-        let item = AudioItem::builder(start, end)
-            .source_duration(source_duration)
-            .source(AudioSource::Tts(Box::new(settings)))
-            .file(path)
-            .build();
-        let item_id = item.id;
-        project
-            .insert_item(&track, ProjectItem::Audio(Box::new(item)))
-            .expect("validated audio track must accept a TTS item");
-        Ok((item_id, overwritten))
-    })?;
-    let deleted_presentations = match &original {
+                &[(start, end)],
+                collision,
+                "overwrite TTS insertion requires an explicit audio track",
+                Some("TTS insertion collides with an existing clip"),
+                &mut overwritten,
+            )?;
+            let track = root_track(project, ClipKind::Audio, indices[0]);
+            let item = AudioItem::builder(start, end)
+                .source_duration(source_duration)
+                .source(AudioSource::Tts(Box::new(settings)))
+                .file(path)
+                .build();
+            let item_id = item.id;
+            project
+                .insert_item(&track, ProjectItem::Audio(Box::new(item)))
+                .expect("validated audio track must accept a TTS item");
+            Ok((vec![item_id], overwritten))
+        },
+    )
+}
+
+fn run_scoped_mutation(
+    project: &mut Project,
+    scope: &SequenceScopeId,
+    snapshot: bool,
+    apply: impl FnOnce(&mut Project, Option<&Project>) -> Result<(Vec<Uuid>, HashSet<Uuid>), String>,
+) -> Result<MutationResult, String> {
+    let original = snapshot.then(|| project.clone());
+    let original_tracks = track_ids(project);
+    let (changed_ids, overwritten) =
+        with_scope_tracks(project, scope, |project| apply(project, original.as_ref()))?;
+    let deleted = match &original {
         Some(original) if !overwritten.is_empty() => {
             crate::query::presentations_affected_by_items(original, &overwritten)?
         }
         _ => Vec::new(),
     };
-    let created_track_ids = track_ids(project)
+    let created: HashSet<_> = track_ids(project)
         .difference(&original_tracks)
         .copied()
         .collect();
     Ok(MutationResult::with_deleted(
-        vec![item_id],
-        deleted_presentations,
-        crate::query::addresses_for_tracks(project, &created_track_ids)?,
+        changed_ids,
+        deleted,
+        crate::query::addresses_for_tracks(project, &created)?,
     ))
 }
 
@@ -513,43 +463,81 @@ fn import_bin_files(
     default_duration: Time,
 ) -> Result<Vec<String>, String> {
     validate_media_bin_sources(sources)?;
-    let mut paths = Vec::with_capacity(sources.len());
-    let mut regular = Vec::new();
-    for (index, source) in sources.iter().enumerate() {
-        let source = source.as_ref();
-        if native::file_kind(source) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
-        {
-            let info = import_ebi(prepared, source, None, project_path, default_duration)?;
-            paths.push((
-                index,
-                info.project_file.ok_or("Ebi import has no project path")?,
-            ));
-        } else {
-            regular.push((
-                index,
-                bin_entry(source.to_str().ok_or("source path must be UTF-8")?),
-            ));
-        }
-    }
-    if !regular.is_empty() {
-        let (indices, entries): (Vec<_>, Vec<_>) = regular.into_iter().unzip();
-        let (sources, stages) = stage_sources(&entries, false, None, project_path)?;
-        prepared.staged.extend(stages);
-        for (index, source) in indices.into_iter().zip(sources) {
-            let path = prepared.project.register_asset(Asset::new(source.stored))?;
-            if !cfg!(target_os = "android") {
-                prepared
-                    .project
-                    .set_asset_import_source(&path, source.original, None);
+    let entries: Vec<_> = sources
+        .iter()
+        .map(|s| {
+            Ok(bin_entry(
+                s.as_ref().to_str().ok_or("source path must be UTF-8")?,
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    let imported = prepare_import_sources(
+        prepared,
+        &entries,
+        false,
+        None,
+        project_path,
+        default_duration,
+    )?;
+    imported
+        .into_iter()
+        .map(|source| match source {
+            ImportSource::Registered(info) => info
+                .project_file
+                .ok_or_else(|| "Ebi import has no project path".into()),
+            ImportSource::File(source) => {
+                let path = prepared.project.register_asset(Asset::new(source.stored))?;
+                if !cfg!(target_os = "android") {
+                    prepared
+                        .project
+                        .set_asset_import_source(&path, source.original, None);
+                }
+                Ok(path)
             }
-            paths.push((index, path));
-        }
-    }
-    paths.sort_unstable_by_key(|(index, _)| *index);
-    Ok(paths.into_iter().map(|(_, path)| path).collect())
+        })
+        .collect()
 }
 
-pub use crate::bin_drag::*;
+fn prepare_import_sources(
+    prepared: &mut PreparedEdit,
+    entries: &[ImportEntry],
+    link: bool,
+    copy_root: Option<&str>,
+    project_path: &Path,
+    default_duration: Time,
+) -> Result<Vec<ImportSource>, String> {
+    let is_project_ebi = |e: &ImportEntry| !link && is_ebi(Path::new(&e.source));
+    let regular: Vec<_> = entries
+        .iter()
+        .filter(|e| !is_project_ebi(e))
+        .cloned()
+        .collect();
+    let mut staged = if regular.is_empty() {
+        Vec::new()
+    } else {
+        let (sources, stage) = stage_sources(&regular, link, copy_root, project_path)?;
+        prepared.staged.extend(stage);
+        sources
+    }
+    .into_iter();
+    entries
+        .iter()
+        .map(|entry| {
+            if is_project_ebi(entry) {
+                import_ebi(
+                    prepared,
+                    Path::new(&entry.source),
+                    copy_root,
+                    project_path,
+                    default_duration,
+                )
+                .map(|info| ImportSource::Registered(Box::new(info)))
+            } else {
+                Ok(ImportSource::File(staged.next().expect("file was staged")))
+            }
+        })
+        .collect()
+}
 
 /// Resource state used by an inspection. Editing unrelated timeline clips
 /// does not invalidate the result.
@@ -658,15 +646,13 @@ fn import_ebi(
     project_path: &Path,
     default_duration: Time,
 ) -> Result<native::MediaInfo, String> {
-    use shrimply_project_document::project::validate_text_path;
-
     let source = source
         .canonicalize()
-        .map_err(|error| format!("{}: {error}", source.display()))?;
+        .map_err(|e| format!("{}: {e}", source.display()))?;
     let root = copy_root
-        .map(|root| Path::new(root).canonicalize())
+        .map(|r| Path::new(r).canonicalize())
         .transpose()
-        .map_err(|error| format!("could not resolve Ebi import root: {error}"))?
+        .map_err(|e| format!("could not resolve Ebi import root: {e}"))?
         .unwrap_or_else(|| {
             source
                 .parent()
@@ -680,34 +666,29 @@ fn import_ebi(
     let mut stage = None;
     for dependency in dependencies {
         let path = format!("{prefix}/{dependency}");
-        validate_text_path(&path)?;
+        shrimply_project_document::project::validate_text_path(&path)?;
         let input = root.join(&dependency);
         let resolved = input
             .canonicalize()
-            .map_err(|error| format!("{}: {error}", input.display()))?;
+            .map_err(|e| format!("{}: {e}", input.display()))?;
         if !resolved.starts_with(&root) || !resolved.is_file() {
             return Err(format!(
                 "Ebi dependency {dependency:?} is outside the import root or is not a regular file"
             ));
         }
-        if native::file_kind(&input) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
-        {
-            let text = fs::read_to_string(&resolved)
-                .map_err(|error| format!("{}: {error}", input.display()))?;
+        if is_ebi(&input) {
+            let text =
+                fs::read_to_string(&resolved).map_err(|e| format!("{}: {e}", input.display()))?;
             project.text_files.write(path, text.into(), None)?;
         } else {
-            if stage.is_none() {
-                let directory =
-                    shrimply_path_core::project_directory_for(project_path).join("media/imported");
-                stage = Some(stage_directory(&directory)?);
-            }
-            let stage = stage.as_ref().expect("Ebi dependency storage is staged");
+            let stage = match &mut stage {
+                Some(stage) => stage,
+                None => stage.insert(stage_imported(project_path)?),
+            };
             let output = stage.staging.join(&dependency);
             fs::create_dir_all(output.parent().expect("dependency output has a parent"))
                 .and_then(|()| fs::copy(&resolved, &output).map(|_| ()))
-                .map_err(|error| {
-                    format!("could not store Ebi dependency {dependency:?}: {error}")
-                })?;
+                .map_err(|e| format!("could not store Ebi dependency {dependency:?}: {e}"))?;
             project.insert_asset(path, Asset::new(stage.final_path.join(dependency)))?;
         }
     }
@@ -725,184 +706,136 @@ fn apply_import(
     project_path: Option<&Path>,
 ) -> Result<MutationResult, String> {
     if request.files.is_empty() {
-        return Err("insert_files requires at least one source file".to_string());
+        return Err("insert_files requires at least one source file".into());
     }
     if request.link && request.copy_root.is_some() {
-        return Err("link mode forbids copy_root".to_string());
+        return Err("link mode forbids copy_root".into());
     }
-    let scope = request
-        .scope
-        .as_ref()
-        .map(|scope| resolve_scope(&prepared.project, scope))
-        .transpose()?
-        .unwrap_or_else(|| script_scope.clone());
-    validate_targets(&prepared.project, &request.files, &scope.logical)?;
-    let anchor = request.frame.unwrap_or(script_anchor);
-    let sources = if let Some(project_path) = project_path {
-        let is_project_ebi = |entry: &ImportEntry| {
-            !request.link
-                && native::file_kind(Path::new(&entry.source))
-                    == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
-        };
-        let regular = request
-            .files
-            .iter()
-            .filter(|entry| !is_project_ebi(entry))
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut ordinary = if regular.is_empty() {
-            Vec::new()
-        } else {
-            let (sources, stage) = stage_sources(
-                &regular,
-                request.link,
-                request.copy_root.as_deref(),
-                project_path,
-            )?;
-            prepared.staged.extend(stage);
-            sources
+    let scope = scope_or(&prepared.project, request.scope.as_ref(), || {
+        script_scope.clone()
+    })?;
+    for target in request.files.iter().flat_map(|e| &e.targets) {
+        if prepared.project.track(target).is_none() {
+            return Err(format!("target track {} was not found", target.track_id()));
         }
-        .into_iter();
-        request
+        if prepared.project.track_scope(target).as_ref() != Some(&scope.logical) {
+            return Err(format!(
+                "target track {} is outside the import scope",
+                target.track_id()
+            ));
+        }
+    }
+    let anchor = request.frame.unwrap_or(script_anchor);
+    let sources = match project_path {
+        Some(project_path) => prepare_import_sources(
+            prepared,
+            &request.files,
+            request.link,
+            request.copy_root.as_deref(),
+            project_path,
+            default_visual_duration,
+        )?,
+        None => request
             .files
             .iter()
-            .map(|entry| {
-                if is_project_ebi(entry) {
-                    import_ebi(
-                        prepared,
-                        Path::new(&entry.source),
-                        request.copy_root.as_deref(),
-                        project_path,
-                        default_visual_duration,
-                    )
+            .map(|e| {
+                inspect_bin_file(&prepared.project, &e.source, default_visual_duration)
                     .map(|info| ImportSource::Registered(Box::new(info)))
-                } else {
-                    Ok(ImportSource::File(
-                        ordinary.next().expect("file was staged"),
-                    ))
-                }
             })
-            .collect::<Result<Vec<_>, _>>()?
-    } else {
-        request
-            .files
-            .iter()
-            .map(|entry| {
-                let info =
-                    inspect_bin_file(&prepared.project, &entry.source, default_visual_duration)?;
-                Ok(ImportSource::Registered(Box::new(info)))
-            })
-            .collect::<Result<Vec<_>, String>>()?
+            .collect::<Result<_, _>>()?,
     };
     let PreparedEdit {
         project,
         linked_sources,
         ..
     } = prepared;
-    let original_project = (!scope.logical.is_root()
-        || request.collision == CollisionBehavior::Overwrite)
-        .then(|| project.clone());
-    let original_track_ids = track_ids(project);
-    let mut changed_item_ids = Vec::new();
-    let mut overwritten_item_ids = HashSet::new();
-    with_scope_tracks(project, &scope.logical, |project| {
-        for (entry, source) in request.files.iter().zip(sources) {
-            let frame = crate::edit::frame_with_offset(anchor, entry.offset_frames)
-                .map_err(|error| format!("import {error}"))?;
-            let projected_start = time_from_frame(frame, project.fps)
-                .ok_or_else(|| "import frame exceeds the supported exact range".to_string())?;
-            let before = item_ids(project);
-            let info = match source {
-                ImportSource::File(mut source) => {
-                    if request.link {
-                        linked_sources.push(Asset::new(source.inspect.clone()).snapshot()?);
+    run_scoped_mutation(
+        project,
+        &scope.logical,
+        !scope.logical.is_root() || request.collision == CollisionBehavior::Overwrite,
+        |project, original| {
+            let mut changed = Vec::new();
+            let mut overwritten = HashSet::new();
+            for (entry, source) in request.files.iter().zip(sources) {
+                let frame = crate::edit::frame_with_offset(anchor, entry.offset_frames)
+                    .map_err(|e| format!("import {e}"))?;
+                let projected = time_from_frame(frame, project.fps)
+                    .ok_or("import frame exceeds the supported exact range")?;
+                let before = item_ids(project);
+                let info = match source {
+                    ImportSource::File(mut source) => {
+                        if request.link {
+                            linked_sources.push(Asset::new(source.inspect.clone()).snapshot()?);
+                        }
+                        prepare_import_source(&mut source, request.link)?;
+                        let mut info = native::inspect(
+                            source.inspect,
+                            project.canvas_size,
+                            default_visual_duration,
+                        )?;
+                        let backing = Asset::new(source.stored);
+                        if !info.caption_cues.is_empty() {
+                            info.source = backing;
+                        } else {
+                            let path = project.register_asset(backing.clone())?;
+                            project.set_asset_import_source(
+                                &path,
+                                source.original,
+                                source.original_backing.map(Asset::new),
+                            );
+                            info.source = backing.with_project_path(path);
+                        }
+                        info
                     }
-                    prepare_import_source(&mut source, request.link)?;
-                    let mut info = native::inspect(
-                        source.inspect,
-                        project.canvas_size,
-                        default_visual_duration,
-                    )?;
-                    let backing = Asset::new(source.stored);
-                    if !info.caption_cues.is_empty() {
-                        info.source = backing;
-                    } else {
-                        let path = project.register_asset(backing.clone())?;
-                        project.set_asset_import_source(
-                            &path,
-                            source.original,
-                            source.original_backing.map(Asset::new),
-                        );
-                        info.source = backing.with_project_path(path);
-                    }
-                    info
-                }
-                ImportSource::Registered(info) => *info,
-            };
-            if native::file_kind(info.source.path()) == Some(native::FileKind::Vtt) {
-                if !scope.logical.is_root() {
-                    return Err("VTT imports are only supported in the root scope".into());
-                }
-                let (overwritten, _) = apply_vtt(
-                    project,
-                    &info.caption_cues,
-                    entry,
-                    projected_start,
-                    request.collision,
-                )?;
-                overwritten_item_ids.extend(overwritten);
-            } else {
-                let start_project = original_project.as_ref().unwrap_or(project);
-                let starts = ImportStarts {
-                    video: import_start(
-                        start_project,
-                        &scope,
-                        entry,
-                        ClipKind::Video,
-                        projected_start,
-                        info.video_streams > 0,
-                    )?,
-                    audio: import_start(
-                        start_project,
-                        &scope,
-                        entry,
-                        ClipKind::Audio,
-                        projected_start,
-                        info.audio_streams > 0,
-                    )?,
+                    ImportSource::Registered(info) => *info,
                 };
-                overwritten_item_ids.extend(apply_media(
-                    project,
-                    &info,
-                    entry,
-                    starts,
-                    request.collision,
-                )?);
+                if native::file_kind(info.source.path()) == Some(native::FileKind::Vtt) {
+                    if !scope.logical.is_root() {
+                        return Err("VTT imports are only supported in the root scope".into());
+                    }
+                    let (deleted, _) = apply_vtt(
+                        project,
+                        &info.caption_cues,
+                        entry,
+                        projected,
+                        request.collision,
+                    )?;
+                    overwritten.extend(deleted);
+                } else {
+                    let start_project = original.unwrap_or(project);
+                    let starts = [
+                        import_start(
+                            start_project,
+                            &scope,
+                            entry,
+                            ClipKind::Video,
+                            projected,
+                            info.video_streams > 0,
+                        )?,
+                        import_start(
+                            start_project,
+                            &scope,
+                            entry,
+                            ClipKind::Audio,
+                            projected,
+                            info.audio_streams > 0,
+                        )?,
+                    ];
+                    overwritten.extend(apply_media(
+                        project,
+                        &info,
+                        entry,
+                        starts,
+                        request.collision,
+                    )?);
+                }
+                let new_ids: HashSet<_> = item_ids(project).difference(&before).copied().collect();
+                apply_initial_properties(project, &new_ids, &entry.properties)?;
+                changed.extend(new_ids);
             }
-            let new_ids = item_ids(project)
-                .difference(&before)
-                .copied()
-                .collect::<HashSet<_>>();
-            apply_initial_properties(project, &new_ids, &entry.properties)?;
-            changed_item_ids.extend(new_ids);
-        }
-        Ok(())
-    })?;
-    let deleted_presentations = match &original_project {
-        Some(original) if !overwritten_item_ids.is_empty() => {
-            crate::query::presentations_affected_by_items(original, &overwritten_item_ids)?
-        }
-        _ => Vec::new(),
-    };
-    let created_track_ids = track_ids(project)
-        .difference(&original_track_ids)
-        .copied()
-        .collect();
-    Ok(MutationResult::with_deleted(
-        changed_item_ids,
-        deleted_presentations,
-        crate::query::addresses_for_tracks(project, &created_track_ids)?,
-    ))
+            Ok((changed, overwritten))
+        },
+    )
 }
 
 fn prepare_import_source(source: &mut SourcePaths, link: bool) -> Result<native::FileKind, String> {
@@ -929,120 +862,58 @@ fn apply_media(
     project: &mut Project,
     info: &native::MediaInfo,
     entry: &ImportEntry,
-    starts: ImportStarts,
+    starts: [Option<Time>; 2],
     collision: CollisionBehavior,
 ) -> Result<HashSet<Uuid>, String> {
     if entry
         .targets
         .iter()
-        .any(|target| matches!(target.kind(), ClipKind::Comment | ClipKind::Caption))
+        .any(|t| matches!(t.kind(), ClipKind::Comment | ClipKind::Caption))
     {
-        return Err("only VTT files can target caption tracks".to_string());
+        return Err("only VTT files can target caption tracks".into());
     }
-    if entry.targets.is_empty() {
-        match collision {
-            CollisionBehavior::Reject => apply_media_automatically(project, info, starts, false)?,
-            CollisionBehavior::NewTrack => apply_media_automatically(project, info, starts, true)?,
-            CollisionBehavior::Overwrite => {
-                return Err("overwrite imports require explicit target tracks".to_string());
-            }
-        }
-        return Ok(HashSet::new());
+    if entry.targets.is_empty() && collision == CollisionBehavior::Overwrite {
+        return Err("overwrite imports require explicit target tracks".into());
     }
     let mut overwritten = HashSet::new();
-    for kind in [ClipKind::Video, ClipKind::Audio] {
-        let mut indices = target_indices(project, entry, kind)?;
-        if indices.is_empty() {
-            continue;
-        }
-        let track_kind = track_kind(kind)?;
-        let start = match kind {
-            ClipKind::Video => starts.video,
-            ClipKind::Audio => starts.audio,
-            ClipKind::Comment => None,
-            ClipKind::Caption => None,
-        }
-        .ok_or_else(|| "import has no concrete presentation path for its target".to_string())?;
-        let end = start.saturating_add(info.duration.max(Time::from_nanos(1)));
-        indices = resolve_collision_tracks(
-            project,
-            kind,
-            indices,
-            &[(start, end)],
-            collision,
-            &mut overwritten,
-        )?;
-        native::apply_media_to_tracks(project, info, track_kind, &indices, start)?;
-    }
-    Ok(overwritten)
-}
-
-fn resolve_collision_tracks(
-    project: &mut Project,
-    kind: ClipKind,
-    mut indices: Vec<usize>,
-    ranges: &[(Time, Time)],
-    collision: CollisionBehavior,
-    overwritten: &mut HashSet<Uuid>,
-) -> Result<Vec<usize>, String> {
-    let mut collides = false;
-    for &index in &indices {
-        let track = root_track(project, kind, index);
-        for &(s, e) in ranges {
-            collides |= timeline_edit::track_collides(project, &track, s, e)?;
-        }
-    }
-    match collision {
-        CollisionBehavior::NewTrack if collides => {
-            indices = tracks_with_room_for_ranges(project, kind, indices.len(), ranges, true)?;
-        }
-        CollisionBehavior::Overwrite => {
-            for &index in &indices {
-                let track = root_track(project, kind, index);
-                for &(s, e) in ranges {
-                    overwritten.extend(
-                        timeline_edit::collision_addresses(project, &track, s, e)?
-                            .into_iter()
-                            .map(|address| address.item_id()),
-                    );
-                    timeline_edit::overwrite_interval(project, &track, s, e)?;
-                }
-            }
-        }
-        CollisionBehavior::Reject | CollisionBehavior::NewTrack => {}
-    }
-    Ok(indices)
-}
-
-fn apply_media_automatically(
-    project: &mut Project,
-    info: &native::MediaInfo,
-    starts: ImportStarts,
-    create: bool,
-) -> Result<(), String> {
-    for (streams, start, kind, tk) in [
+    for (kind, tk, streams, start) in [
         (
-            info.video_streams,
-            starts.video,
             ClipKind::Video,
             TrackKind::Video,
+            info.video_streams,
+            starts[0],
         ),
         (
-            info.audio_streams,
-            starts.audio,
             ClipKind::Audio,
             TrackKind::Audio,
+            info.audio_streams,
+            starts[1],
         ),
     ] {
-        if streams == 0 {
+        let explicit = target_indices(project, entry, kind)?;
+        if entry.targets.is_empty() {
+            if streams == 0 {
+                continue;
+            }
+        } else if explicit.is_empty() {
             continue;
         }
-        let start = start.expect("import start was resolved");
+        let start = start.ok_or("import has no concrete presentation path for its target")?;
         let end = start.saturating_add(info.duration.max(Time::from_nanos(1)));
-        let indices = tracks_with_room(project, kind, streams, start, end, create)?;
+        let indices = select_tracks(
+            project,
+            kind,
+            explicit,
+            streams,
+            &[(start, end)],
+            collision,
+            "overwrite imports require explicit target tracks",
+            None,
+            &mut overwritten,
+        )?;
         native::apply_media_to_tracks(project, info, tk, &indices, start)?;
     }
-    Ok(())
+    Ok(overwritten)
 }
 
 fn apply_vtt(
@@ -1052,43 +923,84 @@ fn apply_vtt(
     start: Time,
     collision: CollisionBehavior,
 ) -> Result<(HashSet<Uuid>, native::ImportResult), String> {
-    if entry
-        .targets
-        .iter()
-        .any(|target| target.kind() != ClipKind::Caption)
-    {
-        return Err("VTT files can target only caption tracks".to_string());
+    if entry.targets.iter().any(|t| t.kind() != ClipKind::Caption) {
+        return Err("VTT files can target only caption tracks".into());
     }
     let ranges: Vec<_> = native::vtt_ranges(cues)
         .into_iter()
         .map(|(s, e)| (start.saturating_add(s), start.saturating_add(e)))
         .collect();
-    let indices = if entry.targets.is_empty() {
-        match collision {
-            CollisionBehavior::Reject => {
-                tracks_with_room_for_ranges(project, ClipKind::Caption, 1, &ranges, false)?
-            }
-            CollisionBehavior::NewTrack => {
-                tracks_with_room_for_ranges(project, ClipKind::Caption, 1, &ranges, true)?
-            }
-            CollisionBehavior::Overwrite => {
-                return Err("overwrite imports require explicit target tracks".to_string());
-            }
-        }
-    } else {
-        target_indices(project, entry, ClipKind::Caption)?
-    };
+    let explicit = target_indices(project, entry, ClipKind::Caption)?;
     let mut overwritten = HashSet::new();
-    let indices = resolve_collision_tracks(
+    let indices = select_tracks(
         project,
         ClipKind::Caption,
-        indices,
+        explicit,
+        1,
         &ranges,
         collision,
+        "overwrite imports require explicit target tracks",
+        None,
         &mut overwritten,
     )?;
     let imported = native::apply_vtt_cues_to_tracks(project, cues, &indices, start)?;
     Ok((overwritten, imported))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_tracks(
+    project: &mut Project,
+    kind: ClipKind,
+    explicit: Vec<usize>,
+    count: usize,
+    ranges: &[(Time, Time)],
+    collision: CollisionBehavior,
+    overwrite_err: &str,
+    reject_err: Option<&str>,
+    overwritten: &mut HashSet<Uuid>,
+) -> Result<Vec<usize>, String> {
+    if explicit.is_empty() {
+        return match collision {
+            CollisionBehavior::Overwrite => Err(overwrite_err.into()),
+            CollisionBehavior::Reject | CollisionBehavior::NewTrack => tracks_with_room_for_ranges(
+                project,
+                kind,
+                count,
+                ranges,
+                collision == CollisionBehavior::NewTrack,
+            ),
+        };
+    }
+    let mut collides = false;
+    for &index in &explicit {
+        let track = root_track(project, kind, index);
+        for &(s, e) in ranges {
+            collides |= timeline_edit::track_collides(project, &track, s, e)?;
+        }
+    }
+    match collision {
+        CollisionBehavior::NewTrack if collides => {
+            tracks_with_room_for_ranges(project, kind, explicit.len(), ranges, true)
+        }
+        CollisionBehavior::Reject if collides && reject_err.is_some() => {
+            Err(reject_err.unwrap().into())
+        }
+        CollisionBehavior::Overwrite => {
+            for &index in &explicit {
+                let track = root_track(project, kind, index);
+                for &(s, e) in ranges {
+                    overwritten.extend(
+                        timeline_edit::collision_addresses(project, &track, s, e)?
+                            .iter()
+                            .map(ItemAddress::item_id),
+                    );
+                    timeline_edit::overwrite_interval(project, &track, s, e)?;
+                }
+            }
+            Ok(explicit)
+        }
+        CollisionBehavior::Reject | CollisionBehavior::NewTrack => Ok(explicit),
+    }
 }
 
 fn target_indices(
@@ -1099,41 +1011,13 @@ fn target_indices(
     entry
         .targets
         .iter()
-        .filter(|target| target.kind() == kind)
-        .map(|target| {
+        .filter(|t| t.kind() == kind)
+        .map(|t| {
             project
-                .root_track_index(kind, target.track_id())
-                .ok_or_else(|| format!("target track {} was not found", target.track_id()))
+                .root_track_index(kind, t.track_id())
+                .ok_or_else(|| format!("target track {} was not found", t.track_id()))
         })
         .collect()
-}
-
-fn append_tracks(project: &mut Project, kind: ClipKind, count: usize) -> Vec<usize> {
-    macro_rules! extend_tracks {
-        ($vec:expr) => {{
-            let start = $vec.len();
-            $vec.resize_with(start + count, Default::default);
-            start
-        }};
-    }
-    let start = match kind {
-        ClipKind::Comment => extend_tracks!(project.comment_tracks),
-        ClipKind::Caption => extend_tracks!(project.caption_tracks),
-        ClipKind::Video => extend_tracks!(project.video_tracks),
-        ClipKind::Audio => extend_tracks!(project.audio_tracks),
-    };
-    (start..start + count).collect()
-}
-
-fn tracks_with_room(
-    project: &mut Project,
-    kind: ClipKind,
-    count: usize,
-    start: Time,
-    end: Time,
-    create: bool,
-) -> Result<Vec<usize>, String> {
-    tracks_with_room_for_ranges(project, kind, count, &[(start, end)], create)
 }
 
 fn tracks_with_room_for_ranges(
@@ -1163,14 +1047,26 @@ fn tracks_with_room_for_ranges(
             }
         }
     }
-    if create {
-        tracks.extend(append_tracks(project, kind, count - tracks.len()));
-        Ok(tracks)
-    } else {
-        Err(format!(
+    if !create {
+        return Err(format!(
             "no {kind:?} track has room for this insertion; choose a target, create a track, or use collision=new_track"
-        ))
+        ));
     }
+    let add = count - tracks.len();
+    macro_rules! extend {
+        ($vec:expr) => {{
+            let start = $vec.len();
+            $vec.resize_with(start + add, Default::default);
+            start..start + add
+        }};
+    }
+    tracks.extend(match kind {
+        ClipKind::Comment => extend!(project.comment_tracks),
+        ClipKind::Caption => extend!(project.caption_tracks),
+        ClipKind::Video => extend!(project.video_tracks),
+        ClipKind::Audio => extend!(project.audio_tracks),
+    });
+    Ok(tracks)
 }
 
 fn root_track(project: &Project, kind: ClipKind, index: usize) -> ModelTrackAddress {
@@ -1192,45 +1088,30 @@ fn root_track(project: &Project, kind: ClipKind, index: usize) -> ModelTrackAddr
     }
 }
 
-fn track_kind(kind: ClipKind) -> Result<TrackKind, String> {
-    match kind {
-        ClipKind::Comment => Err("files cannot target comment tracks".to_string()),
-        ClipKind::Caption => Err("only VTT files can target caption tracks".to_string()),
-        ClipKind::Video => Ok(TrackKind::Video),
-        ClipKind::Audio => Ok(TrackKind::Audio),
-    }
-}
-
 fn apply_initial_properties(
     project: &mut Project,
     item_ids: &HashSet<Uuid>,
     properties: &InitialClipProperties,
 ) -> Result<(), String> {
     let addresses = root_item_addresses(project, item_ids);
-    let has_caption = addresses
-        .iter()
-        .any(|address| address.kind() == ItemKind::Caption);
-    let has_audio = addresses
-        .iter()
-        .any(|address| address.kind() == ItemKind::Audio);
-    let has_playback = addresses
-        .iter()
-        .any(|address| address.kind() != ItemKind::Caption);
-    if properties.text.is_some() && !has_caption {
-        return Err("initial text requires an imported caption clip".to_string());
+    let any = |pred: fn(ItemKind) -> bool| addresses.iter().any(|a| pred(a.kind()));
+    if properties.text.is_some() && !any(|k| k == ItemKind::Caption) {
+        return Err("initial text requires an imported caption clip".into());
     }
-    if (properties.enabled.is_some() || properties.gain_db.is_some()) && !has_audio {
-        return Err("initial audio properties require an imported audio clip".to_string());
+    if (properties.enabled.is_some() || properties.gain_db.is_some())
+        && !any(|k| k == ItemKind::Audio)
+    {
+        return Err("initial audio properties require an imported audio clip".into());
     }
     if (properties.playback_speed.is_some() || properties.repeat_strategy.is_some())
-        && !has_playback
+        && !any(|k| k != ItemKind::Caption)
     {
-        return Err("initial playback properties require visual or audio clips".to_string());
+        return Err("initial playback properties require visual or audio clips".into());
     }
     for address in addresses {
         let kind = address.kind();
         let request = SetClipPropertiesRequest {
-            address: address.clone(),
+            address,
             text: (kind == ItemKind::Caption)
                 .then(|| properties.text.clone())
                 .flatten(),
@@ -1247,61 +1128,46 @@ fn apply_initial_properties(
                 .then_some(properties.repeat_strategy)
                 .flatten(),
         };
-        if request.text.is_none()
-            && request.enabled.is_none()
-            && request.gain_db.is_none()
-            && request.playback_speed.is_none()
-            && request.repeat_strategy.is_none()
+        if request.text.is_some()
+            || request.enabled.is_some()
+            || request.gain_db.is_some()
+            || request.playback_speed.is_some()
+            || request.repeat_strategy.is_some()
         {
-            continue;
+            crate::edit::set_properties(project, &request)?;
         }
-        let operation = EditOperation::SetClipProperties(request);
-        crate::edit::apply_non_import(project, &operation, 0, &SequenceScopeId::root())?;
     }
     Ok(())
 }
 
-fn root_item_addresses(
-    project: &Project,
-    item_ids: &HashSet<Uuid>,
-) -> Vec<shrimply_project_document::project::ItemAddress> {
-    project
-        .caption_tracks
-        .iter()
-        .flat_map(|track| {
-            track
-                .items
-                .iter()
-                .filter(|item| item_ids.contains(&item.id))
-                .map(|item| ModelTrackAddress::Caption { track_id: track.id }.item(item.id))
-        })
-        .chain(project.video_tracks.iter().flat_map(|track| {
-            track
-                .items
-                .iter()
-                .filter(|item| item_ids.contains(&item.id))
-                .map(|item| {
-                    ModelTrackAddress::Video {
-                        sequence_path: Vec::new(),
-                        track_id: track.id,
-                    }
-                    .item(item.id)
-                })
-        }))
-        .chain(project.audio_tracks.iter().flat_map(|track| {
-            track
-                .items
-                .iter()
-                .filter(|item| item_ids.contains(&item.id))
-                .map(|item| {
-                    ModelTrackAddress::Audio {
-                        sequence_path: Vec::new(),
-                        track_id: track.id,
-                    }
-                    .item(item.id)
-                })
-        }))
-        .collect()
+fn root_item_addresses(project: &Project, ids: &HashSet<Uuid>) -> Vec<ItemAddress> {
+    let mut out = Vec::new();
+    macro_rules! collect {
+        ($tracks:expr, $addr:expr) => {
+            for track in $tracks {
+                let track_addr: ModelTrackAddress = $addr(track.id);
+                out.extend(
+                    track
+                        .items
+                        .iter()
+                        .filter(|i| ids.contains(&i.id))
+                        .map(|i| track_addr.clone().item(i.id)),
+                );
+            }
+        };
+    }
+    collect!(&project.caption_tracks, |track_id| {
+        ModelTrackAddress::Caption { track_id }
+    });
+    collect!(&project.video_tracks, |track_id| ModelTrackAddress::Video {
+        sequence_path: Vec::new(),
+        track_id,
+    });
+    collect!(&project.audio_tracks, |track_id| ModelTrackAddress::Audio {
+        sequence_path: Vec::new(),
+        track_id,
+    });
+    out
 }
 
 fn item_ids(project: &Project) -> HashSet<Uuid> {
@@ -1320,39 +1186,16 @@ fn track_ids(project: &Project) -> HashSet<Uuid> {
         .caption_tracks
         .iter()
         .map(|t| t.id)
+        .chain(project.video_tracks.iter().map(|t| t.id))
         .chain(
             project
-                .video_tracks
+                .folded_sequences
                 .iter()
-                .chain(
-                    project
-                        .folded_sequences
-                        .iter()
-                        .flat_map(|s| &s.video_tracks),
-                )
+                .flat_map(|s| &s.video_tracks)
                 .map(|t| t.id),
         )
         .chain(project.all_audio_tracks().map(|t| t.id))
         .collect()
-}
-
-fn validate_targets(
-    project: &Project,
-    entries: &[ImportEntry],
-    scope: &SequenceScopeId,
-) -> Result<(), String> {
-    for target in entries.iter().flat_map(|entry| &entry.targets) {
-        if project.track(target).is_none() {
-            return Err(format!("target track {} was not found", target.track_id()));
-        }
-        if project.track_scope(target).as_ref() != Some(scope) {
-            return Err(format!(
-                "target track {} is outside the import scope",
-                target.track_id()
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn import_start(
@@ -1364,16 +1207,16 @@ fn import_start(
     source_has_kind: bool,
 ) -> Result<Option<Time>, String> {
     if !source_has_kind
-        || (!entry.targets.is_empty() && !entry.targets.iter().any(|target| target.kind() == kind))
+        || (!entry.targets.is_empty() && !entry.targets.iter().any(|t| t.kind() == kind))
     {
         return Ok(None);
     }
-    let target_paths = entry
+    let target_paths: HashSet<_> = entry
         .targets
         .iter()
-        .filter(|target| target.kind() == kind)
-        .map(|target| target.sequence_path())
-        .collect::<HashSet<_>>();
+        .filter(|t| t.kind() == kind)
+        .map(ModelTrackAddress::sequence_path)
+        .collect();
     if target_paths.len() > 1 {
         return Err(format!(
             "{kind:?} import targets must use one concrete sequence presentation"
@@ -1404,29 +1247,29 @@ fn with_scope_tracks<T>(
 ) -> Result<T, String> {
     let Some(sequence_id) = project
         .sequence_id_for_scope(scope)
-        .ok_or_else(|| "scope does not resolve to a sequence definition".to_string())?
+        .ok_or("scope does not resolve to a sequence definition")?
     else {
         return apply(project);
     };
-    let (video_tracks, audio_tracks) = {
-        let sequence = project
+    let (mut video, mut audio) = {
+        let seq = project
             .folded_sequence_mut(sequence_id)
             .expect("resolved sequence must exist");
         (
-            std::mem::take(&mut sequence.video_tracks),
-            std::mem::take(&mut sequence.audio_tracks),
+            std::mem::take(&mut seq.video_tracks),
+            std::mem::take(&mut seq.audio_tracks),
         )
     };
-    let root_video = std::mem::replace(&mut project.video_tracks, video_tracks);
-    let root_audio = std::mem::replace(&mut project.audio_tracks, audio_tracks);
+    std::mem::swap(&mut project.video_tracks, &mut video);
+    std::mem::swap(&mut project.audio_tracks, &mut audio);
     let result = apply(project);
-    let video_tracks = std::mem::replace(&mut project.video_tracks, root_video);
-    let audio_tracks = std::mem::replace(&mut project.audio_tracks, root_audio);
-    let sequence = project
+    std::mem::swap(&mut project.video_tracks, &mut video);
+    std::mem::swap(&mut project.audio_tracks, &mut audio);
+    let seq = project
         .folded_sequence_mut(sequence_id)
         .expect("resolved sequence must still exist");
-    sequence.video_tracks = video_tracks;
-    sequence.audio_tracks = audio_tracks;
+    seq.video_tracks = video;
+    seq.audio_tracks = audio;
     result
 }
 
@@ -1445,9 +1288,9 @@ struct StagedDirectory {
 
 impl StagedDirectory {
     fn promote(&mut self) -> Result<(), String> {
-        fs::rename(&self.staging, &self.final_path).map_err(|error| {
+        fs::rename(&self.staging, &self.final_path).map_err(|e| {
             format!(
-                "could not promote imported media {}: {error}",
+                "could not promote imported media {}: {e}",
                 self.final_path.display()
             )
         })?;
@@ -1456,9 +1299,9 @@ impl StagedDirectory {
     }
 
     fn rollback(&mut self) {
-        fs::rename(&self.final_path, &self.staging).unwrap_or_else(|error| {
+        fs::rename(&self.final_path, &self.staging).unwrap_or_else(|e| {
             panic!(
-                "could not roll back imported media {}: {error}",
+                "could not roll back imported media {}: {e}",
                 self.final_path.display()
             )
         });
@@ -1469,9 +1312,9 @@ impl StagedDirectory {
 impl Drop for StagedDirectory {
     fn drop(&mut self) {
         if !self.promoted && self.staging.exists() {
-            fs::remove_dir_all(&self.staging).unwrap_or_else(|error| {
+            fs::remove_dir_all(&self.staging).unwrap_or_else(|e| {
                 panic!(
-                    "could not clean staged editing API import {}: {error}",
+                    "could not clean staged editing API import {}: {e}",
                     self.staging.display()
                 )
             });
@@ -1485,36 +1328,34 @@ fn stage_sources(
     copy_root: Option<&str>,
     project_path: &Path,
 ) -> Result<(Vec<SourcePaths>, Option<StagedDirectory>), String> {
-    let sources = entries
+    let sources: Vec<_> = entries
         .iter()
-        .map(|entry| {
-            Path::new(&entry.source)
+        .map(|e| {
+            Path::new(&e.source)
                 .canonicalize()
-                .map_err(|error| format!("could not resolve {}: {error}", entry.source))
+                .map_err(|err| format!("could not resolve {}: {err}", e.source))
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<_, _>>()?;
     if link {
         return Ok((
             sources
                 .into_iter()
-                .map(|source| SourcePaths {
-                    inspect: source.clone(),
-                    original: source.clone(),
-                    stored: source,
+                .map(|s| SourcePaths {
+                    inspect: s.clone(),
+                    original: s.clone(),
+                    stored: s,
                     original_backing: None,
                 })
                 .collect(),
             None,
         ));
     }
-    let imported = shrimply_path_core::project_directory_for(project_path).join("media/imported");
-    let guard = stage_directory(&imported)?;
-    let final_path = &guard.final_path;
-    let staging = &guard.staging;
+    let guard = stage_imported(project_path)?;
+    let (final_path, staging) = (&guard.final_path, &guard.staging);
     if let Some(root) = copy_root {
         let root = Path::new(root)
             .canonicalize()
-            .map_err(|error| format!("could not resolve copy_root: {error}"))?;
+            .map_err(|e| format!("could not resolve copy_root: {e}"))?;
         if final_path.starts_with(&root) {
             return Err(format!(
                 "copy_root {} contains the project import destination",
@@ -1534,12 +1375,12 @@ fn stage_sources(
         let mapped = sources
             .into_iter()
             .map(|source| {
-                let relative = source
+                let rel = source
                     .strip_prefix(&root)
                     .expect("source was checked under copy_root");
                 SourcePaths {
-                    inspect: staging.join(relative),
-                    stored: final_path.join(relative),
+                    inspect: staging.join(rel),
+                    stored: final_path.join(rel),
                     original: source,
                     original_backing: None,
                 }
@@ -1551,24 +1392,24 @@ fn stage_sources(
         .into_iter()
         .enumerate()
         .map(|(index, source)| {
-            let name = crate::ebi_files::sanitized_name(
+            let base = crate::ebi_files::sanitized_name(
                 source
                     .file_name()
-                    .and_then(|name| name.to_str())
+                    .and_then(|n| n.to_str())
                     .unwrap_or("import"),
             );
-            let name = if staging.join(&name).exists() {
+            let name = if staging.join(&base).exists() {
                 (index..)
-                    .map(|index| format!("{index}-{name}"))
-                    .find(|candidate| !staging.join(candidate).exists())
+                    .map(|i| format!("{i}-{base}"))
+                    .find(|c| !staging.join(c).exists())
                     .expect("staging has an unused file name")
             } else {
-                name
+                base
             };
             let inspect = staging.join(&name);
             Asset::new(&source)
                 .snapshot()?
-                .copy_verified(fs::File::create(&inspect).map_err(|error| error.to_string())?)?;
+                .copy_verified(fs::File::create(&inspect).map_err(|e| e.to_string())?)?;
             Ok(SourcePaths {
                 inspect,
                 stored: final_path.join(name),
@@ -1580,20 +1421,23 @@ fn stage_sources(
     Ok((mapped, Some(guard)))
 }
 
+fn stage_imported(project_path: &Path) -> Result<StagedDirectory, String> {
+    stage_directory(&shrimply_path_core::project_directory_for(project_path).join("media/imported"))
+}
+
 fn stage_directory(parent: &Path) -> Result<StagedDirectory, String> {
     fs::create_dir_all(parent)
-        .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+        .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
     let parent = parent
         .canonicalize()
-        .map_err(|error| format!("could not resolve {}: {error}", parent.display()))?;
+        .map_err(|e| format!("could not resolve {}: {e}", parent.display()))?;
     let id = Uuid::new_v4();
     let final_path = parent.join(id.to_string());
     let staging = parent.join(format!(".{id}.staging"));
     if final_path.exists() {
         return Err("generated import directory already exists".into());
     }
-    fs::create_dir(&staging)
-        .map_err(|error| format!("could not create {}: {error}", staging.display()))?;
+    fs::create_dir(&staging).map_err(|e| format!("could not create {}: {e}", staging.display()))?;
     Ok(StagedDirectory {
         staging,
         final_path,
@@ -1603,12 +1447,12 @@ fn stage_directory(parent: &Path) -> Result<StagedDirectory, String> {
 
 fn copy_tree(root: &Path, destination: &Path) -> Result<(), String> {
     for entry in
-        fs::read_dir(root).map_err(|error| format!("could not read {}: {error}", root.display()))?
+        fs::read_dir(root).map_err(|e| format!("could not read {}: {e}", root.display()))?
     {
-        let entry = entry.map_err(|error| format!("could not read directory entry: {error}"))?;
+        let entry = entry.map_err(|e| format!("could not read directory entry: {e}"))?;
         let source = entry.path();
         let metadata = fs::symlink_metadata(&source)
-            .map_err(|error| format!("could not inspect {}: {error}", source.display()))?;
+            .map_err(|e| format!("could not inspect {}: {e}", source.display()))?;
         if metadata.file_type().is_symlink() {
             return Err(format!(
                 "symlinks are not accepted in copy_root: {}",
@@ -1618,11 +1462,11 @@ fn copy_tree(root: &Path, destination: &Path) -> Result<(), String> {
         let target = destination.join(entry.file_name());
         if metadata.is_dir() {
             fs::create_dir(&target)
-                .map_err(|error| format!("could not create {}: {error}", target.display()))?;
+                .map_err(|e| format!("could not create {}: {e}", target.display()))?;
             copy_tree(&source, &target)?;
         } else if metadata.is_file() {
             fs::copy(&source, &target)
-                .map_err(|error| format!("could not copy {}: {error}", source.display()))?;
+                .map_err(|e| format!("could not copy {}: {e}", source.display()))?;
         } else {
             return Err(format!(
                 "only regular files and directories are accepted in copy_root: {}",

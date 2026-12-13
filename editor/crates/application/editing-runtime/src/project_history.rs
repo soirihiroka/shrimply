@@ -42,7 +42,11 @@ fn run(path: &Path, call: ApiCall, canceled: &AtomicBool) -> Result<Value, Strin
     match call.name.as_str() {
         "list_project_versions" => {
             let req = decode!(ListVersionsRequest);
-            to_json(&client.revisions(id, req.before, req.limit.unwrap_or(50)).map_err(text)?)
+            to_json(
+                &client
+                    .revisions(id, req.before, req.limit.unwrap_or(50))
+                    .map_err(text)?,
+            )
         }
         "show_project_version" => {
             let req = decode!(ShowVersionRequest);
@@ -56,10 +60,14 @@ fn run(path: &Path, call: ApiCall, canceled: &AtomicBool) -> Result<Value, Strin
             if let Some(path) = req.path {
                 validate_text_path(&path)?;
                 let (old, new) = (before.text_files.get(&path), after.text_files.get(&path));
-                Ok(json!({"from": req.from, "to": req.to, "path": path, "changed": old != new, "before": old, "after": new}))
+                Ok(
+                    json!({"from": req.from, "to": req.to, "path": path, "changed": old != new, "before": old, "after": new}),
+                )
             } else {
                 let changes = ProjectChanges::between(&before, &after).map_err(text)?;
-                Ok(json!({"from": req.from, "to": req.to, "changed": !changes.is_empty(), "diff": changes}))
+                Ok(
+                    json!({"from": req.from, "to": req.to, "changed": !changes.is_empty(), "diff": changes}),
+                )
             }
         }
         "name_project_version" => {
@@ -69,7 +77,11 @@ fn run(path: &Path, call: ApiCall, canceled: &AtomicBool) -> Result<Value, Strin
                 client.revision(id, req.revision).map_err(text)?;
                 return Ok(json!({"dry_run": true, "revision": req.revision, "name": name}));
             }
-            to_json(&client.name_revision(id, req.revision, req.name).map_err(text)?)
+            to_json(
+                &client
+                    .name_revision(id, req.revision, req.name)
+                    .map_err(text)?,
+            )
         }
         "restore_project_version" => {
             let req = decode!(RestoreVersionRequest);

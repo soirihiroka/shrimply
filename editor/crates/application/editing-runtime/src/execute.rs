@@ -96,10 +96,7 @@ pub(super) async fn call(
     let mut result = match call.name.as_str() {
         "player_performance" => Ok(peers.borrow_mut().performance()),
         "get_ebi_clip" => ebi::get_ebi_clip(project, decode!(GetEbiClipRequest), canceled).await,
-        "set_ebi_clip" => {
-            ebi::set_ebi_clip(project, player, selection, remote, decode!(SetEbiClipRequest), canceled)
-                .await
-        }
+        "set_ebi_clip" => ebi::set_ebi_clip(context, decode!(SetEbiClipRequest), canceled).await,
         "check_project_ebi" => {
             let request = decode!(ProjectFileRequest);
             ebi::check_project_file(
@@ -110,7 +107,9 @@ pub(super) async fn call(
             )
             .await
         }
-        "get_manim_clip" => manim::get_manim_clip(project, decode!(GetManimClipRequest), canceled).await,
+        "get_manim_clip" => {
+            manim::get_manim_clip(project, decode!(GetManimClipRequest), canceled).await
+        }
         "set_manim_clip" => {
             manim::set_manim_clip(project, player, decode!(SetManimClipRequest), canceled).await
         }
@@ -120,30 +119,14 @@ pub(super) async fn call(
         "list_tts_models" => speech::list_tts_models(preferences, canceled).await,
         "list_stt_models" => speech::list_stt_models(preferences, canceled).await,
         "transcribe_audio" => {
-            speech::transcribe_audio(
-                project,
-                player,
-                selection,
-                preferences,
-                remote,
-                decode!(TranscribeAudioRequest),
-                canceled,
-            )
-            .await
+            speech::transcribe_audio(context, decode!(TranscribeAudioRequest), canceled).await
         }
         "generate_tts" => {
-            speech::generate_tts(
-                project,
-                player,
-                selection,
-                preferences,
-                remote,
-                decode!(GenerateTtsRequest),
-                canceled,
-            )
-            .await
+            speech::generate_tts(context, decode!(GenerateTtsRequest), canceled).await
         }
-        "view_frame" => frames::view_frame(project, decode!(ViewFrameRequest).frame, canceled).await,
+        "view_frame" => {
+            frames::view_frame(project, decode!(ViewFrameRequest).frame, canceled).await
+        }
         "analyze_transparent_fill" => {
             frames::analyze_transparent_fill(
                 project,

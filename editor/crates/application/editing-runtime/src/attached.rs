@@ -159,9 +159,11 @@ pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
 pub fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
     let mut project = project.clone();
     if let Some(media) = Media::open(&project::active_project_path())? {
-        project
-            .captured_http_assets
-            .extend(media.workspace.captured_assets(&media.client, &media.cache)?);
+        project.captured_http_assets.extend(
+            media
+                .workspace
+                .captured_assets(&media.client, &media.cache)?,
+        );
     }
     save_managed_copy(path, project)
 }
@@ -185,7 +187,9 @@ fn save_managed_copy(path: &Path, mut project: Project) -> Result<(), String> {
             media.display()
         ));
     }
-    let parent = path.parent().ok_or("The project copy needs a parent directory")?;
+    let parent = path
+        .parent()
+        .ok_or("The project copy needs a parent directory")?;
     let stage = tempfile::Builder::new()
         .prefix(".shrimply-media-")
         .tempdir_in(parent)
@@ -207,7 +211,10 @@ fn save_managed_copy(path: &Path, mut project: Project) -> Result<(), String> {
             let mut file = tempfile::NamedTempFile::new_in(stage.path()).map_err(text)?;
             let (length, digest) = snapshot.copy_verified(&mut file)?;
             if blob_digest(&source).is_some_and(|expected| expected != digest) {
-                return Err(format!("Media verification failed for {}", source.display()));
+                return Err(format!(
+                    "Media verification failed for {}",
+                    source.display()
+                ));
             }
             let filename = match blobs.entry(digest.clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
@@ -218,7 +225,8 @@ fn save_managed_copy(path: &Path, mut project: Project) -> Result<(), String> {
                         .expect("blob reference has a filename")
                         .to_owned();
                     file.as_file().sync_all().map_err(text)?;
-                    file.persist_noclobber(stage.path().join(&filename)).map_err(text)?;
+                    file.persist_noclobber(stage.path().join(&filename))
+                        .map_err(text)?;
                     entry.insert(filename.clone());
                     filename
                 }
@@ -343,7 +351,8 @@ impl Media {
     }
 
     fn bind(&self, project: &mut Project) -> Result<(), String> {
-        self.workspace.bind_media(project, &self.client, &self.cache)
+        self.workspace
+            .bind_media(project, &self.client, &self.cache)
     }
 }
 
@@ -497,12 +506,16 @@ impl Editor {
                         && let Some(media) = &self.media
                     {
                         let server = &media.workspace.link().server;
-                        version_notice = Some(match VersionPrompt::for_remote(server, version.clone()) {
-                            Some(prompt) => format!(
-                                "The project server version changed. Reopen the project to check it.\n\n{prompt}"
-                            ),
-                            None => format!("The project server at {server} updated to {version}."),
-                        });
+                        version_notice = Some(
+                            match VersionPrompt::for_remote(server, version.clone()) {
+                                Some(prompt) => format!(
+                                    "The project server version changed. Reopen the project to check it.\n\n{prompt}"
+                                ),
+                                None => {
+                                    format!("The project server at {server} updated to {version}.")
+                                }
+                            },
+                        );
                     }
                     let recovered = self.server_connected.replace(state.server_connected)
                         == Some(false)
@@ -553,16 +566,17 @@ impl Editor {
             &self.project.borrow(),
         );
         self.next_update.set(now + UPDATE_INTERVAL);
-        let device_inventory = (self.media.is_some() && now >= self.next_inventory.get()).then(|| {
-            let mesh = shrimply_project_service::live::snapshot();
-            shrimply_project_protocol::MeshHostDevices {
-                host_id: mesh.local_host_id,
-                host_name: mesh.local_host_name,
-                supports_recording_finalization: true,
-                supports_manual_recording: true,
-                devices: mesh.local_devices.to_vec(),
-            }
-        });
+        let device_inventory =
+            (self.media.is_some() && now >= self.next_inventory.get()).then(|| {
+                let mesh = shrimply_project_service::live::snapshot();
+                shrimply_project_protocol::MeshHostDevices {
+                    host_id: mesh.local_host_id,
+                    host_name: mesh.local_host_name,
+                    supports_recording_finalization: true,
+                    supports_manual_recording: true,
+                    devices: mesh.local_devices.to_vec(),
+                }
+            });
         let sends_inventory = device_inventory.is_some();
         let recording_requests = self.media.as_ref().map_or_else(Vec::new, |_| {
             shrimply_project_service::live::take_recording_requests(
@@ -619,7 +633,8 @@ impl Editor {
             candidate.copy_view_state_from(&project);
             drop(project);
             let candidate_revision = content_revision(&candidate)?;
-            if candidate_revision != revision || project::attached_publication_conflict().is_some() {
+            if candidate_revision != revision || project::attached_publication_conflict().is_some()
+            {
                 if let Some(media) = &self.media {
                     media.bind(&mut candidate)?;
                 }

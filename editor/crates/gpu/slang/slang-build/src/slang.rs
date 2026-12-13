@@ -20,13 +20,7 @@ static DLL_SEARCH_INITIALIZED: Once = Once::new();
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 pub enum Target {
-    Spirv,
-    Metal,
     Host,
-    Vulkan,
-    VulkanPortable,
-    VulkanWordStorage,
-    SpirvPortable,
     Wgsl,
 }
 
@@ -145,12 +139,6 @@ impl Compiler {
             "Slang artifact name must contain only ASCII letters, digits, '_' or '-'"
         );
         let extension = match target {
-            Target::Spirv
-            | Target::SpirvPortable
-            | Target::Vulkan
-            | Target::VulkanPortable
-            | Target::VulkanWordStorage => "spv",
-            Target::Metal => "metal",
             Target::Host => "cpp",
             Target::Wgsl => "wgsl",
         };
@@ -210,14 +198,6 @@ impl Compiler {
             result, 0,
             "compile Slang module {module} for {target:?}; see compiler diagnostics"
         );
-        if matches!(
-            target,
-            Target::SpirvPortable | Target::VulkanPortable | Target::VulkanWordStorage
-        ) {
-            let bytes = fs::read(&code).expect("read portable SPIR-V code");
-            fs::write(&code, crate::spirv::order_declarations(&bytes))
-                .expect("write ordered portable SPIR-V code");
-        }
         Artifacts {
             filename,
             reflection: fs::read(&reflection)

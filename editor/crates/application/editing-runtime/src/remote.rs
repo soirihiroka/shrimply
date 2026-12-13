@@ -42,7 +42,11 @@ pub(super) struct Session {
 
 struct SyncWorker {
     send: async_channel::Sender<SyncRequest>,
-    receive: async_channel::Receiver<(Option<ServerVersion>, Option<String>, Result<SyncResponse, String>)>,
+    receive: async_channel::Receiver<(
+        Option<ServerVersion>,
+        Option<String>,
+        Result<SyncResponse, String>,
+    )>,
     inventory: mpsc::SyncSender<(Instant, MeshHostDevices)>,
 }
 
@@ -95,8 +99,7 @@ impl SyncWorker {
             }) = incoming.recv_blocking()
             {
                 let deadline = Instant::now() + RECORDING_REQUEST_TIMEOUT;
-                pending_recordings
-                    .extend(recording_requests.into_iter().map(|r| (deadline, r)));
+                pending_recordings.extend(recording_requests.into_iter().map(|r| (deadline, r)));
                 let mut warning = None;
                 let mut result = client
                     .sync(
@@ -129,9 +132,9 @@ impl SyncWorker {
                     }
                     let response = match request {
                         LiveRecordingRequest::Start(_) if result.is_err() => return true,
-                        LiveRecordingRequest::Start(rec) => {
-                            client.start_coordinated_recording(project_id, rec).map(|_| ())
-                        }
+                        LiveRecordingRequest::Start(rec) => client
+                            .start_coordinated_recording(project_id, rec)
+                            .map(|_| ()),
                         LiveRecordingRequest::Stop(id) | LiveRecordingRequest::Finish(id) => client
                             .stop_coordinated_recording(
                                 project_id,
@@ -154,10 +157,7 @@ impl SyncWorker {
                         }
                     }
                 });
-                let mut version = result
-                    .as_mut()
-                    .ok()
-                    .and_then(|u| u.server_version.take());
+                let mut version = result.as_mut().ok().and_then(|u| u.server_version.take());
                 if version.is_none() && Instant::now() >= next_version_probe {
                     version = client.version().ok();
                     next_version_probe = Instant::now() + VERSION_PROBE_INTERVAL;
@@ -278,10 +278,9 @@ impl Session {
                 .filter(|item| {
                     !item.file.has_bound_reader()
                         && (item.has_recorded_live_media()
-                            || item
-                                .file
-                                .project_path()
-                                .is_some_and(|p| matches!(after.asset_origin(p), AssetOrigin::Recording)))
+                            || item.file.project_path().is_some_and(|p| {
+                                matches!(after.asset_origin(p), AssetOrigin::Recording)
+                            }))
                 })
                 .map(|item| item.id)
                 .collect();
@@ -391,8 +390,12 @@ impl Session {
             if !self.connected {
                 self.mesh = SessionMesh::default();
             }
-            self.next_sync =
-                Instant::now() + if self.connected { SYNC_INTERVAL } else { RETRY_INTERVAL };
+            self.next_sync = Instant::now()
+                + if self.connected {
+                    SYNC_INTERVAL
+                } else {
+                    RETRY_INTERVAL
+                };
             let error = match result {
                 Ok(conflict) => conflict,
                 Err(error) => {

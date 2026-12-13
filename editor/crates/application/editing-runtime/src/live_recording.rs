@@ -125,7 +125,11 @@ fn teardown_stale_sessions<V>(
     disconnect_error: &str,
     mut on_remove: impl FnMut(Uuid, V),
 ) {
-    let stale: Vec<Uuid> = sessions.keys().copied().filter(|id| !desired.contains(id)).collect();
+    let stale: Vec<Uuid> = sessions
+        .keys()
+        .copied()
+        .filter(|id| !desired.contains(id))
+        .collect();
     for id in stale {
         if let Some(pass) = recordings.get_mut(&id)
             && pass.started()
@@ -448,7 +452,10 @@ impl LiveRecordingCoordinator {
         };
         if !live.source.is_screen()
             || self.recordings.contains_key(&item_id)
-            || mesh.live_recordings.iter().any(|r| r.clip.item_id == item_id)
+            || mesh
+                .live_recordings
+                .iter()
+                .any(|r| r.clip.item_id == item_id)
         {
             return;
         }
@@ -560,7 +567,9 @@ impl LiveRecordingCoordinator {
                         time_from_signed_frame(o.clip.frame, project.fps)
                     })
                     .unwrap_or(current_time);
-                let time = project.keyframe_time(&clip.address, playhead).unwrap_or(Time::ZERO);
+                let time = project
+                    .keyframe_time(&clip.address, playhead)
+                    .unwrap_or(Time::ZERO);
                 let mut evaluation = None;
                 let overrides = clip.live.source.overrides(descriptor, |curve, kind| {
                     let expr = match curve {
@@ -570,16 +579,23 @@ impl LiveRecordingCoordinator {
                     if !expr.as_ref().is_some_and(|e| e.enabled) {
                         return curve.value_at(kind, time);
                     }
-                    let eval = evaluation.get_or_insert_with(|| match project.item(&clip.address) {
-                        Some(ItemRef::Video(item)) => {
-                            let audio = self.expression_audio.sample(project, playhead, player.revision);
-                            VisualEvaluation::for_item_local_time_with_audio(project, item, time, &audio)
-                        }
-                        Some(ItemRef::Audio(item)) => {
-                            VisualEvaluation::for_audio_item_local_time(project, item, time)
-                        }
-                        _ => unreachable!("automation requires a live audio or video item"),
-                    });
+                    let eval =
+                        evaluation.get_or_insert_with(|| match project.item(&clip.address) {
+                            Some(ItemRef::Video(item)) => {
+                                let audio = self.expression_audio.sample(
+                                    project,
+                                    playhead,
+                                    player.revision,
+                                );
+                                VisualEvaluation::for_item_local_time_with_audio(
+                                    project, item, time, &audio,
+                                )
+                            }
+                            Some(ItemRef::Audio(item)) => {
+                                VisualEvaluation::for_audio_item_local_time(project, item, time)
+                            }
+                            _ => unreachable!("automation requires a live audio or video item"),
+                        });
                     match curve {
                         LiveAutomation::Number(c) => DeviceFeatureValue::from_f32_for_kind(
                             kind,
@@ -614,14 +630,23 @@ impl LiveRecordingCoordinator {
                     }
                     LiveMediaKind::Audio => {
                         desired_local_mics.insert(item_id);
-                        self.ensure_local_mic_session(item_id, device.device_id.clone(), &overrides, mesh);
+                        self.ensure_local_mic_session(
+                            item_id,
+                            device.device_id.clone(),
+                            &overrides,
+                            mesh,
+                        );
                     }
                 }
             } else if mesh.connected
                 && device.host_id.is_some()
                 && (visible || peer_recording)
                 && mesh
-                    .device(media, device.host_id.as_deref(), device.device_id.as_deref())
+                    .device(
+                        media,
+                        device.host_id.as_deref(),
+                        device.device_id.as_deref(),
+                    )
                     .is_some()
             {
                 desired_remote_streams.insert(item_id, (device.clone(), media));
@@ -639,7 +664,8 @@ impl LiveRecordingCoordinator {
             desired_video_publishers.contains(id) && !self.video_sessions.contains_key(id)
         });
         #[cfg(target_os = "macos")]
-        self.denied_previews.retain(|id, _| desired_local_videos.contains(id));
+        self.denied_previews
+            .retain(|id, _| desired_local_videos.contains(id));
 
         teardown_stale_sessions(
             &mut self.mic_sessions,
@@ -693,7 +719,10 @@ impl LiveRecordingCoordinator {
     ) {
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         let config = key.config;
-        let needs_restart = self.video_sessions.get(&item_id).is_none_or(|e| e.key != key);
+        let needs_restart = self
+            .video_sessions
+            .get(&item_id)
+            .is_none_or(|e| e.key != key);
 
         if needs_restart {
             if self.capture_retry.contains_key(&item_id) {
@@ -705,7 +734,10 @@ impl LiveRecordingCoordinator {
                 && entry.key.device_id == key.device_id
                 && let LiveVideoSession::Screen(screen) = &mut entry.session
             {
-                if !self.recordings.get(&item_id).is_some_and(RecordingPass::started)
+                if !self
+                    .recordings
+                    .get(&item_id)
+                    .is_some_and(RecordingPass::started)
                     && screen.reconfigure(config)
                 {
                     entry.key = key;
@@ -831,7 +863,9 @@ impl LiveRecordingCoordinator {
         } else if let Some(entry) = self.mic_sessions.get_mut(&item_id) {
             entry.session.apply_config(&config);
             live_state::set_telemetry(item_id, entry.session.current_telemetry());
-            entry.session.set_monitor(live_state::is_mic_monitored(item_id));
+            entry
+                .session
+                .set_monitor(live_state::is_mic_monitored(item_id));
             entry.ensure_sfu(mesh, &self.local_host_id, item_id, LiveStreamKind::Audio);
         }
     }
@@ -849,7 +883,10 @@ impl LiveRecordingCoordinator {
 
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         for (&item_id, entry) in &mut self.video_sessions {
-            if entry.sfu.as_mut().is_some_and(SfuPublishBridge::take_pick_request)
+            if entry
+                .sfu
+                .as_mut()
+                .is_some_and(SfuPublishBridge::take_pick_request)
                 && entry.key.is_screen
             {
                 pick_triggered.push(item_id);
@@ -946,7 +983,11 @@ impl LiveRecordingCoordinator {
             }
             return Ok(());
         }
-        if let Some(rec) = mesh.live_recordings.iter().find(|r| r.clip.item_id == item_id) {
+        if let Some(rec) = mesh
+            .live_recordings
+            .iter()
+            .find(|r| r.clip.item_id == item_id)
+        {
             if rec.clip.sequence_path == address.sequence_path() && rec.manual == manual {
                 mesh_live::queue_recording_request(LiveRecordingRequest::Stop(rec.recording_id));
             }
@@ -960,7 +1001,11 @@ impl LiveRecordingCoordinator {
         let device = &clip.live.source.device;
         let media = media_kind(address.kind());
         if mesh
-            .device(media, device.host_id.as_deref(), device.device_id.as_deref())
+            .device(
+                media,
+                device.host_id.as_deref(),
+                device.device_id.as_deref(),
+            )
             .is_none()
         {
             return Err("The recording source is unavailable".into());
@@ -987,14 +1032,17 @@ impl LiveRecordingCoordinator {
                 },
             ));
         } else {
-            self.recordings.insert(item_id, RecordingPass::new(clip, None, manual));
+            self.recordings
+                .insert(item_id, RecordingPass::new(clip, None, manual));
         }
         Ok(())
     }
 
     fn accept_recording(&mut self, project: &Project, recording: &LiveRecordingSessionState) {
         if recording.stopping {
-            mesh_live::queue_recording_request(LiveRecordingRequest::Finish(recording.recording_id));
+            mesh_live::queue_recording_request(LiveRecordingRequest::Finish(
+                recording.recording_id,
+            ));
             return;
         }
         let target = &recording.clip;
@@ -1002,9 +1050,14 @@ impl LiveRecordingCoordinator {
             clip.address.item_id() == target.item_id
                 && clip.address.sequence_path() == target.sequence_path
                 && clip.forward
-                && clip.live.source.device.targets_host(&self.local_host_id, true)
+                && clip
+                    .live
+                    .source
+                    .device
+                    .targets_host(&self.local_host_id, true)
                 && clip.live.source.device.device_id == target.source_device_id
-                && recording_frames(clip, project.fps) == (recording.start_frame, recording.end_frame)
+                && recording_frames(clip, project.fps)
+                    == (recording.start_frame, recording.end_frame)
         });
         if let Some(clip) = matched {
             self.recordings.insert(
@@ -1012,8 +1065,12 @@ impl LiveRecordingCoordinator {
                 RecordingPass::new(clip, Some(recording.recording_id), recording.manual),
             );
         } else {
-            live_state::finish_with_error("The recording clip changed before capture started".into());
-            mesh_live::queue_recording_request(LiveRecordingRequest::Finish(recording.recording_id));
+            live_state::finish_with_error(
+                "The recording clip changed before capture started".into(),
+            );
+            mesh_live::queue_recording_request(LiveRecordingRequest::Finish(
+                recording.recording_id,
+            ));
         }
     }
 
@@ -1055,7 +1112,9 @@ impl LiveRecordingCoordinator {
                         ));
                     }
                 }
-                RecordingPhase::Starting(requested) if now.duration_since(requested) >= INPUT_READY_TIMEOUT => {
+                RecordingPhase::Starting(requested)
+                    if now.duration_since(requested) >= INPUT_READY_TIMEOUT =>
+                {
                     pass.stop();
                 }
                 RecordingPhase::Capturing(started) => {
@@ -1113,8 +1172,12 @@ impl LiveRecordingCoordinator {
             for id in finished {
                 let completed = self.recordings.remove(&id).expect("finished recording");
                 let device = match project.item(&completed.address) {
-                    Some(ItemRef::Video(item)) => item.live_item().map(|l| (LiveMediaKind::Video, l)),
-                    Some(ItemRef::Audio(item)) => item.live_item().map(|l| (LiveMediaKind::Audio, l)),
+                    Some(ItemRef::Video(item)) => {
+                        item.live_item().map(|l| (LiveMediaKind::Video, l))
+                    }
+                    Some(ItemRef::Audio(item)) => {
+                        item.live_item().map(|l| (LiveMediaKind::Audio, l))
+                    }
                     _ => None,
                 }
                 .and_then(|(media, live)| {
@@ -1295,7 +1358,9 @@ fn maybe_spawn_sfu_publisher(
             while !worker_cancel.is_cancelled() {
                 worker_demand.store(control.streaming_needed, Ordering::Release);
                 if !control.streaming_needed
-                    || active_stream.as_ref().is_some_and(|s| s.worker.is_finished())
+                    || active_stream
+                        .as_ref()
+                        .is_some_and(|s| s.worker.is_finished())
                 {
                     active_stream = None;
                 }
@@ -1470,7 +1535,8 @@ fn encode_video_loop(
                     force_keyframe.swap(false, Ordering::AcqRel),
                 );
                 if encoded.as_ref().is_ok_and(|pkts| {
-                    pkts.iter().any(|p| p.width.max(p.height) > LIVE_VIDEO_FALLBACK_LONG_EDGE)
+                    pkts.iter()
+                        .any(|p| p.width.max(p.height) > LIVE_VIDEO_FALLBACK_LONG_EDGE)
                 }) {
                     slow_frames = if started.elapsed() > LIVE_VIDEO_FRAME_BUDGET {
                         slow_frames.saturating_add(1)
@@ -1490,7 +1556,10 @@ fn encode_video_loop(
             Ok(packets) => packets,
             Err(error) => {
                 tracing::warn!(%item_id, %error, "could not encode live preview");
-                if encoder.as_ref().is_some_and(LiveVideoEncoder::uses_hardware) {
+                if encoder
+                    .as_ref()
+                    .is_some_and(LiveVideoEncoder::uses_hardware)
+                {
                     allow_hardware = false;
                     encoder = None;
                     continue;
@@ -1578,9 +1647,7 @@ fn spawn_remote_subscriber(
                     if format != Some(frame_format) || decoder.is_none() {
                         decoder = LiveVideoDecoder::new(codec, dims).ok();
                         format = Some(frame_format);
-                    } else if discontinuous
-                        && let Some(dec) = decoder.as_mut()
-                    {
+                    } else if discontinuous && let Some(dec) = decoder.as_mut() {
                         dec.reset_sync();
                     }
                     if let Some(dec) = decoder.as_mut()

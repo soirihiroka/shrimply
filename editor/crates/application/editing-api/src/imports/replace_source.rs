@@ -95,10 +95,7 @@ pub(super) fn apply(
     project_path: &Path,
 ) -> Result<MutationResult, String> {
     let address = crate::edit::source_replacement_target(&prepared.project, request)?;
-    if !request.link
-        && native::file_kind(Path::new(&request.source))
-            == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
-    {
+    if !request.link && is_ebi(Path::new(&request.source)) {
         let info = import_ebi(
             prepared,
             Path::new(&request.source),
@@ -108,21 +105,13 @@ pub(super) fn apply(
         )?;
         return replace(&mut prepared.project, &address, &info);
     }
-    let entry = ImportEntry {
-        source: request.source.clone(),
-        offset_frames: 0,
-        targets: Vec::new(),
-        properties: InitialClipProperties::default(),
-    };
     let (mut sources, staged) = stage_sources(
-        &[entry],
+        &[bin_entry(&request.source)],
         request.link,
         request.copy_root.as_deref(),
         project_path,
     )?;
-    if let Some(staged) = staged {
-        prepared.staged.push(staged);
-    }
+    prepared.staged.extend(staged);
     let mut source = sources.pop().expect("one replacement source was staged");
     prepare_import_source(&mut source, request.link)?;
     let mut info = native::inspect(
@@ -151,7 +140,7 @@ pub(super) fn project_ebi(
 
 fn replace(
     project: &mut Project,
-    address: &shrimply_project_document::project::ItemAddress,
+    address: &ItemAddress,
     info: &native::MediaInfo,
 ) -> Result<MutationResult, String> {
     if info.video_streams != 1 {

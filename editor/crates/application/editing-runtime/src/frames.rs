@@ -1,8 +1,5 @@
 use super::*;
 
-#[cfg(target_os = "macos")]
-const FRAME_RENDER_DECODER_LIMIT: usize = 4;
-
 pub(super) async fn analyze_transparent_fill(
     live: &Rc<RefCell<Project>>,
     player: &SharedPlayerState,
@@ -32,11 +29,7 @@ pub(super) async fn analyze_transparent_fill(
     }
     fill.analysis_generation = fill.analysis_generation.wrapping_add(1).max(1);
     let generation = fill.analysis_generation;
-    #[cfg(target_os = "macos")]
-    let analyze = transparent_fill_analysis::analyze;
-    #[cfg(not(target_os = "macos"))]
-    let analyze = transparent_fill_analysis_fn;
-    let run_id = analyze(project.clone(), &request.address, modifier_id)?;
+    let run_id = transparent_fill_analysis(project.clone(), &request.address, modifier_id)?;
 
     loop {
         if canceled.load(Ordering::Acquire) {
@@ -94,33 +87,17 @@ pub(super) async fn view_frame(
     canceled: Arc<AtomicBool>,
 ) -> Result<Value, String> {
     let project = live.borrow().clone();
-    let position = time_from_frame(frame, project.fps)
-        .ok_or("frame exceeds the supported exact range")?;
+    let position =
+        time_from_frame(frame, project.fps).ok_or("frame exceeds the supported exact range")?;
     let fps = project.fps;
-    #[cfg(not(target_os = "macos"))]
     let canvas = project.canvas_size;
     let render_canceled = canceled.clone();
     let pixels = run_cancellable("frame render", &canceled, move || {
-        #[cfg(not(target_os = "macos"))]
-        {
-            shrimply_preview_render_vulkan::Compositor::new()
-                .and_then(|mut c| c.render_rgba(&project, position, None, &render_canceled))
-                .map(|frame| frame.pixels)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            shrimply_preview_render_metal::render_target_rgba(
-                &project,
-                position,
-                None,
-                FRAME_RENDER_DECODER_LIMIT,
-                &render_canceled,
-            )
-            .and_then(|frame| frame.png())
-        }
+        shrimply_preview_render_vulkan::Compositor::new()
+            .and_then(|mut c| c.render_rgba(&project, position, None, &render_canceled))
+            .map(|frame| frame.pixels)
     })
     .await?;
-    #[cfg(not(target_os = "macos"))]
     let pixels = ika::image::encode_png(canvas.width, canvas.height, &pixels)?;
 
     use base64::Engine as _;
