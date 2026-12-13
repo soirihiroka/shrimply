@@ -1105,6 +1105,10 @@ impl App {
                     control,
                     &preferences::snapshot(&editor.session.preferences).compute_server_url,
                 )?;
+                #[cfg(target_arch = "wasm32")]
+                if action == shrimply_inspector_core::InspectorControlAction::CreateEbiBinFile {
+                    self.prepare_ebi_resources()?;
+                }
             }
             Command::Project(action) => self.project_action_checked(action, event_loop)?,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1513,7 +1517,7 @@ impl App {
         }
         let mut choices = Vec::new();
         let mut state = nori_ui::DropdownState::default();
-        let (point, button) = if let Some((point, touch)) = requests.context_menu {
+        let (point, button, touch) = if let Some((point, touch)) = requests.context_menu {
             #[cfg(not(target_arch = "wasm32"))]
             let menu = editor.timeline.prepare_context_menu_for_input(point, touch);
             #[cfg(target_arch = "wasm32")]
@@ -1545,7 +1549,7 @@ impl App {
                     }
                 }
             }
-            (point, None)
+            (point, None, touch)
         } else if let Some(request) = requests.track_add {
             for entry in timeline::track_add_menu(request.key.kind) {
                 match entry {
@@ -1556,7 +1560,7 @@ impl App {
                     TrackAddMenuEntry::Separator => state.section_before(choices.len()),
                 }
             }
-            let anchor = (request.point, request.button_bounds);
+            let anchor = (request.point, request.button_bounds, request.touch);
             self.pending_add = Some(request);
             anchor
         } else {
@@ -1569,6 +1573,7 @@ impl App {
             || MenuAnchor::Context(tracks.min + point, None),
             |bounds| MenuAnchor::Bounds(bounds.translated(tracks.min)),
         );
+        state.bottom_sheet = touch;
         self.command_menu(anchor, choices, state);
         self.ui.dropdown.is_some()
     }

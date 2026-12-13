@@ -7,7 +7,8 @@ use std::{
 use cached::{Cached, stores::LruCache};
 use ika::{
     draw::{self, Corners, FillRule, Path, StrokeOptions},
-    gpu::canvas::{Bitmap, Canvas, PreparedFill, VectorTile},
+    gpu::canvas::Canvas,
+    portable_text::{PreparedParagraph, TextRun},
 };
 use ika_fonts::{
     portable,
@@ -171,34 +172,9 @@ impl From<FontId> for TextStyle {
     }
 }
 
-struct TextOutline {
-    path: Path,
-    mesh: RefCell<Option<PreparedTextOutline>>,
-}
-
-struct PreparedTextOutline {
-    scale: f32,
-    fill: PreparedFill,
-    coverage: Option<(ika::draw::Rect, VectorTile)>,
-}
-
-enum TextRun {
-    Outline(TextOutline),
-    Bitmap(Bitmap, Rect),
-}
-
-impl TextRun {
-    fn outline(path: Path) -> Self {
-        Self::Outline(TextOutline {
-            path,
-            mesh: RefCell::new(None),
-        })
-    }
-}
-
 pub(crate) struct CachedText {
     pub(crate) paragraph: portable::Paragraph,
-    runs: std::cell::OnceCell<Vec<TextRun>>,
+    runs: RefCell<Option<PreparedParagraph>>,
     pub(crate) size: Vec2,
     ink: Rect,
 }
@@ -487,40 +463,6 @@ fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>, flow: TextFlow
     }
 }
 
-fn prepare_runs(paragraph: &portable::Paragraph) -> Vec<TextRun> {
-    let mut runs = Vec::new();
-    portable::visit_runs(paragraph, None, 4 * 1024 * 1024, |_, glyphs| {
-        match glyphs {
-            portable::GlyphDrawing::Outline(outline) => {
-                runs.push(TextRun::outline(draw::outline(outline)))
-            }
-            portable::GlyphDrawing::Raster(glyph) => {
-                if let Some((bitmap, units_scale)) = glyph.bitmap()
-                    && !matches!(bitmap.data, portable::BitmapData::Mask(_))
-                {
-                    let scale = vec2(glyph.size / bitmap.ppem_x, glyph.size / bitmap.ppem_y);
-                    let size = vec2(bitmap.width as f32, bitmap.height as f32) * scale;
-                    let mut origin = Vec2::from_array(glyph.position)
-                        + vec2(bitmap.bearing_x, -bitmap.bearing_y) * units_scale
-                        + vec2(bitmap.inner_bearing_x, -bitmap.inner_bearing_y) * scale;
-                    if bitmap.placement_origin == portable::BitmapOrigin::BottomLeft {
-                        origin.y -= size.y;
-                    }
-                    runs.push(TextRun::Bitmap(
-                        ika::portable_text::glyph_bitmap(bitmap, Color::WHITE)?,
-                        Rect::from_min_size(origin, size),
-                    ));
-                } else {
-                    runs.push(TextRun::outline(draw::outline(&glyph.fallback_outline()?)));
-                }
-            }
-        }
-        Ok(())
-    })
-    .expect("draw Nori UI text");
-    runs
-}
-
 pub struct TimelinePainter<'a> {
     canvas: &'a Canvas,
     restore_clip: bool,
@@ -713,30 +655,26 @@ impl<'a> TimelinePainter<'a> {
             .get()
             .subpixel
             .zip(self.text_background)
-            .filter(|_| aligned && scale.x.fract() == 0.0 && scale.y.fract() == 0.0);
-        for run in layout.runs.get_or_init(|| prepare_runs(&layout.paragraph)) {
+            .filter(|(_, bg)| {
+                color.a == 1.
+                    && bg.a == 1.
+                    && aligned
+                    && scale.x.fract() == 0.0
+                    && scale.y.fract() == 0.0
+            });
+        // Coverage masks resolve four texels per device pixel. Round the
+        // scale in mask pixels so small spring overshoots reuse the same mesh.
+        let required_scale = (scale.max_element().max(1.) * 4.).round() / 4.;
+        let mut prepared = layout.runs.borrow_mut();
+        if prepared.as_ref().is_none_or(|p| p.scale != required_scale) {
+            *prepared = Some(
+                PreparedParagraph::new(&layout.paragraph, required_scale, 4 * 1024 * 1024)
+                    .expect("prepare Nori UI text"),
+            );
+        }
+        for run in &prepared.as_ref().expect("prepared UI text").runs {
             match run {
-                TextRun::Outline(outline) => {
-                    // The mask resolve filter spans four texels per device pixel.
-                    // Never keep a 2x mask after a spring overshoots 1x by a few percent.
-                    let required_scale = (scale.max_element().max(1.) * 4.).round() / 4.;
-                    let mut mesh = outline.mesh.borrow_mut();
-                    if mesh
-                        .as_ref()
-                        .is_none_or(|prepared| prepared.scale != required_scale)
-                    {
-                        let scale = required_scale;
-                        let fill =
-                            PreparedFill::for_coverage(&outline.path, FillRule::NonZero, scale)
-                                .expect("tessellate UI text");
-                        let coverage = fill.coverage_tile(scale);
-                        *mesh = Some(PreparedTextOutline {
-                            scale,
-                            fill,
-                            coverage,
-                        });
-                    }
-                    let prepared = mesh.as_ref().expect("prepared UI text");
+                TextRun::Outline { fill, coverage } => {
                     if let Some((order, background)) = lcd {
                         let axis = match order {
                             SubpixelOrder::Rgb => Vec2::X,
@@ -744,19 +682,23 @@ impl<'a> TimelinePainter<'a> {
                             SubpixelOrder::VerticalRgb => Vec2::Y,
                             SubpixelOrder::VerticalBgr => -Vec2::Y,
                         };
-                        self.canvas
-                            .fill_subpixel(&prepared.fill, color, background, axis);
-                    } else if !prepared
-                        .coverage
+                        self.canvas.fill_subpixel(fill, color, background, axis);
+                    } else if !coverage
                         .as_ref()
                         .is_some_and(|(bounds, tile)| self.canvas.tint_tile(*bounds, tile, color))
                     {
-                        self.canvas.fill_prepared(&prepared.fill, color);
+                        // Joining glyphs overlap. Apply translucent ink once,
+                        // even for runs too large to fit a cached coverage tile.
+                        if color.a == 1. {
+                            self.canvas.fill_prepared(fill, color);
+                        } else {
+                            self.canvas.save_layer(color.a);
+                            self.canvas.fill_prepared(fill, color.with_alpha(1.));
+                            self.canvas.restore();
+                        }
                     }
                 }
-                TextRun::Bitmap(bitmap, bounds) => {
-                    self.canvas.image(ika_rect(*bounds), bitmap, color.a)
-                }
+                TextRun::Bitmap(bitmap, bounds) => self.canvas.image(*bounds, bitmap, color.a),
             }
         }
         self.canvas.restore();

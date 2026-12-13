@@ -57,7 +57,10 @@ pub(crate) enum Image {
     Bitmap(Arc<ebi_core::math::texture::Texture>),
     Shader(Arc<ebi_core::math::texture::shader::Image>),
     #[cfg(target_arch = "wasm32")]
-    WebVideo(std::rc::Rc<ika::video::BrowserFrame>),
+    WebVideo {
+        frame: std::rc::Rc<ika::video::BrowserFrame>,
+        depth: bool,
+    },
     #[cfg(not(target_arch = "wasm32"))]
     NativeVideo(crate::video::Frame),
 }
@@ -294,7 +297,14 @@ impl render::DrawCommand for Command {
                         premultiplied: false,
                     },
                     #[cfg(target_arch = "wasm32")]
-                    Image::WebVideo(frame) => match frame.data() {
+                    Image::WebVideo {
+                        frame,
+                        depth: false,
+                    } if let Some(texture) = frame.external_texture() => {
+                        render::Image::ExternalVideo(texture, render::ImageSampling::Linear)
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    Image::WebVideo { frame, .. } => match frame.data() {
                         ika::video::BrowserVideo::External(video) => render::Image::WebVideo {
                             frame: video,
                             id: frame.id(),
@@ -482,7 +492,7 @@ impl Command {
                             Image::Bitmap(image) => image.retained_bytes(),
                             Image::Shader(image) => image.kernel.bytes(),
                             #[cfg(target_arch = "wasm32")]
-                            Image::WebVideo(_) => 0,
+                            Image::WebVideo { .. } => 0,
                             #[cfg(not(target_arch = "wasm32"))]
                             Image::NativeVideo(_) => 0,
                         })
@@ -1373,7 +1383,14 @@ impl Drawing<'_> {
             MediaImage::Raster(Image::Shader(Arc::new(image)))
         } else if let media::Source::Video(video) = asset.source() {
             let time = self.video.ok_or("Video requires an Ebi timeline")?;
-            let Some(image) = self.renderer.video.sample(&element.id, video, time)? else {
+            let Some(image) = self.renderer.video.sample(
+                &element.id,
+                video,
+                time,
+                #[cfg(target_arch = "wasm32")]
+                context.in_depth_group,
+            )?
+            else {
                 return Ok(());
             };
             MediaImage::Raster(image)
@@ -1491,7 +1508,7 @@ impl Drawing<'_> {
             #[cfg(not(target_arch = "wasm32"))]
             Image::NativeVideo(frame) => frame.rotation,
             #[cfg(target_arch = "wasm32")]
-            Image::WebVideo(frame) => frame.rotation(),
+            Image::WebVideo { frame, .. } => frame.rotation(),
             _ => 0,
         };
         let (bounds, visible, transform) = if rotation.rem_euclid(360) == 0 {

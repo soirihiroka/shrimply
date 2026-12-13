@@ -8,6 +8,8 @@ mod scope;
 use crate::gpu::Gpu;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::gpu::VideoFrame;
+#[cfg(not(target_arch = "wasm32"))]
+use ika::gpu::wgpu;
 use ika::{
     draw::Corners,
     gpu::{canvas::Canvas, scene::ImageSampling},
@@ -53,6 +55,9 @@ pub struct Editor {
     pub surface: Surface,
     #[cfg(not(target_arch = "wasm32"))]
     pub frame: Option<VideoFrame>,
+    // Only an unfiltered clear proves that all root tracks are blank.
+    #[cfg(not(target_arch = "wasm32"))]
+    unfiltered_clear: bool,
     pub layers: crate::view::editor::Layers,
     pub panels: layout::Panels,
     pub rail_visible: ReadSignal<bool>,
@@ -88,34 +93,53 @@ pub struct Editor {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn video_sampling(
-    media: &PreviewMedia<VideoFrame>,
-    frame: Option<&VideoFrame>,
-    extent: Vec2,
-    content: Vec2,
-    scale: f32,
-    prefs: &preferences::PreferencesSnapshot,
-) -> ImageSampling {
-    media.set_preview_extent(Some(
-        (extent * scale)
-            .round()
-            .max(Vec2::ONE)
-            .as_uvec2()
-            .to_array(),
-    ));
-    frame.map_or(ImageSampling::Linear, |frame| {
-        #[cfg(target_os = "macos")]
-        let size = [frame.size.0, frame.size.1];
-        #[cfg(not(target_os = "macos"))]
-        let size = [frame.width, frame.height];
-        surface::video_sampling(
-            content,
-            scale,
-            size,
-            prefs.preview_upsample_method,
-            prefs.preview_downsample_method,
-        )
-    })
+struct VideoSource<'a> {
+    frame: Option<&'a VideoFrame>,
+    // Only the owning viewport may change the compositor's requested size.
+    media: Option<&'a PreviewMedia<VideoFrame>>,
+    stream: Option<&'a mut crate::gpu::VideoStream>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl VideoSource<'_> {
+    fn view(
+        self,
+        gpu: &mut Gpu,
+        extent: Vec2,
+        content: Vec2,
+        scale: f32,
+        prefs: &preferences::PreferencesSnapshot,
+    ) -> Result<Option<(wgpu::TextureView, ImageSampling)>, String> {
+        if let Some(media) = self.media {
+            media.set_preview_extent(Some(
+                (extent * scale)
+                    .round()
+                    .max(Vec2::ONE)
+                    .as_uvec2()
+                    .to_array(),
+            ));
+        }
+        let sampling = self.frame.map_or(ImageSampling::Linear, |frame| {
+            #[cfg(target_os = "macos")]
+            let size = [frame.size.0, frame.size.1];
+            #[cfg(not(target_os = "macos"))]
+            let size = [frame.width, frame.height];
+            surface::video_sampling(
+                content,
+                scale,
+                size,
+                prefs.preview_upsample_method,
+                prefs.preview_downsample_method,
+            )
+        });
+        Ok(gpu
+            .video_view(
+                self.frame,
+                sampling == ImageSampling::Trilinear,
+                self.stream,
+            )?
+            .map(|image| (image, sampling)))
+    }
 }
 
 impl Editor {
@@ -259,6 +283,8 @@ impl Editor {
             surface,
             #[cfg(not(target_arch = "wasm32"))]
             frame: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            unfiltered_clear: false,
 
             fullscreen: false,
         }
@@ -340,8 +366,16 @@ impl Editor {
         if let Some(event) = media.visual {
             redraw = true;
             match event {
-                VideoEvent::Frame { frame, .. } => self.frame = Some(frame),
-                VideoEvent::Clear { .. } => self.frame = None,
+                VideoEvent::Frame { frame, .. } => {
+                    self.frame = Some(frame);
+                    self.unfiltered_clear = false;
+                }
+                VideoEvent::Clear {
+                    excluded_item_id, ..
+                } => {
+                    self.frame = None;
+                    self.unfiltered_clear = excluded_item_id.is_none();
+                }
                 _ => {}
             }
         }
@@ -634,13 +668,19 @@ impl Editor {
             project: &self.session.project,
             player_state: &self.session.player_state,
             selection: Some(&self.session.selection_state),
-            #[cfg(not(target_arch = "wasm32"))]
-            media: &self.media,
             surface: &mut self.surface,
             #[cfg(not(target_arch = "wasm32"))]
-            frame: self.frame.as_ref(),
+            video: VideoSource {
+                media: Some(&self.media),
+                frame: self.frame.as_ref(),
+                stream: None,
+            },
             #[cfg(not(target_arch = "wasm32"))]
-            stream: None,
+            minimum_extent: self
+                .inspection
+                .as_ref()
+                .filter(|i| i.shared)
+                .map_or(Vec2::ZERO, |i| i.extent),
             fullscreen: self.fullscreen,
         }
     }
@@ -681,12 +721,10 @@ pub struct ProjectPreview<'a> {
     player_state: &'a player_state::SharedPlayerState,
     selection: Option<&'a timeline::selection_state::SharedSelectionState>,
     #[cfg(not(target_arch = "wasm32"))]
-    media: &'a PreviewMedia<VideoFrame>,
+    video: VideoSource<'a>,
+    #[cfg(not(target_arch = "wasm32"))]
+    minimum_extent: Vec2,
     surface: &'a mut Surface,
-    #[cfg(not(target_arch = "wasm32"))]
-    frame: Option<&'a VideoFrame>,
-    #[cfg(not(target_arch = "wasm32"))]
-    stream: Option<&'a mut crate::gpu::VideoStream>,
     fullscreen: bool,
 }
 
@@ -709,19 +747,12 @@ impl ProjectPreview<'_> {
         let layout = self.surface.layout(&project, config);
         let content_rect = layout.viewport.content_rect;
         #[cfg(not(target_arch = "wasm32"))]
-        let sampling = video_sampling(
-            self.media,
-            self.frame,
-            layout.fit.content_rect.size(),
+        let image = self.video.view(
+            gpu,
+            layout.fit.content_rect.size().max(self.minimum_extent),
             content_rect.size(),
             scale,
             prefs,
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        let image = gpu.video_view(
-            self.frame,
-            sampling == ImageSampling::Trilinear,
-            self.stream,
         )?;
         canvas.save();
         canvas.clip_rect(ika_rect(bounds), Corners::Round(0.0));
@@ -737,7 +768,7 @@ impl ProjectPreview<'_> {
             },
         );
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(image) = image {
+        if let Some((image, sampling)) = image {
             canvas.save();
             canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
             canvas.image_view_premultiplied(ika_rect(content_rect), &image, 1.0, sampling);

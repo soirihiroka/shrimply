@@ -70,9 +70,13 @@ fn main() {
         let gpu = gpu::Gpu::for_canvas(canvas())
             .await
             .expect("WebGPU is required by Shrimply");
-        let font = shrimply_inspector_core::font_cache::activate_browser_family("Noto Sans").await;
-        font.expect("Load Shrimply interface font");
-        ika::fonts::portable::configure_web_fonts("Noto Sans", "Noto Sans");
+        use shrimply_inspector_core::font_cache::activate_browser_family;
+        for family in ["Noto Sans", "Urbanist", "JetBrains Mono"] {
+            activate_browser_family(family)
+                .await
+                .expect("Load bundled editor font");
+        }
+        ika::fonts::portable::configure_web_fonts("Noto Sans", "JetBrains Mono");
         app::run(gpu).expect("launch Shrimply");
     });
 }

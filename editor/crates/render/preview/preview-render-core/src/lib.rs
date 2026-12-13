@@ -185,13 +185,25 @@ pub struct TransitionStage {
     pub effect: Option<shrimply_visual_core::transition::RasterTransition>,
 }
 
+/// What can be isolated by sampling this completed frame without recompositing.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrameContent {
+    Live,
+    Composite,
+    Track {
+        track: uuid::Uuid,
+        only_item: Option<uuid::Uuid>,
+    },
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub struct FramePlan {
     pub ebi_sources: std::sync::Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     pub time: Time,
     pub accuracy: CompositeAccuracy,
     pub loading: bool,
-    pub contains_live_input: bool,
+    pub content: FrameContent,
     pub audio_analysis: FrameAudioAnalysis,
     pub layers: Vec<Layer>,
     pub external_layers: Vec<ExternalLayers>,
@@ -203,7 +215,7 @@ pub struct FramePlan {
 impl FramePlan {
     pub fn can_clear_preview(&self) -> bool {
         !self.loading
-            && !self.contains_live_input
+            && self.content != FrameContent::Live
             && self.layers.is_empty()
             && self.external_layers.is_empty()
     }
@@ -663,6 +675,15 @@ impl Scene {
                     .iter()
                     .any(items::PreparedItem::uses_live_input)
             });
+        // Decide from the evaluated layers, before they are consumed. This travels
+        // with the submitted frame, even if the clock has moved across a cut.
+        let content = if contains_live_input {
+            FrameContent::Live
+        } else if self.excluded_item_id.is_some() || self.capture_target.is_some() {
+            FrameContent::Composite
+        } else {
+            FrameContent::from_items(&items)
+        };
         let key = (
             time,
             self.media.revision(),
@@ -719,7 +740,7 @@ impl Scene {
             time,
             accuracy,
             loading: self.manim_loading || self.blender_loading || self.ebi_loading,
-            contains_live_input,
+            content,
             audio_analysis: audio,
             layers,
             external_layers,

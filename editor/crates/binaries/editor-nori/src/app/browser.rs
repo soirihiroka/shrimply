@@ -6,8 +6,9 @@ mod export;
 use crate::editor::browser::{Source, error};
 pub(super) use export::Export;
 use js_sys::{Array, Promise, Reflect};
-use shrimply_media_import::MediaInfo;
+use shrimply_media_import::{FileKind, MediaInfo, VisualMediaKind, file_kind};
 use shrimply_project_document::project::{self, ProjectPreparation, creation::NewProject};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -221,7 +222,10 @@ impl App {
         let missing: Vec<_> = doc
             .asset_files
             .iter()
-            .filter(|(_, asset)| !editor.media.sources.borrow().contains_key(asset.path()))
+            .filter(|(_, asset)| {
+                asset.browser_media::<Vec<u8>>().is_none()
+                    && !editor.media.sources.borrow().contains_key(asset.path())
+            })
             .map(|(name, _)| name.as_str())
             .collect();
         if !missing.is_empty() {
@@ -252,6 +256,9 @@ impl App {
                 let key = Self::remember_file(&handle, doc, None).await?;
                 let mut sources = Vec::new();
                 for (name, asset) in doc.asset_files.iter() {
+                    if ebi_data(name, asset.path()) && !transport_stream(asset.path()) {
+                        continue;
+                    }
                     let stored = stored_file(&key, doc, name).await?;
                     let result = async {
                         let file = resolve(stored).await?;
@@ -267,6 +274,7 @@ impl App {
                     Arc::make_mut(&mut doc.asset_files)
                         .insert(name.clone(), info.snapshot.asset().clone());
                 }
+                bind_ebi_resources(&key, doc, &HashMap::new()).await?;
                 doc.bind_project_files();
                 Ok((handle, prepared, key, sources))
             },
@@ -441,41 +449,43 @@ impl App {
         let drop =
             Closure::<dyn Fn(Promise, f32, f32)>::new(move |files: Promise, x: f32, y: f32| {
                 let files = JsFuture::from(files);
-                let done = done.clone();
-                spawn_local(async move {
-                    let files = files.await;
-                    done(Box::new(move |app| {
-                        if app.ui.dialog.is_some() {
-                            return Err("Close the dialog before dropping files".into());
-                        }
-                        let files = Array::from(&files.map_err(error)?);
-                        if files.length() == 1
-                            && let Some(handle) = files.get(0).dyn_ref::<Handle>().cloned()
-                            && project::is_project_path(Path::new(&handle.name()))
-                        {
-                            app.file_task(prepare(handle), Self::open_file);
-                            return Ok(());
-                        }
-                        if !matches!(app.screen, Screen::Editor(_)) {
-                            return Err("Open a project before dropping media".into());
-                        }
-                        let point = Vec2::new(x, y);
-                        let tracks = app
-                            .layout()
-                            .and_then(|layout| layout.tracks)
-                            .filter(|bounds| bounds.contains(point));
-                        app.import_files(
-                            if tracks.is_some() {
-                                PathAction::ImportTrack
-                            } else {
-                                PathAction::ImportBin
-                            },
-                            files,
-                            tracks.map(|rect| point - rect.min),
-                            None,
-                        )
-                    }));
-                });
+                done(Box::new(move |app| {
+                    app.file_task(
+                        async move { files.await.map_err(error) },
+                        move |app, files| {
+                            if app.ui.dialog.is_some() {
+                                return Err("Close the dialog before dropping files".into());
+                            }
+                            let files = Array::from(&files);
+                            if files.length() == 1
+                                && let Some(handle) = files.get(0).dyn_ref::<Handle>().cloned()
+                                && project::is_project_path(Path::new(&handle.name()))
+                            {
+                                app.file_task(prepare(handle), Self::open_file);
+                                return Ok(());
+                            }
+                            if !matches!(app.screen, Screen::Editor(_)) {
+                                return Err("Open a project before dropping media".into());
+                            }
+                            let point = Vec2::new(x, y);
+                            let tracks = app
+                                .layout()
+                                .and_then(|layout| layout.tracks)
+                                .filter(|bounds| bounds.contains(point));
+                            app.import_files(
+                                if tracks.is_some() {
+                                    PathAction::ImportTrack
+                                } else {
+                                    PathAction::ImportBin
+                                },
+                                files,
+                                tracks.map(|rect| point - rect.min),
+                                None,
+                            )
+                        },
+                    );
+                    Ok(())
+                }));
             });
         listen(&crate::canvas(), &drop);
         drop.forget();
@@ -489,7 +499,7 @@ extern "C" {
     #[wasm_bindgen(catch,js_name=storeFile)]
     async fn store_file(key: &str, file: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_name=storeFiles)]
-    async fn store_files(bindings: &Array) -> Result<JsValue, JsValue>;
+    async fn store_files(bindings: &Array, remove: bool) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_name=removeProject)]
     async fn remove_project(key: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_name=sampleColor)]
@@ -531,10 +541,132 @@ async fn stored_file(key: &str, doc: &project::Project, name: &str) -> Result<Js
     Ok(stored)
 }
 
+// .ts may be TypeScript source or a playable MPEG transport stream.
+fn transport_stream(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"))
+}
+
+// A companion file (for example CSV or NumPy) has no timeline decoder.
+fn ebi_data(name: &str, path: &Path) -> bool {
+    name.starts_with("ebi/")
+        && (matches!(
+            file_kind(path),
+            None | Some(FileKind::Visual(VisualMediaKind::Manim))
+        ) || transport_stream(path))
+}
+
+// Ebi resolves data and image dependencies synchronously while preparing a scene.
+// Keep bounded encoded inputs, never a readback of the preview bitmap.
+async fn bind_ebi_resources(
+    key: &str,
+    project: &mut project::Project,
+    selected: &HashMap<String, File>,
+) -> Result<(), String> {
+    if project.text_files.iter().next().is_none() {
+        return Ok(());
+    }
+    let mut remaining = 64 * 1024 * 1024usize;
+    for asset in project.asset_files.values() {
+        if let Some(bytes) = asset.browser_media::<Vec<u8>>() {
+            remaining = remaining.saturating_sub(bytes.len());
+        }
+    }
+    let files = project.asset_files.clone();
+    // Give required data precedence over opportunistic image caching on reopen.
+    let mut pending = files
+        .iter()
+        .filter(|(_, asset)| {
+            !asset.has_bound_reader()
+                && asset.browser_media::<Vec<u8>>().is_none()
+                && asset.browser_media::<ika::video::Source>().is_none()
+        })
+        .collect::<Vec<_>>();
+    pending.sort_by_key(|(name, asset)| !ebi_data(name, asset.path()));
+    for (name, asset) in pending {
+        if !ebi_data(name, asset.path())
+            && !matches!(
+                file_kind(asset.path()),
+                Some(FileKind::Visual(
+                    VisualMediaKind::Image | VisualMediaKind::Svg
+                ))
+            )
+        {
+            continue;
+        }
+        let file = if let Some(file) = selected.get(name) {
+            file.clone()
+        } else if let Ok(file) = resolve(stored_file(key, project, name).await?).await {
+            file
+        } else {
+            continue;
+        };
+        if file.size() > remaining as f64 {
+            if selected.contains_key(name) && ebi_data(name, asset.path()) {
+                return Err(format!(
+                    "Ebi data file {name} exceeds the remaining resource budget of {remaining} bytes"
+                ));
+            }
+            continue;
+        }
+        let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
+        let bytes = js_sys::Uint8Array::new(&data).to_vec();
+        if transport_stream(asset.path())
+            && (bytes.contains(&0) || std::str::from_utf8(&bytes).is_err())
+        {
+            if selected.contains_key(name) {
+                return Err(format!(
+                    "{name} is neither a supported video nor UTF-8 source"
+                ));
+            }
+            continue;
+        }
+        remaining = remaining.saturating_sub(bytes.len());
+        let backing = Arc::make_mut(&mut project.asset_files)
+            .get_mut(name)
+            .unwrap();
+        if !backing.is_bound() {
+            *backing = project::Asset::browser_file(asset.path(), bytes.len() as u64);
+        }
+        backing.bind_browser_media(bytes);
+    }
+    Ok(())
+}
+
 type Entry = (String, Source, Arc<MediaInfo>);
 fn entry(name: String, source: Source, mut info: MediaInfo) -> Entry {
     info.source = info.source.with_project_path(name.clone());
     (name, source, Arc::new(info))
+}
+
+// Ebi modules and media referenced by a dropped scene belong in the bin.
+// Inspect the entire batch before reporting errors, since a module need
+// not be valid as a standalone animation.
+fn dropped_clips(
+    project: &project::Project,
+    entries: &[Entry],
+    scripts: Vec<(usize, String)>,
+    duration: project::Time,
+) -> Result<Vec<Arc<MediaInfo>>, String> {
+    let mut dependencies = HashSet::new();
+    let mut clips: Vec<_> = entries
+        .iter()
+        .map(|(name, _, info)| (name.clone(), Ok(info.clone())))
+        .collect();
+    for (index, name) in scripts {
+        let clip = shrimply_media_import::inspect_project_ebi_bundle(project, &name, duration).map(
+            |(info, paths)| {
+                dependencies.extend(paths.into_iter().filter(|path| *path != name));
+                Arc::new(info)
+            },
+        );
+        clips.insert(index, (name, clip));
+    }
+    clips
+        .into_iter()
+        .filter(|(name, _)| !dependencies.contains(name))
+        .map(|(_, clip)| clip)
+        .collect()
 }
 
 impl Editor {
@@ -554,6 +686,39 @@ impl Editor {
 }
 
 impl App {
+    pub(super) fn prepare_ebi_resources(&mut self) -> Result<(), String> {
+        let mut doc = self.active_editor()?.session.project.borrow().clone();
+        if doc.asset_files.is_empty() {
+            return Ok(());
+        }
+        let original = doc.asset_files.clone();
+        let key = self.browser.key.clone();
+        self.file_task(
+            async move {
+                bind_ebi_resources(&key, &mut doc, &HashMap::new()).await?;
+                Ok(doc.asset_files)
+            },
+            move |app, files| {
+                let editor = app.active_editor()?;
+                let mut project = editor.session.project.borrow_mut();
+                if Arc::ptr_eq(&original, &project.asset_files) && !Arc::ptr_eq(&original, &files) {
+                    project.asset_files = files;
+                    drop(project);
+                    player_state::refresh_project(
+                        &editor.session.player_state,
+                        player_state::ProjectChange {
+                            video: true,
+                            inspector: true,
+                            ..Default::default()
+                        },
+                    );
+                }
+                Ok(())
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn attach_generated_audio(&mut self, save: bool) -> Result<(), String> {
         let Screen::Editor(editor) = &self.screen else {
             return Ok(());
@@ -598,7 +763,7 @@ impl App {
                     let (source, info) = Source::open(file, path, project::Time::ZERO).await?;
                     sources.push(entry(name, source, info));
                 }
-                store_files(&bindings).await.map_err(|e| {
+                store_files(&bindings, false).await.map_err(|e| {
                     format!(
                         "Could not store audio. {}\nRetry Save before closing.",
                         error(e)
@@ -698,6 +863,7 @@ impl App {
             return Ok(());
         }
         let recorded = recording.is_some();
+        let track = matches!(action, PathAction::ImportTrack);
         let duration = self.active_editor()?.timeline.default_visual_duration;
         let mut candidate = self.active_editor()?.session.project.borrow().clone();
         let relink = if let PathAction::Relink(path) = &action {
@@ -708,27 +874,143 @@ impl App {
         self.file_task(
             async move {
                 let mut entries = Vec::new();
+                let mut resolved = Vec::new();
+                let mut first_script = None;
                 let bindings = Array::new();
                 for value in files.iter() {
+                    let (relative, value) = if Array::is_array(&value) {
+                        let pair = Array::from(&value);
+                        (pair.get(0).as_string(), pair.get(1))
+                    } else {
+                        (None, value)
+                    };
                     let file = resolve(value.clone()).await?;
-                    let mut path = PathBuf::from(file.name());
+                    let path = PathBuf::from(relative.unwrap_or_else(|| file.name()));
+                    let script = relink.is_none()
+                        && file_kind(&path) == Some(FileKind::Visual(VisualMediaKind::Ebi));
+                    if script {
+                        first_script.get_or_insert(path.clone());
+                    }
+                    resolved.push((value, file, path, script));
+                }
+                let prefix = first_script
+                    .map(|path| {
+                        let names = resolved
+                            .iter()
+                            .map(|(_, _, path, _)| path.to_string_lossy().into_owned())
+                            .collect::<Vec<_>>();
+                        shrimply_editing_api::ebi_files::prefix(&candidate, &path, &names)
+                    })
+                    .transpose()?;
+                let mut script_entries = Vec::new();
+                let mut selected = HashMap::new();
+                for (value, file, mut path, script) in resolved {
+                    // Ordinary media directories often include unrelated text files.
+                    if prefix.is_none()
+                        && path.components().count() > 1
+                        && file_kind(&path).is_none()
+                        && !file.type_().starts_with("audio/")
+                    {
+                        continue;
+                    }
+                    let logical = prefix
+                        .as_ref()
+                        .map(|prefix| format!("{prefix}/{}", path.display()))
+                        .or_else(|| {
+                            let name = format!("ebi/{}", path.display());
+                            (!track
+                                && relink.is_none()
+                                && !recorded
+                                && ebi_data(&name, &path)
+                                && candidate
+                                    .text_files
+                                    .iter()
+                                    .any(|(p, _)| p.starts_with("ebi/")))
+                            .then_some(name)
+                        })
+                        .filter(|_| {
+                            !file.type_().starts_with("audio/") || file_kind(&path).is_some()
+                        });
+                    if script {
+                        if file.size() > project::MAX_TEXT_FILE_BYTES as f64 {
+                            return Err(format!(
+                                "Ebi source {} exceeds the project text limit",
+                                file.name()
+                            ));
+                        }
+                        let name = logical.expect("Ebi source directory");
+                        let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
+                        let text = String::from_utf8(js_sys::Uint8Array::new(&data).to_vec())
+                            .map_err(|_| format!("{} requires UTF-8 text", file.name()))?;
+                        candidate
+                            .text_files
+                            .write(name.clone(), text.into(), None)?;
+                        script_entries.push((entries.len() + script_entries.len(), name));
+                        continue;
+                    }
                     if relink.is_some() || candidate.asset_files.values().any(|v| v.path() == path)
                     {
                         path = PathBuf::from(uuid::Uuid::new_v4().to_string()).join(path);
                     }
-                    let (source, info) = Source::open(file, path, duration).await?;
+                    let input = file.clone();
+                    let data = logical
+                        .as_ref()
+                        .or(relink.as_ref())
+                        .is_some_and(|name| ebi_data(name, &path));
+                    let media = if data && !transport_stream(&path) {
+                        None
+                    } else {
+                        match Source::open(file, path.clone(), duration).await {
+                            Ok(media) => Some(media),
+                            Err(_) if data => None,
+                            Err(e) => return Err(e),
+                        }
+                    };
+                    let asset = match &media {
+                        Some((_, info)) => info.source.clone(),
+                        None => project::Asset::browser_file(path, input.size() as u64),
+                    };
                     let name = if let Some(name) = &relink {
-                        if shrimply_media_import::file_kind(candidate.asset_files[name].path())
-                            != shrimply_media_import::file_kind(info.source.path())
+                        let previous = candidate
+                            .asset_files
+                            .get(name)
+                            .ok_or("Relink target no longer exists")?;
+                        let was_data = if !ebi_data(name, previous.path()) {
+                            Some(false)
+                        } else if !transport_stream(previous.path())
+                            || previous.browser_media::<Vec<u8>>().is_some()
+                        {
+                            Some(true)
+                        } else if previous.browser_media::<ika::video::Source>().is_some()
+                            || candidate
+                                .video_items()
+                                .any(|item| item.file.path() == previous.path())
+                            || candidate
+                                .audio_items()
+                                .any(|item| item.file.path() == previous.path())
+                        {
+                            Some(false)
+                        } else {
+                            // An offline, bin-only .ts has no known role until it is reopened.
+                            None
+                        };
+                        if was_data.is_some_and(|data| data != media.is_none())
+                            || !shrimply_media_import::bin_file_accepts_source(
+                                previous.path(),
+                                asset.path(),
+                            )
                         {
                             return Err("Choose a replacement of the same media type".into());
                         }
                         let origin = candidate.asset_origin(name).clone();
-                        candidate.replace_asset_backing(name, info.source.clone(), origin)?;
+                        candidate.replace_asset_backing(name, asset, origin)?;
                         name.clone()
+                    } else if let Some(name) = logical {
+                        candidate.insert_asset(name.clone(), asset)?;
+                        name
                     } else {
                         let asset = candidate.register_asset_with_origin(
-                            info.source.clone(),
+                            asset,
                             if recorded {
                                 project::AssetOrigin::Recording
                             } else {
@@ -737,16 +1019,30 @@ impl App {
                         )?;
                         asset.project_path().unwrap().to_owned()
                     };
+                    selected.insert(name.clone(), input);
                     bindings.push(&Array::of2(
                         &media_key(&key, &candidate, &name).into(),
                         &value,
                     ));
-                    entries.push(entry(name, source, info));
+                    if let Some((source, info)) = media {
+                        entries.push(entry(name, source, info));
+                    }
                 }
-                store_files(&bindings).await.map_err(error)?;
-                Ok((candidate, entries))
+                if selected.is_empty() && script_entries.is_empty() {
+                    return Err("No supported media in the dropped folder".into());
+                }
+                bind_ebi_resources(&key, &mut candidate, &selected).await?;
+                let infos = if track {
+                    dropped_clips(&candidate, &entries, script_entries, duration)?
+                } else {
+                    Vec::new()
+                };
+                if bindings.length() > 0 {
+                    store_files(&bindings, false).await.map_err(error)?;
+                }
+                Ok((candidate, entries, infos, bindings))
             },
-            move |app, (candidate, entries)| {
+            move |app, (candidate, entries, infos, bindings)| {
                 use capture::Destination;
                 let destination = recording.map(|rec| rec.destination(&candidate));
                 let targets = match &destination {
@@ -808,7 +1104,6 @@ impl App {
                 let bin = match action {
                     PathAction::ImportBin | PathAction::Relink(_) => Some(candidate),
                     PathAction::ImportTrack => {
-                        let infos = entries.iter().map(|(_, _, info)| info.clone()).collect();
                         // A new take can overlap an existing clip. Retain its
                         // media even if the timeline rejects the placement.
                         let fallback = recorded.then(|| candidate.clone());
@@ -825,7 +1120,21 @@ impl App {
                                 notice = Some(e);
                                 fallback
                             }
-                            Err(e) => return Err(e),
+                            Err(e) => {
+                                // Track drops allocate fresh asset IDs. Undo their
+                                // IndexedDB writes if placement rejected the edit.
+                                if bindings.length() != 0 {
+                                    app.file_task(
+                                        async move {
+                                            store_files(&bindings, true).await.map_err(error)?;
+                                            Err(e)
+                                        },
+                                        |_, ()| Ok(()),
+                                    );
+                                    return Ok(());
+                                }
+                                return Err(e);
+                            }
                         }
                     }
                     _ => return Err("This setting needs a native file path".into()),

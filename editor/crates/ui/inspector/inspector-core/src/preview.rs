@@ -1,14 +1,14 @@
 use crate::{InspectorTarget, info::metadata::Thumbnail};
-use shrimply_project_document::project::{ItemKind, ItemRef, Project, Time};
+use shrimply_audio_engine::waveform;
+use shrimply_project_document::project::{AudioItem, ItemKind, ItemRef, Project, Time};
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use {
     crate::InspectorController,
-    shrimply_audio_engine::waveform,
     shrimply_editor_state::{player_state, preferences},
     shrimply_preview_render_core::CaptureTarget,
-    shrimply_project_document::project::{AudioItem, history_revision},
+    shrimply_project_document::project::history_revision,
     std::sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -173,21 +173,58 @@ pub fn capture_target(target: &InspectorTarget) -> Option<CaptureTarget> {
     }
 }
 
-pub fn waveform_columns(
-    len: usize,
-    width: f64,
-) -> impl Iterator<Item = (f64, std::ops::Range<usize>)> {
-    let columns = ((width / 4.) as usize).max(1).min(len);
-    (0..columns).map(move |column| {
-        let x = (column as f64 + 0.5) * width / columns as f64;
-        (x, column * len / columns..(column + 1) * len / columns)
-    })
+/// The timeline range is clipped by each parent sequence. The two source
+/// offsets preserve playback direction, including reversed sequence hosts.
+#[derive(Clone, Copy, PartialEq)]
+pub struct WaveformClip {
+    pub id: uuid::Uuid,
+    pub range: [Time; 2],
+    offsets: [Time; 2],
+    density: u32,
+}
+
+impl WaveformClip {
+    pub fn resolve(
+        project: &Project,
+        target: &InspectorTarget,
+        item: &AudioItem,
+        range: [Time; 2],
+    ) -> Option<Self> {
+        if !waveform::supports(item) {
+            return None;
+        }
+        let path = match target {
+            InspectorTarget::Item(address) => address.sequence_path(),
+            InspectorTarget::Track(track) => track.sequence_path(),
+            _ => return None,
+        };
+        let [start, end] = range.map(|time| {
+            project
+                .timeline_time_to_sequence_path(ItemKind::Audio, path, time)
+                .map(|time| time.saturating_sub(item.start))
+        });
+        Some(Self {
+            id: item.id,
+            range,
+            offsets: [start?, end?],
+            density: waveform::chunks_per_second(project.fps),
+        })
+    }
+
+    pub fn columns(
+        self,
+        len: usize,
+        width: f64,
+    ) -> impl Iterator<Item = (f64, std::ops::Range<usize>)> {
+        let (span, reverse) = math::waveform_span(self, len);
+        math::columns(span, width, reverse)
+    }
 }
 
 pub fn waveform_bars(bars: &[u8], width: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
-    waveform_columns(bars.len(), width).filter_map(move |(x, span)| {
-        let peak = bars[span].iter().copied().max()?;
-        Some((x, f64::from(peak) / f64::from(u8::MAX)))
+    math::columns(0..bars.len(), width, false).map(move |(x, span)| {
+        let peak = bars[span].iter().copied().max().unwrap_or_default();
+        (x, f64::from(peak) / f64::from(u8::MAX))
     })
 }
 
@@ -245,7 +282,7 @@ pub fn text(item: ItemRef<'_>) -> Option<&str> {
 enum Source {
     Ready(Preview),
     Visual(Box<Project>, Time, CaptureTarget),
-    Audio(Box<AudioItem>, u32, [Time; 2]),
+    Audio(Box<AudioItem>, WaveformClip),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -264,11 +301,10 @@ impl Source {
                 let capture = capture_target(target).expect("video preview target");
                 Self::Visual(Box::new(project.clone()), position, capture)
             }
-            ItemRef::Audio(item) if waveform::supports(item) => Self::Audio(
-                Box::new(item.clone()),
-                waveform::chunks_per_second(project.fps),
-                [start, end],
-            ),
+            ItemRef::Audio(item) => WaveformClip::resolve(project, target, item, [start, end])
+                .map_or(Self::Ready(Preview::Empty), |clip| {
+                    Self::Audio(Box::new(item.clone()), clip)
+                }),
             item => Self::Ready(text(item).map_or(Preview::Empty, |s| Preview::Text(s.to_owned()))),
         }
     }
@@ -302,15 +338,16 @@ impl Source {
                 let pixels = raster.resize_linear(size)?.rgba8()?;
                 Thumbnail::new(size[0], size[1], &pixels).map(Preview::Image)
             }
-            Self::Audio(item, density, range) => {
-                let peaks =
-                    waveform::load(&item, density, move || cancelled.load(Ordering::Acquire))?;
+            Self::Audio(item, clip) => {
+                let peaks = waveform::load(&item, clip.density, move || {
+                    cancelled.load(Ordering::Acquire)
+                })?;
                 const SIZE: [usize; 2] = [320, 96];
-                let bars = math::waveform_bars(peaks, SIZE[0]);
+                let bars = math::waveform_bars(clip, &peaks, SIZE[0]);
                 match output {
                     PreviewOutput::Inline => Ok(Preview::Waveform {
                         bars: bars.into(),
-                        range,
+                        range: clip.range,
                     }),
                     PreviewOutput::File => Thumbnail::new(
                         SIZE[0] as u32,
@@ -324,16 +361,51 @@ impl Source {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod math {
-    pub(super) fn waveform_bars(peaks: Vec<u8>, width: usize) -> Vec<u8> {
-        let waveform = super::waveform::Waveform::new(peaks);
-        let step = waveform.peaks.len() as f64 / width as f64;
-        (0..width)
-            .map(|column| waveform.range(column as f64 * step, (column + 1) as f64 * step) as u8)
+    use super::WaveformClip;
+    use std::ops::Range;
+
+    pub(super) fn waveform_span(clip: WaveformClip, len: usize) -> (Range<usize>, bool) {
+        let [a, b] = clip.offsets;
+        let span = panko_core::frame_range(a.min(b), a.max(b), clip.density.into())
+            .expect("positive waveform density");
+        let bounded = |edge: u64| edge.min(len as u64) as usize;
+        (bounded(span.start)..bounded(span.end), a > b)
+    }
+
+    fn bins(span: Range<usize>, count: usize, reverse: bool) -> impl Iterator<Item = Range<usize>> {
+        let edge =
+            move |i: usize| span.start + ((i as u64 * span.len() as u64) / count as u64) as usize;
+        (0..count).map(move |i| {
+            let column = if reverse { count - 1 - i } else { i };
+            let start = edge(column);
+            start..edge(column + 1).max(start + 1)
+        })
+    }
+
+    pub(super) fn columns(
+        span: Range<usize>,
+        width: f64,
+        reverse: bool,
+    ) -> impl Iterator<Item = (f64, Range<usize>)> {
+        let count = ((width / 4.) as usize).max(1).min(span.len());
+        bins(span, count, reverse)
+            .enumerate()
+            .map(move |(i, span)| ((i as f64 + 0.5) * width / count as f64, span))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn waveform_bars(clip: WaveformClip, peaks: &[u8], width: usize) -> Vec<u8> {
+        let (span, reverse) = waveform_span(clip, peaks.len());
+        if span.is_empty() {
+            return vec![0; width];
+        }
+        bins(span, width, reverse)
+            .map(|span| peaks[span].iter().copied().max().unwrap_or_default())
             .collect()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn waveform_rgba(bars: &[u8], [width, height]: [usize; 2]) -> Vec<u8> {
         const ACCENT_BLUE: [u8; 4] = [53, 132, 228, 255];
         let mut pixels = vec![0; width * height * 4];

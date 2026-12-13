@@ -8,7 +8,6 @@ pub mod camera_source;
 pub mod caption;
 pub mod comment;
 pub mod document;
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "video/ebi_parameters.rs"]
 pub mod ebi_parameters;
 mod edit_transaction;

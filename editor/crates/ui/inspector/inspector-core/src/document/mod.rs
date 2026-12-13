@@ -624,10 +624,14 @@ impl crate::InspectorController {
                 values[2] as u8,
                 values[3] as u8,
             );
+            if let Some(result) =
+                self.set_ebi_color(target, &control.path, color, &control.commit_name)
+            {
+                return result;
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(result) = self
                 .set_svg_color(target, &control.path, color)
-                .or_else(|| self.set_ebi_color(target, &control.path, color, &control.commit_name))
                 .or_else(|| {
                     self.set_manim_color(target, &control.path, color, &control.commit_name)
                 })

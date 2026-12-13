@@ -511,6 +511,16 @@ impl Renderer {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub fn video_decoder(&self) -> &ika::video::BrowserDecoder {
+        &self.video.decoder
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn video_decoder_mut(&mut self) -> &mut ika::video::BrowserDecoder {
+        &mut self.video.decoder
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn set_video_webgpu(
         &mut self,
         device: wgpu::Device,

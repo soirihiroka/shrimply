@@ -504,28 +504,9 @@ enum ImportSource {
     Registered(Box<native::MediaInfo>),
 }
 
-fn require_ebi_directory(project: &Project) -> Result<(), String> {
-    if project.text_files.get("ebi").is_some() || project.asset_files.contains_key("ebi") {
-        return Err("The project path ebi is already a file".into());
-    }
-    Ok(())
-}
-
 pub fn new_bin_ebi(project: Project) -> Result<PreparedEdit, String> {
     let mut edit = PreparedEdit::new(project);
-    let project = &mut edit.project;
-    require_ebi_directory(project)?;
-    let path = (1..)
-        .map(|index| {
-            if index == 1 {
-                "ebi/untitled.ebi".to_owned()
-            } else {
-                format!("ebi/untitled-{index}.ebi")
-            }
-        })
-        .find(|path| !project.project_path_conflicts(path))
-        .expect("an unused Ebi path is available");
-    project.text_files.write(path, "wait(1s)\n".into(), None)?;
+    crate::ebi_files::create(&mut edit.project)?;
     Ok(edit)
 }
 
@@ -796,29 +777,9 @@ fn import_ebi(
                 .to_owned()
         });
     let project = &mut prepared.project;
-    require_ebi_directory(project)?;
     let (mut info, dependencies) =
         native::inspect_ebi_bundle(&source, &root, project, default_duration)?;
-    let stem = source
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("scene");
-    let stem = sanitized_name(stem);
-    let prefix = (1..)
-        .map(|index| {
-            if index == 1 {
-                "ebi".into()
-            } else {
-                format!("ebi/{stem}-{index}")
-            }
-        })
-        .find(|prefix: &String| {
-            dependencies.iter().all(|dependency| {
-                let path = format!("{prefix}/{dependency}");
-                !project.project_path_conflicts(&path)
-            })
-        })
-        .expect("an Ebi import directory can be allocated");
+    let prefix = crate::ebi_files::prefix(project, &source, &dependencies)?;
     let mut stage = None;
     for dependency in dependencies {
         let path = format!("{prefix}/{dependency}");
@@ -1788,7 +1749,7 @@ fn stage_sources(
         .into_iter()
         .enumerate()
         .map(|(index, source)| {
-            let name = sanitized_name(
+            let name = crate::ebi_files::sanitized_name(
                 source
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -1868,22 +1829,4 @@ fn copy_tree(root: &Path, destination: &Path) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn sanitized_name(name: &str) -> String {
-    let sanitized = name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    if sanitized.is_empty() {
-        "import".to_string()
-    } else {
-        sanitized
-    }
 }

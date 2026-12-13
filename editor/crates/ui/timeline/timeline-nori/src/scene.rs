@@ -617,9 +617,14 @@ impl Scene {
     }
 
     /// Inspect shares the timeline cache even when the clip is offscreen.
-    pub fn waveform(&mut self, id: uuid::Uuid) -> WaveformState<'_> {
+    pub fn inspect_waveform(&mut self, id: Option<uuid::Uuid>) -> WaveformState<'_> {
         #[cfg(not(target_arch = "wasm32"))]
-        let waves = self.demand_waveforms(std::iter::once(id));
+        self.waveforms.inspect(id);
+        let Some(id) = id else {
+            return WaveformState::Loaded(None);
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let waves = self.demand_waveforms(std::iter::empty());
         #[cfg(target_arch = "wasm32")]
         let waves = &self.waveforms;
         WaveformState::lookup(waves, id)
@@ -644,7 +649,9 @@ impl Scene {
         self.waveforms
             .explicit
             .extend(items.filter(|id| !self.waveforms.values.contains_key(id)));
-        if !self.waveforms.explicit.is_empty() && !self.waveforms.loading() {
+        if self.waveforms.pending_inspection().is_some()
+            || !self.waveforms.explicit.is_empty() && !self.waveforms.loading()
+        {
             self.waveforms.request(
                 &self.project.borrow(),
                 &hashbrown::HashSet::new(),

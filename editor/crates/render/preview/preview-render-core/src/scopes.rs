@@ -10,14 +10,14 @@ use panko::{Affine2, Color, Vec2};
 use panko_core::{Time, time_from_frame, time_ratio_f64};
 use shrimply_audio_engine::spectrogram::{self, Window};
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_components_nori::{VirtualList, canvas::Stroke, tree::Row};
+use shrimply_components_nori::canvas::Stroke;
+use shrimply_components_nori::{VirtualList, tree::Row};
 use shrimply_components_nori::{
     canvas::{FontId, Rect, TimelinePainter, ika_rect, vec2},
     tree::ROW_HEIGHT,
 };
 use shrimply_editor_state::player_state::Snapshot;
 use shrimply_i18n::text;
-#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project::VideoItemContent;
 use shrimply_project_document::{
     project::{AudioItem, ItemAddress, Project},
@@ -25,16 +25,15 @@ use shrimply_project_document::{
 };
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_visual_core::ebi::inspection::{FrameSource, FrameSources, RenderedElement};
+use shrimply_visual_core::ebi::inspection::FrameSources;
+use shrimply_visual_core::ebi::inspection::{FrameSource, RenderedElement};
+use std::collections::HashSet;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 #[cfg(not(target_arch = "wasm32"))]
-use std::{
-    collections::HashSet,
-    sync::{atomic::AtomicBool, mpsc},
-};
+use std::sync::{atomic::AtomicBool, mpsc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Context {
@@ -129,7 +128,6 @@ pub struct Pane {
     mode: Mode,
     rgb: Mode,
     audio: Audio,
-    #[cfg(not(target_arch = "wasm32"))]
     tree: Tree,
 }
 
@@ -141,7 +139,6 @@ impl Default for Pane {
             mode: Mode::Selection,
             rgb: Mode::Waveform,
             audio: Audio::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             tree: Tree::default(),
         }
     }
@@ -163,10 +160,7 @@ impl Pane {
         self.mode = mode;
         if mode.rgb().is_some() {
             self.rgb = mode;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.tree.hover = None;
-            }
+            self.tree.hover = None;
         }
     }
 }
@@ -178,6 +172,12 @@ impl Pane {
         selection: &SharedSelectionState,
         player: Snapshot,
         #[cfg(not(target_arch = "wasm32"))] sources: Option<&FrameSources>,
+        #[cfg(target_arch = "wasm32")] elements: impl FnOnce(
+            &ItemAddress,
+        ) -> Option<(
+            Arc<FrameSource>,
+            Arc<[RenderedElement]>,
+        )>,
         #[cfg(target_arch = "wasm32")] samples: impl FnOnce(&AudioItem, Window) -> spectrogram::Samples,
     ) -> bool {
         let focus = selection_state::focused_item_address(selection, project);
@@ -185,7 +185,6 @@ impl Pane {
             .as_ref()
             .and_then(|address| project.audio_item(address));
         let context = audio.map(|_| Context::Audio);
-        #[cfg(not(target_arch = "wasm32"))]
         let context = context.or_else(|| {
             focus
                 .as_ref()
@@ -196,10 +195,7 @@ impl Pane {
         let selection_changed = (self.focus.as_ref(), self.context) != (focus.as_ref(), context);
         if selection_changed {
             self.mode = Mode::Selection;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.tree = Tree::default();
-            }
+            self.tree = Tree::default();
         }
         self.focus = focus;
         self.context = context;
@@ -228,8 +224,10 @@ impl Pane {
         } else {
             self.audio.clear();
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if contextual && context == Some(Context::Ebi) {
+            #[cfg(target_arch = "wasm32")]
+            let source = self.focus.as_ref().and_then(elements);
+            #[cfg(not(target_arch = "wasm32"))]
             let source = self.focus.as_ref().and_then(|address| {
                 let sources = sources?;
                 Some((
@@ -266,13 +264,9 @@ impl Pane {
 
     pub fn suspend(&mut self) {
         self.audio.clear();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.tree.hover = None;
-        }
+        self.tree.hover = None;
     }
 }
-#[cfg(not(target_arch = "wasm32"))]
 impl Pane {
     pub fn hover(&mut self, y: Option<f32>, height: f32) -> bool {
         if self.menu() != (Some(Context::Ebi), Mode::Selection) {
@@ -283,6 +277,7 @@ impl Pane {
         before != self.tree.hovered_row(height)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn highlight(&self, sources: Option<&FrameSources>, height: f32) -> Option<[[f32; 2]; 4]> {
         if self.menu() != (Some(Context::Ebi), Mode::Selection) {
             return None;
@@ -300,6 +295,7 @@ impl Pane {
         }))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn pending(&self) -> bool {
         self.audio.pending()
             && self.context == Some(Context::Audio)
@@ -362,7 +358,6 @@ impl Pane {
         let painter = TimelinePainter::new(&canvas);
         let bounds = Rect::from_xywh(0.0, 0.0, width, height);
         match self.context {
-            #[cfg(not(target_arch = "wasm32"))]
             Some(Context::Ebi) => self.tree.draw(&painter, bounds, foreground),
             Some(Context::Audio) => {
                 let mode = self.menu().1;
@@ -387,8 +382,6 @@ impl Pane {
                     .transpose()?;
                 self.audio.draw(&painter, bounds, foreground, mode, texture);
             }
-            #[cfg(target_arch = "wasm32")]
-            Some(Context::Ebi) => unreachable!(),
             None => {}
         }
         drop(painter);
@@ -410,7 +403,6 @@ pub fn draw_highlight(canvas: &Canvas, quad: Option<[[f32; 2]; 4]>, canvas_to_sc
     shrimply_preview_provider_nori::draw_control_polyline(canvas, &points, true, accent);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Tree {
     elements: Option<Arc<[RenderedElement]>>,
@@ -421,7 +413,6 @@ struct Tree {
     list: VirtualList,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Tree {
     fn rebuild(&mut self) {
         self.visible.clear();

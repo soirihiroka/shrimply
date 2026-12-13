@@ -64,8 +64,17 @@ impl TouchScroll {
         motion.time = now;
         Some((motion.origin, delta))
     }
+    /// Velocity in logical pixels per second for a control that claimed the drag.
+    pub fn release_velocity(&self, now: Instant) -> Option<Vec2> {
+        let contact = self.contact.as_ref()?;
+        (contact.dragging
+            && now.saturating_duration_since(contact.motion.time) < Duration::from_millis(100))
+        .then_some(contact.motion.velocity)
+    }
+
     /// A tap is returned only if the contact never left the slop region.
     pub fn end(&mut self, cancelled: bool, now: Instant) -> Option<Vec2> {
+        let fling = self.release_velocity(now).is_some();
         let contact = self.contact.take()?;
         if cancelled {
             return None;
@@ -73,7 +82,7 @@ impl TouchScroll {
         if !contact.dragging {
             return Some(contact.motion.origin);
         }
-        if now.saturating_duration_since(contact.motion.time) < Duration::from_millis(100) {
+        if fling {
             self.kinetic = Some(contact.motion);
         }
         None

@@ -3224,6 +3224,7 @@ dependencies = [
 name = "shrimply-project-document"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "hashbrown 0.17.2",
  "icu_locale",
  "js-sys",

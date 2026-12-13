@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ebi-runtime.workspace = true
+ebi-core.workspace = true
 uuid.workspace = true
 shrimply-resource-pipeline.workspace = true
 panko-geometry = { workspace = true }
@@ -17,6 +19,9 @@ shrimply-project-document = { workspace = true, features = ["editor", "preview"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ika.workspace = true
+shrimply-media-import.workspace = true
+ebi-data = { workspace = true, features = ["media"] }
+serde_json.workspace = true
 shrimply-render-core = { workspace = true, features = ["background"] }
 ika-fonts = { workspace = true, features = ["system"] }
 parley.workspace = true
@@ -26,8 +31,6 @@ shrimply-visual-modifiers.workspace = true
 ika = { workspace = true, features = ["media", "loading", "video"] }
 shrimply-i18n.workspace = true
 ika-fonts = { workspace = true, features = ["native"] }
-ebi-runtime.workspace = true
-ebi-core.workspace = true
 ebi-data = { workspace = true, features = ["native-text", "media"] }
 shrimply-paint-render = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["shaders", "webgpu"] }

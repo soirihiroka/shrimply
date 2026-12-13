@@ -13,13 +13,14 @@ use shrimply_preview_render_core::playback::toolbar;
 use shrimply_timeline_nori::{TimelineTools, ToolState, tools};
 use std::{rc::Rc, sync::Arc};
 
+type WaveformLayer = Layer<Action, (Arc<[u8]>, shrimply_inspector_core::preview::WaveformClip)>;
 type HeaderProps = (Rc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
     header: Layer<Action, HeaderProps>,
     tools: View<Action, Theme>,
     meter: Layer<Action, u64>,
     tracks: Layer<Action, ()>,
-    waveform: Layer<Action, Arc<[u8]>>,
+    waveform: WaveformLayer,
     inspector_header: Layer<Action, inspector::Header>,
     pub(crate) inspector: Layer<Action, (usize, f32, Option<u64>)>,
     pub(crate) playback: PlaybackControls,
@@ -113,7 +114,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
         }
         ctx.nodes.push(("scopes", "canvas", split.trailing));
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(split) = &layout.scopes
         && !covered
     {

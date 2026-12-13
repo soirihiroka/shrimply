@@ -313,7 +313,6 @@ impl App {
             0,
         );
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref()) {
-            #[cfg(not(target_arch = "wasm32"))]
             if let Some(split) = &layout.scopes {
                 let rect = split.trailing;
                 editor.scope.hover(
@@ -451,6 +450,9 @@ impl App {
         self.cancel_drag();
         self.ui.controls.dispatch(ControlEvent::Cancel);
         self.end_pull(true);
+        if let Some(popup) = &mut self.ui.dropdown {
+            popup.state.swipe.end(true, 0.);
+        }
         self.ui.touch_scroll = Default::default();
         self.ui.trackpad = None;
         self.ui.canvas_contacts.clear();
@@ -765,7 +767,6 @@ impl App {
                 && split.trailing.contains(position)
                 && let Screen::Editor(editor) = &mut self.screen
             {
-                #[cfg(not(target_arch = "wasm32"))]
                 if primary {
                     editor
                         .scope
@@ -785,7 +786,7 @@ impl App {
                             })
                         })
                         .collect();
-                    self.context_menu(Action::Scopes, position, choices);
+                    self.context_menu(Action::Scopes, position, choices, false);
                 }
                 return;
             }
@@ -1256,17 +1257,43 @@ impl App {
                         self.mouse(event_loop, MouseButton::Left, true, false);
                         self.motion(point);
                     } else if let Some((origin, delta)) = self.ui.touch_scroll.motion(point, now) {
+                        if let Some(popup) = &mut self.ui.dropdown
+                            && let Some(bounds) = popup.state.bounds
+                            && popup.state.swipe.drag(point - origin, bounds.height())
+                        {
+                            return;
+                        }
                         self.pan(origin, delta);
                     }
                 }
                 TouchPhase::Ended | TouchPhase::Cancelled => {
                     let cancelled = touch.phase == TouchPhase::Cancelled;
-                    let tap = self.ui.touch_scroll.end(cancelled, now);
+                    let velocity = self
+                        .ui
+                        .touch_scroll
+                        .release_velocity(now)
+                        .unwrap_or_default();
+                    let dismiss = self
+                        .ui
+                        .dropdown
+                        .as_mut()
+                        .and_then(|popup| popup.state.swipe.end(cancelled, velocity.y));
+                    let tap = self
+                        .ui
+                        .touch_scroll
+                        .end(cancelled || dismiss.is_some(), now);
+                    if dismiss == Some(true) {
+                        self.close_dropdown();
+                    }
                     self.end_pull(cancelled);
                     if let Some(origin) = tap {
+                        // Scroll arbitration deferred this contact until release.
+                        // Preserve its source during the whole activation.
+                        self.ui.touch_pointer = Some(id);
                         self.motion(origin);
                         self.mouse(event_loop, MouseButton::Left, true, false);
                         self.mouse(event_loop, MouseButton::Left, false, false);
+                        self.ui.touch_pointer = None;
                         self.leave();
                     }
                 }
@@ -1312,7 +1339,13 @@ impl App {
                 self.pane_focus = Some(pane);
             } else if !self.ui.canvas_contacts.is_empty() {
                 return;
-            } else if (self.projects_at(point) || self.scroll_axes(point).is_some())
+            } else if (self.projects_at(point)
+                || self.scroll_axes(point).is_some()
+                // A short sheet has no scrollbar. Its surface still owns a downward drag.
+                || self.ui.dropdown.as_ref().is_some_and(|popup| {
+                    popup.state.bottom_sheet
+                        && popup.state.bounds.is_some_and(|bounds| bounds.contains(point))
+                }))
                 && !matches!(
                     self.ui.controls.hit(point),
                     Some(
@@ -1332,6 +1365,12 @@ impl App {
                     .scroll_target(Some(point))
                     .is_some_and(|list| list.hit(point))
             {
+                if let Some(popup) = &mut self.ui.dropdown {
+                    popup
+                        .state
+                        .swipe
+                        .begin(popup.state.bottom_sheet && popup.state.list.offset == 0.);
+                }
                 self.ui.touch_scroll.begin(touch.id, point, now);
                 return;
             } else {
@@ -2176,10 +2215,7 @@ impl App {
                 Screen::Editor(editor) => [
                     Some(("Inspector", &mut self.inspector_scroll)),
                     Some(("Preview controls", &mut editor.layers.playback.scroll)),
-                    #[cfg(not(target_arch = "wasm32"))]
                     editor.scope.element_list().map(|list| ("Elements", list)),
-                    #[cfg(target_arch = "wasm32")]
-                    None,
                 ],
                 #[cfg(not(target_arch = "wasm32"))]
                 Screen::Revision(revision) => [

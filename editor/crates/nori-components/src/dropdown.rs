@@ -132,6 +132,9 @@ struct MenuColumns {
 
 #[derive(Default)]
 pub struct DropdownState {
+    /// Keep the opening input modality through filtering and page changes.
+    pub bottom_sheet: bool,
+    pub swipe: crate::modal::SheetSwipe,
     pub highlighted: Option<usize>,
     pub search: Option<Box<crate::text_entry::TextEntry>>,
     pub bounds: Option<Rect>,
@@ -156,6 +159,14 @@ pub struct DropdownState {
 }
 
 impl DropdownState {
+    pub fn exit_duration(&self, theme: &impl Theme) -> Duration {
+        if self.bottom_sheet {
+            theme.modal_style().exit.duration
+        } else {
+            theme.dropdown_style().exit.duration
+        }
+    }
+
     /// Start a group before this item. Separators occupy space without
     /// consuming an option index or becoming a focus or click target.
     pub fn section_before(&mut self, index: usize) {
@@ -201,7 +212,7 @@ impl DropdownState {
 
     pub fn pointer_moved(&mut self, hovered: Option<usize>) {
         self.keyboard = false;
-        if self.commands && hovered.is_some() {
+        if self.commands && self.search.is_none() && hovered.is_some() {
             self.highlighted = hovered;
         }
     }
@@ -224,6 +235,7 @@ impl DropdownState {
         self.reveal(index);
         let mut child = Self {
             commands: true,
+            bottom_sheet: self.bottom_sheet,
             keyboard: self.keyboard,
             back: true,
             highlighted: Some(1),
@@ -400,6 +412,14 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         .unwrap();
     }
 
+    fn paint<T: Theme>(self, frame: &mut Frame<'_, A, T>, draw: impl FnOnce(&mut Frame<'_, A, T>)) {
+        if self.exit_elapsed.is_some() {
+            frame.without_input(draw);
+        } else {
+            draw(frame);
+        }
+    }
+
     /// A host may supply a separate surface for the resolved panel. Its canvas
     /// must be transformed from the same logical coordinates as the parent.
     pub fn show_on<'s, T: Theme + Copy, E>(
@@ -432,16 +452,23 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             }
         }
         const SEARCH_GAP: f32 = 6.;
-        let header = if self.search.is_some() {
+        if self.search.is_some() {
             // GTK searchable menus have no pointer or pointer gap. The
             // search field stays above the scrollable 280 × 240–360 list.
             style.gap = 0.;
             style.minimum_width = style.search_minimum.x + style.padding * 2.;
             style.max_content_height = 360.;
-            style.search_height + SEARCH_GAP
-        } else {
-            0.
-        };
+        }
+        let sheet = state.bottom_sheet;
+        let search_commands = state.commands && self.search.is_some();
+        if sheet {
+            style.row_height = style.row_height.max(frame.theme.sheet_style().row_height);
+            if !search_commands {
+                style.padding = style.sheet_padding;
+            }
+            style.foreground = frame.colors().foreground;
+            style.indicator = DropdownIndicator::Trailing;
+        }
         let available = parent.outset(Vec2::splat(-style.padding));
         if available.width() <= 0.0
             || available.height() <= 0.0
@@ -451,8 +478,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             state.list.detach();
             return Ok(());
         }
-        let overlay = matches!(style.placement, DropdownPlacement::OverSelected);
-        let semibold = self.search.is_some() && !overlay;
+        let overlay = !sheet && matches!(style.placement, DropdownPlacement::OverSelected);
+        let semibold = self.search.is_some() && !overlay && !sheet;
         let font = if semibold {
             FontId::body().semibold()
         } else {
@@ -481,7 +508,155 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         if overlay && !state.commands && state.search.is_none() {
             state.anchor_index = self.selected;
         }
+        let header = self.search.map_or(0., |_| style.search_height + SEARCH_GAP);
         let selected = state.anchor_index;
+        state.row_height = style.row_height;
+        state.separator_height = style.separator_height;
+        let list_extent = state.extent(self.count);
+        let slide = self.slide.and_then(|slide| {
+            let (progress, active) = style.page_motion.sample(0., 1., slide.elapsed);
+            frame.controls.animating |= active;
+            active.then_some((slide, progress.clamp(0., 1.) as f32))
+        });
+        let layout_rows = |state: &mut DropdownState, capacity: f32| {
+            let previous_viewport = state.viewport;
+            state.rows = ((capacity / style.row_height).floor() as usize)
+                .max(1)
+                .min(self.count);
+            state.viewport = list_extent.min(capacity);
+            state.list.set_extent(list_extent, state.viewport);
+            if self.count > 0
+                && previous_viewport != state.viewport
+                && let Some(index) = state
+                    .highlighted
+                    .or(self.selected.filter(|_| !state.commands))
+            {
+                // Scrolling to the current choice must leave focus in the search
+                // entry until the user explicitly navigates into the results.
+                let index = index.min(self.count - 1);
+                if self.search.is_none() || state.highlighted.is_some() {
+                    state.highlighted = Some(index);
+                }
+                state.reveal(index);
+            }
+            let mut first = (state.list.offset / style.row_height).floor() as usize;
+            while first > 0 && state.top(first) > state.list.offset {
+                first -= 1
+            }
+            let mut end = first;
+            while end < self.count && state.top(end) < state.list.offset + state.viewport {
+                end += 1
+            }
+            let visible = first..end;
+            state.visible = visible.clone();
+            if (self.search.is_none() || state.highlighted.is_some())
+                && state
+                    .highlighted
+                    .is_none_or(|index| !visible.contains(&index) || option(index).disabled)
+            {
+                state.highlighted = visible.clone().find(|&index| !option(index).disabled);
+            }
+        };
+        let contents = |frame: &mut Frame<'_, A, T>, state: &mut DropdownState, panel: Rect| {
+            state.bounds = Some(frame.surface_bounds(panel));
+            let mut viewport = panel.outset(Vec2::splat(-style.padding));
+            if let Some((hint, action, clear)) = self.search {
+                let search = state.search.get_or_insert_with(|| {
+                    Box::new(crate::text_entry::TextEntry::new(String::new()))
+                });
+                let field = Rect::from_min_size(
+                    viewport.min,
+                    vec2(viewport.width(), style.search_height.min(viewport.height())),
+                );
+                crate::TextField::new(search)
+                    .autofocus()
+                    .placeholder(hint)
+                    .show_search(frame, field, action, clear, hint);
+                viewport.min.y = (viewport.top() + header).min(viewport.bottom());
+            }
+            let paint_rows = |frame: &mut Frame<'_, A, T>| {
+                let draw_page =
+                    |frame: &mut Frame<'_, A, T>, state: &DropdownState, options, x: f32| {
+                        for row_index in state.visible.clone() {
+                            let item = get(options, row_index);
+                            let slot = Rect::from_xywh(
+                                viewport.left() + x,
+                                viewport.top() + state.top(row_index) - state.list.offset,
+                                viewport.width(),
+                                style.row_height,
+                            );
+                            MenuRow::new(&style, state, row_index, font).draw(frame, slot, item);
+                        }
+                    };
+                let mut x = 0.;
+                if let Some((slide, t)) = slide {
+                    let travel = if slide.forward {
+                        viewport.width()
+                    } else {
+                        -viewport.width()
+                    };
+                    x = (travel * (1. - t)).round();
+                    frame.without_input(|frame| {
+                        draw_page(frame, slide.previous, slide.options, x - travel)
+                    });
+                }
+                draw_page(frame, state, self.options, x);
+            };
+            if sheet && !state.commands && state.viewport > 0. {
+                // GtkDropDown's touch chooser uses a boxed list. Keep only
+                // visible rows mounted even for a list of thousands of items.
+                let mut card = viewport;
+                card.max.y = card.min.y + state.viewport;
+                crate::RowGroup::new(&frame.theme)
+                    .card(frame, card, true, |frame, _| paint_rows(frame));
+            } else {
+                frame.with_clip(viewport, paint_rows);
+            }
+            viewport.max.x = panel.right();
+            crate::ScrollView::new(viewport).overlay(frame, &mut state.list);
+        };
+        if sheet {
+            // A touch menu lives inside the parent window. Size from the model,
+            // then virtualize against the actual sheet after compact clamping.
+            let list_height = if self.search.is_some() {
+                let [min, max] = if search_commands {
+                    style.sheet_search_height
+                } else {
+                    [0., style.sheet_content.y]
+                };
+                // Keep the search field still when a filter changes the result count.
+                state.surface_height = state.surface_height.max(list_extent.clamp(min, max));
+                state.surface_height
+            } else {
+                slide
+                    .map_or(list_extent, |(slide, t)| {
+                        let old = slide.previous.viewport;
+                        old + (list_extent - old) * t
+                    })
+                    .min(style.sheet_content.y)
+            };
+            let size = vec2(
+                style.sheet_content.x,
+                list_height + header + 2. * style.padding,
+            );
+            self.paint(frame, |frame| {
+                let pull = state.swipe.progress(
+                    &mut frame.controls.animating,
+                    frame.theme.modal_style().motion,
+                    self.exit_elapsed.is_some(),
+                );
+                crate::Modal::new(size)
+                    .opening_elapsed(self.elapsed)
+                    .exit_elapsed(self.exit_elapsed)
+                    .bottom_sheet(pull)
+                    .show(frame, parent, frame.pointer, |frame, panel| {
+                        let capacity = (panel.height() - header - 2. * style.padding).max(0.);
+                        layout_rows(state, capacity);
+                        contents(frame, state, panel);
+                    });
+            });
+            return Ok(());
+        }
         let pointing =
             self.search.is_none() && matches!(style.placement, DropdownPlacement::BelowCenter);
         let anchor = if pointing {
@@ -495,9 +670,6 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         // A dropdown scrolls below the trigger while a whole row fits.
         // Only a real edge should require flipping it.
         let minimum = style.row_height + header + 2. * style.padding;
-        state.row_height = style.row_height;
-        state.separator_height = style.separator_height;
-        let list_extent = state.extent(self.count);
         let opens_below = if self.context {
             below >= above || below >= list_extent + style.padding * 2.
         } else {
@@ -511,44 +683,9 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             above
         }
         .min(cap);
-        let previous_viewport = state.viewport;
-        state.rows = (((room - header - style.padding * 2.0) / style.row_height).floor() as usize)
-            .max(1)
-            .min(self.count);
-        state.viewport =
-            list_extent.min((room - header - style.padding * 2.).max(style.row_height));
-        state.list.set_extent(list_extent, state.viewport);
-        if self.count > 0
-            && previous_viewport != state.viewport
-            && let Some(index) = state
-                .highlighted
-                .or(self.selected.filter(|_| !state.commands))
-        {
-            // Scrolling to the current choice must leave focus in the search
-            // entry until the user explicitly navigates into the results.
-            let index = index.min(self.count - 1);
-            if self.search.is_none() || state.highlighted.is_some() {
-                state.highlighted = Some(index);
-            }
-            state.reveal(index);
-        }
-        let mut first = (state.list.offset / style.row_height).floor() as usize;
-        while first > 0 && state.top(first) > state.list.offset {
-            first -= 1
-        }
-        let mut end = first;
-        while end < self.count && state.top(end) < state.list.offset + state.viewport {
-            end += 1
-        }
-        let visible = first..end;
-        state.visible = visible.clone();
-        if (self.search.is_none() || state.highlighted.is_some())
-            && state
-                .highlighted
-                .is_none_or(|index| !visible.contains(&index) || option(index).disabled)
-        {
-            state.highlighted = visible.clone().find(|&index| !option(index).disabled);
-        }
+        let capacity = (room - header - style.padding * 2.).max(style.row_height);
+        layout_rows(state, capacity);
+        let visible = state.visible.clone();
         // Like GtkListView, measure the realized rows. Include a page on
         // either side and keep the widest measurement while scrolling so
         // moving past a long label does not shrink the popup under the pointer.
@@ -583,12 +720,6 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     .min(room - header - style.padding * 2.),
             );
         }
-        let slide = self.slide.and_then(|slide| {
-            let (progress, active) = style.page_motion.sample(0., 1., slide.elapsed);
-            frame.controls.animating |= active;
-            active.then_some((slide, progress.clamp(0., 1.) as f32))
-        });
-        let capacity = (room - header - style.padding * 2.).max(style.row_height);
         let display_height = slide.map_or(list_height, |(slide, t)| {
             let old = slide.previous.viewport.min(capacity);
             old + (list_height - old) * t
@@ -676,7 +807,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let transform =
             Affine2::from_scale_angle_translation(Vec2::splat(scale), 0.0, pivot * (1.0 - scale));
         frame.controls.animating |= animating;
-        let mut paint = |frame: &mut Frame<'_, A, T>| {
+        let paint = |frame: &mut Frame<'_, A, T>| {
             frame.controls.modal();
             let canvas = frame.painter.canvas();
             canvas.save();
@@ -687,7 +818,6 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                 canvas.save_layer(progress);
             }
             frame.with_modal_transform(transform, |frame| {
-                state.bounds = Some(frame.surface_bounds(panel));
                 frame.popover_surface(panel, native);
                 if let Some(arrow) = arrow(panel) {
                     let (base, tip) = if opens_below {
@@ -705,75 +835,26 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                         Stroke::new(0., Color::TRANSPARENT),
                     );
                 }
-                let mut viewport = panel.outset(Vec2::splat(-style.padding));
-                if let Some((hint, action, clear)) = self.search {
-                    let search = state.search.get_or_insert_with(|| {
-                        Box::new(crate::text_entry::TextEntry::new(String::new()))
-                    });
-                    let field = Rect::from_min_size(
-                        viewport.min,
-                        vec2(viewport.width(), style.search_height.min(viewport.height())),
-                    );
-                    crate::TextField::new(search)
-                        .autofocus()
-                        .placeholder(hint)
-                        .show_search(frame, field, action, clear, hint);
-                    viewport.min.y = (viewport.top() + header).min(viewport.bottom());
-                }
-                frame.with_clip(viewport, |frame| {
-                    let draw_page =
-                        |frame: &mut Frame<'_, A, T>, state: &DropdownState, options, x: f32| {
-                            for row_index in state.visible.clone() {
-                                let item = get(options, row_index);
-                                let slot = Rect::from_xywh(
-                                    viewport.left() + x,
-                                    viewport.top() + state.top(row_index) - state.list.offset,
-                                    viewport.width(),
-                                    style.row_height,
-                                );
-                                MenuRow::new(&style, state, row_index, font)
-                                    .draw(frame, slot, item);
-                            }
-                        };
-                    let mut x = 0.;
-                    if let Some((slide, t)) = slide {
-                        let travel = if slide.forward {
-                            viewport.width()
-                        } else {
-                            -viewport.width()
-                        };
-                        x = (travel * (1. - t)).round();
-                        frame.without_input(|frame| {
-                            draw_page(frame, slide.previous, slide.options, x - travel)
-                        });
-                    }
-                    draw_page(frame, state, self.options, x);
-                });
-                viewport.max.x = panel.right();
-                crate::ScrollView::new(viewport).overlay(frame, &mut state.list);
+                contents(frame, state, panel);
             });
             if progress < 1.0 {
                 canvas.restore();
             }
             canvas.restore();
         };
-        let draw = |frame: &mut Frame<'_, A, T>| {
-            if self.exit_elapsed.is_some() {
-                frame.without_input(paint);
-            } else {
-                paint(frame);
-            }
-        };
         if let Some(DropdownSurface { canvas, .. }) = native {
-            draw(&mut Frame {
-                painter: crate::canvas::TimelinePainter::themed(canvas, &frame.theme),
-                scratch: frame.scratch,
-                theme: frame.theme,
-                pointer: frame.pointer,
-                controls: frame.controls,
-            });
+            self.paint(
+                &mut Frame {
+                    painter: crate::canvas::TimelinePainter::themed(canvas, &frame.theme),
+                    scratch: frame.scratch,
+                    theme: frame.theme,
+                    pointer: frame.pointer,
+                    controls: frame.controls,
+                },
+                paint,
+            );
         } else {
-            draw(frame);
+            self.paint(frame, paint);
         }
         Ok(())
     }

@@ -12,6 +12,9 @@ pub mod clip_transition;
 pub mod color_effects;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ebi;
+#[cfg(target_arch = "wasm32")]
+#[path = "ebi/browser.rs"]
+pub mod ebi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gaussian;
 pub mod generated;

@@ -7,6 +7,7 @@ pub mod bridge {
         shrimply_local_ipc::rpc::Channel<crate::protocol::BridgeCommand, serde_json::Value>;
 }
 pub mod bin_drag;
+pub mod ebi_files;
 pub mod edit;
 mod expression;
 #[cfg(feature = "local")]

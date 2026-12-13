@@ -449,6 +449,7 @@ impl Media {
 
     pub fn stop_audio(&mut self) {
         self.playing.clear();
+        self.primed.clear();
         self.audio_state = None;
     }
 
@@ -529,11 +530,9 @@ impl Media {
             return Ok(());
         }
         if !state.playing {
-            if !self.playing.is_empty() || self.audio_state.is_some() {
-                self.stop_audio();
-            }
-            return Ok(());
+            self.playing.clear();
         }
+        let mut primed = std::mem::take(&mut self.primed);
         let time = state.position;
         let sources = self.sources.borrow();
         let mut active = Vec::new();
@@ -550,10 +549,33 @@ impl Media {
             if speed <= 0. {
                 continue;
             }
-            let preserve = item.speed_method == project::AudioSpeedMethod::PreservePitch
-                && (item.playback_speed != panko_core::Fraction::from(1)
-                    || state.playback_speed != panko_core::Fraction::from(1));
+            let preserve = speed == 1.
+                || (item.speed_method == project::AudioSpeedMethod::PreservePitch
+                    && (item.playback_speed != panko_core::Fraction::from(1)
+                        || state.playback_speed != panko_core::Fraction::from(1)));
             let buffer = source.audio.as_ref().filter(|_| speed == 1. || !preserve);
+            // Stream startup can cost several hundred milliseconds. While
+            // paused, prime only streams under the playhead, without playing
+            // them or attaching them to the Web Audio graph.
+            let mut stream = |url: &str| -> Result<web_sys::HtmlAudioElement, String> {
+                let el = match primed.remove(&audio.address) {
+                    Some(el) if el.src() == url => el,
+                    _ => web_sys::HtmlAudioElement::new_with_src(url).map_err(error)?,
+                };
+                if (el.current_time() - offset).abs() > 0.02 {
+                    el.set_current_time(offset);
+                }
+                Ok(el)
+            };
+            if !state.playing {
+                if buffer.is_none()
+                    && let Some(url) = &source.stream
+                {
+                    let el = stream(url)?;
+                    self.primed.insert(audio.address, el);
+                }
+                continue;
+            }
             let context = AUDIO.with(Clone::clone)?;
             let now = context.current_time();
             active.push(audio.address.clone());
@@ -567,19 +589,37 @@ impl Media {
                         if source.stream.as_ref() == Some(&el.src())
                             && voice.preserve == preserve =>
                     {
-                        if voice.speed != speed {
-                            set_stream_rate(el, speed)?;
-                            voice.speed = speed;
-                        }
-                        if !el.seeking()
-                            && el.ready_state() >= 2
-                            && (offset - el.current_time()).abs() >= 0.1
-                        {
+                        // Seeking stalls this decoder, often longer than the original
+                        // drift. Follow the project clock with pitch-preserving rate
+                        // correction and reserve seeks for jumps or large stalls.
+                        let expected = voice.offset + (now - voice.started) * voice.speed;
+                        let jump = (offset - expected).abs() >= 0.1;
+                        voice.offset = offset;
+                        voice.started = now;
+                        voice.speed = speed;
+                        let drift = (offset - el.current_time()) / speed;
+                        let mut rate = speed;
+                        if jump || (!el.seeking() && el.ready_state() >= 2 && drift.abs() >= 0.5) {
                             let ended = el.ended();
                             el.set_current_time(offset);
                             if ended {
                                 watch_playback(el.play().map_err(error)?, &voice.failure);
                             }
+                        } else if preserve && !el.seeking() && el.ready_state() >= 3 {
+                            let correcting = el.playback_rate() != speed;
+                            if drift.abs() > if correcting { 0.02 } else { 0.06 } {
+                                rate *= 1. + drift.signum() * 0.05;
+                            }
+                        }
+                        if el.playback_rate() != rate {
+                            // Correction may exceed a browser's supported transport range.
+                            set_stream_rate(el, rate).or_else(|err| {
+                                if rate == speed {
+                                    Err(err)
+                                } else {
+                                    set_stream_rate(el, speed)
+                                }
+                            })?;
                         }
                         continue;
                     }
@@ -614,12 +654,11 @@ impl Media {
                     .map_err(error)?;
                 Input::Buffer(node)
             } else if let Some(url) = &source.stream {
-                let el = web_sys::HtmlAudioElement::new_with_src(url).map_err(error)?;
+                let el = stream(url)?;
                 let node = context.create_media_element_source(&el).map_err(error)?;
                 node.connect_with_audio_node(&gain).map_err(error)?;
                 js_sys::Reflect::set(&el, &"preservesPitch".into(), &preserve.into())
                     .map_err(error)?;
-                el.set_current_time(offset);
                 set_stream_rate(&el, speed)?;
                 watch_playback(el.play().map_err(error)?, &failure);
                 Input::Stream(el, node)

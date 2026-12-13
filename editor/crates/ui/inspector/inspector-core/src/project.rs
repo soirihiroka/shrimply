@@ -566,10 +566,12 @@ impl crate::InspectorController {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn create_ebi_bin_file(&self) -> Result<(), String> {
-        let prepared = imports::new_bin_ebi(self.project.borrow().clone())?;
-        self.commit_bin_edit(prepared, "New Ebi File", false)
+        let mut project = self.project.borrow().clone();
+        shrimply_editing_api::ebi_files::create(&mut project)?;
+        project::commit_edit_checked(&project, "New Ebi File")?;
+        self.apply_bin_edit(project, false);
+        Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -589,7 +591,11 @@ impl crate::InspectorController {
         label: &str,
         timeline: bool,
     ) -> Result<(), String> {
-        let project = edit.commit(label)?;
+        self.apply_bin_edit(edit.commit(label)?, timeline);
+        Ok(())
+    }
+
+    fn apply_bin_edit(&self, project: Project, timeline: bool) {
         let duration = timeline.then(|| project.duration());
         let video = timeline
             || project
@@ -609,7 +615,6 @@ impl crate::InspectorController {
                 ..Default::default()
             },
         );
-        Ok(())
     }
 }
 

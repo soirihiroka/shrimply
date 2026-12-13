@@ -2,21 +2,7 @@ use super::*;
 use crate::protocol::{ReplaceClipSourceRequest, ReplaceProjectEbiRequest};
 use shrimply_project_document::project::{AssetOrigin, MAX_TEXT_FILE_BYTES, text_digest};
 
-pub fn bin_file_accepts_source(previous: &Path, source: &Path) -> bool {
-    use native::{FileKind, VisualMediaKind};
-    let kind = |path: &Path| match native::file_kind(path) {
-        Some(FileKind::RemuxToMp4) => Some(FileKind::Visual(VisualMediaKind::Video)),
-        kind => kind,
-    };
-    match kind(previous) {
-        Some(previous) => Some(previous) == kind(source),
-        None => match (previous.extension(), source.extension()) {
-            (Some(previous), Some(source)) => previous.eq_ignore_ascii_case(source),
-            (None, None) => true,
-            _ => false,
-        },
-    }
-}
+pub use native::bin_file_accepts_source;
 
 pub fn replace_bin_local_file(
     project: Project,

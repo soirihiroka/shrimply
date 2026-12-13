@@ -72,6 +72,24 @@ export function pick(name, project, multiple) {
     return window.showOpenFilePicker({multiple, types})
 }
 
+// Keep child file handles for reopening. Only relative names enter the project.
+async function droppedFiles(handles) {
+    const result = []
+    async function visit(handle, parent) {
+        if (handle?.kind !== "directory") {
+            if (!handle) throw new Error("The browser did not provide the dropped file.")
+            result.push(parent ? [parent + handle.name, handle] : handle)
+            return
+        }
+        const path = parent + handle.name + "/"
+        for await (const child of handle.values()) {
+            if (!child.name.startsWith(".")) await visit(child, path)
+        }
+    }
+    for (const handle of handles) await visit(handle, "")
+    return result
+}
+
 export function listen(canvas, drop) {
     canvas.addEventListener("dragover", e => {
         e.preventDefault()
@@ -90,10 +108,9 @@ export function listen(canvas, drop) {
             } catch (error) {
                 if (!file) throw error
             }
-            if (handle?.kind === "directory") throw new Error("Drop individual media files.")
             return handle ?? file
         })
-        drop(Promise.all(pending.length ? pending : files), e.offsetX, e.offsetY)
+        drop(Promise.all(pending.length ? pending : files).then(droppedFiles), e.offsetX, e.offsetY)
     })
 }
 
@@ -105,10 +122,10 @@ export function storeFile(key, file) {
     return storeFiles([[key, file]])
 }
 
-export function storeFiles(bindings) {
+export function storeFiles(bindings, remove = false) {
     return files("readwrite", store => {
         let request
-        for (const [key, source] of bindings) request = store.put(source, key)
+        for (const [key, source] of bindings) request = remove ? store.delete(key) : store.put(source, key)
         return request
     })
 }

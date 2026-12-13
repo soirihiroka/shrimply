@@ -285,7 +285,6 @@ impl InspectorController {
         if let Some(result) = self.relink_executable_source(target, path, text) {
             return result;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(result) = self.set_ebi_text(target, path, text, commit_name) {
             return result;
         }
@@ -510,7 +509,6 @@ impl InspectorController {
         if let Some(result) = self.set_video_generation_field(target, path, &value.to_string()) {
             return result;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(result) = self.set_ebi_fraction(target, path, value, commit_name) {
             return result;
         }

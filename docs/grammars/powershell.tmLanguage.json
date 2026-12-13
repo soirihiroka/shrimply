@@ -1,0 +1,67 @@
+{
+  "scopeName": "source.powershell",
+  "patterns": [{ "include": "#statements" }],
+  "repository": {
+    "statements": {
+      "patterns": [
+        { "name": "comment.block.powershell", "begin": "<#", "end": "#>" },
+        { "name": "comment.line.powershell", "match": "(?<![^\\s;|(){}])#.*$" },
+        { "name": "string.quoted.double.heredoc.powershell", "begin": "@\"(?=\\s*$)", "end": "^\"@", "patterns": [{ "include": "#interpolation" }] },
+        { "name": "string.quoted.single.heredoc.powershell", "begin": "@'(?=\\s*$)", "end": "^'@" },
+        { "name": "string.quoted.double.powershell", "begin": "\"", "end": "\"", "patterns": [{ "match": "\"\"" }, { "include": "#interpolation" }] },
+        { "name": "string.quoted.single.powershell", "begin": "'", "end": "'", "patterns": [{ "match": "''" }] },
+        {
+          "match": "(?i)(?<![\\w$.-])(function|filter|class|enum)\\s+([\\w-]+)",
+          "captures": { "1": { "name": "keyword.declaration.powershell" }, "2": { "name": "entity.name.function.powershell" } }
+        },
+        {
+          "name": "keyword.control.powershell",
+          "match": "(?i)(?<![\\w$.-])(?:begin|break|catch|continue|do|else|elseif|end|exit|finally|for|foreach|if|in|param|process|return|switch|throw|trap|try|until|while)(?![\\w-])"
+        },
+        {
+          "name": "keyword.operator.powershell",
+          "match": "(?i)(?<![\\w-])-(?:[ci]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|replace|contains|notcontains|in|notin|split|join)|is|isnot|as|and|or|xor|not|band|bor|bxor|bnot|shl|shr|f)(?![\\w-])"
+        },
+        { "name": "variable.parameter.powershell", "match": "(?<![\\w-])--?[A-Za-z_][\\w-]*:?" },
+        {
+          "comment": "Keep the excluded words in sync with the keyword rules above.",
+          "match": "(?:^|(?<=[|;(&=]))\\s*(?!(?i:begin|break|catch|continue|do|else|elseif|end|exit|finally|for|foreach|if|in|param|process|return|switch|throw|trap|try|until|while|function|filter|class|enum)(?![\\w-]))([A-Za-z_][\\w.-]*)",
+          "captures": { "1": { "name": "support.function.powershell" } }
+        },
+        { "include": "#variable" },
+        { "begin": "@?\\(", "end": "\\)", "patterns": [{ "include": "#statements" }] },
+        { "name": "variable.other.splat.powershell", "match": "@[A-Za-z_]\\w*" },
+        { "name": "storage.type.powershell", "match": "(?<![\\w\\])])\\[[A-Za-z_][\\w.]*(?:\\[\\])?\\]" },
+        { "match": "(?<=[)\\]])(?:(?:\\.|::)[A-Za-z_]\\w*)+", "captures": { "0": { "patterns": [{ "include": "#member" }] } } },
+        {
+          "name": "constant.numeric.powershell",
+          "match": "(?i)(?<![\\w$-])(?<!\\w\\.)(?:0x[0-9a-f]+|\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?)(?:[kmgtp]b|[dlu])?(?![\\w-]|\\.\\w)"
+        },
+        { "name": "keyword.operator.powershell", "match": "@\\{|[-+*/%]?=|(?<=\\s)[-+*/%](?=\\s)|\\|\\||&&|[|&!]|\\.\\.|\\d?>>?(?:&\\d)?" }
+      ]
+    },
+    "variable": {
+      "patterns": [
+        { "name": "constant.language.powershell", "match": "(?i)\\$(?:true|false|null)\\b" },
+        {
+          "match": "(\\$(?:\\{[^}]*\\}|[$?^]|(?:[A-Za-z_]\\w*:(?=\\w))?\\w+))((?:\\.[A-Za-z_]\\w*)*)",
+          "captures": { "1": { "name": "variable.other.powershell" }, "2": { "patterns": [{ "include": "#member" }] } }
+        }
+      ]
+    },
+    "member": { "match": "(?:\\.|::)([A-Za-z_]\\w*)", "captures": { "1": { "name": "property.member.powershell" } } },
+    "interpolation": {
+      "patterns": [
+        { "name": "constant.character.escape.powershell", "match": "`." },
+        {
+          "begin": "\\$\\(",
+          "end": "\\)",
+          "beginCaptures": { "0": { "name": "keyword.operator.powershell" } },
+          "endCaptures": { "0": { "name": "keyword.operator.powershell" } },
+          "patterns": [{ "include": "#statements" }]
+        },
+        { "include": "#variable" }
+      ]
+    }
+  }
+}

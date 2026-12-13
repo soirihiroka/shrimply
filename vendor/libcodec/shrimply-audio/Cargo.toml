@@ -1,0 +1,19 @@
+[package]
+name = "shrimply-audio"
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-or-later"
+
+[features]
+default = []
+ffmpeg-bench = ["dep:ffmpeg-next"]
+
+[dependencies]
+num-complex.workspace = true
+num-traits.workspace = true
+rustfft.workspace = true
+ffmpeg-next = { workspace = true, optional = true }
+
+[[example]]
+name = "bench_ffmpeg"
+required-features = ["ffmpeg-bench"]

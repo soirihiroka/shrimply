@@ -38,6 +38,7 @@ pub enum Command {
     },
     Drag {
         target: Target,
+        #[serde(deserialize_with = "delta")]
         delta: [f32; 2],
         #[serde(default)]
         touch: bool,
@@ -46,6 +47,7 @@ pub enum Command {
     },
     Scroll {
         target: Target,
+        #[serde(deserialize_with = "delta")]
         delta: [f32; 2],
     },
     Press {
@@ -62,6 +64,12 @@ pub enum Command {
         path: PathBuf,
     },
     Close,
+}
+
+// With arbitrary-precision JSON, flattened commands buffer decimal numbers
+// as maps. Decode through Value just like absolute pointer coordinates.
+fn delta<'de, D: serde::Deserializer<'de>>(input: D) -> Result<[f32; 2], D::Error> {
+    serde_json::from_value(Value::deserialize(input)?).map_err(serde::de::Error::custom)
 }
 
 fn wait_timeout() -> u64 {

@@ -14,7 +14,7 @@ pub struct Frame {
     pub height: u32,
     pub scaled_preview: bool,
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
-    contains_live_input: bool,
+    pub content: shrimply_preview_render_core::FrameContent,
 }
 
 #[derive(Clone)]
@@ -26,7 +26,7 @@ pub struct ScopeFrame {
 
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
     fn contains_live_input(&self) -> bool {
-        self.contains_live_input
+        self.content == shrimply_preview_render_core::FrameContent::Live
     }
 
     fn png_capture(&self) -> shrimply_preview_render_core::playback::PngCapture {
@@ -84,7 +84,7 @@ impl PendingGpuFrame for PreviewFrame {
                 height: rendered.height,
                 scaled_preview: rendered.scaled_preview,
                 ebi_sources: rendered.ebi_sources,
-                contains_live_input: rendered.contains_live_input,
+                content: rendered.content,
             },
             rendered.audio_analysis,
         )

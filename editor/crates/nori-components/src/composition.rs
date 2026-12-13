@@ -434,6 +434,12 @@ impl<A: Copy + Eq + Hash> Controls<A> {
 }
 
 pub trait Component<A, T> {
+    /// Pure paint components can declare their ink bounds to skip clipped draws.
+    /// Interactive controls must still mount keyboard and accessibility targets.
+    fn paint_bounds(&self, _bounds: Rect) -> Option<Rect> {
+        None
+    }
+
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect);
 }
 
@@ -517,7 +523,12 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         crate::canvas::with_typography(self.theme.typography(), || compose(self))
     }
 
-    pub fn draw(&mut self, component: impl Component<A, T>, bounds: Rect) {
+    pub fn draw<C: Component<A, T>>(&mut self, component: C, bounds: Rect) {
+        if let Some(ink) = component.paint_bounds(bounds)
+            && self.hit_bounds(ink).size().min_element() <= 0.
+        {
+            return;
+        }
         self.compose(|frame| component.draw(frame, bounds));
     }
 

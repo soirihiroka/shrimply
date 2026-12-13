@@ -37,5 +37,5 @@ tracing.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-ika = { workspace = true, features=["image"] }
+ika = { workspace = true, features=["image", "video"] }
 ebi-lang.workspace=true

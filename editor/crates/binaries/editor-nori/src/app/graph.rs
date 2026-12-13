@@ -337,19 +337,19 @@ impl App {
                         )
                     };
                     match action {
-                        Event::ContextMenuRequested { x, y, .. } => {
+                        Event::ContextMenuRequested { x, y, touch } => {
                             let items = FRAME_GRAPH_CONTEXT_ACTIONS
                                 .iter()
                                 .map(|a| menu_item(a.label, Menu::Key(a.key), false))
                                 .collect();
-                            popup = Some((x, y, items));
+                            popup = Some((x, y, items, touch));
                         }
                         Event::InterpolationRequested {
                             owner_id,
                             interpolation,
                             x,
                             y,
-                            ..
+                            touch,
                         } => {
                             let items = Interpolation::KEYFRAME
                                 .iter()
@@ -361,9 +361,14 @@ impl App {
                                     )
                                 })
                                 .collect();
-                            popup = Some((x, y, items));
+                            popup = Some((x, y, items, touch));
                         }
-                        Event::TextInterpolationRequested { owner_id, x, y, .. } => {
+                        Event::TextInterpolationRequested {
+                            owner_id,
+                            x,
+                            y,
+                            touch,
+                        } => {
                             let menu = controller
                                 .control_text_interpolation_menu(target, control, owner_id)?;
                             let items = menu
@@ -381,7 +386,7 @@ impl App {
                                     )
                                 })
                                 .collect();
-                            popup = Some((x, y, items));
+                            popup = Some((x, y, items, touch));
                         }
                         Event::PasteRequested(time) => {
                             let property = property.clone();
@@ -427,9 +432,9 @@ impl App {
                     Ok(())
                 })?;
         }
-        if let Some((x, y, items)) = popup {
+        if let Some((x, y, items, touch)) = popup {
             let at = row.plot.min + Vec2::new(x as f32, y as f32);
-            self.context_menu(Action::Graph(i), at, items);
+            self.context_menu(Action::Graph(i), at, items, touch);
         }
         for request in clipboard {
             self.submit_clipboard(request);

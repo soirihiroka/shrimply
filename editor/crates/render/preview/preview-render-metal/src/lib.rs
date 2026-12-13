@@ -74,7 +74,7 @@ pub struct Frame {
     scope: Option<(Arc<ItemAddress>, PreviewTexture)>,
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     pub size: (u32, u32),
-    contains_live_input: bool,
+    pub content: shrimply_preview_render_core::FrameContent,
 }
 
 // SAFETY: Constructed only after the composite, effects, and presentation blit
@@ -100,7 +100,7 @@ impl Frame {
 
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
     fn contains_live_input(&self) -> bool {
-        self.contains_live_input
+        self.content == shrimply_preview_render_core::FrameContent::Live
     }
 
     fn png_capture(&self) -> shrimply_preview_render_core::playback::PngCapture {

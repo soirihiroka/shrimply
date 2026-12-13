@@ -210,7 +210,6 @@ impl InspectorController {
             _ => {}
         }
         let action = control.action.ok_or("control has no action")?;
-        #[cfg(not(target_arch = "wasm32"))]
         if action == crate::InspectorControlAction::CreateEbiBinFile {
             if *target != InspectorTarget::MediaBin || self.target() != *target {
                 return Err("The Media Bin is no longer selected".into());

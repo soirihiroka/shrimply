@@ -13,7 +13,7 @@ pub(super) struct FileSession {
     view: Option<view::View>,
     view_changed: Option<Instant>,
     stored_media: std::collections::HashSet<PathBuf>,
-    writing: bool,
+    writer: Arc<futures_util::lock::Mutex<()>>,
     failed: bool,
 }
 
@@ -71,7 +71,10 @@ async fn write(
     let bytes = encode_shrimp(&project)?;
     if let Some(expected) = checkpoint {
         let disk = read_file(handle).await?;
-        if disk != bytes && digest(&disk) != expected {
+        if disk == bytes {
+            return Ok(digest(&bytes));
+        }
+        if digest(&disk) != expected {
             return Err("The project changed on disk. Use Save As to keep both versions.".into());
         }
     }
@@ -116,7 +119,7 @@ pub(super) fn start(project: &Project, handle: FileSystemFileHandle, fingerprint
             view: None,
             view_changed: None,
             stored_media: Default::default(),
-            writing: false,
+            writer: Default::default(),
             failed: false,
         },
     }));
@@ -149,7 +152,9 @@ pub fn save_view_state(project: &Project) {
 pub fn has_unpublished_edits() -> bool {
     ACTIVE_SESSION.with_borrow(|slot| {
         slot.as_ref().is_some_and(|s| {
-            s.file.pending.is_some() || s.file.view_changed.is_some() || s.file.writing
+            s.file.pending.is_some()
+                || s.file.view_changed.is_some()
+                || s.file.writer.try_lock().is_none()
         })
     })
 }
@@ -177,7 +182,7 @@ pub fn poll_autosave() {
         slot.as_ref().is_some_and(|s| {
             let file = &s.file;
             let pending = file.pending.as_ref();
-            !file.writing
+            file.writer.try_lock().is_some()
                 && !file.failed
                 && pending
                     .map(|(at, _)| *at)
@@ -204,12 +209,20 @@ pub async fn save_to<T>(
     destination: Option<FileSystemFileHandle>,
     persist: impl AsyncFnOnce(&FileSystemFileHandle, &Project) -> Result<T, String>,
 ) -> Result<T, String> {
+    // A manual save or project switch can overlap autosave. Take the
+    // latest snapshot only after the previous write has updated its receipt.
+    let writer = ACTIVE_SESSION.with_borrow(|slot| {
+        slot.as_ref()
+            .map(|s| s.file.writer.clone())
+            .ok_or("No open project")
+    })?;
+    let _write = writer.lock().await;
     let (handle, project, receipt) = ACTIVE_SESSION.with_borrow_mut(|slot| {
-        let session = slot.as_mut().ok_or("No open project")?;
+        let session = slot
+            .as_mut()
+            .filter(|s| Arc::ptr_eq(&writer, &s.file.writer))
+            .ok_or("The active project changed before saving")?;
         let file = &mut session.file;
-        if file.writing {
-            return Err("A project save is already in progress");
-        }
         let doc = file
             .pending
             .as_ref()
@@ -227,7 +240,6 @@ pub async fn save_to<T>(
             file.view = Some(view::View::capture(&project));
         }
         file.view_changed = None;
-        file.writing = true;
         file.pending = None;
         Ok((file.handle.clone(), project, session.fingerprint.clone()))
     })?;
@@ -253,7 +265,6 @@ pub async fn save_to<T>(
             return None;
         };
         let file = &mut session.file;
-        file.writing = false;
         file.failed = result.is_err();
         Some(match &result {
             Ok((fingerprint, _)) => {

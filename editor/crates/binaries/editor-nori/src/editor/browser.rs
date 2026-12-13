@@ -82,6 +82,7 @@ impl Source {
                 if video.has_audio() {
                     source.soundtrack = Some(file.clone());
                 }
+                asset.bind_browser_media(video.clone());
                 source.video = Some(video);
                 Some(VisualMediaKind::Video)
             }
@@ -141,6 +142,7 @@ pub struct Media {
     pub sources: Rc<std::cell::RefCell<HashMap<PathBuf, Source>>>,
     pub video: Video,
     playing: HashMap<project::ItemAddress, audio::Voice>,
+    primed: HashMap<project::ItemAddress, web_sys::HtmlAudioElement>,
     output: Option<audio::Output>,
     decoding: Option<audio::Soundtrack>,
     audio_state: Option<player_state::Snapshot>,

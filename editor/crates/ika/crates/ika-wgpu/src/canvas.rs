@@ -62,6 +62,38 @@ impl Bitmap {
     }
 }
 
+/// Assemble one coverage mask from separately tessellated shapes. Overlaps
+/// form a union, so each shape must include all its winding contours.
+#[derive(Default)]
+pub struct CoverageBatch {
+    mesh: Mesh,
+    work: usize,
+}
+
+impl CoverageBatch {
+    pub fn push(&mut self, fill: &PreparedFill, offset: Vec2) -> Result<(), String> {
+        if self.work + fill.work > MAX_PATH_WORK {
+            return Err("path rendering exceeds render work budget".into());
+        }
+        self.work += fill.work;
+        let base = self.mesh.vertices.len() as u32;
+        self.mesh.vertices.extend(
+            fill.mesh
+                .vertices
+                .iter()
+                .map(|[x, y]| [x + offset.x, y + offset.y]),
+        );
+        self.mesh
+            .indices
+            .extend(fill.mesh.indices.iter().map(|i| base + i));
+        Ok(())
+    }
+
+    pub fn finish(self) -> Option<PreparedFill> {
+        (!self.mesh.indices.is_empty()).then(|| PreparedFill::from_mesh(self.mesh, self.work))
+    }
+}
+
 /// An immutable fill mesh at a given device scale. The canvas still rasterizes
 /// the triangles with GPU coverage and applies the current transform and clip.
 pub struct PreparedFill {
@@ -77,12 +109,19 @@ impl PreparedFill {
         }
         let mut work = MAX_PATH_WORK;
         let mesh = draw::tessellate_path(path, None, rule, PATH_TOLERANCE_PX / scale, &mut work)?;
-        let bounds = mesh_bounds(&mesh);
-        Ok(Self {
+        Ok(Self::from_mesh(mesh, MAX_PATH_WORK - work))
+    }
+
+    fn from_mesh(mesh: Mesh, work: usize) -> Self {
+        Self {
+            bounds: mesh_bounds(&mesh),
             mesh: Arc::new(mesh),
-            bounds,
-            work: MAX_PATH_WORK - work,
-        })
+            work,
+        }
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        draw::mesh_bytes(&self.mesh)
     }
 
     /// Flatten at the mask's raster scale. Using the final display scale

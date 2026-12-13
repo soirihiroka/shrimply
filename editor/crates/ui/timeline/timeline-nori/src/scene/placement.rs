@@ -114,6 +114,17 @@ impl Scene {
         let Some((_, paths)) = shrimply_editing_api::bin_drag::dragged_bin_files(payload) else {
             return false;
         };
+        if self.project.borrow().text_files.get(&paths[0]).is_some() {
+            // Do not compile the script at pointer-move frequency.
+            return self.set_import_preview(
+                point,
+                project::Asset::default(),
+                self.default_visual_duration,
+                Some(import::VisualMediaKind::Ebi),
+                1,
+                0,
+            );
+        }
         let Some(info) = self.bin_info(&paths[0]) else {
             return false;
         };
@@ -132,14 +143,22 @@ impl Scene {
         self.clear_drop_preview();
         let (_, paths) = shrimply_editing_api::bin_drag::dragged_bin_files(&payload)
             .ok_or("Invalid project file")?;
+        let project = self.project.borrow().clone();
         let files = paths
             .iter()
             .map(|path| {
+                if project.text_files.get(path).is_some() {
+                    return import::inspect_project_ebi(
+                        &project,
+                        path,
+                        self.default_visual_duration,
+                    )
+                    .map(Arc::new);
+                }
                 self.bin_info(path)
                     .ok_or_else(|| format!("Missing project file {path}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let project = self.project.borrow().clone();
         self.import_media(project, files, Some(point), None)
     }
 }

@@ -193,9 +193,9 @@ pub enum ModalTransition {
 
 #[derive(Clone, Copy)]
 pub struct ModalStyle {
-    /// Window size and natural content size in logical pixels. Return None
-    /// for a centered dialog, or the size of a bottom-aligned sheet.
-    pub bottom_sheet: fn(Vec2, Vec2) -> Option<Vec2>,
+    /// Window, natural content size, and whether a bottom sheet was explicitly
+    /// requested. Automatic presentation may return None for a floating dialog.
+    pub bottom_sheet: fn(Vec2, Vec2, bool) -> Option<Vec2>,
     pub transition: ModalTransition,
     pub motion: Timing,
     pub exit: Timing,
@@ -208,7 +208,7 @@ pub struct ModalStyle {
 impl Default for ModalStyle {
     fn default() -> Self {
         Self {
-            bottom_sheet: |_, _| None,
+            bottom_sheet: |window, size, requested| requested.then(|| size.min(window)),
             transition: ModalTransition::Zoom(0.98),
             motion: Timing {
                 duration: Duration::from_millis(160),
@@ -260,6 +260,11 @@ pub struct DropdownStyle {
     /// Minimum list area and entry height for a searchable popup.
     pub search_minimum: Vec2,
     pub search_height: f32,
+    /// GTK menu_sheet content width, maximum list height and outer margin.
+    pub sheet_content: Vec2,
+    pub sheet_padding: f32,
+    /// Search stays above a bounded list, including while filtering.
+    pub sheet_search_height: [f32; 2],
     pub arrow_width: f32,
     pub match_trigger_width: bool,
     /// Internal inset of a framed selector. Unframed values share the row edge.
@@ -325,6 +330,9 @@ impl DropdownStyle {
             max_content_height: f32::INFINITY,
             search_minimum: Vec2::new(280., 240.),
             search_height: 34.,
+            sheet_content: Vec2::new(360., 560.),
+            sheet_padding: 12.,
+            sheet_search_height: [180., 240.],
             arrow_width: 0.0,
             match_trigger_width: false,
             trigger_padding: Some(8.),

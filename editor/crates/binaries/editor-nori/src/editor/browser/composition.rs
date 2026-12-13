@@ -6,7 +6,10 @@ use ika::gpu::{
 };
 use ika::video::{BrowserSample, BrowserVideo};
 use shrimply_inspector_core::InspectorTarget;
-use shrimply_visual_core::sequence::{self, Selection};
+use shrimply_visual_core::{
+    ebi,
+    sequence::{self, Selection},
+};
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 
 enum Raster {
@@ -114,7 +117,7 @@ pub struct Video {
     plotted: Option<(ika::gpu::waveform::Mode, Option<project::ItemAddress>)>,
     last_playback_frame: Option<Instant>,
     target: Option<InspectorTarget>,
-    pub(crate) decoder: Option<video::BrowserDecoder>,
+    decoder: Option<video::BrowserDecoder>,
     expressions: shrimply_project_evaluation::TransformExpressionCache,
     samples: Decoded,
     generator: Option<shrimply_visual_core::background::Generator>,
@@ -132,8 +135,29 @@ impl Video {
         self.rendered = None;
     }
 
+    pub(crate) fn decoders(&self) -> impl Iterator<Item = &video::BrowserDecoder> {
+        self.decoder.iter().chain(
+            self.samples
+                .ebi_sources
+                .values()
+                .map(|(source, _)| source.decoder()),
+        )
+    }
+
+    pub(crate) fn decoders_mut(&mut self) -> impl Iterator<Item = &mut video::BrowserDecoder> {
+        self.decoder.iter_mut().chain(
+            self.samples
+                .ebi_sources
+                .values_mut()
+                .map(|(source, _)| source.decoder_mut()),
+        )
+    }
+
     pub fn release_decoder(&mut self) {
-        if self.decoder.take().is_some() || self.generator.is_some() {
+        if self.decoder.take().is_some()
+            || self.generator.is_some()
+            || !self.samples.ebi_sources.is_empty()
+        {
             self.rendered = None;
             self.samples = Decoded::default();
             self.generator = None;
@@ -238,7 +262,11 @@ impl Video {
         } else if let Some(address) = &target {
             let item = project.video_item(address).expect("resolved scope clip");
             // Generated visuals bake their transform into a canvas-sized source.
-            let size = if item.is_generated() || item.source_width == 0 || item.source_height == 0 {
+            let size = if item.is_generated()
+                || matches!(item.content, project::VideoItemContent::Ebi(_))
+                || item.source_width == 0
+                || item.source_height == 0
+            {
                 [project.canvas_size.width, project.canvas_size.height]
             } else {
                 [item.source_width, item.source_height]
@@ -282,11 +310,33 @@ impl Video {
         self.composite.view()
     }
 
+    pub(in crate::editor) fn elements(
+        &self,
+        address: &project::ItemAddress,
+    ) -> Option<(
+        Arc<ebi::inspection::FrameSource>,
+        Arc<[ebi::inspection::RenderedElement]>,
+    )> {
+        use std::fmt::Write;
+        let mut key = String::new();
+        for host in address.sequence_path() {
+            write!(&mut key, "{host}/").unwrap();
+        }
+        write!(&mut key, "{}", address.item_id()).unwrap();
+        self.samples.ebi_sources.get(&key)?.0.elements()
+    }
+
     pub fn pending(&self) -> bool {
         self.render_error.is_none()
-            && self.decoder.as_ref().is_some_and(|d| {
-                d.missing_frame() || d.pending() && !self.rendered.is_some_and(|(s, _)| s.playing)
-            })
+            && (self
+                .samples
+                .ebi_sources
+                .values()
+                .any(|(source, _)| source.pending())
+                || self.decoder.as_ref().is_some_and(|d| {
+                    d.missing_frame()
+                        || d.pending() && !self.rendered.is_some_and(|(s, _)| s.playing)
+                }))
     }
 
     pub fn needs_frame(&self, state: player_state::Snapshot) -> bool {
@@ -329,8 +379,7 @@ impl Video {
                 )
                 .and_then(|()| self.composite.render(renderer, &image, Color::TRANSPARENT))
                 .err();
-            let loading = self.render_error.is_none()
-                && self.decoder.as_ref().is_some_and(|d| d.missing_frame());
+            let loading = self.pending();
             let elapsed = if state.playing && !loading && self.render_error.is_none() {
                 let now = Instant::now();
                 self.last_playback_frame
@@ -358,7 +407,7 @@ impl Video {
         project: &Project,
         state: player_state::Snapshot,
         canvas: &Canvas,
-        gpu: &GpuRenderer,
+        gpu: &mut GpuRenderer,
         pass: Pass<'_>,
     ) -> Result<(), String> {
         let now = state.position;
@@ -391,6 +440,9 @@ impl Video {
             Pass::Preview | Pass::Export(_) => {
                 self.samples.frames.clear();
                 self.samples.backgrounds.clear();
+                for (_, visited) in self.samples.ebi_sources.values_mut() {
+                    *visited = false;
+                }
                 if let Some(decoder) = self.decoder.as_mut() {
                     decoder.begin_frame();
                 }
@@ -485,6 +537,7 @@ impl Video {
             if let Some(generator) = &mut self.generator {
                 generator.truncate(self.samples.backgrounds.len());
             }
+            self.samples.ebi_sources.retain(|_, (_, visited)| *visited);
             self.samples.bitmaps.retain(|id, _| used.contains(id));
             if let Some(decoder) = self.decoder.as_mut() {
                 decoder.end_frame();
@@ -516,6 +569,7 @@ struct Decoded {
     bitmaps: HashMap<u32, Bitmap>,
     frames: HashMap<String, BrowserSample>,
     backgrounds: HashMap<String, wgpu::TextureView>,
+    ebi_sources: HashMap<String, (ebi::Source, bool)>,
 }
 
 enum Samples<'a> {
@@ -531,7 +585,7 @@ enum Samples<'a> {
 
 struct Composition<'a> {
     canvas: &'a Canvas,
-    gpu: &'a GpuRenderer,
+    gpu: &'a mut GpuRenderer,
     project: &'a Project,
     audio: &'a shrimply_project_evaluation::FrameAudioAnalysis,
     sources: &'a mut HashMap<PathBuf, Source>,
@@ -623,7 +677,8 @@ impl Composition<'_> {
             }
             let transform = resolve_transform(&item.transform, &evaluation, self.expressions);
             let (matrix, mut opacity) = if isolated {
-                let matrix = if item.is_generated()
+                let matrix = if (item.is_generated()
+                    || matches!(item.content, VideoItemContent::Ebi(_)))
                     && !matches!(item.content, VideoItemContent::Background(_))
                 {
                     transform.matrix()
@@ -819,6 +874,34 @@ impl Composition<'_> {
                     canvas.concat(matrix);
                     canvas.clip_rect(rect, Corners::Round(0.));
                     self.folded(item, *reference, sample_time)?;
+                    continue;
+                }
+                VideoItemContent::Ebi(_) => {
+                    let key = format!("{}{}", self.path, item.id);
+                    let view = match &mut self.samples {
+                        Samples::Replay(decoded) => decoded
+                            .ebi_sources
+                            .get(&key)
+                            .and_then(|(source, _)| source.view()),
+                        Samples::Decode { decoded, .. } => {
+                            let (source, visited) = decoded.ebi_sources.entry(key).or_default();
+                            *visited = true;
+                            source.render(self.gpu, project, item, sample_time, self.mode)?;
+                            source.view()
+                        }
+                    };
+                    if let Some(view) = view {
+                        layers.count += 1;
+                        canvas.save();
+                        canvas.concat(matrix);
+                        let bounds = ika_rect(Rect::from_xywh(
+                            0.,
+                            0.,
+                            size.width as f32,
+                            size.height as f32,
+                        ));
+                        canvas.image_view_premultiplied(bounds, view, opacity, sampling);
+                    }
                     continue;
                 }
                 VideoItemContent::Background(background) => {

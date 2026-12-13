@@ -113,6 +113,10 @@ impl<'a> Label<'a> {
 }
 
 impl<A, T: Theme> Component<A, T> for Label<'_> {
+    fn paint_bounds(&self, bounds: Rect) -> Option<Rect> {
+        Some(bounds)
+    }
+
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         self.paint(&frame.painter, bounds, frame.foreground());
     }
@@ -219,6 +223,13 @@ impl WrappedLabel {
 }
 
 impl<A, T: Theme> Component<A, T> for &WrappedLabel {
+    fn paint_bounds(&self, bounds: Rect) -> Option<Rect> {
+        Some(Rect::from_center_size(
+            bounds.center(),
+            vec2(bounds.width(), self.height()),
+        ))
+    }
+
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         self.paint(&frame.painter, bounds, frame.foreground());
     }

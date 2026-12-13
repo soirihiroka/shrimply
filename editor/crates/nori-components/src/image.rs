@@ -112,6 +112,10 @@ impl<'a> Icon<'a> {
 }
 
 impl<A, T: Theme> Component<A, T> for Icon<'_> {
+    fn paint_bounds(&self, bounds: Rect) -> Option<Rect> {
+        self.tile.is_none().then_some(bounds)
+    }
+
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         self.paint(&frame.painter, bounds, frame.foreground());
     }
@@ -128,6 +132,10 @@ fn contain(bounds: Rect, size: [u32; 2]) -> Option<Rect> {
 }
 
 impl<A, T> Component<A, T> for Image<'_, ika::gpu::canvas::Bitmap> {
+    fn paint_bounds(&self, bounds: Rect) -> Option<Rect> {
+        Some(bounds)
+    }
+
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         if let Some(rect) = contain(bounds, self.0.size()) {
             frame.painter.canvas().image(ika_rect(rect), self.0, 1.);
@@ -135,6 +143,10 @@ impl<A, T> Component<A, T> for Image<'_, ika::gpu::canvas::Bitmap> {
     }
 }
 impl<A, T> Component<A, T> for Image<'_> {
+    fn paint_bounds(&self, bounds: Rect) -> Option<Rect> {
+        Some(bounds)
+    }
+
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let texture = self.0.texture();
         if let Some(rect) = contain(bounds, [texture.width(), texture.height()]) {

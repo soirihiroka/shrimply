@@ -529,6 +529,7 @@ pub struct BrowserDecoder {
     gpu: Option<VideoGpu>,
     scrub_cache: ScrubCache,
     preview: bool,
+    requires_copy_support: bool,
 }
 
 struct VideoGpu {
@@ -580,6 +581,14 @@ impl BrowserDecoder {
     pub fn for_preview() -> Self {
         let mut decoder = Self::default();
         decoder.preview = true;
+        decoder
+    }
+
+    /// Depth layers cannot sample an external texture. Keep a copyable source
+    /// available in mixed scenes even if the browser only supports import.
+    pub fn for_scene() -> Self {
+        let mut decoder = Self::for_preview();
+        decoder.requires_copy_support = true;
         decoder
     }
 
@@ -904,7 +913,8 @@ impl BrowserDecoder {
                         video_frame_support(&gpu.device, &gpu.queue, self.preview)
                             .unwrap_or_default()
                     });
-                    support.copy || mode != Mode::Scrub && support.import
+                    support.copy
+                        || !self.requires_copy_support && mode != Mode::Scrub && support.import
                 });
                 if !direct {
                     let max = self

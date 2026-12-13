@@ -108,24 +108,16 @@ pub fn outlines(layout: &Layout<()>, max_bytes: usize) -> Result<Arc<ShapedText>
     let baseline = first_baseline(layout);
     let advance = f64::from(layout.full_width());
     let mut pen = Pen {
-        outline: Vec::new(),
-        offset: [0.; 2],
-        skew: 0.,
-        current: [0.; 2],
         bounds: [
             0.,
             f64::from(-baseline),
             advance,
             f64::from(layout.height() - baseline),
         ],
+        ..Pen::default()
     };
-    for line in layout.lines() {
-        for item in line.items() {
-            let PositionedLayoutItem::GlyphRun(glyphs) = item else {
-                continue;
-            };
-            append_run(&mut pen, &glyphs, baseline, max_bytes, None)?;
-        }
+    for glyphs in glyph_runs(layout, None) {
+        append_run(&mut pen, &glyphs, baseline, max_bytes, None)?;
     }
     Ok(Arc::new(ShapedText::from_outlines(
         pen.bounds,
@@ -170,11 +162,8 @@ impl RasterGlyph<'_> {
             .map_err(|error| error.to_string())?;
         let outlines = face.outline_glyphs();
         let mut pen = Pen {
-            outline: Vec::new(),
             offset: self.position.map(f64::from),
-            skew: 0.0,
-            current: [0.; 2],
-            bounds: [0.; 4],
+            ..Pen::default()
         };
         if let Some(outline) = outlines
             .get(self.id.into())
@@ -201,39 +190,22 @@ pub fn visit_runs<B: Brush>(
     max_bytes: usize,
     mut visit: impl FnMut(&B, GlyphDrawing<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut pen = Pen {
-        outline: Vec::new(),
-        offset: [0.; 2],
-        skew: 0.,
-        current: [0.; 2],
-        bounds: [0.; 4],
-    };
+    let mut pen = Pen::default();
     let mut remaining = max_bytes;
-    for line in layout.lines() {
-        let metrics = line.metrics();
-        if visible_y.is_some_and(|[top, bottom]| {
-            metrics.block_max_coord < top || metrics.block_min_coord > bottom
-        }) {
-            continue;
-        }
-        for item in line.items() {
-            let PositionedLayoutItem::GlyphRun(glyphs) = item else {
-                continue;
-            };
-            let brush = &glyphs.style().brush;
-            let budget = remaining;
-            append_run(
-                &mut pen,
-                &glyphs,
-                0.,
-                budget,
-                Some(&mut |pen, glyph| {
-                    visit_outline(&mut visit, brush, pen, &mut remaining)?;
-                    visit(brush, GlyphDrawing::Raster(glyph))
-                }),
-            )?;
-            visit_outline(&mut visit, brush, &mut pen, &mut remaining)?;
-        }
+    for glyphs in glyph_runs(layout, visible_y) {
+        let brush = &glyphs.style().brush;
+        let budget = remaining;
+        append_run(
+            &mut pen,
+            &glyphs,
+            0.,
+            budget,
+            Some(&mut |pen, glyph| {
+                visit_outline(&mut visit, brush, pen, &mut remaining)?;
+                visit(brush, GlyphDrawing::Raster(glyph))
+            }),
+        )?;
+        visit_outline(&mut visit, brush, &mut pen, &mut remaining)?;
     }
     Ok(())
 }
@@ -263,62 +235,152 @@ fn append_run<B: Brush>(
     max_bytes: usize,
     mut fallback: Option<&mut GlyphFallback<'_>>,
 ) -> Result<(), String> {
+    walk_glyphs(glyphs, fallback.is_none(), |glyph| match glyph {
+        PositionedGlyph::Outline(glyph) => {
+            let [x, y] = glyph.position;
+            glyph.append(pen, [x, y - baseline])?;
+            if pen.outline.len() > max_bytes / size_of::<TextSegment>() {
+                return Err("text exceeds its glyph outline byte budget".into());
+            }
+            Ok(())
+        }
+        PositionedGlyph::Raster(glyph) => fallback.as_mut().expect("raster visitor")(pen, glyph),
+    })
+}
+
+pub fn glyph_runs<B: Brush>(
+    layout: &Layout<B>,
+    visible_y: Option<[f32; 2]>,
+) -> impl Iterator<Item = GlyphRun<'_, B>> {
+    layout
+        .lines()
+        .filter(move |line| {
+            let metrics = line.metrics();
+            visible_y.is_none_or(|[top, bottom]| {
+                metrics.block_max_coord >= top && metrics.block_min_coord <= bottom
+            })
+        })
+        .flat_map(|line| line.items())
+        .filter_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => Some(run),
+            _ => None,
+        })
+}
+
+/// Position and color are deliberately independent of glyph geometry.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct GlyphKey {
+    font: u64,
+    face: u32,
+    id: u32,
+    size: u32,
+    skew: u32,
+    embolden: bool,
+    coords: Arc<[skrifa::instance::NormalizedCoord]>,
+}
+
+pub enum PositionedGlyph<'a> {
+    Outline(OutlineGlyph<'a>),
+    Raster(RasterGlyph<'a>),
+}
+
+pub struct OutlineGlyph<'a> {
+    pub position: [f32; 2],
+    pub key: GlyphKey,
+    glyph: skrifa::outline::OutlineGlyph<'a>,
+}
+
+impl OutlineGlyph<'_> {
+    fn append(&self, pen: &mut Pen, origin: [f32; 2]) -> Result<(), String> {
+        let size = f32::from_bits(self.key.size);
+        let settings = || DrawSettings::unhinted(Size::new(size), self.key.coords.as_ref());
+        pen.offset = origin.map(f64::from);
+        pen.skew = f32::from_bits(self.key.skew);
+        self.glyph
+            .draw(settings(), pen)
+            .map_err(|error| format!("glyph outline: {error}"))?;
+        if self.key.embolden {
+            pen.offset[0] += f64::from(size) / 24.;
+            self.glyph
+                .draw(settings(), pen)
+                .map_err(|error| format!("bold glyph outline: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// Extract a local outline only on a cache miss.
+    pub fn outline(&self) -> Result<Vec<TextSegment>, String> {
+        let mut pen = Pen::default();
+        self.append(&mut pen, [0.; 2])?;
+        Ok(pen.outline)
+    }
+}
+
+pub fn visit_glyphs<B: Brush>(
+    glyphs: &GlyphRun<'_, B>,
+    visit: impl FnMut(PositionedGlyph<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    walk_glyphs(glyphs, false, visit)
+}
+
+fn walk_glyphs<B: Brush>(
+    glyphs: &GlyphRun<'_, B>,
+    require_outline: bool,
+    mut visit: impl FnMut(PositionedGlyph<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     let run = glyphs.run();
     let font = run.font();
     let synthesis = run.synthesis();
-    pen.skew = synthesis
-        .skew()
-        .map_or(0., |angle| angle.to_radians().tan());
     let face = FontRef::from_index(font.data.as_ref(), font.index)
         .map_err(|error| format!("text font: {error}"))?;
     let outlines = face.outline_glyphs();
-    let coords: Vec<_> = run
-        .normalized_coords()
-        .iter()
-        .map(|coord| skrifa::instance::NormalizedCoord::from_bits(coord.to_bits()))
-        .collect();
     let size = Size::new(run.font_size());
-    let settings = || DrawSettings::unhinted(size, coords.as_slice());
     let colors = face.color_glyphs();
     let bitmaps = face.bitmap_strikes();
+    let mut key = GlyphKey {
+        font: font.data.id(),
+        face: font.index,
+        id: 0,
+        size: run.font_size().to_bits(),
+        skew: synthesis
+            .skew()
+            .map_or(0., |angle| angle.to_radians().tan())
+            .to_bits(),
+        embolden: synthesis.embolden(),
+        coords: run
+            .normalized_coords()
+            .iter()
+            .map(|coord| skrifa::instance::NormalizedCoord::from_bits(coord.to_bits()))
+            .collect(),
+    };
     for glyph in glyphs.positioned_glyphs() {
         let id = glyph.id.into();
         let outline = outlines.get(id);
-        if let Some(fallback) = &mut fallback
+        let position = [glyph.x, glyph.y];
+        if !require_outline
             && (outline.is_none()
                 || colors.get(id).is_some()
                 || bitmaps.glyph_for_size(size, id).is_some())
         {
-            fallback(
-                pen,
-                RasterGlyph {
-                    font,
-                    id: glyph.id,
-                    position: [glyph.x, glyph.y],
-                    size: run.font_size(),
-                },
-            )?;
+            visit(PositionedGlyph::Raster(RasterGlyph {
+                font,
+                id: glyph.id,
+                position,
+                size: run.font_size(),
+            }))?;
             continue;
         }
-        if glyph.id == 0 && fallback.is_none() {
+        if glyph.id == 0 && require_outline {
             return Err(
                 "font has a missing glyph; choose an outline font with the necessary glyphs".into(),
             );
         }
-        let outline = outline.ok_or("color and bitmap glyphs require an outline font")?;
-        pen.offset = [f64::from(glyph.x), f64::from(glyph.y - baseline)];
-        outline
-            .draw(settings(), pen)
-            .map_err(|error| format!("glyph outline: {error}"))?;
-        if synthesis.embolden() {
-            pen.offset[0] += f64::from(run.font_size()) / 24.;
-            outline
-                .draw(settings(), pen)
-                .map_err(|error| format!("bold glyph outline: {error}"))?;
-        }
-        if pen.outline.len() > max_bytes / std::mem::size_of::<TextSegment>() {
-            return Err("text exceeds its glyph outline byte budget".into());
-        }
+        key.id = glyph.id;
+        visit(PositionedGlyph::Outline(OutlineGlyph {
+            key: key.clone(),
+            position,
+            glyph: outline.ok_or("color and bitmap glyphs require an outline font")?,
+        }))?;
     }
     Ok(())
 }
@@ -336,16 +398,13 @@ pub(crate) fn exact_outline(
     let colors = face.color_glyphs();
     let metrics = face.glyph_metrics(size, skrifa::instance::LocationRef::default());
     let mut pen = Pen {
-        outline: Vec::new(),
-        offset: [0.; 2],
-        skew: 0.,
-        current: [0.; 2],
         bounds: [
             f64::INFINITY,
             f64::INFINITY,
             f64::NEG_INFINITY,
             f64::NEG_INFINITY,
         ],
+        ..Pen::default()
     };
     for character in text.chars() {
         let Some(glyph) = map.map(character) else {
@@ -376,6 +435,7 @@ pub(crate) fn exact_outline(
     )))
 }
 
+#[derive(Default)]
 struct Pen {
     outline: Vec<TextSegment>,
     current: [f64; 2],

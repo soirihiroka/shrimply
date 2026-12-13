@@ -1,30 +1,44 @@
 //! Read-only bridge from render-owned preparation to reflected editor controls.
 //! Observations never own workers, so UI reads and teardown cannot join a runtime.
+#[cfg(target_arch = "wasm32")]
+pub use super::Snapshot;
 use super::Viewport;
+#[cfg(not(target_arch = "wasm32"))]
 use ebi_core::cache::Cache;
 pub use ebi_core::reflection::Declaration;
 pub use ebi_core::{Diagnostic, ReflectedInput, Type, Unit, Value, math, reflection::Schema};
-pub use ebi_runtime::{Observation, Snapshot, ebi_lang};
+pub use ebi_runtime::ebi_lang;
+#[cfg(not(target_arch = "wasm32"))]
+pub use ebi_runtime::{Observation, Snapshot};
+use shrimply_project_document::project::{VideoItem, VideoItemContent};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::{
-    project::{CanvasSize, ProjectSources, VideoItem, VideoItemContent},
+    project::{CanvasSize, ProjectSources},
     source_events::ClipContext,
 };
+use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
-    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_SOURCES: usize = 256;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 struct Published {
     path: PathBuf,
     observation: Weak<Observation>,
 }
+#[cfg(not(target_arch = "wasm32"))]
 static SOURCES: OnceLock<Mutex<Cache<uuid::Uuid, Published>>> = OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
 fn sources() -> &'static Mutex<Cache<uuid::Uuid, Published>> {
     SOURCES.get_or_init(|| Mutex::new(Cache::new(MAX_INDEX_BYTES, MAX_SOURCES)))
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn publish(item: &VideoItem, observation: &Arc<Observation>) {
     let path = item.source_path().to_owned();
     let bytes = std::mem::size_of::<Published>() + path.as_os_str().len();
@@ -40,6 +54,7 @@ pub(super) fn publish(item: &VideoItem, observation: &Arc<Observation>) {
             bytes,
         );
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub fn observation(item_id: uuid::Uuid, path: &std::path::Path) -> Option<Arc<Observation>> {
     let source = sources()
         .lock()
@@ -158,6 +173,7 @@ pub fn viewport(width: u32, height: u32, rate: ebi_core::Fraction) -> Viewport {
 
 /// One inspector-owned discovery worker. Dropping it closes the command channel;
 /// worker shutdown and Runtime joins happen on that worker, never on the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Discovery {
     item_id: uuid::Uuid,
     path: PathBuf,
@@ -168,6 +184,7 @@ pub struct Discovery {
     notify: std::sync::mpsc::SyncSender<()>,
     result: Arc<Mutex<Result<Option<Arc<Observation>>, String>>>,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Discovery {
     pub fn new(item: &VideoItem, viewport: Viewport) -> Result<Self, String> {
         Self::for_project(item, viewport, None)
@@ -296,11 +313,13 @@ impl Discovery {
 
 /// Value inspection refreshes changed defaults; schema inspection reuses valid source types.
 #[derive(Clone, Copy)]
+#[cfg(not(target_arch = "wasm32"))]
 pub enum Inspection {
     Values,
     Schema,
 }
 /// Headless metadata queries use the same background preparation as preview.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn inspect(
     item: &VideoItem,
     viewport: Viewport,
@@ -310,6 +329,7 @@ pub fn inspect(
     inspect_project(item, viewport, canceled, inspection, None)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn inspect_project(
     item: &VideoItem,
     viewport: Viewport,
@@ -376,6 +396,7 @@ pub fn inspect_project(
     }
     Ok(state)
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn wait_for_preparation(
     runtime: &ebi_runtime::Runtime,
     canceled: &std::sync::atomic::AtomicBool,

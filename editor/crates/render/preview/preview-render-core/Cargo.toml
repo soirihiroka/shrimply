@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-visual-core.workspace = true
 shrimply-timeline-edit.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-preview-interaction-nori = { workspace = true }
@@ -41,7 +42,6 @@ shrimply-project-evaluation = { workspace = true }
 panko-media = { workspace = true }
 shrimply-background = { workspace = true }
 tracing.workspace = true
-shrimply-visual-core = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 panko-geometry = { workspace = true }
 shrimply-layered-image-loader = { workspace = true }

@@ -542,8 +542,7 @@ impl Playbar {
             (seek_end - seek_start).max(0.0),
             BUTTON,
         );
-        let fraction = position.as_nonnegative_nanos() as f32
-            / duration.max(position).as_nonnegative_nanos().max(1) as f32;
+        let fraction = panko_core::time_ratio_f64(position, duration.max(position)) as f32;
         ui.draw(
             nori_ui::scale::Scale::new(
                 &shrimply_i18n::text("Playback"),

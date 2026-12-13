@@ -265,16 +265,14 @@ impl App {
     fn video_cache_bytes(&self) -> usize {
         let decoders = match &self.screen {
             Screen::Editor(editor) => [
-                editor.media.video.decoder.as_ref(),
-                editor
-                    .inspection
-                    .as_ref()
-                    .and_then(|i| i.video.as_ref())
-                    .and_then(|v| v.decoder.as_ref()),
+                Some(&editor.media.video),
+                editor.inspection.as_ref().and_then(|i| i.video.as_ref()),
             ],
             _ => [None, None],
         };
-        ika::video::BrowserDecoder::cached_bytes(decoders.into_iter().flatten())
+        ika::video::BrowserDecoder::cached_bytes(
+            decoders.into_iter().flatten().flat_map(|v| v.decoders()),
+        )
     }
 
     pub(super) fn show_settings(&mut self, page: Page) {
@@ -626,16 +624,17 @@ impl App {
         if request["action"] == "http_cache_clear" {
             let decoders = match &mut self.screen {
                 Screen::Editor(editor) => [
-                    editor.media.video.decoder.as_mut(),
-                    editor
-                        .inspection
-                        .as_mut()
-                        .and_then(|i| i.video.as_mut())
-                        .and_then(|v| v.decoder.as_mut()),
+                    Some(&mut editor.media.video),
+                    editor.inspection.as_mut().and_then(|i| i.video.as_mut()),
                 ],
                 _ => [None, None],
             };
-            ika::video::BrowserDecoder::clear_cache(decoders.into_iter().flatten())?;
+            ika::video::BrowserDecoder::clear_cache(
+                decoders
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|v| v.decoders_mut()),
+            )?;
             self.show_settings(Page::Category(PreferencePage::Cache));
             return Ok(());
         }

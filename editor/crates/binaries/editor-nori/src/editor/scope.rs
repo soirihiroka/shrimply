@@ -26,6 +26,8 @@ impl Editor {
             #[cfg(not(target_arch = "wasm32"))]
             frame.map(|f| f.ebi_sources.as_ref()),
             #[cfg(target_arch = "wasm32")]
+            |address| self.media.video.elements(address),
+            #[cfg(target_arch = "wasm32")]
             |item, window| self.media.scope_samples(item, window),
         );
         let device = gpu.renderer.device();

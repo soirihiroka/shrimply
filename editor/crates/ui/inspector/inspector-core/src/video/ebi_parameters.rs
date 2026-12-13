@@ -9,10 +9,9 @@ use shrimply_project_document::project::{
     Color, ItemAddress, ProjectSources, VideoItem, VideoItemContent,
 };
 use shrimply_visual_core::ebi::{Viewport, reflection as source};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Weak},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 
 pub const PARAMETER_PATH_PREFIX: &str = "/ebi/parameters/";
 const COMMIT: &str = "ebi-parameter";
@@ -23,20 +22,40 @@ mod tests;
 
 #[derive(Default)]
 pub(crate) struct Tracker {
+    #[cfg(not(target_arch = "wasm32"))]
     selected: Option<(uuid::Uuid, PathBuf)>,
+    #[cfg(not(target_arch = "wasm32"))]
     discovery: Option<source::Discovery>,
+    #[cfg(not(target_arch = "wasm32"))]
     observed: Weak<source::Observation>,
+    #[cfg(not(target_arch = "wasm32"))]
     generation: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     prepared: Weak<source::ebi_lang::Prepared>,
+    #[cfg(not(target_arch = "wasm32"))]
     diagnostic: Option<source::Diagnostic>,
+    #[cfg(not(target_arch = "wasm32"))]
     preparing: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     error: Option<String>,
+    #[cfg(target_arch = "wasm32")]
+    source: shrimply_visual_core::ebi::Preparation,
     tree: Option<(Weak<source::ebi_lang::Prepared>, Arc<Node>)>,
 }
 impl Tracker {
+    #[cfg(target_arch = "wasm32")]
+    fn snapshot(
+        &mut self,
+        item: &VideoItem,
+        viewport: Viewport,
+        files: &ProjectSources,
+    ) -> Result<Option<source::Snapshot>, String> {
+        self.source.snapshot(item, viewport, files).map(Some)
+    }
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn observation(&self) -> Result<Option<Arc<source::Observation>>, String> {
         if let Some((id, path)) = &self.selected
             && let Some(observation) = source::observation(*id, path)
@@ -47,6 +66,7 @@ impl Tracker {
             .as_ref()
             .map_or(Ok(None), source::Discovery::observation)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn poll(&mut self) -> bool {
         match self.observation() {
             Ok(Some(observation)) => {
@@ -95,6 +115,7 @@ impl Tracker {
             }
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn snapshot(
         &mut self,
         item: &VideoItem,
@@ -128,6 +149,7 @@ pub fn parameter_key(path: &str) -> Option<&str> {
 }
 impl InspectorController {
     /// Poll published preparation state only; dependency watching belongs to the runtime.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn poll_ebi_parameters(&self) -> bool {
         self.ebi_reflection.borrow_mut().poll()
     }

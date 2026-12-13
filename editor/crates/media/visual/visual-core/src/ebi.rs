@@ -50,6 +50,8 @@ pub enum Status {
 }
 
 mod events;
+mod frame;
+use frame::sample_time;
 mod feedback;
 pub mod gpu;
 pub mod inspection;
@@ -335,36 +337,6 @@ impl Source {
         ));
         Ok(Status::Ready(frame))
     }
-    fn record_frame(
-        &mut self,
-        prepared: &Prepared,
-        time: ebi_core::Fraction,
-        canvas: CanvasSize,
-        mode: VideoMode,
-    ) -> Result<Arc<Recording>, String> {
-        let key = format!(
-            "{}:{}:{}",
-            prepared.fingerprint, canvas.width, canvas.height
-        );
-        if self
-            .scene
-            .as_ref()
-            .is_none_or(|(previous, _)| previous != &key)
-        {
-            self.scene = Some((
-                key,
-                self.renderer.prepare(
-                    prepared
-                        .animation_for_viewport(canvas.width, canvas.height)
-                        .map_err(|e| e.to_string())?,
-                )?,
-            ));
-        }
-        let scene = &self.scene.as_ref().expect("prepared Ebi scene").1;
-        let mut options = Options::for_animation(scene.animation());
-        options.encode_png = false;
-        self.renderer.record_gpu_video(scene, time, &options, mode)
-    }
     pub fn inspection(&self) -> Option<Arc<inspection::FrameSource>> {
         self.inspection.clone()
     }
@@ -413,13 +385,4 @@ impl RecordedVisual {
     pub fn video_frames(&self) -> Vec<&VideoFrame> {
         self.recording.video_frames()
     }
-}
-/// Preview and inspection must use exactly the same source clock.
-fn sample_time(
-    item: &VideoItem,
-    position: Time,
-    prepared: &ebi_runtime::ebi_lang::Prepared,
-) -> Option<ebi_core::Fraction> {
-    let extent = prepared.source_extent().map(|seconds| Time { seconds });
-    generated_source_time_with_extent(item, position, extent).map(|time| time.seconds)
 }

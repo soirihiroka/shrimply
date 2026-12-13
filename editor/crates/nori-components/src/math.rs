@@ -67,3 +67,14 @@ impl SwitchDrag {
         })
     }
 }
+
+// AdwSwipeTracker uses the nearest snap point for a slow release. A fling
+// from the open stop toward the only other stop commits the dismissal.
+pub(crate) fn dismiss_sheet(fraction: f64, speed: f32) -> bool {
+    const FLING: f32 = 300.; // 0.3 logical px/ms
+    if speed.abs() < FLING {
+        fraction >= 0.5
+    } else {
+        speed > 0.
+    }
+}

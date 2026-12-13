@@ -7,11 +7,70 @@ use nori_theme::ModalTransition;
 use panko::Affine2;
 use std::time::Duration;
 
+/// A vertical drag can belong to either a sheet or its scroller. Decide
+/// once, before scrolling, so reaching the top mid-gesture never dismisses it.
+#[derive(Default)]
+pub struct SheetSwipe {
+    tracking: bool,
+    claimed: bool,
+    pull: nori::animation::Transition,
+}
+
+impl SheetSwipe {
+    pub fn begin(&mut self, at_top: bool) {
+        self.tracking = at_top;
+        self.claimed = false;
+    }
+
+    pub fn drag(&mut self, travel: Vec2, height: f32) -> bool {
+        if !self.tracking || height <= 0. {
+            return false;
+        }
+        if !self.claimed {
+            if travel.y <= travel.x.abs() {
+                self.tracking = false;
+                return false;
+            }
+            // AdwSwipeTracker's drag threshold, after scroll arbitration.
+            if travel.y < 16. {
+                return true;
+            }
+            self.claimed = true;
+        }
+        self.pull = nori::animation::Transition::new(f64::from((travel.y / height).clamp(0., 1.)));
+        true
+    }
+
+    /// A cancelled pull springs back. On dismissal the modal owns the exit
+    /// transition, starting at the fraction the user already dragged.
+    pub fn progress(
+        &mut self,
+        animating: &mut bool,
+        timing: nori_theme::Timing,
+        closing: bool,
+    ) -> f64 {
+        if !self.claimed && !closing {
+            *animating |= self
+                .pull
+                .advance(nori::animation::Instant::now(), 0., timing);
+        }
+        self.pull.value()
+    }
+
+    /// None leaves a tap or scroll to its original owner.
+    pub fn end(&mut self, cancelled: bool, velocity: f32) -> Option<bool> {
+        self.tracking = false;
+        std::mem::take(&mut self.claimed)
+            .then(|| !cancelled && crate::math::dismiss_sheet(self.pull.value(), velocity))
+    }
+}
+
 /// An overlay that draws and receives input inside its parent window.
 #[must_use]
 pub struct Modal {
     size: Vec2,
     margin: f32,
+    sheet_pull: Option<f64>,
     alert_radius: Option<f32>,
     dim: Option<f32>,
     background: Option<Color>,
@@ -24,6 +83,7 @@ impl Modal {
         Self {
             size,
             margin: 0.0,
+            sheet_pull: None,
             alert_radius: None,
             dim: None,
             background: None,
@@ -36,6 +96,12 @@ impl Modal {
     pub fn alert(mut self, style: nori_theme::AlertStyle) -> Self {
         self.alert_radius = Some(style.radius);
         self.background = Some(style.surface);
+        self
+    }
+
+    /// Use the theme's bottom sheet even on a wide display.
+    pub fn bottom_sheet(mut self, pull: f64) -> Self {
+        self.sheet_pull = Some(pull.clamp(0., 1.));
         self
     }
 
@@ -81,7 +147,7 @@ impl Modal {
         let sheet = if self.alert_radius.is_some() {
             None
         } else {
-            (style.bottom_sheet)(parent_size, self.size)
+            (style.bottom_sheet)(parent_size, self.size, self.sheet_pull.is_some())
         };
         let compact = sheet.is_some();
         let surface = if let Some(size) = sheet {
@@ -106,6 +172,7 @@ impl Modal {
                 elapsed.saturating_sub(self.exit_elapsed.unwrap_or_default()),
             )
         });
+        let opened = opened * (1. - self.sheet_pull.unwrap_or_default());
         let (progress, animating) = self.exit_elapsed.map_or((opened, opening), |elapsed| {
             style.exit.sample(opened, 0., elapsed)
         });

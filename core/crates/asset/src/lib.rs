@@ -28,6 +28,10 @@ pub struct Asset {
     reader: Option<Arc<ReaderSource>>,
     #[cfg(target_arch = "wasm32")]
     browser_length: Option<u64>,
+    /// Opaque, immutable browser decoder handle shared by all consumers of
+    /// this asset. Kept out of serialization and of the native asset graph.
+    #[cfg(target_arch = "wasm32")]
+    browser_media: Option<Arc<dyn std::any::Any + Send + Sync>>,
     #[cfg(target_arch = "wasm32")]
     pub browser_mime: Option<Arc<str>>,
     metadata: Option<Arc<MetadataSource>>,
@@ -179,6 +183,8 @@ impl Asset {
             #[cfg(target_arch = "wasm32")]
             browser_length: None,
             #[cfg(target_arch = "wasm32")]
+            browser_media: None,
+            #[cfg(target_arch = "wasm32")]
             browser_mime: None,
             metadata: None,
         }
@@ -252,6 +258,16 @@ impl Asset {
             browser_length: Some(length),
             ..Self::new(path)
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn bind_browser_media(&mut self, media: impl std::any::Any + Send + Sync) {
+        self.browser_media = Some(Arc::new(media));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser_media<T: std::any::Any>(&self) -> Option<&T> {
+        self.browser_media.as_ref()?.downcast_ref()
     }
 
     pub fn is_bound(&self) -> bool {

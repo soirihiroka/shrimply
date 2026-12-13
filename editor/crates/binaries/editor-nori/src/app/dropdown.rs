@@ -184,23 +184,30 @@ impl App {
                 state.accelerator(index, chord.label(settings::PLATFORM));
             }
         }
-        self.open_dropdown(anchor, choices, None);
-        let popup = self.ui.dropdown.as_mut().unwrap();
         state.command_menu();
-        popup.state = state;
-        popup.mark_commands();
+        self.open_dropdown(anchor, choices, None, state);
+        self.ui.dropdown.as_mut().unwrap().mark_commands();
     }
 
-    pub(super) fn context_menu(&mut self, owner: Action, point: Vec2, choices: Vec<Choice>) {
-        self.command_menu(
-            Anchor::Context(point, Some(owner)),
-            choices,
-            Default::default(),
-        );
+    pub(super) fn context_menu(
+        &mut self,
+        owner: Action,
+        point: Vec2,
+        choices: Vec<Choice>,
+        touch: bool,
+    ) {
+        let mut state = nori_ui::DropdownState::default();
+        state.bottom_sheet = touch;
+        self.command_menu(Anchor::Context(point, Some(owner)), choices, state);
     }
 
     pub(super) fn present_scale(&mut self, anchor: Action) {
-        self.open_dropdown(Anchor::Control(anchor), Vec::new(), None);
+        self.open_dropdown(
+            Anchor::Control(anchor),
+            Vec::new(),
+            None,
+            Default::default(),
+        );
     }
 
     pub(super) fn present_dropdown(&mut self, anchor: Action, choices: Vec<Choice>) {
@@ -210,11 +217,26 @@ impl App {
                     hint: shrimply_i18n::text("Search").into_owned(),
                     results: None,
                 });
-            self.open_dropdown(Anchor::Control(anchor), choices, search);
+            self.open_dropdown(Anchor::Control(anchor), choices, search, Default::default());
         }
     }
 
-    fn open_dropdown(&mut self, anchor: Anchor, choices: Vec<Choice>, search: Option<Search>) {
+    fn open_dropdown(
+        &mut self,
+        anchor: Anchor,
+        choices: Vec<Choice>,
+        search: Option<Search>,
+        mut state: nori_ui::DropdownState,
+    ) {
+        if !choices.is_empty() || search.is_some() {
+            state.bottom_sheet |= shrimply_components_core::layout::menu_uses_bottom_sheet(
+                if self.ui.touch_pointer.is_some() {
+                    "touch"
+                } else {
+                    "pointer"
+                },
+            );
+        }
         let appearance = self.appearance();
         let selected = choices
             .iter()
@@ -225,7 +247,7 @@ impl App {
             choices: choices.into(),
             pages: Pages::default(),
             selected,
-            state: nori_ui::DropdownState::default(),
+            state,
             opened: Instant::now(),
             closed: None,
         });
@@ -237,6 +259,8 @@ impl App {
         hint: String,
         results: impl Fn(&str) -> Vec<Choice> + 'static,
     ) {
+        let mut state = nori_ui::DropdownState::default();
+        state.command_menu();
         self.open_dropdown(
             Anchor::Control(anchor),
             results(""),
@@ -244,6 +268,7 @@ impl App {
                 hint,
                 results: Some(Box::new(results)),
             }),
+            state,
         );
     }
 

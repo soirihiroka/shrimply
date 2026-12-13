@@ -201,8 +201,7 @@ impl Geometry {
     }
 
     pub fn retained_bytes(&self) -> usize {
-        self.mesh.vertices.capacity() * size_of::<[f32; 2]>()
-            + self.mesh.indices.capacity() * size_of::<u32>()
+        ika_2d::mesh_bytes(&self.mesh)
             + self.brush.stops.capacity() * size_of::<[f32; 5]>()
             + self.clips.capacity() * size_of::<Clip>()
     }

@@ -1,16 +1,17 @@
 //! Event-driven rendered-item inspection. The UI submits clicks; this worker owns the inspection cache.
 use ebi_core::Fraction;
+use ebi_runtime::ebi_lang::Prepared;
 pub use ebi_runtime::ebi_render::RenderedElement;
+#[cfg(not(target_arch = "wasm32"))]
 use ebi_runtime::{
     Observation,
-    ebi_lang::{Prepared, SourceLocation},
+    ebi_lang::SourceLocation,
     ebi_render::{Options, Renderer, Scene},
 };
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Time, VideoItem};
-use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock, Weak, mpsc},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{OnceLock, Weak, mpsc};
+use std::{path::PathBuf, sync::Arc};
 
 /// Immutable identity of the exact native scene/time used to draw a source frame.
 /// Only presented frames retain these snapshots; no global scene history is kept.
@@ -18,7 +19,9 @@ pub struct FrameSource {
     prepared: Arc<Prepared>,
     time: Fraction,
     viewport: ebi_core::Viewport,
+    #[cfg(not(target_arch = "wasm32"))]
     observation: Weak<Observation>,
+    #[cfg(not(target_arch = "wasm32"))]
     revision: u64,
     item_id: uuid::Uuid,
     path: PathBuf,
@@ -100,13 +103,15 @@ impl FrameSource {
         prepared: Arc<Prepared>,
         time: Fraction,
         viewport: ebi_core::Viewport,
-        observation: &Arc<Observation>,
+        #[cfg(not(target_arch = "wasm32"))] observation: &Arc<Observation>,
     ) -> Arc<Self> {
         Arc::new(Self {
             prepared,
             time,
             viewport,
+            #[cfg(not(target_arch = "wasm32"))]
             observation: Arc::downgrade(observation),
+            #[cfg(not(target_arch = "wasm32"))]
             revision: observation.snapshot().revision,
             item_id: item.id,
             path: item.source_path().to_owned(),
@@ -143,6 +148,7 @@ pub struct Inspection {
     source: Arc<FrameSource>,
 }
 /// Source edits never leave a result pointing into a different prepared revision.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_current(inspection: &Inspection) -> bool {
     let source = &inspection.source;
     let Some(observation) = source.observation.upgrade() else {
@@ -161,22 +167,28 @@ pub fn matches_frame(inspection: &Inspection, frame: &FrameSource) -> bool {
     same_sample(&inspection.source, frame)
 }
 fn same_sample(source: &FrameSource, frame: &FrameSource) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if source.revision != frame.revision || !Weak::ptr_eq(&source.observation, &frame.observation) {
+        return false;
+    }
     source.item_id == frame.item_id
         && source.path == frame.path
         && source.time == frame.time
         && source.viewport == frame.viewport
-        && source.revision == frame.revision
         && Arc::ptr_eq(&source.prepared, &frame.prepared)
-        && Weak::ptr_eq(&source.observation, &frame.observation)
 }
+#[cfg(not(target_arch = "wasm32"))]
 type ResultSender = mpsc::SyncSender<Result<Option<Inspection>, String>>;
+#[cfg(not(target_arch = "wasm32"))]
 struct Job {
     request: Request,
     result: ResultSender,
 }
+#[cfg(not(target_arch = "wasm32"))]
 static WORKER: OnceLock<Result<mpsc::SyncSender<Job>, String>> = OnceLock::new();
 /// Queue a click without source I/O, evaluation, recording, or GPU readback on the caller.
 /// A bounded queue refuses excess clicks instead of retaining unbounded source snapshots.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn request(
     request: Request,
 ) -> Result<mpsc::Receiver<Result<Option<Inspection>, String>>, String> {
@@ -219,6 +231,7 @@ pub fn request(
         })?;
     Ok(receiver)
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn inspect(
     renderer: &mut Renderer,
     scene: &mut Option<(Weak<Prepared>, ebi_core::Viewport, Scene)>,

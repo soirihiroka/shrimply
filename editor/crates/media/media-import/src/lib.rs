@@ -26,7 +26,6 @@ use std::sync::{Mutex, OnceLock};
 
 use panko::UVec2;
 use panko_core::Fraction;
-#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::CanvasSize;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_resource_pipeline::{JobContext, Pipeline, Processor, Subscription};
@@ -235,6 +234,21 @@ fn media_extension(path: &Path) -> Option<&str> {
     }
 }
 
+pub fn bin_file_accepts_source(previous: &Path, source: &Path) -> bool {
+    let kind = |path: &Path| match file_kind(path) {
+        Some(FileKind::RemuxToMp4) => Some(FileKind::Visual(VisualMediaKind::Video)),
+        kind => kind,
+    };
+    match kind(previous) {
+        Some(previous) => Some(previous) == kind(source),
+        None => match (previous.extension(), source.extension()) {
+            (Some(previous), Some(source)) => previous.eq_ignore_ascii_case(source),
+            (None, None) => true,
+            _ => false,
+        },
+    }
+}
+
 pub fn file_kind(path: &Path) -> Option<FileKind> {
     use VisualMediaKind::*;
     let extension = media_extension(path)?;
@@ -263,12 +277,91 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_arch = "wasm32")]
+pub struct BrowserSources(pub shrimply_project_document::ProjectSources);
+
+#[cfg(target_arch = "wasm32")]
+impl BrowserSources {
+    fn asset(&self, path: &str) -> Result<&Asset, String> {
+        if let Some(asset) = self.0.assets.get(path) {
+            return Ok(asset);
+        }
+        let name = path.strip_prefix("ebi/").unwrap_or(path);
+        self.0
+            .assets
+            .get(&format!("media/{name}"))
+            .ok_or_else(|| format!("Missing project resource {path:?}"))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ebi_lang::Sources for BrowserSources {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        if let Some(text) = self.0.text.get(path) {
+            return Ok(text.as_bytes().to_vec());
+        }
+        let asset = self.asset(path)?;
+        if let Some(bytes) = asset.browser_media::<Vec<u8>>() {
+            return Ok(bytes.clone());
+        }
+        if !asset.has_bound_reader() {
+            return Err(format!(
+                "Project resource {path:?} is not available as bytes"
+            ));
+        }
+        asset.snapshot()?.read_bounded(64 * 1024 * 1024)
+    }
+
+    fn open_video(&self, path: &str) -> Result<ika::video::Source, String> {
+        self.asset(path)?
+            .browser_media::<ika::video::Source>()
+            .cloned()
+            .ok_or_else(|| format!("Missing project video {path:?}"))
+    }
+}
+
 pub fn inspect_project_ebi(
     project: &shrimply_project_document::project::Project,
     entry: &str,
     default_visual_duration: Time,
 ) -> Result<MediaInfo, String> {
+    let (snapshot, sources) = project_ebi_source(project, entry)?;
+    let report = ebi_report(
+        entry,
+        &sources,
+        project.canvas_size,
+        default_visual_duration,
+        false,
+    )?;
+    ebi_info(
+        snapshot,
+        entry,
+        project.canvas_size,
+        default_visual_duration,
+        true,
+        report,
+    )
+}
+
+pub fn inspect_project_ebi_bundle(
+    project: &shrimply_project_document::project::Project,
+    entry: &str,
+    default_duration: Time,
+) -> Result<(MediaInfo, Vec<String>), String> {
+    let (snapshot, sources) = project_ebi_source(project, entry)?;
+    ebi_bundle(
+        snapshot,
+        entry,
+        &sources,
+        project.canvas_size,
+        default_duration,
+    )
+}
+
+fn project_ebi_source(
+    project: &shrimply_project_document::project::Project,
+    entry: &str,
+) -> Result<(AssetSnapshot, impl ebi_lang::Sources), String> {
     use shrimply_project_document::project::validate_text_path;
 
     validate_text_path(entry)?;
@@ -288,15 +381,11 @@ pub fn inspect_project_ebi(
     asset.bind_reader(bytes.len() as u64, move || {
         Ok(Box::new(std::io::Cursor::new(bytes.clone())))
     });
+    #[cfg(not(target_arch = "wasm32"))]
     let sources = project.project_sources();
-    inspect_ebi(
-        asset.snapshot()?,
-        entry,
-        &sources,
-        project.canvas_size,
-        default_visual_duration,
-        true,
-    )
+    #[cfg(target_arch = "wasm32")]
+    let sources = BrowserSources(project.project_sources());
+    Ok((asset.snapshot()?, sources))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -316,71 +405,60 @@ pub fn inspect_ebi_bundle(
     let sources =
         ebi_lang::FileSources::new(root)?.with_project_http(project.project_http_assets.clone());
     let snapshot = Asset::new(source).snapshot()?;
-    let mut engine = ebi_engine(canvas_size);
-    let prepared = engine
-        .prepare(&entry, &sources, &Default::default())
-        .or_else(|error| {
-            if error.code != "S138" {
-                return Err(error);
-            }
-            engine.available_duration = Some(default_duration.seconds);
-            engine.prepare(&entry, &sources, &Default::default())
-        })
-        .map_err(|error| error.to_string())?;
-    let mut paths: Vec<_> = prepared
+    ebi_bundle(snapshot, &entry, &sources, canvas_size, default_duration)
+}
+
+fn ebi_bundle(
+    snapshot: AssetSnapshot,
+    entry: &str,
+    sources: &dyn ebi_lang::Sources,
+    canvas_size: CanvasSize,
+    default_duration: Time,
+) -> Result<(MediaInfo, Vec<String>), String> {
+    let report = ebi_report(entry, sources, canvas_size, default_duration, true)?;
+    let mut paths: Vec<_> = report
         .dependencies
         .keys()
         .map(|path| ebi_lang::source::dependency_path(path))
         .filter(|path| shrimply_project_document::project::validate_text_path(path).is_ok())
         .map(str::to_owned)
         .collect();
-    paths.push(entry.clone());
+    paths.push(entry.to_owned());
     paths.sort();
     paths.dedup();
-    let report =
-        ebi_lang::DurationReport::from_prepared(prepared).map_err(|error| error.to_string())?;
-    let info = ebi_info(
-        snapshot,
-        &entry,
-        canvas_size,
-        default_duration,
-        true,
-        report,
-    )?;
+    let info = ebi_info(snapshot, entry, canvas_size, default_duration, true, report)?;
     Ok((info, paths))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn inspect_ebi(
-    snapshot: AssetSnapshot,
+fn ebi_report(
     entry: &str,
     sources: &dyn ebi_lang::Sources,
     canvas_size: CanvasSize,
-    default_visual_duration: Time,
-    project_owned: bool,
-) -> Result<MediaInfo, String> {
+    default_duration: Time,
+    bundle: bool,
+) -> Result<ebi_lang::DurationReport, String> {
     let mut engine = ebi_engine(canvas_size);
-    let report = engine
-        .duration(entry, sources, &Default::default())
+    // Duration-only evaluation can omit resources used purely for drawing.
+    let evaluate = |engine: &mut ebi_lang::Engine| {
+        if bundle {
+            engine
+                .prepare(entry, sources, &Default::default())
+                .and_then(ebi_lang::DurationReport::from_prepared)
+        } else {
+            engine.duration(entry, sources, &Default::default())
+        }
+    };
+    evaluate(&mut engine)
         .or_else(|error| {
             if error.code != "S138" {
                 return Err(error);
             }
-            engine.available_duration = Some(default_visual_duration.seconds);
-            engine.duration(entry, sources, &Default::default())
+            engine.available_duration = Some(default_duration.seconds);
+            evaluate(&mut engine)
         })
-        .map_err(|error| error.to_string())?;
-    ebi_info(
-        snapshot,
-        entry,
-        canvas_size,
-        default_visual_duration,
-        project_owned,
-        report,
-    )
+        .map_err(|error| error.to_string())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn ebi_engine(canvas_size: CanvasSize) -> ebi_lang::Engine {
     let mut engine = ebi_lang::Engine::default();
     engine.viewport.width = canvas_size.width.max(1);
@@ -388,7 +466,6 @@ fn ebi_engine(canvas_size: CanvasSize) -> ebi_lang::Engine {
     engine
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn ebi_info(
     snapshot: AssetSnapshot,
     entry: &str,
@@ -483,13 +560,14 @@ pub fn inspect_asset(
             .and_then(|v| v.to_str())
             .ok_or("Ebi filename must be UTF-8")?;
         let sources = ebi_lang::FileSources::new(parent)?;
-        return inspect_ebi(
+        let report = ebi_report(entry, &sources, canvas_size, default_visual_duration, false)?;
+        return ebi_info(
             snapshot.clone(),
             entry,
-            &sources,
             canvas_size,
             default_visual_duration,
             false,
+            report,
         );
     }
     if file_kind == FileKind::Vtt {

@@ -6,6 +6,22 @@ use ika::gpu::{canvas::Canvas, scene};
 
 pub use ika::gpu::wgpu;
 
+impl Recording {
+    /// Submit to the host's existing Ika pipeline and resource caches.
+    pub fn render_on(
+        &self,
+        gpu: &mut scene::GpuRenderer,
+        target: &wgpu::TextureView,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        gpu.render(
+            [self.width, self.height],
+            &self.commands,
+            target,
+            wgpu::Color::TRANSPARENT,
+        )
+    }
+}
+
 pub struct GpuRenderer(scene::GpuRenderer);
 
 impl GpuRenderer {
@@ -49,12 +65,7 @@ impl GpuRenderer {
         recording: &Recording,
         target: &wgpu::TextureView,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
-        self.0.render(
-            [recording.width, recording.height],
-            &recording.commands,
-            target,
-            wgpu::Color::TRANSPARENT,
-        )
+        recording.render_on(&mut self.0, target)
     }
 
     pub fn render_canvas(

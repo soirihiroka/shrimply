@@ -55,7 +55,12 @@ pub fn draw(
     let canvas = Canvas::new(physical_size);
     let window = app.ui.window.as_ref().expect("active Nori window");
     let inset = window.inset();
-    let popup_space = app.ui.dropdown.as_ref().and_then(|_| window.popup_space());
+    let popup_space = app
+        .ui
+        .dropdown
+        .as_ref()
+        .filter(|popup| !popup.state.bottom_sheet)
+        .and_then(|_| window.popup_space());
     let size = window.content_size(vec2(
         physical_size[0] as f32 / scale,
         physical_size[1] as f32 / scale,
@@ -374,9 +379,9 @@ pub fn draw(
                     app.ui.dropdown = None;
                 }
             } else if let Some(anchor) = anchor
-                && popup.closed.is_none_or(|closed| {
-                    closed.elapsed() < nori_ui::Theme::dropdown_style(&theme).exit.duration
-                })
+                && popup
+                    .closed
+                    .is_none_or(|closed| closed.elapsed() < popup.state.exit_duration(&theme))
             {
                 let (trigger, arrow) = match popup.anchor {
                     MenuAnchor::Control(action) => ui

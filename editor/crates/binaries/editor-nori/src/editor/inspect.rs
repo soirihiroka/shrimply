@@ -1,4 +1,4 @@
-//! The inspector and main preview share a playback clock, but render different content.
+//! Inspect borrows the main preview whenever its rendered layers match the selection.
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::gpu::VideoStream;
@@ -27,13 +27,44 @@ use super::browser::Video;
 pub struct Inspection {
     pub target: InspectorTarget,
     pub video: Option<Video>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) extent: Vec2,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) shared: bool,
     revision: Option<u64>,
     pub range: Option<[Time; 2]>,
-    pub audio: Option<uuid::Uuid>,
+    pub audio: Option<preview::WaveformClip>,
     pub text: Option<String>,
 }
 
 impl Inspection {
+    pub fn is_video(&self) -> bool {
+        preview::media_kind(&self.target)
+            == Some(shrimply_project_document::project::ItemKind::Video)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn can_share(&self, frame: &VideoFrame, position: Time) -> bool {
+        use shrimply_preview_render_core::FrameContent;
+        let FrameContent::Track { track, only_item } = frame.content else {
+            return false;
+        };
+        match &self.target {
+            InspectorTarget::Item(item) => {
+                item.sequence_path().is_empty()
+                    && item.track_id() == track
+                    && only_item == Some(item.item_id())
+                    && self
+                        .range
+                        .is_some_and(|[start, end]| (start..end).contains(&position))
+            }
+            InspectorTarget::Track(address) => {
+                address.sequence_path().is_empty() && address.track_id() == track
+            }
+            _ => false,
+        }
+    }
+
     // Resolve a track once per edit. Seeking through a cut must not replace
     // the audio clip or its slider range in the middle of the gesture.
     fn refresh(&mut self, session: &EditorSession) {
@@ -43,7 +74,7 @@ impl Inspection {
         }
         self.revision = Some(state.revision);
         let project = session.project.borrow();
-        if self.video.is_some() {
+        if self.is_video() {
             self.range = preview::playback_range(&project, &self.target, state.position);
             return;
         }
@@ -56,9 +87,8 @@ impl Inspection {
             match item {
                 ItemRef::Audio(audio) => {
                     self.range = Some([start, end]);
-                    if shrimply_timeline_nori::audio::waveform::supports(audio) {
-                        self.audio = Some(audio.id);
-                    }
+                    self.audio =
+                        preview::WaveformClip::resolve(&project, &self.target, audio, [start, end]);
                 }
                 item => self.text = preview::text(item).map(str::to_owned),
             }
@@ -128,30 +158,39 @@ impl Video {
         true
     }
 
-    pub fn draw(
+    fn parts(&mut self) -> (VideoSource<'_>, &mut Surface) {
+        (
+            VideoSource {
+                media: Some(&self.media),
+                frame: self.frame.as_ref(),
+                stream: Some(&mut self.stream),
+            },
+            &mut self.surface,
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Inspection {
+    pub fn video_view(
         &mut self,
+        main: Option<&VideoFrame>,
         gpu: &mut Gpu,
-        canvas: &Canvas,
-        bounds: Rect,
+        size: Vec2,
         scale: f32,
         prefs: &preferences::PreferencesSnapshot,
-    ) -> Result<(), String> {
-        let sampling = video_sampling(
-            &self.media,
-            self.frame.as_ref(),
-            bounds.size(),
-            bounds.size(),
-            scale,
-            prefs,
-        );
-        if let Some(view) = gpu.video_view(
-            self.frame.as_ref(),
-            sampling == ImageSampling::Trilinear,
-            Some(&mut self.stream),
-        )? {
-            canvas.image_view_premultiplied(ika_rect(bounds), &view, 1., sampling);
-        }
-        Ok(())
+    ) -> Result<Option<(wgpu::TextureView, ImageSampling)>, String> {
+        self.extent = size;
+        let source = if let Some(video) = self.video.as_mut().filter(|_| !self.shared) {
+            video.parts().0
+        } else {
+            VideoSource {
+                media: None,
+                frame: main,
+                stream: None,
+            }
+        };
+        source.view(gpu, size, size, scale, prefs)
     }
 }
 
@@ -160,6 +199,7 @@ impl Editor {
     pub fn stop_previews(&mut self) {
         self.inspect(false);
         self.frame = None;
+        self.unfiltered_clear = false;
         self.media.stop_and_wait();
         for worker in self.retiring.drain(..) {
             worker.stop_and_wait();
@@ -167,44 +207,68 @@ impl Editor {
     }
 
     pub fn inspect(&mut self, visible: bool) {
-        if self.inspection.as_ref().map(|i| &i.target) == visible.then_some(&self.document.target) {
-            if let Some(inspection) = &mut self.inspection {
-                inspection.refresh(&self.session);
-            }
-            return;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(old) = self.inspection.take()
-            && let Some(video) = old.video
-            && !video.media.poll_stopped()
-        {
-            self.retiring.push(video.media);
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.inspection = None;
-        }
-        if visible {
-            let target = self.document.target.clone();
-            #[cfg(target_arch = "wasm32")]
-            let video = (preview::media_kind(&target)
-                == Some(shrimply_project_document::project::ItemKind::Video))
-            .then(|| Video::inspection(target.clone()));
+        let target = visible.then_some(&self.document.target);
+        if self.inspection.as_ref().map(|i| &i.target) != target {
             #[cfg(not(target_arch = "wasm32"))]
-            let video =
-                preview::capture_target(&target).map(|capture| Video::new(&self.session, capture));
-            let mut inspection = Inspection {
-                target,
-                video,
+            {
+                self.timeline.inspect_waveform(None);
+                if let Some(old) = self.inspection.take() {
+                    retire(old.video, &mut self.retiring);
+                }
+            }
+            self.inspection = target.map(|target| Inspection {
+                target: target.clone(),
+                #[cfg(target_arch = "wasm32")]
+                video: (preview::media_kind(target)
+                    == Some(shrimply_project_document::project::ItemKind::Video))
+                .then(|| Video::inspection(target.clone())),
+                #[cfg(not(target_arch = "wasm32"))]
+                video: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                extent: Vec2::ZERO,
+                #[cfg(not(target_arch = "wasm32"))]
+                shared: false,
                 revision: None,
                 range: None,
                 audio: None,
                 text: None,
-            };
-            inspection.refresh(&self.session);
-            self.inspection = Some(inspection);
+            });
+            self.layers.inspector.invalidate();
         }
-        self.layers.inspector.invalidate();
+        let Some(inspection) = &mut self.inspection else {
+            return;
+        };
+        inspection.refresh(&self.session);
+        #[cfg(not(target_arch = "wasm32"))]
+        if inspection.is_video() {
+            let position = player_state::current_time(&self.session.player_state);
+            inspection.shared = match &self.frame {
+                Some(frame) => inspection.can_share(frame, position),
+                // An item capture holds its last frame past the exclusive end.
+                None => {
+                    self.unfiltered_clear
+                        && matches!(&inspection.target,
+                    InspectorTarget::Track(track) if track.sequence_path().is_empty())
+                }
+            };
+            // Park the isolated compositor across cuts. Rebuilding its project
+            // and decoder on every scrub through an overlay stalls input.
+            if let Some(video) = &mut inspection.video {
+                video.media.set_visible(!inspection.shared);
+            } else if !inspection.shared {
+                let capture = preview::capture_target(&inspection.target).expect("video target");
+                inspection.video = Some(Video::new(&self.session, capture));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn retire(video: Option<Video>, retiring: &mut Vec<PreviewMedia<VideoFrame>>) {
+    if let Some(video) = video
+        && !video.media.poll_stopped()
+    {
+        retiring.push(video.media);
     }
 }
 
@@ -393,14 +457,14 @@ mod revision {
         }
 
         pub fn preview(&mut self) -> ProjectPreview<'_> {
+            let (video, surface) = self.video.parts();
             ProjectPreview {
                 project: &self.project,
                 player_state: &self.state,
                 selection: None,
-                media: &self.video.media,
-                surface: &mut self.video.surface,
-                frame: self.video.frame.as_ref(),
-                stream: Some(&mut self.video.stream),
+                video,
+                surface,
+                minimum_extent: Vec2::ZERO,
                 fullscreen: false,
             }
         }

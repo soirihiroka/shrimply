@@ -8362,6 +8362,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-audio"
+version = "0.1.0"
+dependencies = [
+ "ffmpeg-next",
+ "num-complex",
+ "num-traits",
+ "rustfft",
+]
+
+[[package]]
 name = "shrimply-audio-engine"
 version = "0.1.0"
 dependencies = [
@@ -10111,6 +10121,7 @@ dependencies = [
 name = "shrimply-project-document"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "hashbrown 0.17.2",
  "icu_locale",
  "js-sys",
@@ -10821,6 +10832,7 @@ dependencies = [
  "shrimply-gpu-vulkan",
  "shrimply-i18n",
  "shrimply-layered-image-loader",
+ "shrimply-media-import",
  "shrimply-mesh-flow-stabilization",
  "shrimply-paint-render",
  "shrimply-path-core",

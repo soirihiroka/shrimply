@@ -23,7 +23,11 @@ thread_local! {
     static ACTIVE:RefCell<BTreeMap<String,FontCapabilities>>=RefCell::default();
 }
 
-const BUNDLED: &str = "Noto Sans";
+const BUNDLED: [(&str, &str); 3] = [
+    ("Noto Sans", "web-font.ttf"),
+    ("Urbanist", "urbanist.ttf"),
+    ("JetBrains Mono", "jetbrainsmono.ttf"),
+];
 
 pub async fn browser_catalog() -> FontCatalog {
     let mut local = BTreeMap::new();
@@ -41,9 +45,13 @@ pub async fn browser_catalog() -> FontCatalog {
         Err(error) => Some(format!("Local fonts unavailable ({error:?})")),
     };
     let mut names = local.keys().cloned().collect::<Vec<_>>();
-    if !local.contains_key(BUNDLED) {
-        names.push(BUNDLED.into());
-    }
+    names.extend(
+        BUNDLED
+            .iter()
+            .filter(|(name, _)| !local.contains_key(*name))
+            .map(|(name, _)| name.to_string()),
+    );
+    names.sort_unstable();
     LOCAL.set(local);
     FontCatalog {
         families: names
@@ -73,7 +81,7 @@ pub async fn browser_face(name: &str) -> Result<FontFace, String> {
             .await
             .map_err(|e| format!("{e:?}"))?;
         Uint8Array::new(&data).to_vec()
-    } else if name == BUNDLED {
+    } else if let Some((_, path)) = BUNDLED.iter().find(|(family, _)| *family == name) {
         reqwest::get(
             web_sys::window()
                 .unwrap()
@@ -83,10 +91,11 @@ pub async fn browser_face(name: &str) -> Result<FontFace, String> {
                 .unwrap()
                 .unwrap()
                 .parse::<reqwest::Url>()
-                .and_then(|url| url.join("web-font.ttf"))
+                .and_then(|url| url.join(path))
                 .map_err(|e| e.to_string())?,
         )
         .await
+        .and_then(reqwest::Response::error_for_status)
         .map_err(|e| e.to_string())?
         .bytes()
         .await

@@ -309,15 +309,10 @@ impl App {
                 project,
                 state,
                 &canvas,
-                &gpu.renderer,
+                &mut gpu.renderer,
                 crate::editor::browser::Pass::Export(decoded),
             )?;
-            if export
-                .render
-                .decoder
-                .as_ref()
-                .is_some_and(|d| d.missing_frame())
-            {
+            if export.render.pending() {
                 return Ok(false);
             }
             if project

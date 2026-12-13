@@ -289,7 +289,6 @@ pub struct InspectorController {
     pub(crate) bin_imports: Rc<RefCell<crate::project::BinImports>>,
     pub(crate) project_settings:
         Rc<RefCell<Option<shrimply_components_core::project_settings::ProjectSettings>>>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) ebi_reflection: Rc<RefCell<crate::ebi_parameters::Tracker>>,
 }
 
@@ -369,7 +368,6 @@ impl InspectorController {
             #[cfg(not(target_arch = "wasm32"))]
             bin_imports: Rc::default(),
             project_settings: Rc::new(RefCell::new(None)),
-            #[cfg(not(target_arch = "wasm32"))]
             ebi_reflection: Rc::new(RefCell::new(Default::default())),
         }
     }
@@ -578,7 +576,6 @@ impl InspectorController {
         camera_models: Option<&Result<Vec<String>, String>>,
     ) -> InspectorSnapshot {
         let project = self.project.borrow();
-        #[cfg(not(target_arch = "wasm32"))]
         if !matches!(
             &target,
             InspectorTarget::Project | InspectorTarget::Item(ItemAddress::Video { .. })
@@ -619,7 +616,6 @@ impl InspectorController {
                         .as_ref()
                         .map(|preferences| &preferences.default_text_font_family),
                 );
-                #[cfg(not(target_arch = "wasm32"))]
                 if let Some((card, inspection)) = self.ebi_presentation(item) {
                     video.visual.insert(0, card);
                     video.ebi = Some(inspection);

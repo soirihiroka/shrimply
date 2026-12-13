@@ -3,8 +3,8 @@ use panko::Vec2;
 use std::time::Duration;
 
 // AdwDialog AUTO breakpoints, min natural width and AdwBottomSheet top padding.
-pub(super) fn adwaita_bottom_sheet(window: Vec2, natural: Vec2) -> Option<Vec2> {
-    if window.x > 450. && window.y > 360. {
+pub(super) fn adwaita_bottom_sheet(window: Vec2, natural: Vec2, requested: bool) -> Option<Vec2> {
+    if !requested && window.x > 450. && window.y > 360. {
         return None;
     }
     let top = 30. + (120. - 30.) * (window.y - 720.).max(0.) / (1440. - 720.);
@@ -15,8 +15,8 @@ pub(super) fn adwaita_bottom_sheet(window: Vec2, natural: Vec2) -> Option<Vec2> 
 }
 
 // Use Android's compact window classes and BottomSheetDefaults.SheetMaxWidth.
-pub(super) fn material_bottom_sheet(window: Vec2, natural: Vec2) -> Option<Vec2> {
-    (window.x < 600. || window.y < 480.)
+pub(super) fn material_bottom_sheet(window: Vec2, natural: Vec2, requested: bool) -> Option<Vec2> {
+    (requested || window.x < 600. || window.y < 480.)
         .then(|| Vec2::new(window.x.min(640.), window.y.min(natural.y)))
 }
 

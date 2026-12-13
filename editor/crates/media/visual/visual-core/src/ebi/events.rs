@@ -1,5 +1,7 @@
 use super::*;
-use shrimply_project_document::source_events::{self, ClipContext, Events};
+#[cfg(test)]
+use shrimply_project_document::source_events;
+use shrimply_project_document::source_events::ClipContext;
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -52,16 +54,7 @@ impl Publication {
             state.fingerprint = Some(prepared.fingerprint.clone());
             state.clip.clone()
         };
-        source_events::publish_clip(
-            &publication,
-            Events {
-                duration: Time {
-                    seconds: prepared.animation.duration,
-                },
-                natural_duration: prepared.natural_duration().map(|seconds| Time { seconds }),
-                index: prepared.time_map.event_index(),
-            },
-        );
+        frame::publish(&publication, prepared);
     }
 }
 

@@ -672,6 +672,51 @@ fn filtering_keeps_source_indices_across_scroll_and_selection() {
 }
 
 #[test]
+fn touch_dropdown_keeps_the_selection_visible_in_a_modal_sheet() {
+    use nori_ui::{Dropdown, DropdownOption, DropdownState};
+    let runtime = Runtime::new(|| {});
+    let mut tree: Tree<usize, Theme> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            mount.component(|_| {
+                let mut state = DropdownState::default();
+                state.bottom_sheet = true;
+                move |ui, bounds: Rect, _| {
+                    ui.draw(Button::new("Behind", 1000), bounds);
+                    let option = |index| DropdownOption {
+                        action: index,
+                        label: "Language",
+                        selected: index == 999,
+                        disabled: false,
+                    };
+                    Dropdown::indexed(1000, Some(999), bounds, &option)
+                        .show_on::<_, ()>(ui, bounds, &mut state, |_, _, _, _| {
+                            panic!("touch sheets must not request a native popup")
+                        })
+                        .unwrap();
+                    let sheet = state.bounds.unwrap();
+                    assert_eq!(sheet.bottom(), bounds.bottom());
+                    assert_eq!(sheet.center().x, bounds.center().x);
+                    assert!(sheet.width() <= bounds.width());
+                    assert!(sheet.height() <= bounds.height());
+                }
+            })
+        },
+    );
+    for style in Style::ALL {
+        for size in [[320, 180], [960, 720]] {
+            let bounds = Rect::from_xywh(0., 0., size[0] as f32, size[1] as f32);
+            tree.render(&Canvas::new(size), bounds, activate(style, false), &());
+            let rows = tree.controls().targets();
+            assert!(rows.len() < 20);
+            assert!(!rows.iter().any(|row| row.action == 1000));
+            assert!(rows.iter().any(|row| row.action == 999 && row.selected));
+        }
+    }
+}
+
+#[test]
 fn indexed_dropdown_only_requests_rows_near_the_selected_page() {
     use nori_ui::{Dropdown, DropdownOption, DropdownState};
     const COUNT: usize = 10_000;

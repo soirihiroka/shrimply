@@ -75,7 +75,7 @@ fn cursor(root: usize, element: &str) -> String {
 #[derive(Default)]
 pub(crate) struct Playback {
     #[cfg(target_arch = "wasm32")]
-    decoder: ika::video::BrowserDecoder,
+    pub(super) decoder: ika::video::BrowserDecoder,
     #[cfg(not(target_arch = "wasm32"))]
     decoder: Option<ika::video::Decoder>,
     textures: std::collections::HashMap<u64, std::sync::Weak<Texture>>,
@@ -245,6 +245,7 @@ impl Playback {
         element: &str,
         video: &media::Video,
         time: SampleTime,
+        #[cfg(target_arch = "wasm32")] depth: bool,
     ) -> Result<Option<Image>, String> {
         let target = ebi_core::math::media::video_time(time.elapsed, video)?;
         let cursor = cursor(time.root, element);
@@ -296,7 +297,9 @@ impl Playback {
                 return Ok(None);
             };
             match sample {
-                ika::video::BrowserSample::Hardware(frame) => Ok(Some(Image::WebVideo(frame))),
+                ika::video::BrowserSample::Hardware(frame) => {
+                    Ok(Some(Image::WebVideo { frame, depth }))
+                }
                 ika::video::BrowserSample::Software { id, rgba } => self
                     .bitmap(u64::from(id), source.metadata().display_size(), rgba)
                     .map(Some),

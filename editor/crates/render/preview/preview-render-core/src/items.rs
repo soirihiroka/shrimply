@@ -21,6 +21,31 @@ pub(super) struct PreparedItem<'a> {
     pub video_mask: Option<shrimply_project_document::project::CanvasSize>,
 }
 
+impl FrameContent {
+    pub(super) fn from_items(items: &[PreparedItem<'_>]) -> Self {
+        let Some(first) = items.first() else {
+            return Self::Composite;
+        };
+        let track = first.address.track_id();
+        if items
+            .iter()
+            .any(|item| item.address.track_id() != track || item.item.is_live())
+        {
+            return Self::Composite;
+        }
+        // An item capture ignores visibility throughout its subtree. A morph
+        // can also depend on a peer omitted from the prepared layer list.
+        let single = items.len() == 1
+            && first.children.is_none()
+            && first.morph_peer.is_none()
+            && first.clip_transition.is_none();
+        Self::Track {
+            track,
+            only_item: single.then_some(first.address.item_id()),
+        }
+    }
+}
+
 impl PreparedItem<'_> {
     pub(super) fn uses_live_input(&self) -> bool {
         let source = self.motion_blur_source.as_ref().unwrap_or(&self.item);
